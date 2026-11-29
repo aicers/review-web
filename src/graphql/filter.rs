@@ -57,6 +57,8 @@ pub(super) enum DetectionModel {
     EtSignature,
     EtPolicySignature,
     SigmaSignature,
+    ArpDhcpMismatch,
+    RogueDhcpServer,
 }
 
 /// The kind of the raw event a detection event is about.
@@ -110,6 +112,7 @@ pub(super) enum RawEventKind {
     WindowsEventLog,
     Journald,
     Auditd,
+    Arp,
 }
 
 #[cfg(test)]
@@ -131,6 +134,49 @@ mod tests {
             mapped += 1;
         }
         assert_eq!(mapped, DetectionModel::items().len());
+    }
+
+    #[test]
+    fn security_models_keep_their_wire_numbers_and_graphql_names() {
+        use async_graphql::InputType;
+
+        for (model, number, name) in [
+            (
+                protocol::DetectionModel::ArpDhcpMismatch,
+                27,
+                "ARP_DHCP_MISMATCH",
+            ),
+            (
+                protocol::DetectionModel::RogueDhcpServer,
+                28,
+                "ROGUE_DHCP_SERVER",
+            ),
+        ] {
+            assert_eq!(u32::from(model), number);
+            let graphql = DetectionModel::from(model);
+            assert_eq!(
+                graphql.to_value(),
+                async_graphql::Value::Enum(async_graphql::Name::new(name))
+            );
+            assert_eq!(protocol::DetectionModel::from(graphql), model);
+            assert_eq!(
+                DetectionModel::parse(Some(graphql.to_value())).unwrap(),
+                graphql
+            );
+        }
+        for number in 24..=26 {
+            assert!(protocol::DetectionModel::try_from(number).is_err());
+        }
+        let arp = RawEventKind::from(protocol::RawEventKind::Arp);
+        assert_eq!(
+            arp.to_value(),
+            async_graphql::Value::Enum(async_graphql::Name::new("ARP"))
+        );
+        assert_eq!(RawEventKind::parse(Some(arp.to_value())).unwrap(), arp);
+        assert_eq!(
+            protocol::RawEventKind::from(arp),
+            protocol::RawEventKind::Arp
+        );
     }
 
     #[test]

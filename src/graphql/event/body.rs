@@ -60,6 +60,7 @@ pub(super) enum RawEventBody<'a> {
     WindowsEventLog(WindowsEventLogBody<'a>),
     Journald(JournaldBody<'a>),
     Auditd(AuditdBody<'a>),
+    Arp(ArpBody<'a>),
 }
 
 impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
@@ -140,6 +141,7 @@ impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
             }
             protocol::RawEventBody::Journald(body) => Self::Journald(JournaldBody(body)),
             protocol::RawEventBody::Auditd(body) => Self::Auditd(AuditdBody(body)),
+            protocol::RawEventBody::Arp(body) => Self::Arp(ArpBody(body)),
         }
     }
 }
@@ -3424,4 +3426,56 @@ pub(super) struct DhcpOption<'a> {
     code: u8,
     /// The option payload, byte for byte.
     value: &'a [u8],
+}
+
+/// The `Arp` raw event body.
+pub(super) struct ArpBody<'a>(pub(super) &'a raw_event::Arp);
+
+#[Object]
+impl ArpBody<'_> {
+    async fn start_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.start_time)
+    }
+
+    async fn op(&self) -> u16 {
+        self.0.op
+    }
+
+    async fn sender_mac(&self) -> String {
+        mac_address(self.0.sender_mac)
+    }
+
+    async fn sender_ip(&self) -> String {
+        self.0.sender_ip.to_string()
+    }
+
+    async fn target_mac(&self) -> String {
+        mac_address(self.0.target_mac)
+    }
+
+    async fn target_ip(&self) -> String {
+        self.0.target_ip.to_string()
+    }
+
+    async fn vlan(&self) -> Option<u16> {
+        self.0.vlan
+    }
+
+    async fn eth_src_mac(&self) -> Option<String> {
+        self.0.eth_src_mac.map(mac_address)
+    }
+
+    async fn eth_dst_mac(&self) -> Option<String> {
+        self.0.eth_dst_mac.map(mac_address)
+    }
+
+    async fn gratuitous(&self) -> bool {
+        self.0.gratuitous
+    }
+}
+
+/// Returns a MAC address as lowercase colon-separated hexadecimal bytes.
+pub(super) fn mac_address(mac: [u8; 6]) -> String {
+    let [byte0, byte1, byte2, byte3, byte4, byte5] = mac;
+    format!("{byte0:02x}:{byte1:02x}:{byte2:02x}:{byte3:02x}:{byte4:02x}:{byte5:02x}")
 }

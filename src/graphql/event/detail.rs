@@ -8,8 +8,11 @@
 use async_graphql::{Object, SimpleObject, StringNumber, Union};
 use review_protocol::types as protocol;
 
-use super::detection::EndpointRole;
-use crate::graphql::{filter::DetectionModel, timestamp::Timestamp};
+use super::{
+    body::{ArpBody, mac_address},
+    detection::EndpointRole,
+};
+use crate::graphql::{filter::DetectionModel, hex, timestamp::Timestamp};
 
 /// What a detection model found, as its own detail.
 #[derive(Union)]
@@ -38,12 +41,20 @@ pub(super) enum Detail<'a> {
     EtSignature(EtSignatureDetail<'a>),
     EtPolicySignature(EtPolicySignatureDetail<'a>),
     SigmaSignature(SigmaSignatureDetail<'a>),
+    ArpDhcpMismatch(ArpDhcpMismatchDetail<'a>),
+    RogueDhcpServer(RogueDhcpServerDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
     fn from(detail: &'a protocol::Detail) -> Self {
         // No wildcard arm: a detail added to review-protocol must be mapped.
         match detail {
+            protocol::Detail::ArpDhcpMismatch(detail) => {
+                Self::ArpDhcpMismatch(ArpDhcpMismatchDetail(detail))
+            }
+            protocol::Detail::RogueDhcpServer(detail) => {
+                Self::RogueDhcpServer(RogueDhcpServerDetail(detail))
+            }
             protocol::Detail::EtSignature(detail) => Self::EtSignature(EtSignatureDetail(detail)),
             protocol::Detail::EtPolicySignature(detail) => {
                 Self::EtPolicySignature(EtPolicySignatureDetail(detail))
@@ -655,3 +666,174 @@ macro_rules! signature_detail {
 signature_detail!(EtSignatureDetail);
 signature_detail!(EtPolicySignatureDetail);
 signature_detail!(SigmaSignatureDetail);
+
+/// The detail of an `ArpDhcpMismatch` detection event.
+pub(super) struct ArpDhcpMismatchDetail<'a>(&'a protocol::ArpDhcpMismatchDetail);
+
+#[Object]
+impl ArpDhcpMismatchDetail<'_> {
+    async fn lease_conflict(&self) -> bool {
+        self.0.lease_conflict
+    }
+
+    async fn role_ip_conflict(&self) -> bool {
+        self.0.role_ip_conflict
+    }
+
+    async fn claimed_ip(&self) -> String {
+        self.0.claimed_ip.to_string()
+    }
+
+    async fn claiming_mac(&self) -> String {
+        mac_address(self.0.claiming_mac)
+    }
+
+    async fn expected_macs(&self) -> Vec<String> {
+        self.0
+            .expected_macs
+            .iter()
+            .copied()
+            .map(mac_address)
+            .collect()
+    }
+
+    async fn lease(&self) -> Option<ArpDhcpLease<'_>> {
+        self.0.lease.as_ref().map(ArpDhcpLease)
+    }
+
+    async fn eth_src_mac_differs(&self) -> Option<bool> {
+        self.0.eth_src_mac_differs
+    }
+
+    async fn representative(&self) -> ArpBody<'_> {
+        ArpBody(&self.0.representative)
+    }
+
+    async fn representative_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.representative_time)
+    }
+
+    async fn arp_count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.arp_count)
+    }
+
+    async fn reply_count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.reply_count)
+    }
+
+    async fn technique_id(&self) -> &str {
+        &self.0.technique_id
+    }
+
+    async fn truncated_related_ips(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_related_ips)
+    }
+
+    async fn closed_early(&self) -> bool {
+        self.0.closed_early
+    }
+}
+
+/// A DHCP lease matched by an ARP claim conflict.
+pub(super) struct ArpDhcpLease<'a>(&'a protocol::ArpDhcpLease);
+
+#[Object]
+impl ArpDhcpLease<'_> {
+    async fn yiaddr(&self) -> String {
+        self.0.yiaddr.to_string()
+    }
+
+    async fn chaddr(&self) -> String {
+        hex(&self.0.chaddr)
+    }
+
+    async fn xid(&self) -> StringNumber<u32> {
+        StringNumber(self.0.xid)
+    }
+
+    async fn acked_at(&self) -> StringNumber<i64> {
+        StringNumber(self.0.acked_at)
+    }
+
+    async fn lease_time(&self) -> StringNumber<u32> {
+        StringNumber(self.0.lease_time)
+    }
+
+    async fn verified(&self) -> bool {
+        self.0.verified
+    }
+}
+
+/// The detail of a `RogueDhcpServer` detection event.
+pub(super) struct RogueDhcpServerDetail<'a>(&'a protocol::RogueDhcpServerDetail);
+
+#[Object]
+impl RogueDhcpServerDetail<'_> {
+    async fn server_ip(&self) -> String {
+        self.0.server_ip.to_string()
+    }
+
+    async fn src_mac(&self) -> Option<String> {
+        self.0.src_mac.map(mac_address)
+    }
+
+    async fn server_id(&self) -> String {
+        self.0.server_id.to_string()
+    }
+
+    async fn giaddr(&self) -> String {
+        self.0.giaddr.to_string()
+    }
+
+    async fn xid(&self) -> StringNumber<u32> {
+        StringNumber(self.0.xid)
+    }
+
+    async fn relayed(&self) -> bool {
+        self.0.relayed
+    }
+
+    async fn unknown_server_ip(&self) -> bool {
+        self.0.unknown_server_ip
+    }
+
+    async fn mac_mismatch(&self) -> bool {
+        self.0.mac_mismatch
+    }
+
+    async fn server_id_mismatch(&self) -> bool {
+        self.0.server_id_mismatch
+    }
+
+    async fn judged_without_mac(&self) -> bool {
+        self.0.judged_without_mac
+    }
+
+    async fn client_chaddrs(&self) -> Vec<String> {
+        self.0
+            .client_chaddrs
+            .iter()
+            .map(|bytes| hex(bytes))
+            .collect()
+    }
+
+    async fn truncated_client_chaddrs(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_client_chaddrs)
+    }
+
+    async fn response_count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.response_count)
+    }
+
+    async fn technique_id(&self) -> &str {
+        &self.0.technique_id
+    }
+
+    async fn truncated_related_ips(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_related_ips)
+    }
+
+    async fn closed_early(&self) -> bool {
+        self.0.closed_early
+    }
+}

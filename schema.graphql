@@ -394,6 +394,45 @@ type ApplyAgentConfigOutput {
 	skipped: [SkippedAgent!]!
 }
 
+type ArpBody {
+	startTime: StringNumber!
+	op: Int!
+	senderMac: String!
+	senderIp: String!
+	targetMac: String!
+	targetIp: String!
+	vlan: Int
+	ethSrcMac: String
+	ethDstMac: String
+	gratuitous: Boolean!
+}
+
+type ArpDhcpLease {
+	yiaddr: String!
+	chaddr: String!
+	xid: StringNumber!
+	ackedAt: StringNumber!
+	leaseTime: StringNumber!
+	verified: Boolean!
+}
+
+type ArpDhcpMismatchDetail {
+	leaseConflict: Boolean!
+	roleIpConflict: Boolean!
+	claimedIp: String!
+	claimingMac: String!
+	expectedMacs: [String!]!
+	lease: ArpDhcpLease
+	ethSrcMacDiffers: Boolean
+	representative: ArpBody!
+	representativeTime: StringNumber!
+	arpCount: StringNumber!
+	replyCount: StringNumber!
+	techniqueId: String!
+	truncatedRelatedIps: StringNumber!
+	closedEarly: Boolean!
+}
+
 enum AttrCmpKind {
 	LESS
 	EQUAL
@@ -2852,7 +2891,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail
 
 type DetectionEvent {
 	"""
@@ -3063,6 +3102,8 @@ enum DetectionModel {
 	ET_SIGNATURE
 	ET_POLICY_SIGNATURE
 	SIGMA_SIGNATURE
+	ARP_DHCP_MISMATCH
+	ROGUE_DHCP_SERVER
 }
 
 type DetectionModelEventCounter {
@@ -8295,7 +8336,7 @@ type RawAccessReadBody {
 """
 The body of the raw event a detection event is about.
 """
-union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody
+union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody
 
 """
 A raw event, named by its kind, the name of its sensor and its time.
@@ -8363,6 +8404,7 @@ enum RawEventKind {
 	WINDOWS_EVENT_LOG
 	JOURNALD
 	AUDITD
+	ARP
 }
 
 type RawEventTarget {
@@ -8507,6 +8549,25 @@ enum ResponseKind {
 	MANUAL
 	WATCHLIST
 	EXCLUSION_LIST
+}
+
+type RogueDhcpServerDetail {
+	serverIp: String!
+	srcMac: String
+	serverId: String!
+	giaddr: String!
+	xid: StringNumber!
+	relayed: Boolean!
+	unknownServerIp: Boolean!
+	macMismatch: Boolean!
+	serverIdMismatch: Boolean!
+	judgedWithoutMac: Boolean!
+	clientChaddrs: [String!]!
+	truncatedClientChaddrs: StringNumber!
+	responseCount: StringNumber!
+	techniqueId: String!
+	truncatedRelatedIps: StringNumber!
+	closedEarly: Boolean!
 }
 
 """

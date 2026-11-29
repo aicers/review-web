@@ -565,6 +565,7 @@ mod tests {
             RawEventKind::ProcessCreate,
             RawEventKind::DnsQuery,
             RawEventKind::Netflow5,
+            RawEventKind::Arp,
         ] {
             assert_eq!(raw_event_kind_name(kind), None, "{kind:?}");
         }

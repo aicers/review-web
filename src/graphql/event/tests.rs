@@ -2577,6 +2577,7 @@ mod detection_event {
             "WindowsEventLog",
             "Journald",
             "Auditd",
+            "Arp",
         ]
         .iter()
         .map(|kind| format!("{kind}Body"))
@@ -2611,6 +2612,8 @@ mod detection_event {
             "EtSignature",
             "EtPolicySignature",
             "SigmaSignature",
+            "ArpDhcpMismatch",
+            "RogueDhcpServer",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -3498,6 +3501,268 @@ mod detection_event {
         assert_eq!(nodes(&schema,"target {... on RawEventTarget {body {... on HttpBody {requestHeaderNames accept connection acceptEncoding acceptLanguage pragma}}}}").await,vec![json!({"target":{"body":{"requestHeaderNames":["Accept","X-Custom","Accept"],"accept":"text/html","connection":"keep-alive","acceptEncoding":"gzip","acceptLanguage":"en-US","pragma":"no-cache"}}})]);
     }
 
+    const ARP_FIELDS: &str =
+        "startTime op senderMac senderIp targetMac targetIp vlan ethSrcMac ethDstMac gratuitous";
+
+    /// Deliberately inconsistent flags and addresses verify that projections do
+    /// not infer values again. Expected JSON is independent of the resolvers.
+    fn arp_samples() -> Vec<(raw_event::Arp, Value)> {
+        vec![
+            (
+                raw_event::Arp {
+                    start_time: i64::MIN,
+                    op: u16::MAX,
+                    sender_mac: [0, 1, 10, 171, 205, 239],
+                    sender_ip: addr("192.0.2.1"),
+                    target_mac: [255, 0, 16, 32, 48, 64],
+                    target_ip: addr("2001:db8::2"),
+                    vlan: Some(0),
+                    eth_src_mac: None,
+                    eth_dst_mac: None,
+                    gratuitous: true,
+                },
+                json!({
+                    "startTime": i64::MIN.to_string(), "op": 65535,
+                    "senderMac": "00:01:0a:ab:cd:ef", "senderIp": "192.0.2.1",
+                    "targetMac": "ff:00:10:20:30:40", "targetIp": "2001:db8::2",
+                    "vlan": 0, "ethSrcMac": null, "ethDstMac": null, "gratuitous": true,
+                }),
+            ),
+            (
+                raw_event::Arp {
+                    start_time: i64::MAX,
+                    op: 0,
+                    sender_mac: [0; 6],
+                    sender_ip: addr("0.0.0.0"),
+                    target_mac: [0; 6],
+                    target_ip: addr("0.0.0.0"),
+                    vlan: None,
+                    eth_src_mac: Some([0, 10, 187, 204, 221, 238]),
+                    eth_dst_mac: Some([255; 6]),
+                    gratuitous: false,
+                },
+                json!({
+                    "startTime": i64::MAX.to_string(), "op": 0,
+                    "senderMac": "00:00:00:00:00:00", "senderIp": "0.0.0.0",
+                    "targetMac": "00:00:00:00:00:00", "targetIp": "0.0.0.0",
+                    "vlan": null, "ethSrcMac": "00:0a:bb:cc:dd:ee",
+                    "ethDstMac": "ff:ff:ff:ff:ff:ff", "gratuitous": false,
+                }),
+            ),
+            (
+                raw_event::Arp {
+                    start_time: -1,
+                    op: 2,
+                    sender_mac: [170; 6],
+                    sender_ip: addr("2001:db8::1"),
+                    target_mac: [187; 6],
+                    target_ip: addr("192.0.2.2"),
+                    vlan: Some(4095),
+                    eth_src_mac: Some([0; 6]),
+                    eth_dst_mac: None,
+                    gratuitous: false,
+                },
+                json!({
+                    "startTime": "-1", "op": 2,
+                    "senderMac": "aa:aa:aa:aa:aa:aa", "senderIp": "2001:db8::1",
+                    "targetMac": "bb:bb:bb:bb:bb:bb", "targetIp": "192.0.2.2",
+                    "vlan": 4095, "ethSrcMac": "00:00:00:00:00:00",
+                    "ethDstMac": null, "gratuitous": false,
+                }),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn arp_bodies_preserve_all_fields_and_optional_zero_values() {
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        for (index, (body, value)) in arp_samples().into_iter().enumerate() {
+            schema
+                .store()
+                .events()
+                .put_event(&raw_event(
+                    at(i64::try_from(index).unwrap()),
+                    "sensor1",
+                    RawEventKind::Arp,
+                    RawEventBody::Arp(body),
+                    Detail::TorExitNode,
+                ))
+                .unwrap();
+            expected.push(json!({"rawEventKind": "ARP", "target": {"body": value}}));
+        }
+        let fields = format!(
+            "rawEventKind target {{ ... on RawEventTarget {{ body {{ ... on ArpBody {{ {ARP_FIELDS} }} }} }} }}"
+        );
+        assert_eq!(nodes(&schema, &fields).await, expected);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn arp_dhcp_mismatch_projects_every_field_without_recomputing() {
+        use review_protocol::types::{ArpDhcpLease, ArpDhcpMismatchDetail};
+
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        for (index, ((representative, representative_json), comparison)) in arp_samples()
+            .into_iter()
+            .zip([Some(false), Some(true), None])
+            .enumerate()
+        {
+            let mut detail = ArpDhcpMismatchDetail {
+                lease_conflict: true,
+                role_ip_conflict: false,
+                claimed_ip: addr("2001:db8::99"),
+                claiming_mac: [0, 10, 187, 204, 221, 238],
+                expected_macs: vec![[255; 6], [0, 1, 10, 171, 205, 239]],
+                lease: Some(ArpDhcpLease {
+                    yiaddr: addr("192.0.2.9"),
+                    chaddr: vec![0, 1, 10, 255, 0],
+                    xid: u32::MAX,
+                    acked_at: i64::MIN,
+                    lease_time: u32::MAX,
+                    verified: false,
+                }),
+                eth_src_mac_differs: comparison,
+                representative,
+                representative_time: i64::MAX,
+                arp_count: u64::MAX,
+                reply_count: 0,
+                technique_id: "T1557.002".into(),
+                truncated_related_ips: u64::MAX,
+                closed_early: false,
+            };
+            let mut value = json!({
+                "__typename": "ArpDhcpMismatchDetail", "leaseConflict": true,
+                "roleIpConflict": false, "claimedIp": "2001:db8::99",
+                "claimingMac": "00:0a:bb:cc:dd:ee",
+                "expectedMacs": ["ff:ff:ff:ff:ff:ff", "00:01:0a:ab:cd:ef"],
+                "lease": {"yiaddr": "192.0.2.9", "chaddr": "00010aff00",
+                    "xid": u32::MAX.to_string(), "ackedAt": i64::MIN.to_string(),
+                    "leaseTime": u32::MAX.to_string(), "verified": false},
+                "ethSrcMacDiffers": comparison, "representative": representative_json,
+                "representativeTime": i64::MAX.to_string(), "arpCount": u64::MAX.to_string(),
+                "replyCount": "0", "techniqueId": "T1557.002",
+                "truncatedRelatedIps": u64::MAX.to_string(), "closedEarly": false,
+            });
+            if index == 1 {
+                detail.lease = None;
+                detail.expected_macs.clear();
+                detail.lease_conflict = false;
+                detail.role_ip_conflict = true;
+                detail.closed_early = true;
+                detail.arp_count = 0;
+                detail.reply_count = u64::MAX;
+                detail.truncated_related_ips = 0;
+                detail.representative_time = -1;
+                value["lease"] = Value::Null;
+                value["expectedMacs"] = json!([]);
+                value["leaseConflict"] = json!(false);
+                value["roleIpConflict"] = json!(true);
+                value["closedEarly"] = json!(true);
+                value["arpCount"] = json!("0");
+                value["replyCount"] = json!(u64::MAX.to_string());
+                value["truncatedRelatedIps"] = json!("0");
+                value["representativeTime"] = json!("-1");
+            } else if index == 2 {
+                let lease = detail.lease.as_mut().unwrap();
+                lease.chaddr.clear();
+                lease.xid = 0;
+                lease.acked_at = 0;
+                lease.lease_time = 0;
+                lease.verified = true;
+                value["lease"] = json!({"yiaddr": "192.0.2.9", "chaddr": "",
+                    "xid": "0", "ackedAt": "0", "leaseTime": "0", "verified": true});
+            }
+            schema
+                .store()
+                .events()
+                .put_event(&subject_event(
+                    at(i64::try_from(index).unwrap()),
+                    Some("sensor1"),
+                    PrimarySubject::Sensor,
+                    Vec::new(),
+                    Detail::ArpDhcpMismatch(detail),
+                ))
+                .unwrap();
+            expected.push(
+                json!({"detectionModel": "ARP_DHCP_MISMATCH", "score": 0.8, "detail": value}),
+            );
+        }
+        let fields = format!(
+            "detectionModel score detail {{ __typename ... on ArpDhcpMismatchDetail {{
+            leaseConflict roleIpConflict claimedIp claimingMac expectedMacs
+            lease {{ yiaddr chaddr xid ackedAt leaseTime verified }} ethSrcMacDiffers
+            representative {{ {ARP_FIELDS} }} representativeTime arpCount replyCount
+            techniqueId truncatedRelatedIps closedEarly
+        }} }}"
+        );
+        assert_eq!(nodes(&schema, &fields).await, expected);
+    }
+
+    #[tokio::test]
+    async fn rogue_dhcp_projects_every_field_without_recomputing() {
+        use review_protocol::types::RogueDhcpServerDetail;
+
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        for (index, present) in [true, false].into_iter().enumerate() {
+            let detail = RogueDhcpServerDetail {
+                server_ip: addr("192.0.2.1"),
+                src_mac: present.then_some([0, 1, 10, 171, 205, 239]),
+                server_id: addr("2001:db8::1"),
+                giaddr: addr("0.0.0.0"),
+                xid: if present { u32::MAX } else { 0 },
+                relayed: present,
+                unknown_server_ip: !present,
+                mac_mismatch: present,
+                server_id_mismatch: !present,
+                judged_without_mac: present,
+                client_chaddrs: if present {
+                    vec![vec![0, 10, 255], vec![], vec![0, 1]]
+                } else {
+                    vec![]
+                },
+                truncated_client_chaddrs: if present { u64::MAX } else { 0 },
+                response_count: if present { u64::MAX } else { 0 },
+                technique_id: "T1557.003".into(),
+                truncated_related_ips: if present { u64::MAX } else { 0 },
+                closed_early: !present,
+            };
+            schema
+                .store()
+                .events()
+                .put_event(&subject_event(
+                    at(i64::try_from(index).unwrap()),
+                    Some("sensor1"),
+                    PrimarySubject::Sensor,
+                    Vec::new(),
+                    Detail::RogueDhcpServer(detail),
+                ))
+                .unwrap();
+            expected.push(json!({"detectionModel": "ROGUE_DHCP_SERVER", "score": 0.8, "detail": {
+                "__typename": "RogueDhcpServerDetail", "serverIp": "192.0.2.1",
+                "srcMac": if present { json!("00:01:0a:ab:cd:ef") } else { Value::Null },
+                "serverId": "2001:db8::1", "giaddr": "0.0.0.0",
+                "xid": if present { u32::MAX.to_string() } else { "0".into() },
+                "relayed": present, "unknownServerIp": !present, "macMismatch": present,
+                "serverIdMismatch": !present, "judgedWithoutMac": present,
+                "clientChaddrs": if present { json!(["000aff", "", "0001"]) } else { json!([]) },
+                "truncatedClientChaddrs": if present { u64::MAX.to_string() } else { "0".into() },
+                "responseCount": if present { u64::MAX.to_string() } else { "0".into() },
+                "techniqueId": "T1557.003",
+                "truncatedRelatedIps": if present { u64::MAX.to_string() } else { "0".into() },
+                "closedEarly": !present,
+            }}));
+        }
+        let fields = "detectionModel score detail { __typename ... on RogueDhcpServerDetail {
+            serverIp srcMac serverId giaddr xid relayed unknownServerIp macMismatch
+            serverIdMismatch judgedWithoutMac clientChaddrs truncatedClientChaddrs
+            responseCount techniqueId truncatedRelatedIps closedEarly
+        } }";
+        assert_eq!(nodes(&schema, fields).await, expected);
+    }
+
     /// Returns a raw event body of type `T` with every field at its zero
     /// value: zero numbers, `false`, empty strings and lists, and `0.0.0.0`.
     ///
@@ -3565,6 +3830,7 @@ mod detection_event {
             (RawAccessRead, "RAW_ACCESS_READ"),
             (ProcessAccess, "PROCESS_ACCESS"),
             (RegistryObjectAddDel, "REGISTRY_OBJECT_ADD_DEL"),
+            (Arp, "ARP"),
         ];
         // A log body's host header is required, and a UUID does not decode
         // from zero bytes.
@@ -3619,7 +3885,7 @@ mod detection_event {
                 })
                 .collect()
         };
-        assert_eq!(expected.len(), 44);
+        assert_eq!(expected.len(), 45);
 
         // The union has one member per raw event kind, and each body is
         // returned as the member of its own kind.
