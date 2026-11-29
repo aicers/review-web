@@ -787,6 +787,8 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "ET_SIGNATURE",
             "ET_POLICY_SIGNATURE",
             "SIGMA_SIGNATURE",
+            "ARP_DHCP_MISMATCH",
+            "ROGUE_DHCP_SERVER",
         ],
         "{REGENERATE}"
     );
@@ -926,10 +928,9 @@ fn enum_values(sdl: &str, name: &str) -> Vec<String> {
     values
 }
 
-/// The members and values added for Clumit Endpoint come after every
-/// existing one.
+/// The Clumit Endpoint members keep their positions, followed by ARP.
 #[test]
-fn endpoint_members_and_values_come_last() {
+fn endpoint_members_keep_their_positions_before_arp() {
     let sdl = rendered_sdl();
 
     let members = union_members(&sdl, "PrimarySubject");
@@ -945,7 +946,7 @@ fn endpoint_members_and_values_come_last() {
     );
 
     let members = union_members(&sdl, "RawEventBody");
-    assert_eq!(members.len(), 44);
+    assert_eq!(members.len(), 45);
     assert_eq!(members[..2], ["ConnBody", "DnsBody"]);
     assert_eq!(
         members[34..],
@@ -960,12 +961,13 @@ fn endpoint_members_and_values_come_last() {
             "WindowsEventLogBody",
             "JournaldBody",
             "AuditdBody",
+            "ArpBody",
         ]
     );
 
     let values = enum_values(&sdl, "RawEventKind");
     assert_eq!(
-        values[values.len() - 8..],
+        values[36..],
         [
             "DRIVER_LOAD",
             "CREATE_REMOTE_THREAD",
@@ -975,6 +977,7 @@ fn endpoint_members_and_values_come_last() {
             "WINDOWS_EVENT_LOG",
             "JOURNALD",
             "AUDITD",
+            "ARP",
         ]
     );
 
@@ -996,5 +999,96 @@ fn schema_has_no_inline_triage_connection() {
     assert!(
         sdl.contains("input EventTriagePolicyInput {"),
         "{REGENERATE}"
+    );
+}
+
+/// ARP and DHCP security projections preserve the protocol's field types,
+/// nullability and list shapes, sharing `ArpBody` with the raw-body union.
+#[test]
+fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
+    let sdl = rendered_sdl();
+    for (header, expected) in [
+        (
+            "type ArpBody {",
+            vec![
+                "startTime: StringNumber!",
+                "op: Int!",
+                "senderMac: String!",
+                "senderIp: String!",
+                "targetMac: String!",
+                "targetIp: String!",
+                "vlan: Int",
+                "ethSrcMac: String",
+                "ethDstMac: String",
+                "gratuitous: Boolean!",
+            ],
+        ),
+        (
+            "type ArpDhcpMismatchDetail {",
+            vec![
+                "leaseConflict: Boolean!",
+                "roleIpConflict: Boolean!",
+                "claimedIp: String!",
+                "claimingMac: String!",
+                "expectedMacs: [String!]!",
+                "lease: ArpDhcpLease",
+                "ethSrcMacDiffers: Boolean",
+                "representative: ArpBody!",
+                "representativeTime: StringNumber!",
+                "arpCount: StringNumber!",
+                "replyCount: StringNumber!",
+                "techniqueId: String!",
+                "truncatedRelatedIps: StringNumber!",
+                "closedEarly: Boolean!",
+            ],
+        ),
+        (
+            "type ArpDhcpLease {",
+            vec![
+                "yiaddr: String!",
+                "chaddr: String!",
+                "xid: StringNumber!",
+                "ackedAt: StringNumber!",
+                "leaseTime: StringNumber!",
+                "verified: Boolean!",
+            ],
+        ),
+        (
+            "type RogueDhcpServerDetail {",
+            vec![
+                "serverIp: String!",
+                "srcMac: String",
+                "serverId: String!",
+                "giaddr: String!",
+                "xid: StringNumber!",
+                "relayed: Boolean!",
+                "unknownServerIp: Boolean!",
+                "macMismatch: Boolean!",
+                "serverIdMismatch: Boolean!",
+                "judgedWithoutMac: Boolean!",
+                "clientChaddrs: [String!]!",
+                "truncatedClientChaddrs: StringNumber!",
+                "responseCount: StringNumber!",
+                "techniqueId: String!",
+                "truncatedRelatedIps: StringNumber!",
+                "closedEarly: Boolean!",
+            ],
+        ),
+    ] {
+        let fields: Vec<_> = definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(fields, expected, "{header}");
+    }
+    let details = union_members(&sdl, "Detail");
+    let sigma = details
+        .iter()
+        .position(|member| member == "SigmaSignatureDetail")
+        .unwrap();
+    assert_eq!(
+        details[sigma + 1..],
+        ["ArpDhcpMismatchDetail", "RogueDhcpServerDetail"]
     );
 }

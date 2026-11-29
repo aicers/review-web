@@ -930,14 +930,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_model_but_label_db_match_has_only_the_enabled_switch() {
+    #[allow(clippy::too_many_lines)]
+    async fn models_have_their_expected_operator_values_and_raw_kinds() {
         let res = schema()
             .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityManager)))
             .await;
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         let data = res.data.into_json().unwrap();
         let entries = data["detectionModelProperties"].as_array().unwrap();
-        assert_eq!(entries.len(), 24);
         let enabled = serde_json::json!({
             "name": "enabled",
             "valueType": "BOOLEAN",
@@ -948,7 +948,10 @@ mod tests {
             "cells": null,
         });
         for entry in entries {
-            if entry["detectionModel"] == "LABEL_DB_MATCH" {
+            if ["LABEL_DB_MATCH", "ARP_DHCP_MISMATCH", "ROGUE_DHCP_SERVER"]
+                .iter()
+                .any(|model| entry["detectionModel"] == *model)
+            {
                 continue;
             }
             let mut expected_enabled = enabled.clone();
@@ -970,45 +973,80 @@ mod tests {
                 "roleSource": { "kind": "PER_EVENT", "role": null },
             })
         );
-        let last: Vec<_> = entries
-            .iter()
-            .skip(18)
-            .map(|entry| {
-                (
-                    entry["detectionModel"].clone(),
-                    entry["rawEventKinds"].clone(),
-                )
+        // Look up by model, never by a position or a contiguous protocol number.
+        for (model, kinds) in [
+            ("LABEL_DB_MATCH", vec!["HTTP"]),
+            ("FAR_OUTLIER", vec!["HTTP", "PROCESS_CREATE"]),
+            ("WINDOW_OUTLIER", vec!["TLS"]),
+            ("ET_SIGNATURE", vec!["HTTP", "DNS", "TLS", "SSH", "CONN"]),
+            (
+                "ET_POLICY_SIGNATURE",
+                vec!["HTTP", "DNS", "TLS", "SSH", "CONN"],
+            ),
+            ("SIGMA_SIGNATURE", vec!["HTTP", "DNS", "TLS", "CONN"]),
+            ("ARP_DHCP_MISMATCH", vec!["ARP"]),
+            ("ROGUE_DHCP_SERVER", vec!["DHCP"]),
+        ] {
+            let row = entries
+                .iter()
+                .find(|entry| entry["detectionModel"] == model)
+                .unwrap();
+            assert_eq!(row["rawEventKinds"], serde_json::json!(kinds), "{model}");
+        }
+        let string_list = |name| {
+            serde_json::json!({
+                "name": name, "valueType": "STRING_LIST", "defaultValue": "[]",
+                "min": null, "max": null, "minExclusive": false, "cells": null,
             })
-            .collect();
-        assert_eq!(
-            last,
-            [
-                (
-                    serde_json::json!("LABEL_DB_MATCH"),
-                    serde_json::json!(["HTTP"])
-                ),
-                (
-                    serde_json::json!("FAR_OUTLIER"),
-                    serde_json::json!(["HTTP", "PROCESS_CREATE"])
-                ),
-                (
-                    serde_json::json!("WINDOW_OUTLIER"),
-                    serde_json::json!(["TLS"])
-                ),
-                (
-                    serde_json::json!("ET_SIGNATURE"),
-                    serde_json::json!(["HTTP", "DNS", "TLS", "SSH", "CONN"])
-                ),
-                (
-                    serde_json::json!("ET_POLICY_SIGNATURE"),
-                    serde_json::json!(["HTTP", "DNS", "TLS", "SSH", "CONN"])
-                ),
-                (
-                    serde_json::json!("SIGMA_SIGNATURE"),
-                    serde_json::json!(["HTTP", "DNS", "TLS", "CONN"])
-                ),
-            ]
-        );
+        };
+        let learning_days = serde_json::json!({
+            "name": "learning_days", "valueType": "INTEGER", "defaultValue": "14",
+            "min": "1", "max": "90", "minExclusive": false, "cells": null,
+        });
+        let allowed_only = serde_json::json!({
+            "name": "allowed_servers_only", "valueType": "BOOLEAN", "defaultValue": "false",
+            "min": null, "max": null, "minExclusive": false, "cells": null,
+        });
+        for (model, values, role_source) in [
+            (
+                "ARP_DHCP_MISMATCH",
+                serde_json::json!([
+                    enabled,
+                    learning_days,
+                    string_list("role_ips"),
+                    string_list("proxy_arp_macs")
+                ]),
+                serde_json::json!({"kind": "PER_EVENT", "role": null}),
+            ),
+            (
+                "ROGUE_DHCP_SERVER",
+                serde_json::json!([
+                    enabled,
+                    learning_days,
+                    string_list("allowed_servers"),
+                    string_list("allowed_relayed_servers"),
+                    allowed_only
+                ]),
+                serde_json::json!({"kind": "FIXED", "role": "ACTOR"}),
+            ),
+        ] {
+            let row = entries
+                .iter()
+                .find(|entry| entry["detectionModel"] == model)
+                .unwrap();
+            assert_eq!(row["operatorValues"], values, "{model}");
+            assert_eq!(row["family"], "BASELINE_DEVIATION");
+            assert_eq!(
+                row["categories"],
+                serde_json::json!(["CREDENTIAL_ACCESS", "COLLECTION"])
+            );
+            assert_eq!(row["learningMethod"], "SEMI_SUPERVISED");
+            assert_eq!(row["requiresDeviceAccountIdentification"], false);
+            assert_eq!(
+                row["primarySubject"],
+                serde_json::json!({"kind": "HOST", "roleSource": role_source})
+            );
+        }
     }
 
     #[tokio::test]

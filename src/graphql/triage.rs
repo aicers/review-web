@@ -206,6 +206,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arp_and_security_models_are_accepted_in_inline_policy() {
+        let schema = TestSchema::new().await;
+        let res = arrival_with_inline_policy(
+            &schema,
+            r#"[{
+                rawEventKind: ARP
+                attrName: "op"
+                valueKind: U_INTEGER
+                cmpKind: EQUAL
+                firstValue: [2]
+            }]"#,
+            "[
+                { detectionModel: ARP_DHCP_MISMATCH, score: 0.25 },
+                { detectionModel: ROGUE_DHCP_SERVER, score: 0.5 }
+            ]",
+        )
+        .await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+        assert_eq!(
+            res.data.into_json().unwrap()["detectionEventsByArrival"]["events"],
+            serde_json::json!([])
+        );
+    }
+
+    #[tokio::test]
     async fn inline_policy_accepts_null_threat_category() {
         let schema = TestSchema::new().await;
 
