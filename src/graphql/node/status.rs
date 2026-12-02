@@ -63,15 +63,10 @@ async fn load(
         let store = crate::graphql::get_store(ctx)?;
         let map = store.node_map();
         // Apply customer filtering while collecting edges to keep pagination metadata consistent.
-        let (node_list, has_previous, has_next) = super::super::process_load_edges_filtered(
-            &map,
-            after,
-            before,
-            first,
-            last,
-            None,
-            |node| customer_access::can_access_node(users_customers, node),
-        );
+        let (node_list, has_previous, has_next) =
+            super::super::process_load_edges(&map, after, before, first, last, None, |node| {
+                customer_access::can_access_node(users_customers, node)
+            });
         let node_list = node_list
             .into_iter()
             .map(|res| res.map_err(|e| format!("{e}").into()))
