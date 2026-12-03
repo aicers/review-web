@@ -3912,6 +3912,33 @@ mod detection_event {
         let fields = "rawEventKind target { ... on RawEventTarget { body { __typename } } }";
         assert_eq!(nodes(&schema, fields).await, expected);
 
+        for name in [
+            "SYSMON_SERVICE_STATE_CHANGE",
+            "SYSMON_CONFIG_CHANGE",
+            "SYSMON_ERROR",
+            "AMSI",
+            "ETW",
+        ] {
+            let filtered = data(
+                &schema,
+                &format!(
+                    "{{ eventList(filter: {{ rawEventKinds: [{name}] }}) {{
+                        edges {{ node {{ {fields} }} }}
+                    }} }}"
+                ),
+            )
+            .await;
+            let expected_node = expected
+                .iter()
+                .find(|node| node["rawEventKind"] == name)
+                .expect("each endpoint kind has a stored event");
+            assert_eq!(
+                filtered["eventList"]["edges"],
+                json!([{ "node": expected_node }]),
+                "{name}"
+            );
+        }
+
         // The fields come from the stored body: a zero body has
         // `0.0.0.0` addresses, an empty string and a zero number.
         let fields = "target { ... on RawEventTarget { body {
