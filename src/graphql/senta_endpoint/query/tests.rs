@@ -1,3 +1,6 @@
+use std::{net::IpAddr, sync::Arc};
+
+use bincode::Options as _;
 use review_database::{
     Role, SentaEndpoint, SentaEndpointActiveList, SentaEndpointActiveListEntry,
     SentaEndpointCommand, SentaEndpointCommandState, SentaEndpointCurrentDocument,
@@ -6,8 +9,8 @@ use review_database::{
     SentaEndpointEventKey, SentaEndpointEventSource, SentaEndpointGigantoEntry,
     SentaEndpointGigantoLastReceived, SentaEndpointGigantoLastReceivedKey,
     SentaEndpointGigantoLoss, SentaEndpointGigantoLossKey, SentaEndpointGigantoNode,
-    SentaEndpointKeysetDocument, SentaEndpointKeysetVersion, SentaEndpointStatusReport,
-    SentaEndpointUnenrollRequest, Store,
+    SentaEndpointIpHistory, SentaEndpointKeysetDocument, SentaEndpointKeysetVersion,
+    SentaEndpointStatusReport, SentaEndpointUnenrollRequest, Store,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -332,6 +335,7 @@ fn customer_bound_queries() -> Vec<String> {
     vec![
         "{ endpointEnrollmentAttempts { attemptId } }".to_string(),
         "{ endpoints { totalCount } }".to_string(),
+        by_ip("1", "192.0.2.1", &time(0)),
         format!(
             r#"{{ endpointDocumentResults(endpointId: "{}") {{ typ }} }}"#,
             id(A1)
@@ -595,6 +599,271 @@ async fn enrollment_attempts_filter_by_state_and_customer() {
             data["endpointEnrollmentAttempts"],
             json!([{"attemptId": id(0x6001)}])
         );
+    }
+}
+
+fn by_ip(customer: &str, ip: &str, at: &str) -> String {
+    format!(
+        r#"{{ endpointsByIp(customerId: "{customer}", ip: "{ip}", at: "{at}") {{ endpointId hostName }} }}"#
+    )
+}
+
+#[tokio::test]
+async fn endpoints_by_ip_includes_both_five_minute_bounds() {
+    const MARGIN: i64 = 5 * 60 * 1_000_000_000;
+    let schema = filled_schema().await;
+    for ip in ["192.0.2.1", "2001:db8::1"] {
+        {
+            let store = schema.store();
+            let history = store.senta_endpoint_ip_history_map();
+            for seen in [at(10), at(20)] {
+                history
+                    .record(CUSTOMER_A, uuid(A1), &[ip.parse().unwrap()], seen)
+                    .unwrap();
+            }
+        }
+        for offset in [10 - MARGIN, 10, 20, 20 + MARGIN] {
+            assert_eq!(
+                as_admin(&schema, &by_ip("1", ip, &time(offset))).await,
+                json!({"endpointsByIp": [{"endpointId": id(A1), "hostName": "host-11"}]})
+            );
+        }
+        for offset in [9 - MARGIN, 21 + MARGIN] {
+            assert_eq!(
+                as_admin(&schema, &by_ip("1", ip, &time(offset))).await,
+                json!({"endpointsByIp": []})
+            );
+        }
+    }
+    for (customer, ip) in [
+        ("1", "192.0.2.2"),
+        ("3", "192.0.2.1"),
+        ("99", "192.0.2.1"),
+        ("1", "::ffff:192.0.2.1"),
+    ] {
+        assert_eq!(
+            as_admin(&schema, &by_ip(customer, ip, &time(10))).await,
+            json!({"endpointsByIp": []})
+        );
+    }
+}
+
+/// Seeds overlapping periods directly: `record` normally merges them, but a
+/// lookup must still return each endpoint only once if several rows match.
+async fn schema_with_ip_history(rows: &[SentaEndpointIpHistory]) -> TestSchema {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut options = rocksdb::Options::default();
+        options.create_if_missing(true);
+        options.create_missing_column_families(true);
+        let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+            &options,
+            dir.path().join("states.db"),
+            ["senta endpoint ip history"],
+        )
+        .unwrap();
+        let cf = db.cf_handle("senta endpoint ip history").unwrap();
+        for row in rows {
+            // review-database keys: customer, tagged IP, UUID, sign-flipped
+            // first-seen nanoseconds. Values use its bincode default options.
+            let mut key = row.customer_id.to_be_bytes().to_vec();
+            match row.ip {
+                IpAddr::V4(ip) => {
+                    key.push(4);
+                    key.extend_from_slice(&ip.octets());
+                }
+                IpAddr::V6(ip) => {
+                    key.push(6);
+                    key.extend_from_slice(&ip.octets());
+                }
+            }
+            key.extend_from_slice(row.endpoint_id.as_bytes());
+            key.extend_from_slice(
+                &(u64::from_be_bytes(row.first_seen.to_be_bytes()) ^ (1 << 63)).to_be_bytes(),
+            );
+            let value = bincode::DefaultOptions::new()
+                .serialize(&row.last_seen)
+                .unwrap();
+            db.put_cf(cf, key, value).unwrap();
+        }
+    }
+    let schema = TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), dir).await;
+    fill(&schema.store());
+    schema
+}
+
+#[tokio::test]
+async fn endpoints_by_ip_sorts_deduplicates_and_checks_current_customer_rows() {
+    let rows: Vec<_> = [
+        (CUSTOMER_A, A2, "192.0.2.1", 0),
+        (CUSTOMER_A, A1, "192.0.2.1", 1),
+        (CUSTOMER_A, A1, "192.0.2.1", 2),
+        (CUSTOMER_B, A3, "192.0.2.1", 0),
+        (CUSTOMER_A, A4, "192.0.2.2", 0),
+        (CUSTOMER_A, B1, "192.0.2.1", 0),
+        (CUSTOMER_A, UNKNOWN, "192.0.2.1", 0),
+    ]
+    .into_iter()
+    .map(
+        |(customer_id, endpoint_id, ip, first)| SentaEndpointIpHistory {
+            customer_id,
+            endpoint_id: uuid(endpoint_id),
+            ip: ip.parse().unwrap(),
+            first_seen: at(first),
+            last_seen: at(10),
+        },
+    )
+    .collect();
+    let schema = schema_with_ip_history(&rows).await;
+    assert_eq!(
+        schema
+            .store()
+            .senta_endpoint_ip_history_map()
+            .iter()
+            .count(),
+        rows.len()
+    );
+    let query = by_ip("1", "192.0.2.1", &time(5));
+    let expected = json!({"endpointsByIp": [
+        {"endpointId": id(A1), "hostName": "host-11"},
+        {"endpointId": id(A2), "hostName": "host-12"}
+    ]});
+    assert_eq!(as_admin(&schema, &query).await, expected);
+    for role in SCOPED_ROLES {
+        for customers in [&[CUSTOMER_A][..], &[CUSTOMER_A, CUSTOMER_B]] {
+            assert_eq!(as_scoped(&schema, &query, role, customers).await, expected);
+        }
+        assert_forbidden(&schema, &query, role, &[CUSTOMER_B]).await;
+        let unscoped = schema.execute_as_scoped_user(&query, role, None).await;
+        assert!(unscoped.errors.is_empty(), "{:?}", unscoped.errors);
+        assert_eq!(unscoped.data.into_json().unwrap(), expected);
+        // Authorization is resolved before reading history or parsing the IP.
+        assert_forbidden(
+            &schema,
+            &by_ip("1", "bad-ip", &time(5)),
+            role,
+            &[CUSTOMER_B],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn endpoints_by_ip_reports_history_and_endpoint_read_failures() {
+    for (column_family, key, expected) in [
+        (
+            "senta endpoint ip history",
+            // A truncated key with the queried customer and IPv4 prefix.
+            vec![0, 0, 0, 1, 4, 192, 0, 2, 1],
+            format!(
+                "looking up endpoints of customer {CUSTOMER_A} for IP 192.0.2.1 at {}",
+                at(5)
+            ),
+        ),
+        (
+            "senta endpoints",
+            uuid(A1).as_bytes().to_vec(),
+            format!("reading endpoint {}", uuid(A1)),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut options = rocksdb::Options::default();
+            options.create_if_missing(true);
+            options.create_missing_column_families(true);
+            let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+                &options,
+                dir.path().join("states.db"),
+                [column_family],
+            )
+            .unwrap();
+            let cf = db.cf_handle(column_family).unwrap();
+            db.put_cf(cf, key, [0xff]).unwrap();
+        }
+        let schema = TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), dir).await;
+        if column_family == "senta endpoints" {
+            schema
+                .store()
+                .senta_endpoint_ip_history_map()
+                .record(CUSTOMER_A, uuid(A1), &["192.0.2.1".parse().unwrap()], at(5))
+                .unwrap();
+        }
+        let response = schema
+            .execute_as_system_admin(&by_ip("1", "192.0.2.1", &time(5)))
+            .await;
+        assert_eq!(messages(&response), [expected]);
+        assert_eq!(response.data, async_graphql::Value::Null);
+        assert_eq!(
+            response.errors.first().unwrap().path,
+            [async_graphql::PathSegment::Field(
+                "endpointsByIp".to_string()
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn endpoints_by_ip_checks_authorization_before_accessing_the_store() {
+    use crate::graphql::{CustomerIds, Mutation, Query, RoleGuard, Schema, Subscription};
+
+    let schema = Schema::build(
+        Query::default(),
+        Mutation::default(),
+        Subscription::default(),
+    )
+    .finish();
+    let query = by_ip("1", "192.0.2.1", &time(5));
+    for role in SCOPED_ROLES {
+        let request = async_graphql::Request::new(&query)
+            .data(RoleGuard::Role(role))
+            .data(CustomerIds(Some(vec![CUSTOMER_B])));
+        let response = schema.execute(request).await;
+        assert_eq!(messages(&response), ["Forbidden"]);
+    }
+    let request = async_graphql::Request::new(&query).data(CustomerIds(None));
+    let response = schema.execute(request).await;
+    assert_eq!(messages(&response), ["Forbidden"]);
+}
+
+#[tokio::test]
+async fn endpoints_by_ip_names_invalid_arguments() {
+    let schema = filled_schema().await;
+    for ip in ["", "not-an-ip", "192.0.2.1/24", "192.0.2.1:80"] {
+        let response = schema
+            .execute_as_system_admin(&by_ip("1", ip, &time(0)))
+            .await;
+        assert_eq!(messages(&response), ["invalid ip"]);
+    }
+    for nanos in [i128::from(i64::MIN) - 1, i128::from(i64::MAX) + 1] {
+        let time = jiff::Timestamp::from_nanosecond(nanos).unwrap().to_string();
+        let response = schema
+            .execute_as_system_admin(&by_ip("1", "192.0.2.1", &time))
+            .await;
+        assert_eq!(
+            messages(&response),
+            ["invalid at: outside the i64 nanosecond range"]
+        );
+    }
+    for nanos in [i64::MIN, i64::MAX] {
+        let time = jiff::Timestamp::from_nanosecond(i128::from(nanos))
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            as_admin(&schema, &by_ip("1", "192.0.2.1", &time)).await,
+            json!({"endpointsByIp": []})
+        );
+    }
+    for customer in ["-1", "4294967296", "a"] {
+        let response = schema
+            .execute_as_system_admin(&by_ip(customer, "192.0.2.1", &time(0)))
+            .await;
+        let existing = schema
+            .execute_as_system_admin(&format!(
+                r#"{{ endpoints(customerId: "{customer}") {{ totalCount }} }}"#
+            ))
+            .await;
+        assert_eq!(messages(&response), messages(&existing));
+        assert_eq!(response.errors.len(), 1);
     }
 }
 
