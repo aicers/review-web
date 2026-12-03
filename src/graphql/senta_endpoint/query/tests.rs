@@ -749,6 +749,60 @@ async fn endpoints_by_ip_sorts_deduplicates_and_checks_current_customer_rows() {
 }
 
 #[tokio::test]
+async fn endpoints_by_ip_reports_history_and_endpoint_read_failures() {
+    for (column_family, key, expected) in [
+        (
+            "senta endpoint ip history",
+            // A truncated key with the queried customer and IPv4 prefix.
+            vec![0, 0, 0, 1, 4, 192, 0, 2, 1],
+            format!(
+                "looking up endpoints of customer {CUSTOMER_A} for IP 192.0.2.1 at {}",
+                at(5)
+            ),
+        ),
+        (
+            "senta endpoints",
+            uuid(A1).as_bytes().to_vec(),
+            format!("reading endpoint {}", uuid(A1)),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut options = rocksdb::Options::default();
+            options.create_if_missing(true);
+            options.create_missing_column_families(true);
+            let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+                &options,
+                dir.path().join("states.db"),
+                [column_family],
+            )
+            .unwrap();
+            let cf = db.cf_handle(column_family).unwrap();
+            db.put_cf(cf, key, [0xff]).unwrap();
+        }
+        let schema = TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), dir).await;
+        if column_family == "senta endpoints" {
+            schema
+                .store()
+                .senta_endpoint_ip_history_map()
+                .record(CUSTOMER_A, uuid(A1), &["192.0.2.1".parse().unwrap()], at(5))
+                .unwrap();
+        }
+        let response = schema
+            .execute_as_system_admin(&by_ip("1", "192.0.2.1", &time(5)))
+            .await;
+        assert_eq!(messages(&response), [expected]);
+        assert_eq!(response.data, async_graphql::Value::Null);
+        assert_eq!(
+            response.errors.first().unwrap().path,
+            [async_graphql::PathSegment::Field(
+                "endpointsByIp".to_string()
+            )]
+        );
+    }
+}
+
+#[tokio::test]
 async fn endpoints_by_ip_checks_authorization_before_accessing_the_store() {
     use crate::graphql::{CustomerIds, Mutation, Query, RoleGuard, Schema, Subscription};
 
