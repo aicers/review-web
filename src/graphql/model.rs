@@ -1332,7 +1332,7 @@ async fn load(
     // Filter by customer while collecting edges, so a page and its page info
     // count only the caller's models.
     let (rows, has_previous, has_next) =
-        super::process_load_edges_filtered(&map, after, before, first, last, None, |model| {
+        super::process_load_edges(&map, after, before, first, last, None, |model| {
             customer_access::can_access_model(users_customers, model)
         });
     let rows = rows

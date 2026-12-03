@@ -471,7 +471,7 @@ async fn load(
 
     // Apply customer filtering while collecting edges to keep pagination metadata consistent.
     let (nodes, has_previous, has_next) =
-        super::super::process_load_edges_filtered(&map, after, before, first, last, None, |node| {
+        super::super::process_load_edges(&map, after, before, first, last, None, |node| {
             customer_access::can_access_node(users_customers, node)
         });
 
