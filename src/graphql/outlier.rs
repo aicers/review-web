@@ -1,30 +1,21 @@
-use std::sync::RwLock;
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use anyhow::anyhow;
 use async_graphql::connection::OpaqueCursor;
 use async_graphql::{
-    ComplexObject, Context, InputObject, Object, Result, SimpleObject, StringNumber, Subscription,
+    ComplexObject, Context, InputObject, Object, Result, SimpleObject, StringNumber,
     connection::{Connection, Edge, EmptyFields},
     types::ID,
 };
 use bincode::Options;
-use futures::channel::mpsc::{UnboundedSender, unbounded};
-use futures_util::stream::Stream;
-use review_database::{
-    IndexedTable, Iterable, OutlierInfo, Store, TriageResponse, UniqueKey, event::Direction,
-};
+use review_database::{IndexedTable, OutlierInfo, TriageResponse, UniqueKey, event::Direction};
 use serde::Deserialize;
 use serde::Serialize;
-use tokio::time;
-use tracing::error;
 
 use super::{Role, RoleGuard, customer_access, model::ModelDigest, query, training_result};
-use crate::{error_with_caller, graphql::timestamp::Timestamp};
+use crate::graphql::timestamp::Timestamp;
 
 const MAX_EVENT_NUM_OF_OUTLIER: usize = 50;
-const DEFAULT_RANKED_OUTLIER_FETCH_TIME: u64 = 60;
-const MAX_MODEL_LIST_SIZE: usize = 100;
 
 /// Converts a time to nanoseconds since the Unix epoch.
 ///
@@ -45,120 +36,6 @@ pub(super) fn timestamp_nanos(time: Timestamp) -> Result<i64> {
 pub(super) fn stored_time(time: Timestamp) -> Result<jiff::Timestamp> {
     timestamp_nanos(time)?;
     Ok(time.into())
-}
-
-#[derive(Default)]
-pub(super) struct OutlierStream;
-
-#[Subscription]
-impl OutlierStream {
-    /// Streams the outliers stored from `start` on, of the models that belong
-    /// to the customers the caller had when the subscription started.
-    ///
-    /// Each fetch reads at most 100 models, counted among those models only.
-    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
-        .or(RoleGuard::new(Role::SecurityAdministrator))
-        .or(RoleGuard::new(Role::SecurityManager))
-        .or(RoleGuard::new(Role::SecurityMonitor))")]
-    async fn ranked_outlier_stream(
-        &self,
-        ctx: &Context<'_>,
-        start: Timestamp,
-        #[graphql(
-            desc = "The fetch interval in seconds, from 1 to 86400 (one day) inclusive. Omitted or null values use 60 seconds.",
-            validator(
-                minimum = 1,
-                custom = "|value: &u64| async_graphql::validators::maximum(value, super::MAX_STREAM_FETCH_INTERVAL_SECS)"
-            )
-        )]
-        fetch_interval: Option<u64>,
-    ) -> Result<impl Stream<Item = RankedOutlier> + use<>> {
-        let start = timestamp_nanos(start)?;
-        let users_customers = customer_access::users_customers(ctx)?;
-        let store = ctx.data::<Arc<RwLock<Store>>>()?.clone();
-        let fetch_time = fetch_interval.unwrap_or(DEFAULT_RANKED_OUTLIER_FETCH_TIME);
-        let caller = crate::auth::Caller(ctx.data_opt::<crate::auth::MtlsIdentity>()).to_string();
-        let role = ctx
-            .data_opt::<super::RoleGuard>()
-            .map(|super::RoleGuard::Role(role)| *role);
-        let (tx, rx) = unbounded();
-        tokio::spawn(async move {
-            if let Err(e) =
-                fetch_ranked_outliers(store, users_customers, start, tx, fetch_time).await
-            {
-                error_with_caller!(caller: caller, role: role, "Fetch failed: {e:?}");
-            }
-        });
-        Ok(rx)
-    }
-}
-
-/// Sends the outliers of the models of `users_customers` (every model if it
-/// is `None`) as they are stored, from `start_time` on.
-#[allow(clippy::too_many_lines)]
-async fn fetch_ranked_outliers(
-    store: Arc<RwLock<Store>>,
-    users_customers: Option<Vec<u32>>,
-    start_time: i64,
-    tx: UnboundedSender<RankedOutlier>,
-    fetch_time: u64,
-) -> Result<()> {
-    let mut itv = time::interval(time::Duration::from_secs(fetch_time));
-    let mut latest_fetched_key: HashMap<u32, Vec<u8>> = HashMap::new();
-    loop {
-        itv.tick().await;
-
-        // Read the ids of the caller's models. The scope is applied before the
-        // cap, so other customers' models never use it up.
-        let model_ids = {
-            let store = store
-                .read()
-                .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
-            let map = store.model_map();
-            let mut model_ids = Vec::new();
-            for res in map.iter(Direction::Forward, None) {
-                if model_ids.len() >= MAX_MODEL_LIST_SIZE {
-                    break;
-                }
-                let model = res?;
-                if customer_access::can_access_model(users_customers.as_deref(), &model) {
-                    model_ids.push(model.id);
-                }
-            }
-            model_ids
-        };
-
-        // Search for ranked outliers by model.
-        for model_id in model_ids {
-            let store = store
-                .read()
-                .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
-            let map = store.outlier_map();
-
-            let (iter, is_first_fetch) = if let Some(cursor) = latest_fetched_key.get(&model_id) {
-                (
-                    map.get(model_id, None, Direction::Forward, Some(cursor)),
-                    false,
-                )
-            } else {
-                (map.get(model_id, None, Direction::Forward, None), true)
-            };
-
-            let mut model_cursor = Vec::new();
-            for res in iter {
-                let entry = res?;
-                if is_first_fetch && entry.timestamp < start_time {
-                    continue;
-                }
-                model_cursor = entry.unique_key();
-                tx.unbounded_send(entry.into())?;
-            }
-            if !model_cursor.is_empty() {
-                model_cursor.push(0);
-                latest_fetched_key.insert(model_id, model_cursor);
-            }
-        }
-    }
 }
 
 #[derive(Default)]
@@ -865,53 +742,11 @@ async fn load_ranked_outliers_with_filter(
 mod tests {
 
     use async_graphql::Value;
-    use futures_util::StreamExt;
     use jiff::{SignedDuration, Timestamp};
     use num_traits::ToPrimitive;
     use review_database::OutlierInfo;
 
-    use crate::graphql::Role;
-    use crate::graphql::model_test_support::{replace_model, schema_with_models_through};
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn subscription_task_logs_the_starting_connection() {
-        use crate::graphql::logging_test_support::{CapturedEvents, identity};
-        use crate::graphql::{CustomerIds, RoleGuard, TestSchema};
-
-        let schema = TestSchema::new().await;
-        let time = nanos("2025-01-01T00:00:00Z".parse().unwrap());
-        let model = replace_model(&schema.store(), "logging model", 0);
-        schema
-            .store()
-            .outlier_map()
-            .insert(samples(model, time, 1, 1).first().unwrap())
-            .unwrap();
-        let (events, _guard) = CapturedEvents::start();
-        // The task must retain these values after the request context is dropped.
-        let request = async_graphql::Request::new(r#"subscription { rankedOutlierStream(start: "2025-01-01T00:00:00Z", fetchInterval: 1) { id } }"#)
-            .data(identity("subscription"))
-            .data(RoleGuard::Role(Role::SecurityMonitor))
-            .data(CustomerIds(None));
-        let mut stream = schema.schema.execute_stream(request);
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(response.errors.is_empty(), "{response:?}");
-        // Drop the subscription context, then force a send to its closed receiver.
-        drop(stream);
-        schema
-            .store()
-            .outlier_map()
-            .insert(samples(model, time + 1, 2, 1).first().unwrap())
-            .unwrap();
-        events.wait_for("Fetch failed:").await;
-        events.assert_fields(
-            "Fetch failed:",
-            "subscription.web-app.node-01.customer.internal",
-            Some("SecurityMonitor"),
-        );
-    }
+    use crate::graphql::model_test_support::schema_with_models_through;
 
     fn time_str(t: &Timestamp) -> String {
         t.to_string()
@@ -1001,26 +836,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reject_out_of_range_stream_start() {
-        let schema = schema_with_models_through(3).await;
-        for time in OUT_OF_RANGE_TIMES {
-            let query = format!("subscription {{rankedOutlierStream(start: \"{time}\") {{id}}}}");
-            let mut stream = schema.execute_stream(&query).await;
-            let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                response
-                    .errors
-                    .iter()
-                    .any(|error| error.message.contains("time is out of range")),
-                "{response:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn representable_times_return_stored_data() {
         let schema = schema_with_models_through(3).await;
         let time = "2025-01-01T00:00:00Z";
@@ -1074,101 +889,6 @@ mod tests {
             response.data.to_string(),
             "{topTimeSeries: [{countIndex: 0}]}"
         );
-    }
-
-    #[tokio::test]
-    async fn valid_stream_start_returns_outliers() {
-        let schema = schema_with_models_through(3).await;
-        let time = "2025-01-01T00:00:00Z";
-        let timestamp = nanos(time.parse().unwrap());
-        let model_id = {
-            let store = schema.store();
-            let model_id = replace_model(&store, "stream model", 0);
-            for (batch, id) in [(timestamp - 1, 0), (timestamp, 1), (timestamp + 1, 2)] {
-                store
-                    .outlier_map()
-                    .insert(samples(model_id, batch, id, 1).first().unwrap())
-                    .unwrap();
-            }
-            model_id
-        };
-        let query = format!(
-            "subscription {{rankedOutlierStream(start: \"{time}\") {{id modelId timestamp}}}}"
-        );
-        let mut stream = schema.execute_stream(&query).await;
-        for (id, batch) in [(1, timestamp), (2, timestamp + 1)] {
-            let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(response.errors.is_empty(), "{response:?}");
-            assert_eq!(
-                response.data.to_string(),
-                format!(
-                    "{{rankedOutlierStream: {{id: \"{id}\", modelId: \"{model_id}\", timestamp: {batch}}}}}"
-                )
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn ranked_outlier_stream_fetch_interval_defaults_and_bounds() {
-        let schema = schema_with_models_through(3).await;
-        {
-            let store = schema.store();
-            let model = replace_model(&store, "stream-test", 0);
-            let timestamp = "2018-01-28T01:00:00Z".parse::<Timestamp>().unwrap();
-            for outlier in samples(model, nanos(timestamp), 5, 1) {
-                store.outlier_map().insert(&outlier).unwrap();
-            }
-        }
-        for argument in [
-            "",
-            ", fetchInterval: null",
-            ", fetchInterval: 1",
-            ", fetchInterval: 86400",
-        ] {
-            let query = format!(
-                r#"subscription {{ rankedOutlierStream(start: "2018-01-28T00:00:00Z"{argument}) {{ id }} }}"#
-            );
-            let mut stream = schema.execute_stream(&query).await;
-            let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(response.errors.is_empty(), "{response:?}");
-            assert_eq!(
-                response.data.to_string(),
-                r#"{rankedOutlierStream: {id: "5"}}"#
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn outlier_stream_fetch_interval_range() {
-        let schema = schema_with_models_through(3).await;
-        for (interval, range) in [
-            (0, "must be greater than or equal to 1"),
-            (86_401, "must be less than or equal to 86400"),
-        ] {
-            let query = format!(
-                r#"subscription {{ rankedOutlierStream(start: "2018-01-28T00:00:00Z", fetchInterval: {interval}) {{ id }} }}"#
-            );
-            let mut stream = schema.execute_stream(&query).await;
-            let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(response.errors.len(), 1, "{response:?}");
-            let error = response.errors.first().unwrap();
-            assert!(error.message.contains(range), "{error:?}");
-            // Identify fetchInterval by the reported argument value location.
-            let column = query.find("fetchInterval: ").unwrap() + "fetchInterval: ".len() + 1;
-            assert_eq!(
-                error.locations,
-                vec![async_graphql::Pos { line: 1, column }]
-            );
-        }
     }
 
     #[tokio::test]
@@ -1464,62 +1184,6 @@ mod tests {
             nanos(t)
         );
         assert_eq!(res.data.to_string(), expect);
-    }
-
-    #[tokio::test]
-    async fn ranked_outlier_stream_reads_only_the_caller_models() {
-        const CUSTOMER_A: u32 = 1;
-        const CUSTOMER_B: u32 = 2;
-        let schema = schema_with_models_through(0).await;
-        let timestamp = nanos("2025-01-01T00:00:00Z".parse().unwrap());
-        let (first_b, model_a) = {
-            let store = schema.store();
-            // More models of customer B than the stream reads per tick, all
-            // sorting before customer A's model.
-            let mut first_b = None;
-            for i in 0..=super::MAX_MODEL_LIST_SIZE {
-                let id = replace_model(&store, &format!("b-{i:03}"), CUSTOMER_B);
-                first_b.get_or_insert(id);
-            }
-            let first_b = first_b.unwrap();
-            store
-                .outlier_map()
-                .insert(samples(first_b, timestamp, 7, 1).first().unwrap())
-                .unwrap();
-            let model_a = replace_model(&store, "z-model", CUSTOMER_A);
-            for outlier in samples(model_a, timestamp, 1, 2) {
-                store.outlier_map().insert(&outlier).unwrap();
-            }
-            (first_b, model_a)
-        };
-        let query = "subscription { rankedOutlierStream(start: \"2025-01-01T00:00:00Z\", \
-                     fetchInterval: 1) { id modelId } }";
-
-        let mut stream = schema
-            .execute_stream_as_scoped_user(query, Role::SecurityMonitor, Some(vec![CUSTOMER_A]))
-            .await;
-        // Customer B's outlier would come first had its model been read.
-        for id in [1, 2] {
-            let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(response.errors.is_empty(), "{response:?}");
-            assert_eq!(
-                response.data.to_string(),
-                format!("{{rankedOutlierStream: {{id: \"{id}\", modelId: \"{model_a}\"}}}}")
-            );
-        }
-
-        let mut stream = schema.execute_stream(query).await;
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            response.data.to_string(),
-            format!("{{rankedOutlierStream: {{id: \"7\", modelId: \"{first_b}\"}}}}")
-        );
     }
 
     #[tokio::test]

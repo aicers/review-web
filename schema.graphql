@@ -1243,6 +1243,11 @@ type CsvColumnExtraConfig {
 	columnN: [Boolean!]
 }
 
+type CustomerArrivalVersion {
+	customerId: ID!
+	version: String!
+}
+
 """
 Result of requesting customer data deletion.
 """
@@ -3023,6 +3028,12 @@ type DetectionEventArrivalPage {
 	`cursor` is null.
 	"""
 	hasMore: Boolean!
+}
+
+type DetectionEventArrivals {
+	epoch: String!
+	snapshot: Boolean!
+	customers: [CustomerArrivalVersion!]!
 }
 
 type DetectionEventConnection {
@@ -9994,31 +10005,9 @@ A set of subscription defined in the schema.
 """
 type Subscription {
 	"""
-	A stream of detection events with timestamp on or after `start`.
-	
-	Each detection model is tracked on its own: a poll delivers, in key
-	order, every event whose time is at or after its model's next-delivery
-	time, and delivering an event moves only that model's time, to just
-	past the event's time.
+	Notifies the caller to re-read detection events by arrival for changed customers.
 	"""
-	eventStream(		start: DateTime!,
-		"""
-		The fetch interval in seconds, from 1 to 86400 (one day) inclusive. Omitted or null values use 20 seconds.
-		"""
-		fetchInterval: Int,		eventStuckCheckInterval: Int
-	): DetectionEvent!
-	"""
-	Streams the outliers stored from `start` on, of the models that belong
-	to the customers the caller had when the subscription started.
-	
-	Each fetch reads at most 100 models, counted among those models only.
-	"""
-	rankedOutlierStream(		start: DateTime!,
-		"""
-		The fetch interval in seconds, from 1 to 86400 (one day) inclusive. Omitted or null values use 60 seconds.
-		"""
-		fetchInterval: Int
-	): RankedOutlier!
+	detectionEventArrivals: DetectionEventArrivals!
 }
 
 type SuspiciousTlsTrafficDetail {

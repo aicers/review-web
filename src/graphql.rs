@@ -25,6 +25,7 @@ mod customer_deletion_guard;
 mod customer_network;
 mod dai;
 mod db_management;
+mod detection_arrivals;
 mod detection_model;
 mod engine_config;
 mod engine_document;
@@ -166,6 +167,7 @@ pub(super) fn schema<O>(
     maintenance_gate: MaintenanceGate,
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     customer_data_deletion_manager: Arc<CustomerDataDeletionTaskManager>,
+    detection_arrivals: tokio::sync::watch::Receiver<crate::DetectionArrivalTable>,
 ) -> Schema
 where
     O: HostOnboarder + 'static,
@@ -177,6 +179,7 @@ where
         Subscription::default(),
     )
     .data(store)
+    .data(detection_arrivals)
     .data(active_query_send_gate)
     .data(agent_manager)
     .data(package_deployer)
@@ -328,7 +331,7 @@ struct SubMutationTwoB(
 
 /// A set of subscription defined in the schema.
 #[derive(MergedSubscription, Default)]
-pub struct Subscription(event::EventStream, outlier::OutlierStream);
+pub struct Subscription(detection_arrivals::DetectionArrivalSubscription);
 
 #[derive(Debug)]
 pub struct ParseEnumError;
@@ -459,8 +462,6 @@ const DEFAULT_TRENDI_ORDER: i32 = 4;
 // 20 is an initial value chosen to limit trend-filter design cost and may be
 // changed if the allowed range needs to change.
 const MAX_TRENDI_ORDER: i32 = 20;
-// One day bounds streaming API update intervals and prevents period overflow.
-const MAX_STREAM_FETCH_INTERVAL_SECS: u64 = 86_400;
 // The width of the window a time-series query covers when a bound is omitted.
 const DEFAULT_TIME_SERIES_WIDTH_NANOS: u64 = 2 * 60 * 60 * 1_000_000_000;
 // Limits on the sum of zero-filled series lengths a time-series query may
@@ -2070,31 +2071,6 @@ impl TestSchema {
         } else {
             request
         }
-    }
-
-    async fn execute_stream(
-        &self,
-        subscription: &str,
-    ) -> impl futures_util::Stream<Item = async_graphql::Response> + use<'_> {
-        let request: async_graphql::Request = subscription.into();
-        self.schema
-            .execute_stream(request.data(RoleGuard::Role(Role::SystemAdministrator)))
-    }
-
-    /// Executes a subscription as a user with the given role and
-    /// `CustomerIds`.
-    async fn execute_stream_as_scoped_user(
-        &self,
-        subscription: &str,
-        role: Role,
-        customer_ids: Option<Vec<u32>>,
-    ) -> impl futures_util::Stream<Item = async_graphql::Response> + use<'_> {
-        let request: async_graphql::Request = subscription.into();
-        self.schema.execute_stream(
-            request
-                .data(RoleGuard::Role(role))
-                .data(CustomerIds(customer_ids)),
-        )
     }
 }
 

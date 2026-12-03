@@ -1195,3 +1195,49 @@ fn endpoint_depth_bodies_have_the_protocol_shapes() {
         assert_eq!(fields, expected, "{header}");
     }
 }
+
+#[test]
+fn subscription_surface_is_detection_arrivals_only() {
+    fn fields(sdl: &str, name: &str) -> Vec<String> {
+        let start = format!("type {name} {{\n");
+        let body = sdl
+            .split_once(&start)
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        let mut description = false;
+        body.lines()
+            .map(str::trim)
+            .filter(|line| {
+                if *line == "\"\"\"" {
+                    description = !description;
+                    false
+                } else {
+                    !description && !line.is_empty()
+                }
+            })
+            .map(str::to_string)
+            .collect()
+    }
+    let sdl = rendered_sdl();
+    assert!(!sdl.contains("eventStream"));
+    assert!(!sdl.contains("rankedOutlierStream"));
+    assert_eq!(
+        fields(&sdl, "Subscription"),
+        ["detectionEventArrivals: DetectionEventArrivals!"]
+    );
+    assert_eq!(
+        fields(&sdl, "DetectionEventArrivals"),
+        [
+            "epoch: String!",
+            "snapshot: Boolean!",
+            "customers: [CustomerArrivalVersion!]!"
+        ]
+    );
+    assert_eq!(
+        fields(&sdl, "CustomerArrivalVersion"),
+        ["customerId: ID!", "version: String!"]
+    );
+}

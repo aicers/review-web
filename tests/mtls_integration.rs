@@ -320,6 +320,41 @@ mod mtls_integration {
         }
     }
 
+    struct PendingOnboarder {
+        calls: tokio::sync::watch::Sender<(usize, usize)>,
+    }
+
+    struct PendingCall<'a>(&'a tokio::sync::watch::Sender<(usize, usize)>);
+
+    impl Drop for PendingCall<'_> {
+        fn drop(&mut self) {
+            self.0.send_modify(|(_, cancelled)| *cancelled += 1);
+        }
+    }
+
+    impl PendingOnboarder {
+        async fn wait<T>(&self) -> T {
+            self.calls.send_modify(|(started, _)| *started += 1);
+            let _call = PendingCall(&self.calls);
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl HostOnboarder for PendingOnboarder {
+        async fn running_roxyd_builds(&self) -> Result<Vec<RunningRoxydBuild>, anyhow::Error> {
+            self.wait().await
+        }
+
+        async fn onboard_host(
+            &self,
+            _host: &str,
+            _build: &BuildId,
+        ) -> Result<(HostOnboardingTicket, OperationId), anyhow::Error> {
+            self.wait().await
+        }
+    }
+
     /// A receiver with no store behind it, which still drains the stream and
     /// honours the discard contract the trait's rustdoc states: an error item
     /// decides the variant returned, and an upload that arrives whole is refused
@@ -574,6 +609,7 @@ mod mtls_integration {
         ca_cert: Certificate,
         issuer: Issuer<'static, KeyPair>,
         maintenance_gate: MaintenanceGate,
+        detection_arrivals: tokio::sync::watch::Sender<review_web::DetectionArrivalTable>,
         document_root: tempfile::TempDir,
         _cert_dir: tempfile::TempDir,
         _store_dir: tempfile::TempDir,
@@ -609,6 +645,12 @@ mod mtls_integration {
     }
 
     fn start_test_server() -> anyhow::Result<TestServer> {
+        start_test_server_with_onboarder(StubHostOnboarder)
+    }
+
+    fn start_test_server_with_onboarder(
+        onboarder: impl HostOnboarder + 'static,
+    ) -> anyhow::Result<TestServer> {
         INSTALL_CRYPTO_PROVIDER.call_once(|| {
             rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
@@ -660,16 +702,19 @@ mod mtls_integration {
             active_query_send_gate: review_web::active_query::ActiveQuerySendGate::default(),
         };
 
+        let (detection_arrivals, receiver) =
+            tokio::sync::watch::channel(review_web::DetectionArrivalTable::default());
         let shutdown = review_web::serve(
             config,
             store,
             None,
             StubAgentManager,
             Arc::new(StubPackageDeployer),
-            StubHostOnboarder,
+            onboarder,
             Arc::new(
                 review_web::customer_data_deletion::CustomerDataDeletionTaskManager::default(),
             ),
+            receiver,
         );
 
         Ok(TestServer {
@@ -679,6 +724,7 @@ mod mtls_integration {
             ca_cert,
             issuer,
             maintenance_gate,
+            detection_arrivals,
             document_root: temp_root,
             _cert_dir: cert_dir,
             _store_dir: store_dir,
@@ -1254,9 +1300,10 @@ mod mtls_integration {
         (cert_der, key_pair)
     }
 
-    async fn connect_ws(
+    async fn connect_ws_with_protocol(
         server: &TestServer,
         client_dns: &str,
+        protocol: Option<&str>,
     ) -> anyhow::Result<(
         tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
         KeyPair,
@@ -1312,16 +1359,271 @@ mod mtls_integration {
                 "Sec-WebSocket-Key",
                 tokio_tungstenite::tungstenite::handshake::client::generate_key(),
             )
-            .header("Sec-WebSocket-Version", "13")
-            .header("Sec-WebSocket-Protocol", "graphql-ws")
-            .body(())
-            .context("build WS request")?;
+            .header("Sec-WebSocket-Version", "13");
+        let request = if let Some(protocol) = protocol {
+            request.header("Sec-WebSocket-Protocol", protocol)
+        } else {
+            request
+        };
+        let request = request.body(()).context("build WS request")?;
 
-        let (ws_stream, _response) = tokio_tungstenite::client_async(request, tls_stream)
+        let (ws_stream, response) = tokio_tungstenite::client_async(request, tls_stream)
             .await
             .context("WebSocket handshake")?;
 
+        assert_eq!(
+            response.headers()["Sec-WebSocket-Protocol"],
+            "graphql-transport-ws"
+        );
         Ok((ws_stream, client_key))
+    }
+
+    async fn connect_ws(
+        server: &TestServer,
+        client_dns: &str,
+    ) -> anyhow::Result<(
+        tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
+        KeyPair,
+    )> {
+        connect_ws_with_protocol(server, client_dns, Some("graphql-transport-ws")).await
+    }
+
+    #[tokio::test]
+    async fn mtls_ws_accepts_only_graphql_transport_ws() -> anyhow::Result<()> {
+        use tokio_tungstenite::tungstenite::Error;
+
+        let server = start_test_server()?;
+        for protocol in [
+            Some("graphql-transport-ws"),
+            Some("graphql-ws, graphql-transport-ws"),
+        ] {
+            let (mut ws, _) = connect_ws_with_protocol(&server, SERVICE_DNS, protocol).await?;
+            ws.close(None).await?;
+        }
+        for protocol in [Some("graphql-ws"), None] {
+            let error = connect_ws_with_protocol(&server, SERVICE_DNS, protocol)
+                .await
+                .err()
+                .context("legacy or missing protocol must fail the handshake")?;
+            let Some(Error::Http(response)) = error.downcast_ref::<Error>() else {
+                anyhow::bail!("expected an HTTP rejection, got {error:?}");
+            };
+            assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
+        }
+        server.shutdown.notify_one();
+        server.shutdown.notified().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mtls_ws_arrivals_use_the_watch_table_and_jwt_customer_scope() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        const SUBSCRIPTION: &str = "subscription { detectionEventArrivals { epoch snapshot customers { customerId version } } }";
+
+        let server = start_test_server()?;
+        for customer_ids in [Some(vec![CUSTOMER_ID]), None] {
+            server
+                .detection_arrivals
+                .send_replace(review_web::DetectionArrivalTable {
+                    epoch: 42,
+                    versions: [(1, 10), (2, 20)].into(),
+                });
+            let (mut ws, key) = connect_ws(&server, SERVICE_DNS).await?;
+            let token = sign_context_jwt_with_key(
+                &EncodingKey::from_ec_der(&key.serialize_der()),
+                Algorithm::ES256,
+                customer_ids.clone(),
+                ROLE,
+            )?;
+            ws.send(Message::Text(
+                json!({"type": "connection_init", "payload": {
+                    "Authorization": format!("Bearer {token}")
+                }})
+                .to_string()
+                .into(),
+            ))
+            .await?;
+            let ack = recv_ws_message(&mut ws).await?;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(ack.to_text()?)?["type"],
+                "connection_ack"
+            );
+            ws.send(Message::Text(
+                json!({"type": "subscribe", "id": "arrivals",
+                    "payload": {"query": SUBSCRIPTION}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await?;
+
+            for snapshot in [true, false] {
+                if !snapshot {
+                    for version in [11, 12] {
+                        server.detection_arrivals.send_modify(|table| {
+                            table.versions.insert(1, version);
+                        });
+                    }
+                }
+                let next = recv_ws_message(&mut ws).await?;
+                let next: serde_json::Value = serde_json::from_str(next.to_text()?)?;
+                assert_eq!(next["type"], "next", "{next}");
+                assert_eq!(next["id"], "arrivals");
+                let arrivals = &next["payload"]["data"]["detectionEventArrivals"];
+                assert_eq!(arrivals["epoch"], "42");
+                assert_eq!(arrivals["snapshot"], snapshot);
+                let customers = arrivals["customers"].as_array().context("customers list")?;
+                let mut expected = vec![json!({
+                    "customerId": "1", "version": if snapshot { "10" } else { "12" }
+                })];
+                if snapshot && customer_ids.is_none() {
+                    expected.push(json!({"customerId": "2", "version": "20"}));
+                }
+                assert_eq!(customers.len(), expected.len());
+                for customer in expected {
+                    assert!(customers.contains(&customer), "{arrivals}");
+                }
+            }
+            ws.close(None).await?;
+        }
+        server.shutdown.notify_one();
+        server.shutdown.notified().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mtls_http_keeps_jwt_expiration_leeway() -> anyhow::Result<()> {
+        let server = start_test_server()?;
+        let (client, key) =
+            build_client_with_identity(&server.issuer, &server.ca_cert, SERVICE_DNS)?;
+        for (seconds, status) in [
+            (-1, reqwest::StatusCode::OK),
+            (-120, reqwest::StatusCode::UNAUTHORIZED),
+        ] {
+            let token = encode(
+                &Header::new(Algorithm::ES256),
+                &ContextClaims {
+                    role: ROLE,
+                    customer_ids: Some(vec![CUSTOMER_ID]),
+                    exp: jiff::Timestamp::now().as_second() + seconds,
+                },
+                &EncodingKey::from_ec_der(&key.serialize_der()),
+            )?;
+            let response = send_graphql_request(&client, &server.url, Some(&token)).await?;
+            assert_eq!(response.status(), status);
+        }
+        server.shutdown.notify_one();
+        server.shutdown.notified().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mtls_ws_closes_at_jwt_exp_without_leeway() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (calls, mut observed_calls) = tokio::sync::watch::channel((0, 0));
+        let server = start_test_server_with_onboarder(PendingOnboarder { calls })?;
+        let operations = [
+            ("query", "{ runningRoxydBuilds { host } }"),
+            (
+                "mutation",
+                r#"mutation { onboardHost(host: "test", build: {version: "1.0.0", commit: "abc"}) { token } }"#,
+            ),
+        ];
+        for seconds in [3, -1] {
+            let (mut ws, key) = connect_ws(&server, SERVICE_DNS).await?;
+            let exp = jiff::Timestamp::now().as_second() + seconds;
+            let token = encode(
+                &Header::new(Algorithm::ES256),
+                &ContextClaims {
+                    role: ROLE,
+                    customer_ids: Some(vec![CUSTOMER_ID]),
+                    exp,
+                },
+                &EncodingKey::from_ec_der(&key.serialize_der()),
+            )?;
+            let started = tokio::time::Instant::now();
+            ws.feed(Message::Text(
+                json!({"type": "connection_init", "payload": {
+                    "Authorization": format!("Bearer {token}")
+                }})
+                .to_string()
+                .into(),
+            ))
+            .await?;
+            if seconds > 0 {
+                ws.flush().await?;
+                let ack = recv_ws_message(&mut ws).await?;
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(ack.to_text()?)?["type"],
+                    "connection_ack"
+                );
+                // Leave an active subscription to be ended by the connection deadline.
+                ws.send(Message::Text(
+                    json!({"type": "subscribe", "id": "arrivals",
+                        "payload": {"query": "subscription { detectionEventArrivals { snapshot } }"}
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await?;
+                let next = recv_ws_message(&mut ws).await?;
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(next.to_text()?)?["type"],
+                    "next"
+                );
+            }
+            // For a valid token these operations remain pending until expiry.
+            // For an expired token they are flushed with init and must never start.
+            for (id, query) in operations {
+                ws.feed(Message::Text(
+                    json!({"type": "subscribe", "id": id,
+                        "payload": {"query": query}
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await?;
+            }
+            ws.flush().await?;
+            if seconds > 0 {
+                tokio::time::timeout(
+                    WS_RECV_TIMEOUT,
+                    observed_calls.wait_for(|&(started, _)| started == 2),
+                )
+                .await
+                .context("pending query and mutation did not start")??;
+            }
+            let close = recv_ws_message(&mut ws).await?;
+            let Message::Close(Some(frame)) = close else {
+                anyhow::bail!("expected close, got {close:?}")
+            };
+            assert_eq!(u16::from(frame.code), 4401);
+            assert_eq!(frame.reason, "Unauthorized");
+            assert_eq!(
+                *observed_calls.borrow(),
+                (2, 2),
+                "expiry must cancel pending operations and an expired init must start none"
+            );
+            if seconds > 0 {
+                assert!(jiff::Timestamp::now().as_second() >= exp);
+                assert!(jiff::Timestamp::now().as_second() <= exp + 1);
+            } else {
+                assert!(started.elapsed() < Duration::from_secs(1));
+            }
+            // Once the close is received, no subsequent query can get a response.
+            let late = json!({"type": "subscribe", "id": "late",
+                "payload": {"query": GRAPHQL_QUERY}
+            });
+            let late_send = ws.send(Message::Text(late.to_string().into())).await;
+            assert!(late_send.is_err());
+        }
+        server.shutdown.notify_one();
+        server.shutdown.notified().await;
+        Ok(())
     }
 
     async fn recv_ws_message(
@@ -1358,7 +1660,7 @@ mod mtls_integration {
         assert_eq!(ack["type"], "connection_ack");
 
         let start = json!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": { "query": GRAPHQL_QUERY }
         });
@@ -1366,8 +1668,13 @@ mod mtls_integration {
 
         let data_msg = recv_ws_message(&mut ws).await?;
         let data_msg: serde_json::Value = serde_json::from_str(data_msg.to_text()?)?;
-        assert_eq!(data_msg["type"], "data");
+        assert_eq!(data_msg["type"], "next");
         assert_eq!(data_msg["payload"]["data"]["__typename"], "Query");
+        let complete = recv_ws_message(&mut ws).await?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(complete.to_text()?)?["type"],
+            "complete"
+        );
 
         ws.close(None).await?;
         server.shutdown.notify_one();
@@ -1395,7 +1702,7 @@ mod mtls_integration {
 
         server.maintenance_gate.close().await;
         let start = json!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": { "query": GRAPHQL_MUTATION }
         });
@@ -1403,7 +1710,7 @@ mod mtls_integration {
 
         let data_msg = recv_ws_message(&mut ws).await?;
         let data_msg: serde_json::Value = serde_json::from_str(data_msg.to_text()?)?;
-        assert_eq!(data_msg["type"], "data");
+        assert_eq!(data_msg["type"], "next");
         assert_eq!(data_msg["id"], "1");
         assert_eq!(data_msg["payload"]["data"], serde_json::Value::Null);
         assert_eq!(
@@ -1416,16 +1723,21 @@ mod mtls_integration {
         assert_eq!(complete["id"], "1");
 
         let start = json!({
-            "type": "start",
+            "type": "subscribe",
             "id": "2",
             "payload": { "query": GRAPHQL_QUERY }
         });
         ws.send(Message::Text(start.to_string().into())).await?;
         let data_msg = recv_ws_message(&mut ws).await?;
         let data_msg: serde_json::Value = serde_json::from_str(data_msg.to_text()?)?;
-        assert_eq!(data_msg["type"], "data");
+        assert_eq!(data_msg["type"], "next");
         assert_eq!(data_msg["id"], "2");
         assert_eq!(data_msg["payload"]["data"]["__typename"], "Query");
+        let complete = recv_ws_message(&mut ws).await?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(complete.to_text()?)?["type"],
+            "complete"
+        );
 
         ws.close(None).await?;
         server.shutdown.notify_one();
@@ -1445,8 +1757,7 @@ mod mtls_integration {
         ws.send(Message::Text(init.to_string().into())).await?;
 
         let msg = recv_ws_message(&mut ws).await?;
-        let parsed: serde_json::Value = serde_json::from_str(msg.to_text()?)?;
-        assert_eq!(parsed["type"], "connection_error");
+        assert!(matches!(msg, Message::Close(Some(frame)) if u16::from(frame.code) == 1002));
 
         server.shutdown.notify_one();
         server.shutdown.notified().await;
