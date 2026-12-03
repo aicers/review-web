@@ -2578,6 +2578,11 @@ mod detection_event {
             "Journald",
             "Auditd",
             "Arp",
+            "SysmonServiceStateChange",
+            "SysmonConfigChange",
+            "SysmonError",
+            "Amsi",
+            "Etw",
         ]
         .iter()
         .map(|kind| format!("{kind}Body"))
@@ -3831,11 +3836,26 @@ mod detection_event {
             (ProcessAccess, "PROCESS_ACCESS"),
             (RegistryObjectAddDel, "REGISTRY_OBJECT_ADD_DEL"),
             (Arp, "ARP"),
+            (SysmonServiceStateChange, "SYSMON_SERVICE_STATE_CHANGE"),
+            (SysmonConfigChange, "SYSMON_CONFIG_CHANGE"),
+            (SysmonError, "SYSMON_ERROR"),
         ];
         // A log body's host header is required, and a UUID does not decode
         // from zero bytes.
         let mut bodies = bodies;
         bodies.extend([
+            (
+                RawEventKind::Amsi,
+                "AMSI",
+                "AmsiBody",
+                RawEventBody::Amsi(amsi_body()),
+            ),
+            (
+                RawEventKind::Etw,
+                "ETW",
+                "EtwBody",
+                RawEventBody::Etw(etw_body()),
+            ),
             (
                 RawEventKind::WindowsEventLog,
                 "WINDOWS_EVENT_LOG",
@@ -3885,7 +3905,7 @@ mod detection_event {
                 })
                 .collect()
         };
-        assert_eq!(expected.len(), 45);
+        assert_eq!(expected.len(), 50);
 
         // The union has one member per raw event kind, and each body is
         // returned as the member of its own kind.
@@ -4704,6 +4724,269 @@ mod detection_event {
                     "logEndpoint": header(3),
                 }),
             ]
+        );
+    }
+
+    /// Projects stored raw bodies through the detection event query.
+    async fn projected_raw_bodies(
+        samples: Vec<(RawEventKind, RawEventBody)>,
+        fields: &str,
+    ) -> Vec<Value> {
+        let schema = TestSchema::new().await;
+        {
+            let store = schema.store();
+            let events = store.events();
+            for (second, (kind, body)) in samples.into_iter().enumerate() {
+                events
+                    .put_event(&raw_event(
+                        at(i64::try_from(second).unwrap()),
+                        "sensor1",
+                        kind,
+                        body,
+                        Detail::TorExitNode,
+                    ))
+                    .unwrap();
+            }
+        }
+        nodes(
+            &schema,
+            &format!("target {{ ... on RawEventTarget {{ body {{ {fields} }} }} }}"),
+        )
+        .await
+        .into_iter()
+        .map(|mut node| node["target"]["body"].take())
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn sysmon_service_config_and_error_preserve_all_fields() {
+        let mut samples = Vec::new();
+        let mut expected = Vec::new();
+        for present in [true, false] {
+            let endpoint = || present.then(|| header(1, 0));
+            let endpoint_json = if present {
+                header_json("00000000-0000-0000-0000-000000000001", 0)
+            } else {
+                Value::Null
+            };
+            samples.extend([
+                (
+                    RawEventKind::SysmonServiceStateChange,
+                    RawEventBody::SysmonServiceStateChange(raw_event::SysmonServiceStateChange {
+                        agent_name: "sysmon".into(),
+                        agent_id: "agent-4".into(),
+                        state: "Started".into(),
+                        version: "15.15".into(),
+                        schema_version: "4.90".into(),
+                        endpoint: endpoint(),
+                    }),
+                ),
+                (
+                    RawEventKind::SysmonConfigChange,
+                    RawEventBody::SysmonConfigChange(raw_event::SysmonConfigChange {
+                        agent_name: "sysmon".into(),
+                        agent_id: "agent-16".into(),
+                        configuration: "<Sysmon>\n  설정\n</Sysmon>".into(),
+                        configuration_file_hash: "SHA256=abcdef".into(),
+                        endpoint: endpoint(),
+                    }),
+                ),
+                (
+                    RawEventKind::SysmonError,
+                    RawEventBody::SysmonError(raw_event::SysmonError {
+                        agent_name: "sysmon".into(),
+                        agent_id: "agent-255".into(),
+                        id: "ID007".into(),
+                        description: "Error: <details>\nunchanged".into(),
+                        endpoint: endpoint(),
+                    }),
+                ),
+            ]);
+            expected.extend([
+                json!({"agentName": "sysmon", "agentId": "agent-4", "state": "Started",
+                    "version": "15.15", "schemaVersion": "4.90", "endpoint": endpoint_json}),
+                json!({"agentName": "sysmon", "agentId": "agent-16",
+                    "configuration": "<Sysmon>\n  설정\n</Sysmon>",
+                    "configurationFileHash": "SHA256=abcdef", "endpoint": endpoint_json}),
+                json!({"agentName": "sysmon", "agentId": "agent-255", "id": "ID007",
+                    "description": "Error: <details>\nunchanged", "endpoint": endpoint_json}),
+            ]);
+        }
+        let fields = format!(
+            "... on SysmonServiceStateChangeBody {{
+                agentName agentId state version schemaVersion endpoint {{ {HEADER_FIELDS} }}
+            }}
+            ... on SysmonConfigChangeBody {{
+                agentName agentId configuration configurationFileHash endpoint {{ {HEADER_FIELDS} }}
+            }}
+            ... on SysmonErrorBody {{
+                agentName agentId id description endpoint {{ {HEADER_FIELDS} }}
+            }}"
+        );
+        assert_eq!(projected_raw_bodies(samples, &fields).await, expected);
+    }
+
+    fn amsi_body() -> raw_event::Amsi {
+        raw_event::Amsi {
+            app_name: "PowerShell_Example".into(),
+            app_family: "future-family".into(),
+            content_name: Some("script.ps1".into()),
+            session: Some(u64::MAX),
+            process_id: Some(u32::MAX),
+            process_start_time: Some(i64::MIN),
+            process_image: Some("C:\\pwsh.exe".into()),
+            user_sid: Some("S-1-5-18".into()),
+            content_state: "future-state".into(),
+            content_text: Some("  Write-Host '비밀'\n\0<raw>&\r\n".repeat(1024)),
+            content_bytes: Some(vec![0x00, 0x7f, 0xab]),
+            original_size: u64::MAX,
+            truncated: true,
+            content_sha256: "CONTENT-SHA256".into(),
+            stored_sha256: Some("STORED-SHA256".into()),
+            suppressed_count: Some(u64::MAX),
+            provider_dropped: u64::MAX,
+            endpoint: header(1, 0),
+        }
+    }
+
+    #[tokio::test]
+    async fn amsi_bodies_preserve_text_bytes_extremes_and_nulls() {
+        let full = amsi_body();
+        let mut empty = amsi_body();
+        empty.content_bytes = Some(Vec::new());
+        empty.process_start_time = Some(i64::MAX);
+        let mut sparse = amsi_body();
+        sparse.content_name = None;
+        sparse.session = None;
+        sparse.process_id = None;
+        sparse.process_start_time = None;
+        sparse.process_image = None;
+        sparse.user_sid = None;
+        sparse.content_text = None;
+        sparse.content_bytes = None;
+        sparse.stored_sha256 = None;
+        sparse.suppressed_count = None;
+        sparse.original_size = 0;
+        sparse.truncated = false;
+        sparse.provider_dropped = 0;
+
+        let full_json = json!({
+            "appName": "PowerShell_Example", "appFamily": "future-family",
+            "contentName": "script.ps1", "session": u64::MAX.to_string(),
+            "processId": u32::MAX.to_string(), "processStartTime": i64::MIN.to_string(),
+            "processImage": "C:\\pwsh.exe", "userSid": "S-1-5-18",
+            "contentState": "future-state", "contentText": "  Write-Host '비밀'\n\0<raw>&\r\n".repeat(1024),
+            "contentBytes": "007fab", "originalSize": u64::MAX.to_string(),
+            "truncated": true, "contentSha256": "CONTENT-SHA256", "storedSha256": "STORED-SHA256",
+            "suppressedCount": u64::MAX.to_string(), "providerDropped": u64::MAX.to_string(),
+            "endpoint": header_json("00000000-0000-0000-0000-000000000001", 0),
+        });
+        let mut empty_json = full_json.clone();
+        empty_json["contentBytes"] = json!("");
+        empty_json["processStartTime"] = json!(i64::MAX.to_string());
+        let mut sparse_json = full_json.clone();
+        for field in [
+            "contentName",
+            "session",
+            "processId",
+            "processStartTime",
+            "processImage",
+            "userSid",
+            "contentText",
+            "contentBytes",
+            "storedSha256",
+            "suppressedCount",
+        ] {
+            sparse_json[field] = Value::Null;
+        }
+        sparse_json["originalSize"] = json!("0");
+        sparse_json["truncated"] = json!(false);
+        sparse_json["providerDropped"] = json!("0");
+        let samples = [full, empty, sparse]
+            .into_iter()
+            .map(|body| (RawEventKind::Amsi, RawEventBody::Amsi(body)))
+            .collect();
+        let fields = format!(
+            "... on AmsiBody {{
+                appName appFamily contentName session processId processStartTime processImage
+                userSid contentState contentText contentBytes originalSize truncated
+                contentSha256 storedSha256 suppressedCount providerDropped
+                endpoint {{ {HEADER_FIELDS} }}
+            }}"
+        );
+        assert_eq!(
+            projected_raw_bodies(samples, &fields).await,
+            [full_json, empty_json, sparse_json]
+        );
+    }
+
+    fn etw_body() -> raw_event::Etw {
+        raw_event::Etw {
+            provider: "Custom-Provider".into(),
+            provider_guid: "ABCDEF01-2345-6789-ABCD-EF0123456789".parse().unwrap(),
+            event_id: u16::MAX,
+            version: u8::MAX,
+            level: u8::MAX,
+            opcode: u8::MAX,
+            task: u16::MAX,
+            keywords: u64::MAX,
+            process_id: u32::MAX,
+            thread_id: u32::MAX,
+            process_start_time: Some(i64::MIN),
+            process_image: Some("C:\\process.exe".into()),
+            properties: vec![
+                log_field("duplicate", text("  비밀\n\0<&>  ")),
+                log_field("binary", raw_event::LogValue::Bytes(vec![0x00, 0x7f, 0xab])),
+                log_field("duplicate", text("last")),
+                log_field("empty", raw_event::LogValue::Bytes(Vec::new())),
+            ],
+            endpoint: header(1, 0),
+        }
+    }
+
+    #[tokio::test]
+    async fn etw_bodies_preserve_guid_properties_extremes_and_nulls() {
+        let full = etw_body();
+        let mut latest = etw_body();
+        latest.process_start_time = Some(i64::MAX);
+        let mut sparse = etw_body();
+        sparse.process_start_time = None;
+        sparse.process_image = None;
+        sparse.properties.clear();
+        let full_json = json!({
+            "provider": "Custom-Provider", "providerGuid": "abcdef01-2345-6789-abcd-ef0123456789",
+            "eventId": u16::MAX, "version": u8::MAX, "level": u8::MAX, "opcode": u8::MAX,
+            "task": u16::MAX, "keywords": u64::MAX.to_string(),
+            "processId": u32::MAX.to_string(), "threadId": u32::MAX.to_string(),
+            "processStartTime": i64::MIN.to_string(), "processImage": "C:\\process.exe",
+            "properties": [
+                {"name": "duplicate", "value": "  비밀\n\0<&>  ", "valueIsBytes": false},
+                {"name": "binary", "value": "007fab", "valueIsBytes": true},
+                {"name": "duplicate", "value": "last", "valueIsBytes": false},
+                {"name": "empty", "value": "", "valueIsBytes": true},
+            ],
+            "endpoint": header_json("00000000-0000-0000-0000-000000000001", 0),
+        });
+        let mut latest_json = full_json.clone();
+        latest_json["processStartTime"] = json!(i64::MAX.to_string());
+        let mut sparse_json = full_json.clone();
+        sparse_json["processStartTime"] = Value::Null;
+        sparse_json["processImage"] = Value::Null;
+        sparse_json["properties"] = json!([]);
+        let samples = [full, latest, sparse]
+            .into_iter()
+            .map(|body| (RawEventKind::Etw, RawEventBody::Etw(body)))
+            .collect();
+        let fields = format!(
+            "... on EtwBody {{
+                provider providerGuid eventId version level opcode task keywords processId
+                threadId processStartTime processImage properties {{ name value valueIsBytes }}
+                endpoint {{ {HEADER_FIELDS} }}
+            }}"
+        );
+        assert_eq!(
+            projected_raw_bodies(samples, &fields).await,
+            [full_json, latest_json, sparse_json]
         );
     }
 

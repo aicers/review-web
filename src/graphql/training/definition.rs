@@ -41,9 +41,10 @@ const PREFIX_RAW_EVENT_KIND: &str = "log";
 
 /// The names giganto-client 0.31.0's `RawEventKind::from_str` maps to a kind
 /// other than `Log`, aliases included (`giganto-client` `src/lib.rs`,
-/// `RawEventKind`). A `prefix` definition reads a log kind, which is any other
-/// non-empty name.
-const NAMED_EVENT_KINDS: [&str; 52] = [
+/// `RawEventKind`), plus the Sysmon service state, config and error kinds,
+/// AMSI and ETW added in giganto-client 0.35.0. A `prefix` definition reads
+/// a log kind, which is any other non-empty name.
+const NAMED_EVENT_KINDS: [&str; 57] = [
     "conn",
     "dns",
     "http",
@@ -96,6 +97,11 @@ const NAMED_EVENT_KINDS: [&str; 52] = [
     "endpoint_windows_event_log",
     "endpoint_journald",
     "endpoint_auditd",
+    "sysmon_service_state_change",
+    "sysmon_config_change",
+    "sysmon_error",
+    "endpoint_amsi",
+    "endpoint_etw",
 ];
 
 /// A training definition, as review-protocol's `TrainModelRequest::definition`

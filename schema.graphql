@@ -382,6 +382,27 @@ enum AgentStatus {
 	UNKNOWN
 }
 
+type AmsiBody {
+	appName: String!
+	appFamily: String!
+	contentName: String
+	session: StringNumber
+	processId: StringNumber
+	processStartTime: StringNumber
+	processImage: String
+	userSid: String
+	contentState: String!
+	contentText: String
+	contentBytes: String
+	originalSize: StringNumber!
+	truncated: Boolean!
+	contentSha256: String!
+	storedSha256: String
+	suppressedCount: StringNumber
+	providerDropped: StringNumber!
+	endpoint: SentaEndpointHeader!
+}
+
 type ApplyAgentConfigOutput {
 	"""
 	One entry per agent or Giganto service for which a notify or a re-apply was attempted.
@@ -3518,6 +3539,23 @@ type EtSignatureDetail {
 	homeNetFallback: Boolean!
 	eventChannel: String
 	eventId: StringNumber
+}
+
+type EtwBody {
+	provider: String!
+	providerGuid: String!
+	eventId: Int!
+	version: Int!
+	level: Int!
+	opcode: Int!
+	task: Int!
+	keywords: StringNumber!
+	processId: StringNumber!
+	threadId: StringNumber!
+	processStartTime: StringNumber
+	processImage: String
+	properties: [SentaEndpointLogField!]!
+	endpoint: SentaEndpointHeader!
 }
 
 input EventListFilterInput {
@@ -8336,7 +8374,7 @@ type RawAccessReadBody {
 """
 The body of the raw event a detection event is about.
 """
-union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody
+union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | AmsiBody | EtwBody
 
 """
 A raw event, named by its kind, the name of its sensor and its time.
@@ -8405,6 +8443,11 @@ enum RawEventKind {
 	JOURNALD
 	AUDITD
 	ARP
+	SYSMON_SERVICE_STATE_CHANGE
+	SYSMON_CONFIG_CHANGE
+	SYSMON_ERROR
+	AMSI
+	ETW
 }
 
 type RawEventTarget {
@@ -9978,6 +10021,31 @@ type SuspiciousTlsTrafficDetail {
 	The detection model, always `SUSPICIOUS_TLS_TRAFFIC`.
 	"""
 	detectionModel: DetectionModel!
+}
+
+type SysmonConfigChangeBody {
+	agentName: String!
+	agentId: String!
+	configuration: String!
+	configurationFileHash: String!
+	endpoint: SentaEndpointHeader
+}
+
+type SysmonErrorBody {
+	agentName: String!
+	agentId: String!
+	id: String!
+	description: String!
+	endpoint: SentaEndpointHeader
+}
+
+type SysmonServiceStateChangeBody {
+	agentName: String!
+	agentId: String!
+	state: String!
+	version: String!
+	schemaVersion: String!
+	endpoint: SentaEndpointHeader
 }
 
 """

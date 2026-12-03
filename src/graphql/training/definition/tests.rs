@@ -494,9 +494,9 @@ fn prefix_reads_a_log_named_by_its_log_kind() {
     for kind in ["dce rpc", "dns_event", "timeseries", "http"] {
         assert!(NAMED_EVENT_KINDS.contains(&kind));
     }
-    // The kinds giganto-client 0.31.0 added, each a raw event kind rather
-    // than a log kind.
-    assert_eq!(NAMED_EVENT_KINDS.len(), 52);
+    // The endpoint kinds through giganto-client 0.35.0 are raw event kinds,
+    // rather than log kinds.
+    assert_eq!(NAMED_EVENT_KINDS.len(), 57);
     for kind in [
         "driver_load",
         "create_remote_thread",
@@ -506,6 +506,11 @@ fn prefix_reads_a_log_named_by_its_log_kind() {
         "endpoint_windows_event_log",
         "endpoint_journald",
         "endpoint_auditd",
+        "sysmon_service_state_change",
+        "sysmon_config_change",
+        "sysmon_error",
+        "endpoint_amsi",
+        "endpoint_etw",
     ] {
         assert!(NAMED_EVENT_KINDS.contains(&kind), "{kind}");
         let text = with(&PREFIX, "log_kind", &format!("log_kind = \"{kind}\""));
