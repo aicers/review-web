@@ -16,10 +16,13 @@ use std::{
 };
 
 use async_graphql::Data;
-use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{
     Json, Router,
-    extract::{Extension, WebSocketUpgrade},
+    extract::{
+        Extension, WebSocketUpgrade,
+        ws::{CloseFrame, Message, WebSocket},
+    },
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -28,7 +31,7 @@ use axum_extra::{
     headers::{Authorization, authorization::Bearer},
     typed_header::TypedHeaderRejection,
 };
-use futures::future::BoxFuture;
+use futures::{SinkExt, StreamExt, future::BoxFuture};
 use graphql::CustomerIds;
 use graphql::RoleGuard;
 use review_database::Store;
@@ -54,6 +57,9 @@ use crate::ingress::{PackageUploadLimit, SignatureSourceLimit, TrustGenerationLi
 const ERR_MTLS_REQUIRED: &str = "mTLS is required";
 const ERR_MTLS_MISSING_CERT: &str = "mTLS client certificate is missing";
 const ERR_MISSING_AUTHORIZATION: &str = "Missing Authorization";
+const GRAPHQL_WS_PROTOCOL: &str = "graphql-transport-ws";
+const WS_UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
+const ERR_WS_UNAUTHORIZED: &str = "Unauthorized";
 
 /// The default maximum request-body size, in bytes, for the package-upload
 /// route: 2 GiB.
@@ -128,6 +134,15 @@ const _: () =
 /// The default signature-source upload cap: RFC 0022's starting value,
 /// sized to the fetcher's 64 MiB fetch cap.
 pub const DEFAULT_SIGNATURE_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Detection-event arrival versions supplied by the embedding application.
+#[derive(Clone, Debug, Default)]
+pub struct DetectionArrivalTable {
+    /// Changes every time the embedding application starts.
+    pub epoch: u64,
+    /// Customer id → arrival version, monotonically increasing within one epoch.
+    pub versions: std::collections::HashMap<u32, u64>,
+}
 
 /// Parameters for a web server.
 pub struct ServerConfig {
@@ -215,12 +230,14 @@ pub struct ServerConfig {
 ///
 /// `agent_manager`, `package_deployer` and `host_onboarder` are placed on the
 /// GraphQL schema, so a resolver reaches each of them through the request
-/// context.
+/// context. `detection_arrivals` supplies the embedding application's latest
+/// detection-event arrival versions; the server only reads this watch receiver.
 ///
 /// # Panics
 ///
 /// Panics if binding to the address fails.
-#[allow(clippy::too_many_lines)]
+// Each argument is a separate schema dependency supplied by the embedding application.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn serve<A, O>(
     config: ServerConfig,
     store: Arc<RwLock<Store>>,
@@ -229,6 +246,7 @@ pub fn serve<A, O>(
     package_deployer: SharedPackageDeployer,
     host_onboarder: O,
     customer_data_deletion_manager: Arc<customer_data_deletion::CustomerDataDeletionTaskManager>,
+    detection_arrivals: tokio::sync::watch::Receiver<DetectionArrivalTable>,
 ) -> Arc<Notify>
 where
     A: AgentManager + 'static,
@@ -251,6 +269,7 @@ where
         config.maintenance_gate.clone(),
         config.active_query_send_gate.clone(),
         customer_data_deletion_manager,
+        detection_arrivals,
     );
     let web_srv_shutdown_handle = Arc::new(Notify::new());
     let shutdown_handle = web_srv_shutdown_handle.clone();
@@ -468,7 +487,7 @@ async fn graphql_handler(
     let identity = authenticator.authenticate(cert)?;
 
     let auth = auth?;
-    let (role, customer_ids) = validate_context_jwt(auth.token(), cert)?;
+    let (role, customer_ids, _exp) = validate_context_jwt(auth.token(), cert)?;
     Ok(graphql_http_response(
         schema
             .execute(
@@ -499,57 +518,152 @@ fn graphql_http_response(response: async_graphql::Response) -> Response {
     }
 }
 
+// Axum handlers are async even when constructing only an upgrade response.
 #[allow(clippy::unused_async)]
 async fn graphql_ws_handler(
     Extension(schema): Extension<graphql::Schema>,
     Extension(authenticator): Extension<Arc<dyn MtlsAuthenticator>>,
-    protocol: GraphQLProtocol,
     websocket: WebSocketUpgrade,
     peer: Option<Extension<Arc<TlsPeerInfo>>>,
 ) -> Response {
-    let peer = peer.map(|Extension(p)| p);
-    websocket
-        .protocols(["graphql-ws"])
-        .on_upgrade(move |socket| {
-            let peer = peer.clone();
-            GraphQLWebSocket::new(socket, schema.clone(), protocol)
-                .on_connection_init(move |value| {
-                    let peer = peer.clone();
-                    let authenticator = authenticator.clone();
-                    async move {
-                        #[derive(serde::Deserialize)]
-                        struct AuthData {
-                            #[serde(rename = "Authorization")]
-                            auth: String,
-                        }
-                        let mut data = Data::default();
+    let websocket = websocket.protocols([GRAPHQL_WS_PROTOCOL]);
+    if websocket
+        .selected_protocol()
+        .map(http::HeaderValue::as_bytes)
+        != Some(GRAPHQL_WS_PROTOCOL.as_bytes())
+    {
+        return http::StatusCode::BAD_REQUEST.into_response();
+    }
+    websocket.on_upgrade(move |socket| {
+        serve_graphql_ws(socket, schema, authenticator, peer.map(|Extension(p)| p))
+    })
+}
 
-                        let peer =
-                            peer.ok_or_else(|| async_graphql::Error::new(ERR_MTLS_REQUIRED))?;
-                        let cert = peer
-                            .leaf_cert()
-                            .ok_or_else(|| async_graphql::Error::new(ERR_MTLS_MISSING_CERT))?;
-                        let identity = authenticator
-                            .authenticate(cert)
-                            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+fn graphql_ws_connection_data(
+    peer: Option<&TlsPeerInfo>,
+    authenticator: &dyn MtlsAuthenticator,
+    value: serde_json::Value,
+) -> async_graphql::Result<(Data, tokio::time::Instant)> {
+    #[derive(serde::Deserialize)]
+    struct AuthData {
+        #[serde(rename = "Authorization")]
+        auth: String,
+    }
+    let peer = peer.ok_or_else(|| async_graphql::Error::new(ERR_MTLS_REQUIRED))?;
+    let cert = peer
+        .leaf_cert()
+        .ok_or_else(|| async_graphql::Error::new(ERR_MTLS_MISSING_CERT))?;
+    let identity = authenticator
+        .authenticate(cert)
+        .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+    let auth_data = serde_json::from_value::<AuthData>(value)?;
+    let token = auth_data
+        .auth
+        .split_ascii_whitespace()
+        .last()
+        .ok_or_else(|| async_graphql::Error::new(ERR_MISSING_AUTHORIZATION))?;
+    let (role, customer_ids, exp) =
+        validate_context_jwt(token, cert).map_err(|e| async_graphql::Error::new(e.to_string()))?;
+    // HTTP keeps jsonwebtoken's leeway; WebSockets use the exact exp.
+    let remaining = jiff::Timestamp::from_second(exp)
+        .map_err(|e| async_graphql::Error::new(e.to_string()))?
+        .duration_since(jiff::Timestamp::now());
+    let remaining = std::time::Duration::try_from(remaining).unwrap_or_default();
+    let deadline = tokio::time::Instant::now() + remaining;
+    let mut data = Data::default();
+    data.insert(RoleGuard::Role(role));
+    data.insert(CustomerIds(customer_ids));
+    data.insert(identity);
+    Ok((data, deadline))
+}
 
-                        let auth_data = serde_json::from_value::<AuthData>(value)?;
-                        let token = auth_data
-                            .auth
-                            .split_ascii_whitespace()
-                            .last()
-                            .ok_or_else(|| async_graphql::Error::new(ERR_MISSING_AUTHORIZATION))?;
-                        let (role, customer_ids) = validate_context_jwt(token, cert)
-                            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+async fn serve_graphql_ws(
+    socket: WebSocket,
+    schema: graphql::Schema,
+    authenticator: Arc<dyn MtlsAuthenticator>,
+    peer: Option<Arc<TlsPeerInfo>>,
+) {
+    use async_graphql::http::{WebSocketProtocols as Protocols, WsMessage};
+    use futures::future;
+    use tokio::sync::oneshot;
 
-                        data.insert(RoleGuard::Role(role));
-                        data.insert(CustomerIds(customer_ids));
-                        data.insert(identity);
-                        Ok(data)
-                    }
-                })
-                .serve()
-        })
+    let (mut sink, input) = socket.split();
+    let input = input
+        .take_while(|result| future::ready(result.is_ok()))
+        .filter_map(|result| {
+            future::ready(match result {
+                Ok(message @ (Message::Text(_) | Message::Binary(_))) => Some(message.into_data()),
+                _ => None,
+            })
+        });
+    let (expiry_tx, mut expiry_rx) = oneshot::channel();
+    let stream = async_graphql::http::WebSocket::new(schema, input, Protocols::GraphQLWS)
+        .on_connection_init(move |value| async move {
+            let (data, deadline) =
+                graphql_ws_connection_data(peer.as_deref(), authenticator.as_ref(), value)?;
+            let _ = expiry_tx.send(deadline);
+            if tokio::time::Instant::now() >= deadline {
+                return Err(async_graphql::Error::new(ERR_WS_UNAUTHORIZED));
+            }
+            Ok(data)
+        });
+    let mut stream = Box::pin(stream);
+    let mut deadline = None;
+    loop {
+        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            break;
+        }
+        // Check expiry before polling GraphQL, including while the sink is blocked.
+        let expired = async {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => future::pending().await,
+            }
+        };
+        let item = tokio::select! {
+            biased;
+            () = expired => break,
+            item = stream.next() => item,
+        };
+        // Init produces an ack (or error) before GraphQL polls any operation.
+        // Install its deadline before polling again, overriding a leeway-expired init.
+        if deadline.is_none() {
+            deadline = expiry_rx.try_recv().ok();
+        }
+        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            break;
+        }
+        let Some(item) = item else { return };
+        let message = match item {
+            WsMessage::Text(text) => Message::Text(text.into()),
+            WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            })),
+        };
+        let closing = matches!(message, Message::Close(_));
+        let send = sink.send(message);
+        if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, send).await {
+                Ok(Ok(())) => (),
+                Ok(Err(_)) => return,
+                Err(_) => break,
+            }
+        } else if send.await.is_err() {
+            return;
+        }
+        if closing {
+            return;
+        }
+    }
+    // Drop every operation before sending the close, even if the peer is slow.
+    drop(stream);
+    let _ = sink
+        .send(Message::Close(Some(CloseFrame {
+            code: WS_UNAUTHORIZED_CLOSE_CODE,
+            reason: ERR_WS_UNAUTHORIZED.into(),
+        })))
+        .await;
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -747,10 +861,6 @@ macro_rules! error_with_caller {
             role = $ctx.data_opt::<$crate::graphql::RoleGuard>().map(|$crate::graphql::RoleGuard::Role(role)| tracing::field::debug(role)),
             $($arg)+
         );
-    }};
-    // Values captured from the connection that started the subscription.
-    (caller: $caller:expr, role: $role:expr, $($arg:tt)+) => {{
-        error!(caller = %$caller, role = $role.as_ref().map(tracing::field::debug), $($arg)+);
     }};
 }
 pub(crate) use error_with_caller;

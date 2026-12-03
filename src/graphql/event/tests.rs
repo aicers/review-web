@@ -1,6 +1,5 @@
 use std::{net::Ipv4Addr, sync::Arc};
 
-use futures_util::StreamExt;
 use jiff::{SignedDuration, Timestamp};
 use review_protocol::types::{Detail, DetectionEvent, EventCategory};
 
@@ -167,45 +166,6 @@ async fn corrupted_event_store_returns_field_errors() {
     );
 }
 
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn subscription_task_logs_the_starting_connection() {
-    use crate::graphql::logging_test_support::{CapturedEvents, identity};
-    use crate::graphql::{CustomerIds, RoleGuard, TestSchema};
-
-    let schema = TestSchema::new().await;
-    let time = "2025-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
-    schema
-        .store()
-        .events()
-        .put_event(&event_message_at(time, 1, 2))
-        .unwrap();
-    let (events, _guard) = CapturedEvents::start();
-    // The task must retain these values after the request context is dropped.
-    let request = async_graphql::Request::new(r#"subscription { eventStream(start: "2025-01-01T00:00:00Z", fetchInterval: 1) { __typename } }"#)
-        .data(identity("subscription"))
-        .data(RoleGuard::Role(Role::SecurityMonitor))
-        .data(CustomerIds(None));
-    let mut stream = schema.schema.execute_stream(request);
-    let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(response.errors.is_empty(), "{response:?}");
-    // Drop the subscription context, then force a send to its closed receiver.
-    drop(stream);
-    schema
-        .store()
-        .events()
-        .put_event(&event_message_at(time + SignedDuration::from_secs(1), 3, 4))
-        .unwrap();
-    events.wait_for("Failed to fetch events:").await;
-    events.assert_fields(
-        "Failed to fetch events:",
-        "subscription.web-app.node-01.customer.internal",
-        Some("SecurityMonitor"),
-    );
-}
-
 /// Selects the query of a DNS raw event body.
 const DNS_QUERY: &str = "target { ... on RawEventTarget { body { ... on DnsBody { query } } } }";
 
@@ -301,33 +261,6 @@ pub(super) fn utc_micro(
             microsecond * 1_000,
         ))
         .expect("a test time is representable")
-}
-
-#[tokio::test]
-async fn event_stream_fetch_interval_range() {
-    let schema = TestSchema::new().await;
-    for (interval, range) in [
-        (0, "must be greater than or equal to 1"),
-        (86_401, "must be less than or equal to 86400"),
-    ] {
-        let query = format!(
-            r#"subscription {{ eventStream(start: "2018-01-28T00:00:00Z", fetchInterval: {interval}) {{ __typename }} }}"#
-        );
-        let mut stream = schema.execute_stream(&query).await;
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(response.errors.len(), 1, "{response:?}");
-        let error = response.errors.first().unwrap();
-        assert!(error.message.contains(range), "{error:?}");
-        // Identify fetchInterval by the reported argument value location.
-        let column = query.find("fetchInterval: ").unwrap() + "fetchInterval: ".len() + 1;
-        assert_eq!(
-            error.locations,
-            vec![async_graphql::Pos { line: 1, column }]
-        );
-    }
 }
 
 #[tokio::test]
@@ -1730,47 +1663,6 @@ async fn filter_by_unknown_category() {
         res.data.to_string(),
         r#"{eventList: {edges: [{node: {sensor: "s1"}}, {node: {sensor: "s2"}}], totalCount: "2"}}"#
     );
-}
-
-#[tokio::test]
-async fn event_stream() {
-    let schema = TestSchema::new().await;
-    let store = schema.store();
-    let db = store.events();
-    let ts1 = utc_micro(2018, 1, 26, 18, 30, 9, 453_829);
-    db.put_event(&event_message_at(ts1, 1, 2)).unwrap();
-    let ts2 = utc_micro(2018, 1, 27, 18, 30, 9, 453_829);
-    db.put_event(&event_message_at(ts2, 3, 4)).unwrap();
-    let ts3 = utc_micro(2018, 1, 28, 18, 30, 9, 453_829);
-    db.put_event(&event_message_at(ts3, 5, 6)).unwrap();
-    for argument in [
-        "",
-        ", fetchInterval: null",
-        ", fetchInterval: 1",
-        ", fetchInterval: 86400",
-    ] {
-        let query = format!(
-            r#"
-            subscription {{
-                eventStream(start: "2018-01-28T00:00:00.000000000Z"{argument}) {{
-                    __typename
-                    detectionModel
-                    {DNS_ORIG_ADDR}
-                }}
-            }}
-        "#
-        );
-        let mut stream = schema.execute_stream(&query).await;
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(response.errors.is_empty(), "{response:?}");
-        assert_eq!(
-            response.data.to_string(),
-            r#"{eventStream: {__typename: "DetectionEvent", detectionModel: DNS_COVERT_CHANNEL, target: {body: {origAddr: "0.0.0.5"}}}}"#
-        );
-    }
 }
 
 #[tokio::test]
@@ -5504,146 +5396,6 @@ mod filter_conditions {
                 .await;
             assert!(!res.errors.is_empty(), "{field}");
         }
-    }
-}
-
-/// The delivery of `eventStream`, per detection model.
-mod stream_progress {
-    use review_protocol::types::Detail;
-
-    use super::*;
-    use crate::graphql::event::StreamProgress;
-
-    const START: i64 = 1_000;
-
-    fn at(nanos: i64) -> Timestamp {
-        Timestamp::from_nanosecond(i128::from(nanos)).unwrap()
-    }
-
-    fn event(nanos: i64, detail: Detail) -> DetectionEvent {
-        let mut event = dns_event(
-            at(nanos),
-            "192.0.2.1".parse().unwrap(),
-            "192.0.2.2".parse().unwrap(),
-            None,
-            "sensor1",
-        );
-        event.detection_model = detail.detection_model();
-        event.detail = detail;
-        event
-    }
-
-    /// Stores `event` and returns its key.
-    fn put(schema: &TestSchema, event: &DetectionEvent) -> i128 {
-        schema.store().events().put_event(event).unwrap()
-    }
-
-    /// Polls once and returns the keys delivered.
-    fn poll(schema: &TestSchema, progress: &mut StreamProgress) -> Vec<i128> {
-        let mut delivered = Vec::new();
-        progress
-            .poll(&schema.store().events(), |key, _| {
-                delivered.push(key);
-                Ok(())
-            })
-            .unwrap();
-        delivered
-    }
-
-    #[tokio::test]
-    async fn records_of_two_models_at_the_same_time_are_both_delivered() {
-        let schema = TestSchema::new().await;
-        let mut progress = StreamProgress::new(START);
-        let a = put(&schema, &event(START + 5, Detail::DnsCovertChannel));
-        let b = put(&schema, &event(START + 5, Detail::LockyRansomware));
-        let mut delivered = poll(&schema, &mut progress);
-        delivered.sort_unstable();
-        let mut expected = vec![a, b];
-        expected.sort_unstable();
-        assert_eq!(delivered, expected);
-        assert_eq!(poll(&schema, &mut progress), Vec::<i128>::new());
-    }
-
-    #[tokio::test]
-    async fn records_before_start_are_not_delivered() {
-        let schema = TestSchema::new().await;
-        let mut progress = StreamProgress::new(START);
-        put(&schema, &event(START - 1, Detail::DnsCovertChannel));
-        let at_start = put(&schema, &event(START, Detail::DnsCovertChannel));
-        assert_eq!(poll(&schema, &mut progress), [at_start]);
-    }
-
-    #[tokio::test]
-    async fn a_late_record_of_another_model_is_still_delivered() {
-        let schema = TestSchema::new().await;
-        let mut progress = StreamProgress::new(START);
-        let b = put(&schema, &event(START + 20, Detail::LockyRansomware));
-        assert_eq!(poll(&schema, &mut progress), [b]);
-
-        // Model A's time is still at the start, so its record at an earlier
-        // time than B's, visible before any stuck-check advance, is
-        // delivered.
-        let a = put(&schema, &event(START + 10, Detail::DnsCovertChannel));
-        assert_eq!(poll(&schema, &mut progress), [a]);
-        // A record of B before B's time is not.
-        put(&schema, &event(START + 15, Detail::LockyRansomware));
-        assert_eq!(poll(&schema, &mut progress), Vec::<i128>::new());
-        assert_eq!(poll(&schema, &mut progress), Vec::<i128>::new());
-    }
-
-    #[tokio::test]
-    async fn a_late_record_below_its_raised_time_is_never_delivered() {
-        let schema = TestSchema::new().await;
-        let mut progress = StreamProgress::new(START);
-        let b = put(&schema, &event(START + 20, Detail::LockyRansomware));
-        assert_eq!(poll(&schema, &mut progress), [b]);
-
-        // The stuck check raises every model still at the start to B's
-        // next-delivery time, just past its record.
-        progress.advance_stuck();
-        put(&schema, &event(START + 10, Detail::DnsCovertChannel));
-        put(&schema, &event(START + 20, Detail::DnsCovertChannel));
-        assert_eq!(poll(&schema, &mut progress), Vec::<i128>::new());
-
-        // A record exactly at the raised time is at or after it.
-        let boundary = put(&schema, &event(START + 21, Detail::DnsCovertChannel));
-        assert_eq!(poll(&schema, &mut progress), [boundary]);
-        assert_eq!(poll(&schema, &mut progress), Vec::<i128>::new());
-    }
-
-    #[tokio::test]
-    async fn the_stuck_check_raises_only_models_at_the_floor() {
-        let schema = TestSchema::new().await;
-        let mut progress = StreamProgress::new(START);
-        let b = put(&schema, &event(START + 20, Detail::LockyRansomware));
-        let c = put(&schema, &event(START + 50, Detail::TorExitNode));
-        assert_eq!(poll(&schema, &mut progress), [b, c]);
-
-        // The floor rises to B's time, the smallest above it; C keeps its own.
-        progress.advance_stuck();
-        let late_c = put(&schema, &event(START + 30, Detail::TorExitNode));
-        let a = put(&schema, &event(START + 30, Detail::DnsCovertChannel));
-        assert_eq!(poll(&schema, &mut progress), [a]);
-        assert!(!poll(&schema, &mut progress).contains(&late_c));
-
-        // The next advance raises the models at the new floor, A excluded
-        // since it has moved past it.
-        progress.advance_stuck();
-        // B was at the floor, so it rose to A's time, just past A's record.
-        let below = put(&schema, &event(START + 25, Detail::LockyRansomware));
-        let d = put(&schema, &event(START + 51, Detail::LockyRansomware));
-        let delivered = poll(&schema, &mut progress);
-        assert!(!delivered.contains(&below), "{delivered:?}");
-        assert_eq!(delivered, [d]);
-    }
-
-    #[tokio::test]
-    async fn without_progress_above_the_floor_the_stuck_check_changes_nothing() {
-        let schema = TestSchema::new().await;
-        let mut progress = StreamProgress::new(START);
-        progress.advance_stuck();
-        let a = put(&schema, &event(START, Detail::DnsCovertChannel));
-        assert_eq!(poll(&schema, &mut progress), [a]);
     }
 }
 
