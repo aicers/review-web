@@ -7656,6 +7656,11 @@ type Query {
 	"""
 	endpoints(customerId: ID, standing: String, connected: Boolean, after: String, before: String, first: Int, last: Int): SentaEndpointConnection!
 	"""
+	Lists the customer's endpoints that used `ip` at `at`, including a
+	five-minute margin, in ascending endpoint id order.
+	"""
+	endpointsByIp(customerId: ID!, ip: String!, at: DateTime!): [SentaEndpoint!]!
+	"""
 	Returns `REview`'s active list and how far it has reached each Giganto
 	node.
 	"""
