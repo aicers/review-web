@@ -206,6 +206,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn endpoint_depth_kinds_are_accepted_in_inline_policy() {
+        let schema = TestSchema::new().await;
+        for (kind, attr) in [
+            ("SYSMON_SERVICE_STATE_CHANGE", "state"),
+            ("SYSMON_CONFIG_CHANGE", "configuration"),
+            ("SYSMON_ERROR", "id"),
+            ("AMSI", "app_name"),
+            ("ETW", "provider"),
+        ] {
+            let packet_attr = format!(
+                r#"[{{
+                    rawEventKind: {kind}
+                    attrName: "{attr}"
+                    valueKind: STRING
+                    cmpKind: EQUAL
+                    firstValue: []
+                }}]"#
+            );
+            let res = arrival_with_inline_policy(&schema, &packet_attr, "[]").await;
+            assert!(res.errors.is_empty(), "{kind}: {:?}", res.errors);
+            assert_eq!(
+                res.data.into_json().unwrap()["detectionEventsByArrival"]["events"],
+                serde_json::json!([]),
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn arp_and_security_models_are_accepted_in_inline_policy() {
         let schema = TestSchema::new().await;
         let res = arrival_with_inline_policy(
