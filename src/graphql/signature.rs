@@ -15,7 +15,7 @@ use super::{
     get_store, hex,
     timestamp::Timestamp,
 };
-use crate::backend::SignatureRuleFilter;
+use crate::backend::{SignatureRuleFilter, SignatureSnapshotMutation};
 
 const DEFAULT_RULE_PAGE_SIZE: i32 = 100;
 const MAX_RULE_PAGE_SIZE: i32 = 1_000;
@@ -447,15 +447,19 @@ fn store_error(error: anyhow::Error) -> async_graphql::Error {
     }
 }
 
-async fn push(ctx: &Context<'_>) -> Result<()> {
-    if let Err(error) = ctx
-        .data::<SharedAgentManager>()?
-        .send_signature_rules(&[])
+async fn apply_signature_mutation(
+    ctx: &Context<'_>,
+    mutation: SignatureSnapshotMutation<'_>,
+) -> Result<bool> {
+    let manager = ctx.data::<SharedAgentManager>()?;
+    let changed = manager
+        .apply_signature_mutation(mutation)
         .await
-    {
+        .map_err(store_error)?;
+    if changed && let Err(error) = manager.send_signature_rules(&[]).await {
         warn!("cannot send signature rule sets: {error:#}");
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[derive(Default)]
@@ -466,10 +470,11 @@ impl SignatureMutation {
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn apply_signature_source_version(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
         let version_id = version_id(&id)?;
-        get_store(ctx)?
-            .apply_signature_version(version_id)
-            .map_err(store_error)?;
-        push(ctx).await?;
+        apply_signature_mutation(
+            ctx,
+            SignatureSnapshotMutation::ApplySourceVersion { version_id },
+        )
+        .await?;
         Ok(ID(version_id.to_string()))
     }
 
@@ -489,13 +494,14 @@ impl SignatureMutation {
         source: SignatureSource,
         enabled: bool,
     ) -> Result<bool> {
-        let changed = get_store(ctx)?
-            .set_signature_source_enabled(source.into(), enabled)?
-            .is_some();
-        if changed {
-            push(ctx).await?;
-        }
-        Ok(changed)
+        apply_signature_mutation(
+            ctx,
+            SignatureSnapshotMutation::SetSourceEnabled {
+                source: source.into(),
+                enabled,
+            },
+        )
+        .await
     }
 
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
@@ -511,24 +517,16 @@ impl SignatureMutation {
         if account.is_empty() || rule_id.is_empty() {
             return Err("account and ruleId must not be empty".into());
         }
-        let changed = {
-            let store = get_store(ctx)?;
-            if enabled {
-                store.enable_signature_rule(source.into(), &rule_id)?
-            } else {
-                store.disable_signature_rule(
-                    source.into(),
-                    &rule_id,
-                    account,
-                    jiff::Timestamp::now(),
-                )?
-            }
-            .is_some()
-        };
-        if changed {
-            push(ctx).await?;
-        }
-        Ok(changed)
+        apply_signature_mutation(
+            ctx,
+            SignatureSnapshotMutation::SetRuleEnabled {
+                source: source.into(),
+                rule_id: &rule_id,
+                enabled,
+                account,
+            },
+        )
+        .await
     }
 }
 
