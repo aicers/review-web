@@ -32,6 +32,7 @@ struct Manager {
     requests: Mutex<Vec<Vec<String>>>,
     events: Mutex<Vec<Event>>,
     store: Mutex<Option<Arc<RwLock<Store>>>>,
+    remove_on_view: Mutex<Option<u32>>,
     fail_distribution: bool,
 }
 
@@ -45,6 +46,7 @@ impl Manager {
             requests: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
             store: Mutex::new(None),
+            remove_on_view: Mutex::new(None),
             fail_distribution,
         })
     }
@@ -77,6 +79,17 @@ impl AgentManager for Manager {
             .map_err(anyhow::Error::msg)?;
         view.hosts
             .retain(|hostname, _| hostnames.contains(hostname));
+        if let Some(id) = self.remove_on_view.lock().unwrap().take() {
+            self.store
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .read()
+                .unwrap()
+                .node_map()
+                .remove(id)?;
+        }
         Ok(view)
     }
 
@@ -396,6 +409,114 @@ async fn access_and_identity_checks_precede_view_and_validation() {
     assert!(manager.requests.lock().unwrap().is_empty());
     assert_eq!(manager.distributions(), 0);
     assert_eq!(stored_node(&schema.store(), id).host_address, None);
+}
+
+#[tokio::test]
+async fn update_storage_failure_has_no_refusal_code_or_distribution() {
+    let manager = Manager::new(true, false);
+    let schema = manager.schema().await;
+    let id = put_node(&schema.store(), "node", Some("host"), vec![], vec![]);
+    // Remove the node after access checks, while the manager supplies the view.
+    *manager.remove_on_view.lock().unwrap() = Some(id);
+    let response = schema
+        .execute_as_system_admin(&mutation(id, None, Some("192.0.2.1")))
+        .await;
+    assert_eq!(response.errors.len(), 1, "{response:?}");
+    assert_eq!(response.errors[0].message, format!("no node with id {id}"));
+    assert!(response.errors[0].extensions.is_none());
+    assert!(schema.store().node_map().get_by_id(id).unwrap().is_none());
+    assert_eq!(manager.distributions(), 0);
+}
+
+#[tokio::test]
+async fn invalid_removal_id_leaves_nodes_unchanged_without_distribution() {
+    let manager = Manager::new(true, false);
+    let schema = manager.schema().await;
+    let id = put_node(&schema.store(), "node", Some("host"), vec![], vec![]);
+    let original = stored_node(&schema.store(), id);
+    let response = schema
+        .execute_as_system_admin(&format!(
+            "mutation {{ removeNodes(ids: [\"{id}\", \"bad\"]) }}"
+        ))
+        .await;
+    assert_eq!(response.errors.len(), 1, "{response:?}");
+    assert_eq!(response.errors[0].message, "invalid ID");
+    assert_eq!(stored_node(&schema.store(), id), original);
+    assert_eq!(manager.distributions(), 0);
+}
+
+#[test]
+fn host_address_logs_without_a_tracing_subscriber() {
+    const CHILD: &str = "REVIEW_WEB_HOST_ADDRESS_LOG_CHILD";
+    struct Logs(Mutex<Vec<String>>);
+    impl tracing::log::Log for Logs {
+        fn enabled(&self, _: &tracing::log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &tracing::log::Record<'_>) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+
+        fn flush(&self) {}
+    }
+    static LOGS: Logs = Logs(Mutex::new(Vec::new()));
+    if std::env::var_os(CHILD).is_none() {
+        // The log facade and tracing's subscriber flag are process-wide state.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "graphql::node::host_address::tests::host_address_logs_without_a_tracing_subscriber",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("test result: ok. 1 passed; 0 failed;"),
+            "{output:?}"
+        );
+        return;
+    }
+
+    tracing::log::set_logger(&LOGS).unwrap();
+    tracing::log::set_max_level(tracing::log::LevelFilter::Info);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let manager = Manager::new(true, true);
+            let schema = manager.schema().await;
+            let id = put_node(&schema.store(), "node", Some("host"), vec![], vec![]);
+            let response = schema
+                .execute_as_system_admin(&mutation(id, None, Some("192.0.2.1")))
+                .await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            *manager.view.lock().unwrap() = Err("view unavailable".into());
+            assert_address_null(&schema, id).await;
+            let logs = LOGS.0.lock().unwrap();
+            for message in [
+                format!("Node {id} (node) host address changed: "),
+                "Failed to distribute the host table: ".into(),
+                "Failed to read host address for host: ".into(),
+            ] {
+                let matching: Vec<_> = logs
+                    .iter()
+                    .filter(|entry| entry.starts_with(&message))
+                    .collect();
+                assert!(!matching.is_empty(), "{logs:?}");
+                for entry in matching {
+                    assert!(
+                        entry.contains("caller=an unauthenticated caller"),
+                        "{entry}"
+                    );
+                    assert!(entry.contains("role=SystemAdministrator"), "{entry}");
+                }
+            }
+        });
 }
 
 #[tokio::test]
