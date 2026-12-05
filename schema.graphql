@@ -4239,6 +4239,31 @@ type HostSubject {
 	role: ThreatRole!
 }
 
+"""
+A name whose address outside the managed block conflicts with the requested address.
+"""
+type HostsBlockConflict {
+	name: String!
+	existing: String!
+	requested: String!
+}
+
+"""
+The Host Agent's last answer to the host table.
+"""
+type HostsBlockResult {
+	at: DateTime!
+	"""
+	True when the Host Agent wrote the block as requested.
+	"""
+	applied: Boolean!
+	"""
+	The refusal, error or timeout message, or null when the block was written.
+	"""
+	error: String
+	conflicts: [HostsBlockConflict!]!
+}
+
 type HttpBody {
 	requestHeaderNames: [String!]!
 	accept: String!
@@ -5484,6 +5509,11 @@ type Mutation {
 	"""
 	applyAgentConfig(nodeId: ID!, agentKeys: [String!]): ApplyAgentConfigOutput!
 	"""
+	Sets the operator's host-to-host address, or clears it for automatic selection.
+	`old` is the operator-set value read by the caller, or null when none.
+	"""
+	updateNodeHostAddress(id: ID!, old: String, new: String): ID!
+	"""
 	Inserts a new node, returning the ID of the new node.
 	
 	A `runAsRootDraft` that is not null on an agent whose kind is not `SENSOR` is refused, naming
@@ -6535,6 +6565,10 @@ type NfsBody {
 }
 
 type Node {
+	"""
+	The host-to-host address and this Host Agent's last host table answer.
+	"""
+	hostAddress: NodeHostAddress
 	id: ID!
 	name: String!
 	nameDraft: String
@@ -6582,6 +6616,34 @@ type NodeEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+The host-to-host address and the Host Agent's last host table answer.
+"""
+type NodeHostAddress {
+	"""
+	The address other hosts' blocks currently get for this host, or null when unknown.
+	"""
+	address: String
+	source: NodeHostAddressSource!
+	"""
+	The IP this host's Host Agent is connected from, or null when not connected.
+	"""
+	connectionAddress: String
+	"""
+	The last answer of this host's Host Agent to the host table, or null when none.
+	"""
+	hostsBlock: HostsBlockResult
+}
+
+"""
+The origin of the host-to-host address in the managed host table.
+"""
+enum NodeHostAddressSource {
+	INSTALLER
+	CONNECTION
+	OPERATOR
 }
 
 input NodeInput {
@@ -6642,6 +6704,10 @@ type NodeStatus {
 	state the host reports.
 	"""
 	externalServices: [ExternalServiceSnapshot!]!
+	"""
+	The host-to-host address and this Host Agent's last host table answer.
+	"""
+	hostAddress: NodeHostAddress
 	id: ID!
 	"""
 	The RAM size in bytes within the range representable by a `u64`.
@@ -7831,6 +7897,10 @@ type Query {
 	A network for the given ID.
 	"""
 	network(id: ID!): Network!
+	"""
+	Whether the installer's host table is usable and managed.
+	"""
+	etcHostsManaged: Boolean!
 	"""
 	A list of nodes.
 	"""

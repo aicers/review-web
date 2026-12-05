@@ -751,6 +751,7 @@ mod tests {
         external_services: Vec<ExternalService>,
     ) -> u32 {
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: name.to_string(),
             name_draft: Some(name.to_string()),
@@ -2306,6 +2307,7 @@ mod tests {
         const DRAFTED: &str = "drafted.example.com";
         let schema = TestSchema::new().await;
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: "node1".to_string(),
             name_draft: Some("node1".to_string()),

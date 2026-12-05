@@ -338,6 +338,7 @@ mod tests {
     /// Stores a node whose hostname is only in its draft profile.
     fn put_draft_only_node(store: &review_database::Store, name: &str, hostname: &str) -> u32 {
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: name.to_string(),
             name_draft: Some(name.to_string()),

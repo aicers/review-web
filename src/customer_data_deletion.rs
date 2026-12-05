@@ -4830,6 +4830,7 @@ mod tests {
         )
         .unwrap();
         let node = Node {
+            host_address: None,
             id: 0,
             name: hostname.to_string(),
             name_draft: None,
@@ -5642,6 +5643,7 @@ mod tests {
     fn draft_only_nodes_are_not_deletion_targets() {
         let test_store = TestStore::new();
         let node = Node {
+            host_address: None,
             id: 0,
             name: "draft".to_string(),
             name_draft: Some("draft".to_string()),
@@ -6540,6 +6542,7 @@ mod tests {
             let engine_node = store
                 .node_map()
                 .put(&Node {
+                    host_address: None,
                     id: 0,
                     name: "engine.one.example".to_string(),
                     name_draft: None,
@@ -7001,6 +7004,7 @@ mod tests {
         )
         .unwrap();
         let node = Node {
+            host_address: None,
             id: 0,
             name: hostname.to_string(),
             name_draft: None,
@@ -8252,6 +8256,7 @@ mod tests {
             .unwrap()
             .node_map()
             .put(&Node {
+                host_address: None,
                 id: 0,
                 name: hostname.to_string(),
                 name_draft: None,
@@ -8299,6 +8304,7 @@ mod tests {
             .unwrap()
             .node_map()
             .put(&Node {
+                host_address: None,
                 id: 0,
                 name: hostname.to_string(),
                 name_draft: None,
@@ -10187,6 +10193,7 @@ server_name = "{server_name}"
                 .unwrap()
                 .node_map()
                 .put(&Node {
+                    host_address: None,
                     id: 0,
                     name: "other.example".to_string(),
                     name_draft: None,
@@ -12498,6 +12505,7 @@ server_name = "{server_name}"
                 .unwrap()
                 .node_map()
                 .put(&Node {
+                    host_address: None,
                     id: 0,
                     name: "other.example".to_string(),
                     name_draft: None,

@@ -104,6 +104,7 @@ pub(super) fn insert_active_node(
     hostname: &str,
 ) -> u32 {
     let node = review_database::Node {
+        host_address: None,
         id: u32::MAX,
         name: name.to_string(),
         name_draft: Some(name.to_string()),
@@ -190,6 +191,7 @@ pub(super) fn put_node(
         hostname: hostname.to_string(),
     });
     let node = review_database::Node {
+        host_address: None,
         id: u32::MAX,
         name: name.to_string(),
         name_draft: Some(name.to_string()),

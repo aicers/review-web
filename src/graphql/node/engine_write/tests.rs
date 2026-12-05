@@ -905,6 +905,7 @@ async fn a_missing_model_and_another_instances_model_get_one_message() {
 async fn a_detector_on_a_node_without_an_applied_profile_is_refused() {
     let f = fixture().await;
     let node = Node {
+        host_address: None,
         id: u32::MAX,
         name: "bare".to_string(),
         name_draft: Some("bare".to_string()),
@@ -1155,6 +1156,7 @@ async fn a_change_of_kind_to_or_from_unsupervised_is_refused() {
         hostname: "mixed.example.com".to_string(),
     };
     let node = Node {
+        host_address: None,
         id: u32::MAX,
         name: "mixed".to_string(),
         name_draft: Some("mixed".to_string()),

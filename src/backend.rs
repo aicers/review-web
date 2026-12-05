@@ -32,6 +32,53 @@ use crate::graphql::customer::{
 };
 pub use crate::graphql::{ParsedCertificate, TimeSeriesGenerationPolicy};
 
+/// The manager's view of the installation's host table.
+#[derive(Clone, Debug)]
+pub struct EtcHostsView {
+    /// True only when the installer's host table is usable and management is on.
+    pub managed: bool,
+    /// One entry per requested hostname, keyed by that hostname. May be empty
+    /// when `managed` is false.
+    pub hosts: HashMap<String, EtcHostsHost>,
+}
+
+/// The host table state of one host.
+#[derive(Clone, Debug)]
+pub struct EtcHostsHost {
+    /// The hostname is an installer host's first name, so its address is fixed
+    /// by the installer.
+    pub installer: bool,
+    /// The address the table currently gives this host, or `None` when unknown.
+    pub address: Option<IpAddr>,
+    /// The origin of the address currently in the table.
+    pub source: HostAddressSource,
+    /// The IP this host's Host Agent is connected from, or `None` when disconnected.
+    pub connection_address: Option<IpAddr>,
+    /// The last answer to `node.hosts` from this host's Host Agent, or `None`.
+    pub last_result: Option<HostsBlockOutcome>,
+}
+
+/// The origin of a host's address in the host table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostAddressSource {
+    /// An address fixed by the installer.
+    Installer,
+    /// The IP the Host Agent connects from.
+    Connection,
+    /// An address set by an operator.
+    Operator,
+}
+
+/// The last outcome of sending the host table to one Host Agent.
+#[derive(Clone, Debug)]
+pub struct HostsBlockOutcome {
+    /// The time of the last answer or timeout.
+    pub at: jiff::Timestamp,
+    /// `Ok` with conflicts for `Done`; `Err` with the refusal, error or timeout
+    /// message otherwise.
+    pub result: Result<Vec<review_protocol::types::node::NodeHostsConflict>, String>,
+}
+
 /// The source archive and its provenance supplied by an uploader.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SignatureSourceUpload {
@@ -322,6 +369,32 @@ pub trait AgentManager: Send + Sync {
         _hostname: &str,
         _servers: &[String],
     ) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Requests a host table distribution and waits for a distribution that
+    /// starts after this request to finish: every connected Host Agent has
+    /// answered, or 10 seconds have passed. Returns at once when the table is
+    /// not managed.
+    /// A Host Agent's failure is not this call's failure; no per-host result is
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manager cannot request or await distribution.
+    /// The default implementation always returns an unsupported error.
+    async fn distribute_etc_hosts(&self) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Reports whether the host table is managed and the state of each
+    /// requested hostname, matched byte-exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manager cannot read the host table state.
+    /// The default implementation always returns an unsupported error.
+    async fn etc_hosts_view(&self, _hostnames: &[String]) -> Result<EtcHostsView, anyhow::Error> {
         Err(anyhow!("Not supported"))
     }
 

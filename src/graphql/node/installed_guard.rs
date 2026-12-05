@@ -419,6 +419,7 @@ mod tests {
 
     fn node(profile: Option<NodeProfile>, agents: Vec<Agent>) -> Node {
         Node {
+            host_address: None,
             id: 3,
             name: "c".to_string(),
             name_draft: None,
