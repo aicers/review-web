@@ -328,7 +328,7 @@ impl install_state::InstallStateRow for Agent {
     fn package_id(&self) -> Option<Cow<'_, str>> {
         database::AgentKind::from(self.kind)
             .package_id()
-            .map(|id| Cow::Owned(id.to_owned()))
+            .map(Cow::Borrowed)
     }
 
     fn installed_version(&self) -> Option<&str> {
@@ -536,7 +536,7 @@ impl install_state::InstallStateRow for ExternalService {
     fn package_id(&self) -> Option<Cow<'_, str>> {
         database::ExternalServiceKind::from(self.kind)
             .package_id()
-            .map(|id| Cow::Owned(id.to_owned()))
+            .map(Cow::Borrowed)
     }
 
     fn installed_version(&self) -> Option<&str> {
@@ -851,7 +851,7 @@ impl install_state::InstallStateRow for AgentSnapshot {
     fn package_id(&self) -> Option<Cow<'_, str>> {
         database::AgentKind::from(self.kind)
             .package_id()
-            .map(|id| Cow::Owned(id.to_owned()))
+            .map(Cow::Borrowed)
     }
 
     fn installed_version(&self) -> Option<&str> {
@@ -1003,7 +1003,7 @@ impl install_state::InstallStateRow for ExternalServiceSnapshot {
     fn package_id(&self) -> Option<Cow<'_, str>> {
         database::ExternalServiceKind::from(self.kind)
             .package_id()
-            .map(|id| Cow::Owned(id.to_owned()))
+            .map(Cow::Borrowed)
     }
 
     fn installed_version(&self) -> Option<&str> {
