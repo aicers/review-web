@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use time_sync::NodeTimeSync;
 
 use super::{
-    install_state::{self, Lifecycle, UpdateState, WithdrawalState},
+    install_state::{self, Lifecycle},
     operation_attempt::{self, OperationAttempt},
 };
 
@@ -231,7 +231,9 @@ impl Agent {
     /// context. A failed lookup is not an error: it is reported through
     /// `updateCheckFailed`.
     async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.available)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
     }
 
     /// Whether this response's lookup of an update for the build installed for
@@ -247,7 +249,9 @@ impl Agent {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.check_failed)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// Whether the trust generation active for this response withdraws the
@@ -268,7 +272,9 @@ impl Agent {
     /// context. A failed check is not an error: it is reported through
     /// `withdrawalCheckFailed`.
     async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.withdrawn)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
     }
 
     /// Whether this response's check of whether this entry's installed
@@ -285,7 +291,9 @@ impl Agent {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.check_failed)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// The current operation attempt for this entry's own
@@ -316,33 +324,21 @@ impl Agent {
     }
 }
 
-impl Agent {
-    async fn update_state(&self, ctx: &Context<'_>) -> Result<UpdateState> {
-        let kind = database::AgentKind::from(self.kind);
-        install_state::update_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+impl install_state::InstallStateRow for Agent {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        database::AgentKind::from(self.kind)
+            .package_id()
+            .map(|id| Cow::Owned(id.to_owned()))
     }
 
-    async fn withdrawal_state(&self, ctx: &Context<'_>) -> Result<WithdrawalState> {
-        let kind = database::AgentKind::from(self.kind);
-        install_state::withdrawal_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        self.lifecycle
     }
 }
 
@@ -443,7 +439,9 @@ impl ExternalService {
     /// context. A failed lookup is not an error: it is reported through
     /// `updateCheckFailed`.
     async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.available)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
     }
 
     /// Whether this response's lookup of an update for the build installed for
@@ -459,7 +457,9 @@ impl ExternalService {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.check_failed)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// Whether the trust generation active for this response withdraws the
@@ -480,7 +480,9 @@ impl ExternalService {
     /// context. A failed check is not an error: it is reported through
     /// `withdrawalCheckFailed`.
     async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.withdrawn)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
     }
 
     /// Whether this response's check of whether this entry's installed
@@ -497,7 +499,9 @@ impl ExternalService {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.check_failed)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// The current operation attempt for this entry's own
@@ -528,33 +532,21 @@ impl ExternalService {
     }
 }
 
-impl ExternalService {
-    async fn update_state(&self, ctx: &Context<'_>) -> Result<UpdateState> {
-        let kind = database::ExternalServiceKind::from(self.kind);
-        install_state::update_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+impl install_state::InstallStateRow for ExternalService {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        database::ExternalServiceKind::from(self.kind)
+            .package_id()
+            .map(|id| Cow::Owned(id.to_owned()))
     }
 
-    async fn withdrawal_state(&self, ctx: &Context<'_>) -> Result<WithdrawalState> {
-        let kind = database::ExternalServiceKind::from(self.kind);
-        install_state::withdrawal_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        self.lifecycle
     }
 }
 
@@ -791,7 +783,9 @@ impl AgentSnapshot {
     /// context. A failed lookup is not an error: it is reported through
     /// `updateCheckFailed`.
     async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.available)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
     }
 
     /// Whether this response's lookup of an update for the build installed for
@@ -805,7 +799,9 @@ impl AgentSnapshot {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.check_failed)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// Whether the trust generation active for this response withdraws the
@@ -826,7 +822,9 @@ impl AgentSnapshot {
     /// context. A failed check is not an error: it is reported through
     /// `withdrawalCheckFailed`.
     async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.withdrawn)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
     }
 
     /// Whether this response's check of whether this entry's installed
@@ -843,37 +841,27 @@ impl AgentSnapshot {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.check_failed)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 }
 
-impl AgentSnapshot {
-    async fn update_state(&self, ctx: &Context<'_>) -> Result<UpdateState> {
-        let kind = database::AgentKind::from(self.kind);
-        install_state::update_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+impl install_state::InstallStateRow for AgentSnapshot {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        database::AgentKind::from(self.kind)
+            .package_id()
+            .map(|id| Cow::Owned(id.to_owned()))
     }
 
-    async fn withdrawal_state(&self, ctx: &Context<'_>) -> Result<WithdrawalState> {
-        let kind = database::AgentKind::from(self.kind);
-        install_state::withdrawal_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        self.lifecycle
     }
 }
 
@@ -947,7 +935,9 @@ impl ExternalServiceSnapshot {
     /// context. A failed lookup is not an error: it is reported through
     /// `updateCheckFailed`.
     async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.available)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
     }
 
     /// Whether this response's lookup of an update for the build installed for
@@ -961,7 +951,9 @@ impl ExternalServiceSnapshot {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.check_failed)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// Whether the trust generation active for this response withdraws the
@@ -982,7 +974,9 @@ impl ExternalServiceSnapshot {
     /// context. A failed check is not an error: it is reported through
     /// `withdrawalCheckFailed`.
     async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.withdrawn)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
     }
 
     /// Whether this response's check of whether this entry's installed
@@ -999,37 +993,27 @@ impl ExternalServiceSnapshot {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.check_failed)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 }
 
-impl ExternalServiceSnapshot {
-    async fn update_state(&self, ctx: &Context<'_>) -> Result<UpdateState> {
-        let kind = database::ExternalServiceKind::from(self.kind);
-        install_state::update_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+impl install_state::InstallStateRow for ExternalServiceSnapshot {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        database::ExternalServiceKind::from(self.kind)
+            .package_id()
+            .map(|id| Cow::Owned(id.to_owned()))
     }
 
-    async fn withdrawal_state(&self, ctx: &Context<'_>) -> Result<WithdrawalState> {
-        let kind = database::ExternalServiceKind::from(self.kind);
-        install_state::withdrawal_state(
-            ctx,
-            kind.package_id(),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                self.lifecycle,
-            ),
-        )
-        .await
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        self.lifecycle
     }
 }
 
