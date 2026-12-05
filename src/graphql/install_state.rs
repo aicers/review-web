@@ -202,7 +202,6 @@ pub(super) fn installed_identity<'a>(
     }
 }
 
-/// Inputs shared by rows that expose installation state.
 pub(super) trait InstallStateRow {
     fn package_id(&self) -> Option<std::borrow::Cow<'_, str>>;
     fn installed_version(&self) -> Option<&str>;
@@ -248,12 +247,13 @@ pub(super) async fn withdrawal_state_for_row(
 /// Returns whether the store holds an update of the installed build of one
 /// row.
 ///
-/// `package_id` is `None` for a row no package deploys and for a core
-/// component excluded from update; both answer [`UpdateState::NOT_CHECKED`]
-/// and consult no store. Everything else asks this request's
-/// [`LatestBuildMemo`], which asks the deployer's
+/// `package_id` is `None` for a row no package deploys; that answers
+/// [`UpdateState::NOT_CHECKED`] and consults no store. Everything else asks
+/// this request's [`LatestBuildMemo`], which asks the deployer's
 /// [`update_target`](crate::backend::PackageDeployer::update_target) at most
 /// once per package-id and installed build.
+///
+/// Installer-managed core rows are skipped by [`update_state_for_row`].
 ///
 /// An update is available exactly when the row has an installed build and
 /// the deployer answers `Some`. This crate trusts that answer and does not
