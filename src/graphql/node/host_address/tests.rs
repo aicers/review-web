@@ -14,6 +14,7 @@ use crate::{
     graphql::{
         Role, TestSchema,
         customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
+        logging_test_support::CapturedEvents,
         node::test_support::{installed_agent, node_input, put_node, stored_node},
     },
 };
@@ -185,6 +186,7 @@ async fn update_stores_and_clears_before_distribution_even_when_distribution_fai
         let id = put_node(&schema.store(), "node", Some("host"), vec![], vec![]);
         let mut old = None;
         for new in [Some("192.0.2.44"), Some("2001:db8::44"), None] {
+            let (logs, _guard) = CapturedEvents::start();
             let response = schema
                 .execute_as_scoped_user(
                     &mutation(id, old, new),
@@ -204,6 +206,23 @@ async fn update_stores_and_clears_before_distribution_even_when_distribution_fai
                 panic!("distribution missing");
             };
             assert_eq!(nodes.first().unwrap().host_address, expected);
+            logs.assert_fields(
+                &format!("Node {id} (node) host address changed: "),
+                "an unauthenticated caller",
+                Some("SecurityAdministrator"),
+            );
+            if fail {
+                logs.assert_fields(
+                    "Failed to distribute the host table: ",
+                    "an unauthenticated caller",
+                    Some("SecurityAdministrator"),
+                );
+                assert!(
+                    logs.messages()
+                        .iter()
+                        .any(|message| message.contains("distribution failed"))
+                );
+            }
             old = new;
         }
         assert_eq!(manager.distributions(), 3);
@@ -395,7 +414,52 @@ async fn view_failure_refuses_update_and_managed_query_but_makes_address_fields_
     }
     assert_eq!(stored_node(&schema.store(), id).host_address, None);
     assert_eq!(manager.distributions(), 0);
-    assert_address_null(&schema, id).await;
+    for query in [
+        format!("{{ node(id: \"{id}\") {{ hostAddress {{ {FIELDS} }} }} }}"),
+        format!("{{ nodeStatusList(first: 10) {{ nodes {{ hostAddress {{ {FIELDS} }} }} }} }}"),
+    ] {
+        let (logs, _guard) = CapturedEvents::start();
+        let response = schema.execute_as_system_admin(&query).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        let data = response.data.into_json().unwrap();
+        let address = if data.get("node").is_some() {
+            &data["node"]["hostAddress"]
+        } else {
+            &data["nodeStatusList"]["nodes"][0]["hostAddress"]
+        };
+        assert!(address.is_null(), "{data:?}");
+        logs.assert_fields(
+            "Failed to read host address for host: ",
+            "an unauthenticated caller",
+            Some("SystemAdministrator"),
+        );
+        assert!(
+            logs.messages()
+                .iter()
+                .any(|message| message.contains("view unavailable"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_host_table_methods_report_unsupported() {
+    let manager = crate::graphql::MockAgentManager {};
+    assert_eq!(
+        manager
+            .etc_hosts_view(&["host".into()])
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Not supported"
+    );
+    assert_eq!(
+        manager
+            .distribute_etc_hosts()
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Not supported"
+    );
 }
 
 async fn assert_address_null(schema: &TestSchema, id: u32) {
@@ -628,6 +692,7 @@ async fn apply_and_remove_distribute_after_writes_and_before_configuration_notif
                 "no-write apply distributed"
             );
         }
+        let (logs, _guard) = CapturedEvents::start();
         let response = schema
             .execute_as_system_admin(&format!(
                 "mutation {{ removeNodes(ids: [{}, {}]) }}",
@@ -635,6 +700,13 @@ async fn apply_and_remove_distribute_after_writes_and_before_configuration_notif
             ))
             .await;
         assert!(response.errors.is_empty(), "{response:?}");
+        for name in ["applyNode", "applyNodeDraft"] {
+            logs.assert_fields(
+                &format!("Node {name} has been deleted"),
+                "an unauthenticated caller",
+                Some("SystemAdministrator"),
+            );
+        }
         assert_eq!(manager.distributions(), 3);
         assert!(
             matches!(manager.events.lock().unwrap().last(), Some(Event::Distribution(nodes)) if nodes.is_empty())
