@@ -790,7 +790,7 @@ async fn load(
     };
 
     let (nodes, has_previous, has_next) =
-        super::process_load_edges_filtered(&map, after, before, first, last, None, |policy| {
+        super::process_load_edges(&map, after, before, first, last, None, |policy| {
             in_scope(policy, Some(&scope))
         });
 

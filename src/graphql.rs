@@ -507,14 +507,14 @@ fn hex(bytes: &[u8]) -> String {
         })
 }
 
-#[allow(clippy::type_complexity)]
-fn process_load_edges<'a, T, I, R>(
+pub(crate) fn process_load_edges<'a, T, I, R>(
     table: &'a T,
     after: Option<OpaqueCursor<Vec<u8>>>,
     before: Option<OpaqueCursor<Vec<u8>>>,
     first: Option<usize>,
     last: Option<usize>,
     prefix: Option<&[u8]>,
+    predicate: impl Fn(&R) -> bool,
 ) -> (Vec<anyhow::Result<R>>, bool, bool)
 where
     T: database::Iterable<'a, I>,
@@ -525,59 +525,26 @@ where
     let before = before.map(|cursor| cursor.0);
 
     let (nodes, has_previous, has_next) = if let Some(first) = first {
-        let (nodes, has_more) =
-            collect_edges(table, Direction::Forward, after, before, prefix, first);
-        (nodes, false, has_more)
-    } else {
-        let Some(last) = last else { unreachable!() };
-        let (mut nodes, has_more) =
-            collect_edges(table, Direction::Reverse, before, after, prefix, last);
-        nodes.reverse();
-        (nodes, has_more, false)
-    };
-
-    (nodes, has_previous, has_next)
-}
-
-pub(crate) fn process_load_edges_filtered<'a, T, I, R, P>(
-    table: &'a T,
-    after: Option<OpaqueCursor<Vec<u8>>>,
-    before: Option<OpaqueCursor<Vec<u8>>>,
-    first: Option<usize>,
-    last: Option<usize>,
-    prefix: Option<&[u8]>,
-    predicate: P,
-) -> (Vec<anyhow::Result<R>>, bool, bool)
-where
-    T: database::Iterable<'a, I>,
-    I: Iterator<Item = anyhow::Result<R>>,
-    R: database::UniqueKey,
-    P: Fn(&R) -> bool,
-{
-    let after = after.map(|cursor| cursor.0);
-    let before = before.map(|cursor| cursor.0);
-
-    let (nodes, has_previous, has_next) = if let Some(first) = first {
-        let (nodes, has_more) = collect_edges_filtered(
+        let (nodes, has_more) = collect_edges(
             table,
             Direction::Forward,
-            after,
-            before,
+            after.as_deref(),
+            before.as_deref(),
             prefix,
             first,
-            &predicate,
+            predicate,
         );
         (nodes, false, has_more)
     } else {
         let Some(last) = last else { unreachable!() };
-        let (mut nodes, has_more) = collect_edges_filtered(
+        let (mut nodes, has_more) = collect_edges(
             table,
             Direction::Reverse,
-            before,
-            after,
+            before.as_deref(),
+            after.as_deref(),
             prefix,
             last,
-            &predicate,
+            predicate,
         );
         nodes.reverse();
         (nodes, has_more, false)
@@ -600,7 +567,7 @@ where
     R: database::UniqueKey,
 {
     let (nodes, has_previous, has_next) =
-        process_load_edges(table, after, before, first, last, prefix);
+        process_load_edges(table, after, before, first, last, prefix, |_| true);
 
     let nodes = nodes
         .into_iter()
@@ -627,7 +594,7 @@ where
     NodesField: ConnectionNameType,
 {
     let (nodes, has_previous, has_next) =
-        process_load_edges(table, after, before, first, last, None);
+        process_load_edges(table, after, before, first, last, None, |_| true);
 
     for node in &nodes {
         let Err(e) = node else { continue };
@@ -648,134 +615,36 @@ where
 fn collect_edges<'a, T, I, R>(
     table: &'a T,
     dir: Direction,
-    from: Option<Vec<u8>>,
-    to: Option<Vec<u8>>,
+    from: Option<&[u8]>,
+    to: Option<&[u8]>,
     prefix: Option<&[u8]>,
     count: usize,
+    predicate: impl Fn(&R) -> bool,
 ) -> (Vec<anyhow::Result<R>>, bool)
 where
     T: database::Iterable<'a, I>,
     I: Iterator<Item = anyhow::Result<R>>,
     R: database::UniqueKey,
 {
-    let edges: Box<dyn Iterator<Item = _>> = if let Some(cursor) = from {
-        let iter = if let Some(prefix) = prefix {
-            (*table).prefix_iter(dir, Some(&cursor), prefix)
-        } else {
-            (*table).iter(dir, Some(&cursor))
-        };
-        let mut edges: Box<dyn Iterator<Item = _>> = Box::new(iter.skip_while(move |item| {
-            if let Ok(x) = item {
-                x.unique_key().as_ref() == cursor.as_slice()
-            } else {
-                false
-            }
-        }));
-        if let Some(cursor) = to {
-            edges = Box::new(edges.take_while(move |item| {
-                if let Ok(x) = item {
-                    x.unique_key().as_ref() < cursor.as_slice()
-                } else {
-                    false
-                }
-            }));
-        }
-        edges
+    let iter = if let Some(prefix) = prefix {
+        table.prefix_iter(dir, from, prefix)
     } else {
-        let iter = if let Some(prefix) = prefix {
-            (*table).prefix_iter(dir, None, prefix)
-        } else {
-            (*table).iter(dir, None)
-        };
-        let mut edges: Box<dyn Iterator<Item = _>> = Box::new(iter);
-        if let Some(cursor) = to {
-            edges = Box::new(edges.take_while(move |item| {
-                if let Ok(x) = item {
-                    x.unique_key().as_ref() < cursor.as_slice()
-                } else {
-                    false
-                }
-            }));
-        }
-        edges
+        table.iter(dir, from)
     };
-    let mut nodes = edges.take(count + 1).collect::<Vec<_>>();
-    let has_more = nodes.len() > count;
-    if has_more {
-        nodes.pop();
-    }
-    (nodes, has_more)
-}
 
-fn collect_edges_filtered<'a, T, I, R, P>(
-    table: &'a T,
-    dir: Direction,
-    from: Option<Vec<u8>>,
-    to: Option<Vec<u8>>,
-    prefix: Option<&[u8]>,
-    count: usize,
-    predicate: &P,
-) -> (Vec<anyhow::Result<R>>, bool)
-where
-    T: database::Iterable<'a, I>,
-    I: Iterator<Item = anyhow::Result<R>>,
-    R: database::UniqueKey,
-    P: Fn(&R) -> bool,
-{
-    let edges: Box<dyn Iterator<Item = _>> = if let Some(cursor) = from {
-        let iter = if let Some(prefix) = prefix {
-            (*table).prefix_iter(dir, Some(&cursor), prefix)
-        } else {
-            (*table).iter(dir, Some(&cursor))
-        };
-        let mut edges: Box<dyn Iterator<Item = _>> = Box::new(iter.skip_while(move |item| {
-            if let Ok(x) = item {
-                x.unique_key().as_ref() == cursor.as_slice()
-            } else {
-                false
-            }
-        }));
-        if let Some(cursor) = to {
-            edges = Box::new(edges.take_while(move |item| {
-                if let Ok(x) = item {
-                    x.unique_key().as_ref() < cursor.as_slice()
-                } else {
-                    false
-                }
-            }));
-        }
-        edges
-    } else if let Some(cursor) = to {
-        let iter = if let Some(prefix) = prefix {
-            (*table).prefix_iter(dir, None, prefix)
-        } else {
-            (*table).iter(dir, None)
-        };
-        Box::new(iter.take_while(move |item| {
-            if let Ok(x) = item {
-                x.unique_key().as_ref() < cursor.as_slice()
-            } else {
-                false
-            }
-        }))
-    } else {
-        let iter = if let Some(prefix) = prefix {
-            (*table).prefix_iter(dir, None, prefix)
-        } else {
-            (*table).iter(dir, None)
-        };
-        let mut edges: Box<dyn Iterator<Item = _>> = Box::new(iter);
-        if let Some(cursor) = to {
-            edges = Box::new(edges.take_while(move |item| {
-                if let Ok(x) = item {
-                    x.unique_key().as_ref() < cursor.as_slice()
-                } else {
-                    false
-                }
-            }));
-        }
-        edges
-    };
+    let edges = iter
+        .skip_while(|item| {
+            from.is_some_and(|cursor| {
+                item.as_ref()
+                    .is_ok_and(|row| row.unique_key().as_ref() == cursor)
+            })
+        })
+        .take_while(|item| {
+            to.is_none_or(|cursor| {
+                item.as_ref()
+                    .is_ok_and(|row| row.unique_key().as_ref() < cursor)
+            })
+        });
 
     let mut nodes = edges
         .filter(|item| match item {
@@ -2283,6 +2152,7 @@ mod tests {
 
     struct MockTable {
         rows: Vec<MockRow>,
+        invalid_value: Option<u32>,
     }
 
     impl MockTable {
@@ -2294,7 +2164,15 @@ mod tests {
                     value,
                 })
                 .collect();
-            Self { rows }
+            Self {
+                rows,
+                invalid_value: None,
+            }
+        }
+
+        fn decode_row(&self, row: MockRow) -> anyhow::Result<MockRow> {
+            anyhow::ensure!(self.invalid_value != Some(row.value), "invalid row");
+            Ok(row)
         }
     }
 
@@ -2315,7 +2193,10 @@ mod tests {
             if matches!(direction, Direction::Reverse) {
                 rows.reverse();
             }
-            rows.into_iter().map(Ok).collect::<Vec<_>>().into_iter()
+            rows.into_iter()
+                .map(|row| self.decode_row(row))
+                .collect::<Vec<_>>()
+                .into_iter()
         }
 
         fn prefix_iter(
@@ -2340,7 +2221,10 @@ mod tests {
             if matches!(direction, Direction::Reverse) {
                 rows.reverse();
             }
-            rows.into_iter().map(Ok).collect::<Vec<_>>().into_iter()
+            rows.into_iter()
+                .map(|row| self.decode_row(row))
+                .collect::<Vec<_>>()
+                .into_iter()
         }
     }
 
@@ -2486,13 +2370,37 @@ mod tests {
                 expected_has_previous: false,
                 expected_has_next: false,
             },
+            // first before excludes the ending cursor
+            PaginationCase {
+                table_values: vec![1, 2, 3, 4, 5, 6],
+                after: None,
+                before: Some(4),
+                first: Some(1),
+                last: None,
+                predicate: Box::new(|row| row.value % 2 == 0),
+                expected_values: vec![2],
+                expected_has_previous: false,
+                expected_has_next: false,
+            },
+            // last after still uses a strict less-than comparison
+            PaginationCase {
+                table_values: vec![1, 2, 3, 4, 5, 6],
+                after: Some(4),
+                before: Some(5),
+                first: None,
+                last: Some(2),
+                predicate: Box::new(|_| true),
+                expected_values: vec![],
+                expected_has_previous: false,
+                expected_has_next: false,
+            },
         ];
         for case in cases {
             let table = MockTable::new(&case.table_values);
             let after = case.after.map(|v| OpaqueCursor(v.to_be_bytes().to_vec()));
             let before = case.before.map(|v| OpaqueCursor(v.to_be_bytes().to_vec()));
             let predicate = case.predicate.as_ref();
-            let (nodes, has_previous, has_next) = super::process_load_edges_filtered(
+            let (nodes, has_previous, has_next) = super::process_load_edges(
                 &table, after, before, case.first, case.last, None, predicate,
             );
 
@@ -2501,6 +2409,29 @@ mod tests {
             assert_eq!(has_previous, case.expected_has_previous, "{case}");
             assert_eq!(has_next, case.expected_has_next, "{case}");
         }
+    }
+
+    #[test]
+    fn load_edges_interim_returns_iterator_errors() {
+        let mut table = MockTable::new(&[1, 2, 3]);
+        table.invalid_value = Some(2);
+        let after = || Some(OpaqueCursor(2_u32.to_be_bytes().to_vec()));
+
+        let (nodes, _, _) =
+            super::process_load_edges(&table, after(), None, Some(1), None, None, |_| false);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].as_ref().unwrap_err().to_string(), "invalid row");
+
+        let error =
+            super::load_edges_interim(&table, after(), None, Some(1), None, None).unwrap_err();
+        assert_eq!(error.message, "invalid row");
+
+        let before = Some(OpaqueCursor(4_u32.to_be_bytes().to_vec()));
+        let (rows, has_previous, has_next) =
+            super::load_edges_interim(&table, None, before, Some(2), None, None).unwrap();
+        let values: Vec<_> = rows.into_iter().map(|row| row.value).collect();
+        assert_eq!(values, [1]);
+        assert!(!has_previous && !has_next);
     }
 
     /// A resolver reaches both traits through the GraphQL context exactly as it

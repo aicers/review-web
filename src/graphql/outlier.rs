@@ -261,7 +261,7 @@ async fn load_saved_outliers(
     let store = crate::graphql::get_store(ctx)?;
     let map = training_result::outlier_map(&store, previous);
 
-    let (nodes, has_previous, has_next) = super::process_load_edges_filtered(
+    let (nodes, has_previous, has_next) = super::process_load_edges(
         &map,
         after,
         before,

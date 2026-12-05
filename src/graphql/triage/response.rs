@@ -195,9 +195,8 @@ async fn load(
                 .is_some_and(|c| is_member(users_cids.as_deref(), c))
         };
 
-        let (nodes, has_previous, has_next) = crate::graphql::process_load_edges_filtered(
-            &table, after, before, first, last, None, predicate,
-        );
+        let (nodes, has_previous, has_next) =
+            crate::graphql::process_load_edges(&table, after, before, first, last, None, predicate);
 
         let mut connection =
             Connection::with_additional_fields(has_previous, has_next, TriageResponseTotalCount);
