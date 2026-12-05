@@ -3894,6 +3894,7 @@ mod tests {
     async fn an_instance_read_from_a_row_round_trips_into_the_mutation() {
         let schema = TestSchema::new().await;
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: "node1".to_string(),
             name_draft: Some("node1".to_string()),

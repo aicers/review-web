@@ -305,6 +305,8 @@ impl NodeControlMutation {
             )
             .await?;
 
+            super::host_address::distribute(ctx).await;
+
             info_with_caller!(
                 ctx,
                 "[{}] Node ID {i} - Node's drafts are applied.\nName: {}, Name draft: {}\nProfile: {}, Profile draft: {}",
@@ -474,6 +476,8 @@ impl NodeControlMutation {
                 apply_scope.agents.as_ref().map_or(&[], |a| &a.disables),
             )
             .await?;
+
+            super::host_address::distribute(ctx).await;
 
             let now = jiff::Timestamp::now();
             let name = node.name.as_str();
@@ -4144,6 +4148,7 @@ mod tests {
         external_services: Vec<review_database::ExternalService>,
     ) -> u32 {
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: name.to_string(),
             name_draft: Some(name.to_string()),
@@ -4426,6 +4431,7 @@ mod tests {
         // customer's networks, exclusion list and watchlist.
         for (name, hostname, customer_id) in [("node-a", "host-a", 1), ("node-b", "host-b", 2)] {
             let node = review_database::Node {
+                host_address: None,
                 id: u32::MAX,
                 name: name.to_string(),
                 name_draft: Some(name.to_string()),
@@ -4566,6 +4572,7 @@ mod tests {
             hostname: "host-a".to_string(),
         };
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node-a".to_string(),
             name_draft: Some("node-a".to_string()),
@@ -4702,6 +4709,7 @@ mod tests {
             hostname: "host-a".to_string(),
         };
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node-a".to_string(),
             name_draft: Some("node-a".to_string()),
@@ -4837,6 +4845,7 @@ mod tests {
             hostname: "host-a".to_string(),
         };
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node-a".to_string(),
             name_draft: Some("node-a".to_string()),
@@ -5421,6 +5430,7 @@ mod tests {
 
         let store = schema.store();
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "no-host".to_string(),
             name_draft: Some("no-host".to_string()),

@@ -427,6 +427,7 @@ fn put_named_node(
         hostname: hostname.to_string(),
     };
     let node = Node {
+        host_address: None,
         id: u32::MAX,
         name: name.to_string(),
         name_draft: Some(name.to_string()),

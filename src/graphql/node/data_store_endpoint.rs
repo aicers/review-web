@@ -399,6 +399,7 @@ mod tests {
         )])
         .await;
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: "n2".to_string(),
             name_draft: Some("n2".to_string()),

@@ -167,6 +167,7 @@ pub(crate) fn insert_engine_node(store: &Store, customer_id: u32) -> ModelInstan
         privilege_profile: None,
     };
     let node = review_database::Node {
+        host_address: None,
         id: u32::MAX,
         name: hostname.clone(),
         name_draft: Some(hostname),

@@ -1814,6 +1814,7 @@ mod event_sensor_names {
 
     fn insert_node(store: &Store, customer_id: u32, hostname: &str, agents: Vec<Agent>) -> u32 {
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: hostname.to_string(),
             name_draft: Some(hostname.to_string()),
@@ -2066,6 +2067,7 @@ mod directions_by_customer {
 
     fn insert_sensor_node(store: &Store, customer_id: u32, hostname: &str) {
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: hostname.to_string(),
             name_draft: Some(hostname.to_string()),
@@ -6503,6 +6505,7 @@ mod endpoint_customer_scope {
     /// agent on `hostname`, and returns its id.
     fn insert_node(store: &Store, customer_id: u32, name: &str, hostname: &str) -> u32 {
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: name.to_string(),
             name_draft: Some(name.to_string()),
