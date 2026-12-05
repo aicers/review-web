@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use review_database::{
     NewSignatureVersion, SignatureOrderKey, SignatureOrigin, SignatureReconversionSuccess,
@@ -13,13 +13,48 @@ use crate::tests::signature_test_support::impl_signature_test_manager;
 
 #[derive(Default)]
 struct Manager {
+    store: OnceLock<Arc<RwLock<Store>>>,
+    committed_revision: Mutex<Option<u64>>,
     pushes: Mutex<Vec<Vec<String>>>,
     listings: Mutex<Vec<(SignatureRuleFilter, usize, usize)>>,
     fail: bool,
+    reject_mutation: bool,
 }
 
 impl_signature_test_manager! { Manager {
+    async fn apply_signature_mutation(
+        &self,
+        mutation: SignatureSnapshotMutation<'_>,
+    ) -> anyhow::Result<bool> {
+        let store = self.store.get().unwrap().try_write().unwrap();
+        if self.reject_mutation {
+            anyhow::bail!("signature snapshot exceeds the unary budget");
+        }
+        let revision = match mutation {
+            SignatureSnapshotMutation::ApplySourceVersion { version_id } => {
+                Some(store.apply_signature_version(version_id)?)
+            }
+            SignatureSnapshotMutation::SetSourceEnabled { source, enabled } => {
+                store.set_signature_source_enabled(source, enabled)?
+            }
+            SignatureSnapshotMutation::SetRuleEnabled { source, rule_id, enabled: true, .. } => {
+                store.enable_signature_rule(source, rule_id)?
+            }
+            SignatureSnapshotMutation::SetRuleEnabled { source, rule_id, enabled: false, account } => {
+                store.disable_signature_rule(source, rule_id, account, jiff::Timestamp::now())?
+            }
+        };
+        drop(store);
+        *self.committed_revision.lock().unwrap() = revision;
+        Ok(revision.is_some())
+    }
+
     async fn send_signature_rules(&self, keys: &[String]) -> anyhow::Result<Vec<String>> {
+        let store = self.store.get().unwrap().try_write().unwrap();
+        assert_eq!(
+            *self.committed_revision.lock().unwrap(),
+            Some(store.signature_push_revision().unwrap())
+        );
         self.pushes.lock().unwrap().push(keys.to_vec());
         if self.fail {
             anyhow::bail!("push failed");
@@ -61,14 +96,18 @@ impl_signature_test_manager! { Manager {
 } }
 
 async fn fixture(fail: bool) -> (TestSchema, Arc<Manager>) {
-    let manager = Arc::new(Manager {
+    fixture_with_manager(Manager {
         fail,
         ..Manager::default()
-    });
-    (
-        TestSchema::new_with_params(manager.clone(), None).await,
-        manager,
-    )
+    })
+    .await
+}
+
+async fn fixture_with_manager(manager: Manager) -> (TestSchema, Arc<Manager>) {
+    let manager = Arc::new(manager);
+    let schema = TestSchema::new_with_params(manager.clone(), None).await;
+    assert!(manager.store.set(Arc::clone(&schema.store)).is_ok());
+    (schema, manager)
 }
 
 async fn data(schema: &TestSchema, query: &str) -> Value {
@@ -78,27 +117,27 @@ async fn data(schema: &TestSchema, query: &str) -> Value {
 }
 
 #[tokio::test]
-async fn default_manager_refuses_listings_but_preserves_mutations() {
+async fn default_manager_refuses_listings_and_snapshot_mutations() {
     let schema = TestSchema::new().await;
     let response = schema.execute_as_system_admin(RULES).await;
     assert_eq!(response.errors.len(), 1);
     assert_eq!(response.errors[0].message, "Not supported");
 
-    assert_eq!(
-        data(
-            &schema,
-            "mutation {setSignatureSourceEnabled(source:ET_OPEN,enabled:true)}"
+    let response = schema
+        .execute_as_system_admin(
+            "mutation {setSignatureSourceEnabled(source:ET_OPEN,enabled:true)}",
         )
-        .await,
-        json!({"setSignatureSourceEnabled":true})
-    );
+        .await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.errors[0].message, "Not supported");
     assert!(
-        schema
+        !schema
             .store()
             .signature_source(Source::EtOpen)
             .unwrap()
             .enabled
     );
+    assert_eq!(schema.store().signature_push_revision().unwrap(), 0);
 }
 
 #[test]
@@ -487,10 +526,72 @@ async fn reconversion_success_and_failure() {
 const RULES: &str = "{signatureRules {rules {source detectionModel ruleId title classification severity disabled} totalCount}}";
 const OFF: &str = "mutation {setSignatureRuleEnabled(source:ET_OPEN,ruleId:\"one\",enabled:false,account:\"  operator  \")}";
 const ON: &str = "mutation {setSignatureRuleEnabled(source:ET_OPEN,ruleId:\"one\",enabled:true,account:\"operator\")}";
+const ENABLE_SOURCE: &str = "mutation {setSignatureSourceEnabled(source:ET_OPEN,enabled:true)}";
+
+#[tokio::test]
+async fn rejected_mutations_preserve_state_and_revision_without_delivery() {
+    let (schema, manager) = fixture_with_manager(Manager {
+        reject_mutation: true,
+        ..Manager::default()
+    })
+    .await;
+    let id = stage(&schema.store(), 1);
+    schema
+        .store()
+        .disable_signature_rule(Source::EtOpen, "one", "operator", jiff::Timestamp::now())
+        .unwrap();
+    let original_sources = data(&schema, SOURCES).await;
+    let original_overrides = schema.store().signature_rule_overrides().unwrap();
+    let revision = schema.store().signature_push_revision().unwrap();
+
+    let apply = format!("mutation {{applySignatureSourceVersion(id:\"{id}\")}}");
+    let disable_another_rule = OFF.replace("ruleId:\"one\"", "ruleId:\"two\"");
+    for query in [apply.as_str(), ENABLE_SOURCE, &disable_another_rule, ON] {
+        let response = schema.execute_as_system_admin(query).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(
+            response.errors[0].message,
+            "signature snapshot exceeds the unary budget"
+        );
+        assert_eq!(data(&schema, SOURCES).await, original_sources);
+        let store = schema.store();
+        assert_eq!(
+            store.signature_rule_overrides().unwrap(),
+            original_overrides
+        );
+        assert_eq!(store.signature_push_revision().unwrap(), revision);
+        assert!(manager.pushes.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn changed_mutations_request_delivery_once_after_commit_and_guard_release() {
+    let (schema, manager) = fixture(false).await;
+    let id = stage(&schema.store(), 1);
+    let apply = format!("mutation {{applySignatureSourceVersion(id:\"{id}\")}}");
+    for (query, expected) in [
+        (
+            apply.as_str(),
+            json!({"applySignatureSourceVersion": id.to_string()}),
+        ),
+        (ENABLE_SOURCE, json!({"setSignatureSourceEnabled": true})),
+        (OFF, json!({"setSignatureRuleEnabled": true})),
+    ] {
+        let deliveries_before = manager.pushes.lock().unwrap().len();
+        let revision_before = schema.store().signature_push_revision().unwrap();
+        assert_eq!(data(&schema, query).await, expected);
+        assert_eq!(manager.pushes.lock().unwrap().len(), deliveries_before + 1);
+        assert_eq!(
+            schema.store().signature_push_revision().unwrap(),
+            revision_before + 1
+        );
+    }
+}
 
 #[tokio::test]
 async fn setters_push_on_changes_only_and_rule_overrides_are_reflected() {
     let (schema, manager) = fixture(false).await;
+    let original_revision = schema.store().signature_push_revision().unwrap();
     for (enabled, changed) in [(true, true), (true, false), (false, true), (false, false)] {
         let result = data(
             &schema,
@@ -531,6 +632,10 @@ async fn setters_push_on_changes_only_and_rule_overrides_are_reflected() {
     assert_eq!(schema.store().signature_rule_overrides().unwrap().len(), 0);
     assert_eq!(manager.pushes.lock().unwrap().len(), 4);
     assert!(manager.pushes.lock().unwrap().iter().all(Vec::is_empty));
+    assert_eq!(
+        schema.store().signature_push_revision().unwrap(),
+        original_revision + 4
+    );
 }
 
 #[tokio::test]

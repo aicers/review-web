@@ -105,6 +105,25 @@ pub enum SignatureIngestError {
     Unavailable,
 }
 
+/// An edit that may change the signature snapshot delivered to engines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignatureSnapshotMutation<'a> {
+    ApplySourceVersion {
+        version_id: u64,
+    },
+    SetSourceEnabled {
+        source: review_protocol::types::SignatureSource,
+        enabled: bool,
+    },
+    SetRuleEnabled {
+        source: review_protocol::types::SignatureSource,
+        rule_id: &'a str,
+        enabled: bool,
+        /// Account to record when disabling the rule.
+        account: &'a str,
+    },
+}
+
 /// Filters on the rules of applied source versions.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SignatureRuleFilter {
@@ -134,6 +153,34 @@ pub struct SignatureRulePage {
 
 #[async_trait]
 pub trait AgentManager: Send + Sync {
+    /// Validates and commits a signature edit as one operation.
+    ///
+    /// Use the exclusive store guard shared with reconversion to check the
+    /// edit, including whether it is a no-op. For a change, check the complete
+    /// prospective snapshot, including all rulesets and disabled rule IDs
+    /// that would be delivered, against the backend's encoded-size and
+    /// decode-allocation limits. Hold the same guard through commit and release
+    /// it before returning. Only a committed change advances the signature push
+    /// revision.
+    ///
+    /// Returns `true` after committing a change and `false` when a source or
+    /// rule already has the requested setting. Preserve the existing version
+    /// state checks and record the account and time when disabling a rule.
+    /// The caller requests delivery after a successful change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the edit is unsupported, fails validation, or
+    /// cannot be committed. Signature state and push revision are preserved
+    /// on error. Version errors retain their `review_database::SignatureError`
+    /// so the caller can report the existing GraphQL error codes.
+    async fn apply_signature_mutation(
+        &self,
+        _mutation: SignatureSnapshotMutation<'_>,
+    ) -> Result<bool, anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
     /// Sends the current signature rule sets to the given engine lookup keys.
     ///
     /// An empty slice targets every connected Semi-supervised Engine. Returns
