@@ -126,6 +126,7 @@ mod tests {
         let backup_dir = tempfile::tempdir().expect("create backup dir");
         let store = Store::new(db_dir.path(), backup_dir.path(), None).expect("create store");
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: hostname.to_string(),
             name_draft: Some(hostname.to_string()),
@@ -178,6 +179,7 @@ mod tests {
             let node_map = store.node_map();
             for (hostname, customer_id) in nodes {
                 let node = review_database::Node {
+                    host_address: None,
                     id: u32::MAX,
                     name: (*hostname).to_string(),
                     name_draft: Some((*hostname).to_string()),
@@ -251,6 +253,7 @@ mod tests {
         let backup_dir = tempfile::tempdir().expect("create backup dir");
         let store = Store::new(db_dir.path(), backup_dir.path(), None).expect("create store");
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "draft-only".to_string(),
             name_draft: Some("draft-only".to_string()),
@@ -276,6 +279,7 @@ mod tests {
         let backup_dir = tempfile::tempdir().expect("create backup dir");
         let store = Store::new(db_dir.path(), backup_dir.path(), None).expect("create store");
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "draft-only".to_string(),
             name_draft: Some("draft-only".to_string()),
@@ -301,6 +305,7 @@ mod tests {
         let backup_dir = tempfile::tempdir().expect("create backup dir");
         let store = Store::new(db_dir.path(), backup_dir.path(), None).expect("create store");
         let node1 = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node1".to_string(),
             name_draft: Some("node1".to_string()),
@@ -315,6 +320,7 @@ mod tests {
             creation_time: jiff::Timestamp::now(),
         };
         let node2 = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node2".to_string(),
             name_draft: Some("node2".to_string()),

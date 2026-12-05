@@ -12,8 +12,9 @@
 //! `endpointTelemetryEntries` mix customers and are for a System
 //! Administrator only.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, net::IpAddr};
 
+use anyhow::Context as _;
 use async_graphql::{
     Context, Enum, ID, Object, Result, SimpleObject, StringNumber,
     connection::{Connection, Edge, EmptyFields, OpaqueCursor},
@@ -517,6 +518,45 @@ impl SentaEndpointQuery {
             },
         )
         .await
+    }
+
+    /// Lists the customer's endpoints that used `ip` at `at`, including a
+    /// five-minute margin, in ascending endpoint id order.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn endpoints_by_ip(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        ip: String,
+        at: Timestamp,
+    ) -> Result<Vec<SentaEndpoint>> {
+        let scope = CustomerScope::new(ctx, Some(&customer_id))?;
+        let customer_id = parse_customer_id(&customer_id)?;
+        let ip = ip.parse::<IpAddr>().map_err(|_| "invalid ip")?;
+        let at = i64::try_from(at.as_nanosecond())
+            .map_err(|_| "invalid at: outside the i64 nanosecond range")?;
+        let store = get_store(ctx)?;
+        let ids = store
+            .senta_endpoint_ip_history_map()
+            .endpoints_by_ip(customer_id, ip, at)
+            .with_context(|| {
+                format!("looking up endpoints of customer {customer_id} for IP {ip} at {at}")
+            })?;
+        let table = store.senta_endpoint_map();
+        let mut endpoints = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(endpoint) = table
+                .get(id)
+                .with_context(|| format!("reading endpoint {id}"))?
+                && scope.includes(endpoint.customer_id)
+            {
+                endpoints.push(SentaEndpoint::load(&store, endpoint)?);
+            }
+        }
+        Ok(endpoints)
     }
 
     /// Returns `REview`'s active list and how far it has reached each Giganto

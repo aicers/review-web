@@ -32,6 +32,53 @@ use crate::graphql::customer::{
 };
 pub use crate::graphql::{ParsedCertificate, TimeSeriesGenerationPolicy};
 
+/// The manager's view of the installation's host table.
+#[derive(Clone, Debug)]
+pub struct EtcHostsView {
+    /// True only when the installer's host table is usable and management is on.
+    pub managed: bool,
+    /// One entry per requested hostname, keyed by that hostname. May be empty
+    /// when `managed` is false.
+    pub hosts: HashMap<String, EtcHostsHost>,
+}
+
+/// The host table state of one host.
+#[derive(Clone, Debug)]
+pub struct EtcHostsHost {
+    /// The hostname is an installer host's first name, so its address is fixed
+    /// by the installer.
+    pub installer: bool,
+    /// The address the table currently gives this host, or `None` when unknown.
+    pub address: Option<IpAddr>,
+    /// The origin of the address currently in the table.
+    pub source: HostAddressSource,
+    /// The IP this host's Host Agent is connected from, or `None` when disconnected.
+    pub connection_address: Option<IpAddr>,
+    /// The last answer to `node.hosts` from this host's Host Agent, or `None`.
+    pub last_result: Option<HostsBlockOutcome>,
+}
+
+/// The origin of a host's address in the host table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostAddressSource {
+    /// An address fixed by the installer.
+    Installer,
+    /// The IP the Host Agent connects from.
+    Connection,
+    /// An address set by an operator.
+    Operator,
+}
+
+/// The last outcome of sending the host table to one Host Agent.
+#[derive(Clone, Debug)]
+pub struct HostsBlockOutcome {
+    /// The time of the last answer or timeout.
+    pub at: jiff::Timestamp,
+    /// `Ok` with conflicts for `Done`; `Err` with the refusal, error or timeout
+    /// message otherwise.
+    pub result: Result<Vec<review_protocol::types::node::NodeHostsConflict>, String>,
+}
+
 /// The source archive and its provenance supplied by an uploader.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SignatureSourceUpload {
@@ -56,6 +103,25 @@ pub enum SignatureIngestError {
     Transport,
     #[error("the source archive receiver is unavailable")]
     Unavailable,
+}
+
+/// An edit that may change the signature snapshot delivered to engines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignatureSnapshotMutation<'a> {
+    ApplySourceVersion {
+        version_id: u64,
+    },
+    SetSourceEnabled {
+        source: review_protocol::types::SignatureSource,
+        enabled: bool,
+    },
+    SetRuleEnabled {
+        source: review_protocol::types::SignatureSource,
+        rule_id: &'a str,
+        enabled: bool,
+        /// Account to record when disabling the rule.
+        account: &'a str,
+    },
 }
 
 /// Filters on the rules of applied source versions.
@@ -87,6 +153,34 @@ pub struct SignatureRulePage {
 
 #[async_trait]
 pub trait AgentManager: Send + Sync {
+    /// Validates and commits a signature edit as one operation.
+    ///
+    /// Use the exclusive store guard shared with reconversion to check the
+    /// edit, including whether it is a no-op. For a change, check the complete
+    /// prospective snapshot, including all rulesets and disabled rule IDs
+    /// that would be delivered, against the backend's encoded-size and
+    /// decode-allocation limits. Hold the same guard through commit and release
+    /// it before returning. Only a committed change advances the signature push
+    /// revision.
+    ///
+    /// Returns `true` after committing a change and `false` when a source or
+    /// rule already has the requested setting. Preserve the existing version
+    /// state checks and record the account and time when disabling a rule.
+    /// The caller requests delivery after a successful change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the edit is unsupported, fails validation, or
+    /// cannot be committed. Signature state and push revision are preserved
+    /// on error. Version errors retain their `review_database::SignatureError`
+    /// so the caller can report the existing GraphQL error codes.
+    async fn apply_signature_mutation(
+        &self,
+        _mutation: SignatureSnapshotMutation<'_>,
+    ) -> Result<bool, anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
     /// Sends the current signature rule sets to the given engine lookup keys.
     ///
     /// An empty slice targets every connected Semi-supervised Engine. Returns
@@ -322,6 +416,32 @@ pub trait AgentManager: Send + Sync {
         _hostname: &str,
         _servers: &[String],
     ) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Requests a host table distribution and waits for a distribution that
+    /// starts after this request to finish: every connected Host Agent has
+    /// answered, or 10 seconds have passed. Returns at once when the table is
+    /// not managed.
+    /// A Host Agent's failure is not this call's failure; no per-host result is
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manager cannot request or await distribution.
+    /// The default implementation always returns an unsupported error.
+    async fn distribute_etc_hosts(&self) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Reports whether the host table is managed and the state of each
+    /// requested hostname, matched byte-exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manager cannot read the host table state.
+    /// The default implementation always returns an unsupported error.
+    async fn etc_hosts_view(&self, _hostnames: &[String]) -> Result<EtcHostsView, anyhow::Error> {
         Err(anyhow!("Not supported"))
     }
 

@@ -377,7 +377,7 @@ pub(crate) fn authenticate(
     let identity = authenticator.authenticate(cert)?;
 
     let auth = auth?;
-    let (role, _customer_ids) = validate_context_jwt(auth.token(), cert)?;
+    let (role, _customer_ids, _exp) = validate_context_jwt(auth.token(), cert)?;
     Ok(IngressActor {
         name: format!(
             "{}.{}.{}",

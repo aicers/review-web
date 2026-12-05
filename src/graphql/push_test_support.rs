@@ -299,6 +299,7 @@ fn agent(key: &str, kind: AgentKind) -> Agent {
 /// Stores a node of `customer_id` at `hostname` running hog and piglet.
 pub(super) fn insert_node(schema: &TestSchema, customer_id: u32, hostname: &str) {
     let node = Node {
+        host_address: None,
         id: u32::MAX,
         name: hostname.to_string(),
         name_draft: Some(hostname.to_string()),

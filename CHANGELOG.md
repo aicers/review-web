@@ -4,6 +4,38 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.73.1](https://github.com/aicers/review-web/compare/0.73.0...0.73.1) - 2026-12-05
+
+### Added
+
+- add GraphQL host addresses and hosts-block distribution ([#1360](https://github.com/aicers/review-web/pull/1360))
+
+## [0.73.0](https://github.com/aicers/review-web/compare/0.72.2...0.73.0) - 2026-12-03
+
+### Added
+
+- [**breaking**] replace legacy subscriptions with detection arrival notifications ([#1354](https://github.com/aicers/review-web/pull/1354))
+
+## [0.72.2](https://github.com/aicers/review-web/compare/0.72.1...0.72.2) - 2026-12-03
+
+### Added
+
+- add endpoint lookup by IP and delete IP history with customer data ([#1349](https://github.com/aicers/review-web/pull/1349))
+
+### Other
+
+- *(deps)* move review-database to 0.79.1 ([#1353](https://github.com/aicers/review-web/pull/1353))
+
+## [0.72.1](https://github.com/aicers/review-web/compare/0.72.0...0.72.1) - 2026-12-03
+
+### Added
+
+- expose Sysmon 4/16/255, AMSI and ETW raw event bodies in GraphQL ([#1347](https://github.com/aicers/review-web/pull/1347))
+
+### Other
+
+- update shared instruction blocks to 0.6.6 ([#1340](https://github.com/aicers/review-web/pull/1340))
+
 ## [0.72.0](https://github.com/aicers/review-web/compare/0.71.0...0.72.0) - 2026-11-29
 
 ### Added

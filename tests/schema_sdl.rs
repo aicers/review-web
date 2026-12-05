@@ -849,15 +849,19 @@ fn schema_has_one_detection_event_type_and_no_replaced_shapes() {
     ] {
         assert!(!sdl.contains(removed), "{removed:?}: {REGENERATE}");
     }
-    // The threat level is gone; the only field of that name is the level of
-    // a Windows event log record.
+    // The threat level is gone; only Windows event log and ETW records
+    // carry a field of that name.
     assert!(
         !definition(&sdl, "type DetectionEvent {").contains("\tlevel:"),
         "{REGENERATE}"
     );
-    assert_eq!(sdl.matches("\tlevel:").count(), 1, "{REGENERATE}");
+    assert_eq!(sdl.matches("\tlevel:").count(), 2, "{REGENERATE}");
     assert!(
         definition(&sdl, "type WindowsEventLogBody {").contains("\n\tlevel: Int\n"),
+        "{REGENERATE}"
+    );
+    assert!(
+        definition(&sdl, "type EtwBody {").contains("\n\tlevel: Int!\n"),
         "{REGENERATE}"
     );
     // A detection event no longer carries a learning method; the only field of
@@ -928,9 +932,9 @@ fn enum_values(sdl: &str, name: &str) -> Vec<String> {
     values
 }
 
-/// The Clumit Endpoint members keep their positions, followed by ARP.
+/// New endpoint members follow ARP, preserving every existing position.
 #[test]
-fn endpoint_members_keep_their_positions_before_arp() {
+fn endpoint_members_keep_their_positions_around_arp() {
     let sdl = rendered_sdl();
 
     let members = union_members(&sdl, "PrimarySubject");
@@ -946,7 +950,7 @@ fn endpoint_members_keep_their_positions_before_arp() {
     );
 
     let members = union_members(&sdl, "RawEventBody");
-    assert_eq!(members.len(), 45);
+    assert_eq!(members.len(), 50);
     assert_eq!(members[..2], ["ConnBody", "DnsBody"]);
     assert_eq!(
         members[34..],
@@ -962,6 +966,11 @@ fn endpoint_members_keep_their_positions_before_arp() {
             "JournaldBody",
             "AuditdBody",
             "ArpBody",
+            "SysmonServiceStateChangeBody",
+            "SysmonConfigChangeBody",
+            "SysmonErrorBody",
+            "AmsiBody",
+            "EtwBody",
         ]
     );
 
@@ -978,6 +987,11 @@ fn endpoint_members_keep_their_positions_before_arp() {
             "JOURNALD",
             "AUDITD",
             "ARP",
+            "SYSMON_SERVICE_STATE_CHANGE",
+            "SYSMON_CONFIG_CHANGE",
+            "SYSMON_ERROR",
+            "AMSI",
+            "ETW",
         ]
     );
 
@@ -1090,5 +1104,140 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
     assert_eq!(
         details[sigma + 1..],
         ["ArpDhcpMismatchDetail", "RogueDhcpServerDetail"]
+    );
+}
+
+/// Endpoint depth bodies expose every protocol field with its full range
+/// and preserve the distinction between nullable and required values.
+#[test]
+fn endpoint_depth_bodies_have_the_protocol_shapes() {
+    let sdl = rendered_sdl();
+    for (header, expected) in [
+        (
+            "type SysmonServiceStateChangeBody {",
+            vec![
+                "agentName: String!",
+                "agentId: String!",
+                "state: String!",
+                "version: String!",
+                "schemaVersion: String!",
+                "endpoint: SentaEndpointHeader",
+            ],
+        ),
+        (
+            "type SysmonConfigChangeBody {",
+            vec![
+                "agentName: String!",
+                "agentId: String!",
+                "configuration: String!",
+                "configurationFileHash: String!",
+                "endpoint: SentaEndpointHeader",
+            ],
+        ),
+        (
+            "type SysmonErrorBody {",
+            vec![
+                "agentName: String!",
+                "agentId: String!",
+                "id: String!",
+                "description: String!",
+                "endpoint: SentaEndpointHeader",
+            ],
+        ),
+        (
+            "type AmsiBody {",
+            vec![
+                "appName: String!",
+                "appFamily: String!",
+                "contentName: String",
+                "session: StringNumber",
+                "processId: StringNumber",
+                "processStartTime: StringNumber",
+                "processImage: String",
+                "userSid: String",
+                "contentState: String!",
+                "contentText: String",
+                "contentBytes: String",
+                "originalSize: StringNumber!",
+                "truncated: Boolean!",
+                "contentSha256: String!",
+                "storedSha256: String",
+                "suppressedCount: StringNumber",
+                "providerDropped: StringNumber!",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+        (
+            "type EtwBody {",
+            vec![
+                "provider: String!",
+                "providerGuid: String!",
+                "eventId: Int!",
+                "version: Int!",
+                "level: Int!",
+                "opcode: Int!",
+                "task: Int!",
+                "keywords: StringNumber!",
+                "processId: StringNumber!",
+                "threadId: StringNumber!",
+                "processStartTime: StringNumber",
+                "processImage: String",
+                "properties: [SentaEndpointLogField!]!",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+    ] {
+        let fields: Vec<_> = definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(fields, expected, "{header}");
+    }
+}
+
+#[test]
+fn subscription_surface_is_detection_arrivals_only() {
+    fn fields(sdl: &str, name: &str) -> Vec<String> {
+        let start = format!("type {name} {{\n");
+        let body = sdl
+            .split_once(&start)
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        let mut description = false;
+        body.lines()
+            .map(str::trim)
+            .filter(|line| {
+                if *line == "\"\"\"" {
+                    description = !description;
+                    false
+                } else {
+                    !description && !line.is_empty()
+                }
+            })
+            .map(str::to_string)
+            .collect()
+    }
+    let sdl = rendered_sdl();
+    assert!(!sdl.contains("eventStream"));
+    assert!(!sdl.contains("rankedOutlierStream"));
+    assert_eq!(
+        fields(&sdl, "Subscription"),
+        ["detectionEventArrivals: DetectionEventArrivals!"]
+    );
+    assert_eq!(
+        fields(&sdl, "DetectionEventArrivals"),
+        [
+            "epoch: String!",
+            "snapshot: Boolean!",
+            "customers: [CustomerArrivalVersion!]!"
+        ]
+    );
+    assert_eq!(
+        fields(&sdl, "CustomerArrivalVersion"),
+        ["customerId: ID!", "version: String!"]
     );
 }

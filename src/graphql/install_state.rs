@@ -603,6 +603,7 @@ mod tests {
         external_services: Vec<ExternalService>,
     ) -> u32 {
         let node = Node {
+            host_address: None,
             id: u32::MAX,
             name: name.to_string(),
             name_draft: Some(name.to_string()),
@@ -2880,6 +2881,7 @@ mod tests {
             crate::maintenance::MaintenanceGate::new(),
             crate::active_query::ActiveQuerySendGate::default(),
             Arc::new(crate::customer_data_deletion::CustomerDataDeletionTaskManager::default()),
+            tokio::sync::watch::channel(crate::DetectionArrivalTable::default()).1,
         );
 
         let res = schema

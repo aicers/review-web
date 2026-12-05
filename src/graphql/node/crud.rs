@@ -29,6 +29,15 @@ use crate::{graphql::query_with_constraints, info_with_caller};
 
 #[Object]
 impl NodeQuery {
+    /// Whether the installer's host table is usable and managed.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn etc_hosts_managed(&self, ctx: &Context<'_>) -> Result<bool> {
+        let manager = ctx.data::<super::super::SharedAgentManager>()?;
+        Ok(manager.etc_hosts_view(&[]).await?.managed)
+    }
+
     /// A list of nodes.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
@@ -111,6 +120,20 @@ impl NodeQuery {
 
 #[Object]
 impl NodeMutation {
+    /// Sets the operator's host-to-host address, or clears it for automatic selection.
+    /// `old` is the operator-set value read by the caller, or null when none.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn update_node_host_address(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        old: Option<String>,
+        new: Option<String>,
+    ) -> Result<ID> {
+        super::host_address::update(ctx, id, old.as_deref(), new.as_deref()).await
+    }
+
     /// Inserts a new node, returning the ID of the new node.
     ///
     /// A `runAsRootDraft` that is not null on an agent whose kind is not `SENSOR` is refused, naming
@@ -220,6 +243,7 @@ impl NodeMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.node_map();
         let value = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: name.clone(),
             name_draft: Some(name),
@@ -262,51 +286,54 @@ impl NodeMutation {
         ctx: &Context<'_>,
         #[graphql(validator(min_items = 1))] ids: Vec<ID>,
     ) -> Result<Vec<String>> {
-        let store = crate::graphql::get_store(ctx)?;
-        let users_customers = customer_access::users_customers(ctx)?;
-        let map = store.node_map();
-        let ids = ids
-            .into_iter()
-            .map(|id| id.as_str().parse::<u32>().map_err(|_| "invalid ID".into()))
-            .collect::<Result<Vec<u32>>>()?;
+        let removed =
+            {
+                let store = crate::graphql::get_store(ctx)?;
+                let users_customers = customer_access::users_customers(ctx)?;
+                let map = store.node_map();
+                let ids = ids
+                    .into_iter()
+                    .map(|id| id.as_str().parse::<u32>().map_err(|_| "invalid ID".into()))
+                    .collect::<Result<Vec<u32>>>()?;
 
-        let mut nodes = Vec::with_capacity(ids.len());
-        for id in &ids {
-            // Check customer scoping before removing
-            let Some(entry) = map.get_by_id(*id)? else {
-                return Err("no such node".into());
+                let mut nodes = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    // Check customer scoping before removing
+                    let Some(entry) = map.get_by_id(*id)? else {
+                        return Err("no such node".into());
+                    };
+                    if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
+                        return Err("Forbidden".into());
+                    }
+                    nodes.push(entry);
+                }
+                customer_deletion_guard::check_customers(
+                    &store,
+                    nodes
+                        .iter()
+                        .filter_map(|(node, _, _)| node.profile.as_ref())
+                        .map(|profile| profile.customer_id),
+                )?;
+                // Only `removeService` removes an installed instance. Refuse a node that
+                // holds one or whose rows cannot all be read.
+                installed_guard::check_removal(nodes.iter().map(|(node, agents, services)| {
+                    (node, agents.as_slice(), services.as_slice())
+                }))?;
+
+                let mut removed = Vec::<String>::with_capacity(ids.len());
+                for id in ids {
+                    let (key, _invalid_agents, _invalid_external_services) = map.remove(id)?;
+
+                    let name = match String::from_utf8(key) {
+                        Ok(key) => key,
+                        Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
+                    };
+                    info_with_caller!(ctx, "Node {name} has been deleted");
+                    removed.push(name);
+                }
+                removed
             };
-            if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
-                return Err("Forbidden".into());
-            }
-            nodes.push(entry);
-        }
-        customer_deletion_guard::check_customers(
-            &store,
-            nodes
-                .iter()
-                .filter_map(|(node, _, _)| node.profile.as_ref())
-                .map(|profile| profile.customer_id),
-        )?;
-        // Only `removeService` removes an installed instance, so a node that holds one, or whose
-        // rows cannot all be read, is not removed.
-        installed_guard::check_removal(
-            nodes
-                .iter()
-                .map(|(node, agents, services)| (node, agents.as_slice(), services.as_slice())),
-        )?;
-
-        let mut removed = Vec::<String>::with_capacity(ids.len());
-        for id in ids {
-            let (key, _invalid_agents, _invalid_external_services) = map.remove(id)?;
-
-            let name = match String::from_utf8(key) {
-                Ok(key) => key,
-                Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
-            };
-            info_with_caller!(ctx, "Node {name} has been deleted");
-            removed.push(name);
-        }
+        super::host_address::distribute(ctx).await;
         Ok(removed)
     }
 
@@ -535,6 +562,7 @@ mod tests {
         let schema = TestSchema::new().await;
         let store = schema.store();
         let node = database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "multi-instance".to_string(),
             name_draft: Some("multi-instance".to_string()),

@@ -11,6 +11,7 @@ mod engine_write;
 // `pub(super)` so `graphql::operation_attempt` reaches `bind_package_class`:
 // the class binding has one comparison site for the whole crate.
 pub(super) mod deploy;
+mod host_address;
 mod input;
 mod installed_guard;
 mod privilege_profile;
@@ -607,6 +608,11 @@ impl From<review_database::Node> for Node {
 
 #[Object]
 impl Node {
+    /// The host-to-host address and this Host Agent's last host table answer.
+    async fn host_address(&self, ctx: &Context<'_>) -> Option<host_address::NodeHostAddress> {
+        host_address::load(ctx, self.inner.profile.as_ref()).await
+    }
+
     async fn id(&self) -> ID {
         ID(self.inner.id.to_string())
     }
@@ -1087,6 +1093,11 @@ pub(super) struct NodeStatus {
 
 #[ComplexObject]
 impl NodeStatus {
+    /// The host-to-host address and this Host Agent's last host table answer.
+    async fn host_address(&self, ctx: &Context<'_>) -> Option<host_address::NodeHostAddress> {
+        host_address::load(ctx, self.profile.as_ref().map(|profile| &profile.inner)).await
+    }
+
     async fn id(&self) -> ID {
         ID(self.id.to_string())
     }

@@ -119,6 +119,7 @@ mod tests {
         store
             .node_map()
             .put(&Node {
+                host_address: None,
                 id: u32::MAX,
                 name: "hog".to_string(),
                 name_draft: Some("hog".to_string()),

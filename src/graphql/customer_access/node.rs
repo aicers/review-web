@@ -80,6 +80,7 @@ mod tests {
 
     fn test_node(customer_id: u32) -> review_database::Node {
         review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "draft-only".to_string(),
             name_draft: Some("draft-only".to_string()),
@@ -199,6 +200,7 @@ mod tests {
     #[test]
     fn test_can_access_node_profile_allowed() {
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node-with-profile".to_string(),
             name_draft: Some("node-with-profile".to_string()),
@@ -223,6 +225,7 @@ mod tests {
     #[test]
     fn test_can_access_node_profile_forbidden() {
         let node = review_database::Node {
+            host_address: None,
             id: u32::MAX,
             name: "node-with-profile".to_string(),
             name_draft: Some("node-with-profile".to_string()),

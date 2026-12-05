@@ -566,6 +566,11 @@ mod tests {
             RawEventKind::DnsQuery,
             RawEventKind::Netflow5,
             RawEventKind::Arp,
+            RawEventKind::SysmonServiceStateChange,
+            RawEventKind::SysmonConfigChange,
+            RawEventKind::SysmonError,
+            RawEventKind::Amsi,
+            RawEventKind::Etw,
         ] {
             assert_eq!(raw_event_kind_name(kind), None, "{kind:?}");
         }

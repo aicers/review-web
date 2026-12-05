@@ -3396,8 +3396,8 @@ fn customer_endpoint_ids(store: &Store, customer_id: u32) -> anyhow::Result<Vec<
 /// customer. Per endpoint, it deletes the unenroll request, the document
 /// results, the commands, the status report, the endpoint events, the
 /// Giganto losses and Giganto last-received rows, and then the endpoint row.
-/// It then deletes the customer's enrollment attempts, its keyset documents,
-/// current documents and address-document roots, and last its
+/// It then deletes all of the customer's IP history, its enrollment attempts,
+/// keyset documents, current documents and address-document roots, and last its
 /// endpoint-customer row. What is already gone is skipped, so a resumed
 /// Review stage deletes whatever is left.
 ///
@@ -3445,6 +3445,10 @@ fn delete_endpoint_rows(store: &Store, customer_id: u32) -> anyhow::Result<()> {
             .delete(endpoint_id)
             .with_context(|| context("row"))?;
     }
+    store
+        .senta_endpoint_ip_history_map()
+        .delete_customer(customer_id)
+        .with_context(|| format!("deleting the IP history of customer {customer_id}"))?;
     let attempts = store.senta_endpoint_enrollment_attempt_map();
     for attempt in attempts
         .of_customer(customer_id)
@@ -3822,7 +3826,7 @@ mod tests {
     use review_database::{
         Agent, AgentStatus, ExternalService, ExternalServiceStatus, HostNetworkGroup,
         ModelInstance, NetworkListEntry, NodeProfile, OperationFailureKind, OperationPhase,
-        OperationRetryPolicy, OwnedNetwork, event::NetworkType,
+        OperationRetryPolicy, OwnedNetwork, SentaEndpointIpHistory, event::NetworkType,
     };
     use rocksdb::{OptimisticTransactionDB, Options, SingleThreaded};
 
@@ -4826,6 +4830,7 @@ mod tests {
         )
         .unwrap();
         let node = Node {
+            host_address: None,
             id: 0,
             name: hostname.to_string(),
             name_draft: None,
@@ -5638,6 +5643,7 @@ mod tests {
     fn draft_only_nodes_are_not_deletion_targets() {
         let test_store = TestStore::new();
         let node = Node {
+            host_address: None,
             id: 0,
             name: "draft".to_string(),
             name_draft: Some("draft".to_string()),
@@ -6536,6 +6542,7 @@ mod tests {
             let engine_node = store
                 .node_map()
                 .put(&Node {
+                    host_address: None,
                     id: 0,
                     name: "engine.one.example".to_string(),
                     name_draft: None,
@@ -6997,6 +7004,7 @@ mod tests {
         )
         .unwrap();
         let node = Node {
+            host_address: None,
             id: 0,
             name: hostname.to_string(),
             name_draft: None,
@@ -8248,6 +8256,7 @@ mod tests {
             .unwrap()
             .node_map()
             .put(&Node {
+                host_address: None,
                 id: 0,
                 name: hostname.to_string(),
                 name_draft: None,
@@ -8295,6 +8304,7 @@ mod tests {
             .unwrap()
             .node_map()
             .put(&Node {
+                host_address: None,
                 id: 0,
                 name: hostname.to_string(),
                 name_draft: None,
@@ -10183,6 +10193,7 @@ server_name = "{server_name}"
                 .unwrap()
                 .node_map()
                 .put(&Node {
+                    host_address: None,
                     id: 0,
                     name: "other.example".to_string(),
                     name_draft: None,
@@ -12494,6 +12505,7 @@ server_name = "{server_name}"
                 .unwrap()
                 .node_map()
                 .put(&Node {
+                    host_address: None,
                     id: 0,
                     name: "other.example".to_string(),
                     name_draft: None,
@@ -13798,6 +13810,127 @@ server_name = "{server_name}"
             review.status,
             review.error,
         )
+    }
+
+    /// Seeds IP history including an endpoint absent from both the job and
+    /// the endpoint table, and other-customer rows sharing endpoint ids.
+    fn put_ip_history(test_store: &TestStore) {
+        const HISTORY_ONLY: Uuid = Uuid::from_u128(0x74);
+        let store = read_store(&test_store.store).unwrap();
+        let history = store.senta_endpoint_ip_history_map();
+        let addresses = ["192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()];
+        for (customer, endpoints) in [
+            (
+                7,
+                vec![LISTED_WITH_ROW, LISTED_ONLY, ROW_ONLY, HISTORY_ONLY],
+            ),
+            (8, vec![OTHER_ENDPOINT, LISTED_WITH_ROW, HISTORY_ONLY]),
+        ] {
+            for endpoint in endpoints {
+                for seen_at in [0, 1, 1_000_000_000_000] {
+                    history
+                        .record(customer, endpoint, &addresses, seen_at)
+                        .unwrap();
+                }
+            }
+        }
+        assert!(
+            store
+                .senta_endpoint_map()
+                .get(HISTORY_ONLY)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !store
+                .customer_data_deletion_map()
+                .get(7)
+                .unwrap()
+                .unwrap()
+                .endpoint_ids
+                .contains(&HISTORY_ONLY)
+        );
+        assert_eq!(ip_history(&store, 7).len(), 16);
+        assert_eq!(ip_history(&store, 8).len(), 12);
+    }
+
+    fn ip_history(store: &Store, customer_id: u32) -> Vec<SentaEndpointIpHistory> {
+        store
+            .senta_endpoint_ip_history_map()
+            .iter()
+            .map(Result::unwrap)
+            .filter(|row| row.customer_id == customer_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn customer_deletion_removes_all_its_ip_history_and_preserves_other_customers() {
+        let test_store = TestStore::new();
+        let hosts = put_endpoint_detection_customers(&test_store, false);
+        put_ip_history(&test_store);
+        let other = ip_history(&read_store(&test_store.store).unwrap(), 8);
+        assert_eq!(
+            run_customer_7_review_stage(&test_store, &hosts).await,
+            CustomerDataDeletionStatus::Succeeded
+        );
+        let store = read_store(&test_store.store).unwrap();
+        assert_eq!(ip_history(&store, 7), Vec::<SentaEndpointIpHistory>::new());
+        assert_eq!(ip_history(&store, 8), other);
+    }
+
+    #[tokio::test]
+    async fn customer_ip_history_deletion_resumes_after_partial_endpoint_stage_failure() {
+        let test_store = TestStore::new();
+        let hosts = put_endpoint_detection_customers(&test_store, false);
+        put_ip_history(&test_store);
+        let other = ip_history(&read_store(&test_store.store).unwrap(), 8);
+        let failed_once = Arc::new(AtomicBool::new(false));
+        let fails = Arc::clone(&failed_once);
+        let hook_store = Arc::clone(&test_store.store);
+        let _hook = HookGuard::install(
+            &test_store.store,
+            Arc::new(move |stage, _| {
+                if stage == Stage::Endpoints && !fails.swap(true, Ordering::SeqCst) {
+                    // Simulate an interrupted endpoint stage after some history
+                    // and an endpoint row have already been removed.
+                    let store = read_store(&hook_store)?;
+                    assert_eq!(
+                        store
+                            .senta_endpoint_ip_history_map()
+                            .delete_endpoint(LISTED_ONLY)?,
+                        4
+                    );
+                    store.senta_endpoint_map().delete(LISTED_WITH_ROW)?;
+                    bail!("injected failure after partial IP history deletion");
+                }
+                Ok(())
+            }),
+        );
+        assert_eq!(
+            run_customer_7_review_stage(&test_store, &hosts).await,
+            CustomerDataDeletionStatus::Failed
+        );
+        {
+            let store = read_store(&test_store.store).unwrap();
+            assert_eq!(ip_history(&store, 7).len(), 12);
+            assert_eq!(ip_history(&store, 8), other);
+        }
+        assert_eq!(
+            run_customer_7_review_stage(&test_store, &hosts).await,
+            CustomerDataDeletionStatus::Succeeded
+        );
+        {
+            let store = read_store(&test_store.store).unwrap();
+            assert_eq!(ip_history(&store, 7), Vec::<SentaEndpointIpHistory>::new());
+            assert_eq!(ip_history(&store, 8), other);
+        }
+        assert_eq!(
+            run_customer_7_review_stage(&test_store, &hosts).await,
+            CustomerDataDeletionStatus::Succeeded
+        );
+        let store = read_store(&test_store.store).unwrap();
+        assert_eq!(ip_history(&store, 7), Vec::<SentaEndpointIpHistory>::new());
+        assert_eq!(ip_history(&store, 8), other);
     }
 
     #[tokio::test]

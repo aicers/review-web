@@ -11,7 +11,6 @@ use crate::auth::MtlsIdentity;
 #[derive(Clone, Default)]
 pub(super) struct CapturedEvents {
     events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
-    notify: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Default)]
@@ -33,7 +32,6 @@ impl<S: Subscriber> Layer<S> for CapturedEvents {
         let mut fields = Fields::default();
         event.record(&mut fields);
         self.events.lock().unwrap().push(fields.0);
-        self.notify.notify_one();
     }
 }
 
@@ -69,23 +67,6 @@ impl CapturedEvents {
         assert_eq!(fields.get("caller").map(String::as_str), Some(caller));
         assert_eq!(fields.get("role").map(String::as_str), role);
         assert!(!fields.get("message").unwrap().contains("user="));
-    }
-
-    pub(super) async fn wait_for(&self, message: &str) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if self.events.lock().unwrap().iter().any(|fields| {
-                    fields
-                        .get("message")
-                        .is_some_and(|m| m.starts_with(message))
-                }) {
-                    break;
-                }
-                self.notify.notified().await;
-            }
-        })
-        .await
-        .expect("the subscription task must log its send failure");
     }
 }
 

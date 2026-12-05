@@ -113,6 +113,11 @@ pub(super) enum RawEventKind {
     Journald,
     Auditd,
     Arp,
+    SysmonServiceStateChange,
+    SysmonConfigChange,
+    SysmonError,
+    Amsi,
+    Etw,
 }
 
 #[cfg(test)]
@@ -177,6 +182,39 @@ mod tests {
             protocol::RawEventKind::from(arp),
             protocol::RawEventKind::Arp
         );
+    }
+
+    #[test]
+    fn endpoint_depth_kinds_keep_their_names_and_wire_numbers() {
+        use async_graphql::InputType;
+
+        for (kind, number, name) in [
+            (
+                protocol::RawEventKind::SysmonServiceStateChange,
+                34,
+                "SYSMON_SERVICE_STATE_CHANGE",
+            ),
+            (
+                protocol::RawEventKind::SysmonConfigChange,
+                46,
+                "SYSMON_CONFIG_CHANGE",
+            ),
+            (protocol::RawEventKind::SysmonError, 285, "SYSMON_ERROR"),
+            (protocol::RawEventKind::Amsi, 84, "AMSI"),
+            (protocol::RawEventKind::Etw, 85, "ETW"),
+        ] {
+            assert_eq!(u32::from(kind), number);
+            let graphql = RawEventKind::from(kind);
+            assert_eq!(
+                graphql.to_value(),
+                async_graphql::Value::Enum(async_graphql::Name::new(name))
+            );
+            assert_eq!(
+                RawEventKind::parse(Some(graphql.to_value())).unwrap(),
+                graphql
+            );
+            assert_eq!(protocol::RawEventKind::from(graphql), kind);
+        }
     }
 
     #[test]

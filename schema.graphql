@@ -382,6 +382,27 @@ enum AgentStatus {
 	UNKNOWN
 }
 
+type AmsiBody {
+	appName: String!
+	appFamily: String!
+	contentName: String
+	session: StringNumber
+	processId: StringNumber
+	processStartTime: StringNumber
+	processImage: String
+	userSid: String
+	contentState: String!
+	contentText: String
+	contentBytes: String
+	originalSize: StringNumber!
+	truncated: Boolean!
+	contentSha256: String!
+	storedSha256: String
+	suppressedCount: StringNumber
+	providerDropped: StringNumber!
+	endpoint: SentaEndpointHeader!
+}
+
 type ApplyAgentConfigOutput {
 	"""
 	One entry per agent or Giganto service for which a notify or a re-apply was attempted.
@@ -1220,6 +1241,11 @@ type CsvColumnExtraConfig {
 	columnTopN: [Boolean!]
 	column1: [Boolean!]
 	columnN: [Boolean!]
+}
+
+type CustomerArrivalVersion {
+	customerId: ID!
+	version: String!
 }
 
 """
@@ -3004,6 +3030,12 @@ type DetectionEventArrivalPage {
 	hasMore: Boolean!
 }
 
+type DetectionEventArrivals {
+	epoch: String!
+	snapshot: Boolean!
+	customers: [CustomerArrivalVersion!]!
+}
+
 type DetectionEventConnection {
 	"""
 	Information to aid in pagination.
@@ -3518,6 +3550,23 @@ type EtSignatureDetail {
 	homeNetFallback: Boolean!
 	eventChannel: String
 	eventId: StringNumber
+}
+
+type EtwBody {
+	provider: String!
+	providerGuid: String!
+	eventId: Int!
+	version: Int!
+	level: Int!
+	opcode: Int!
+	task: Int!
+	keywords: StringNumber!
+	processId: StringNumber!
+	threadId: StringNumber!
+	processStartTime: StringNumber
+	processImage: String
+	properties: [SentaEndpointLogField!]!
+	endpoint: SentaEndpointHeader!
 }
 
 input EventListFilterInput {
@@ -4188,6 +4237,31 @@ type HostSubject {
 	The role the host plays in the threat.
 	"""
 	role: ThreatRole!
+}
+
+"""
+A name whose address outside the managed block conflicts with the requested address.
+"""
+type HostsBlockConflict {
+	name: String!
+	existing: String!
+	requested: String!
+}
+
+"""
+The Host Agent's last answer to the host table.
+"""
+type HostsBlockResult {
+	at: DateTime!
+	"""
+	True when the Host Agent wrote the block as requested.
+	"""
+	applied: Boolean!
+	"""
+	The refusal, error or timeout message, or null when the block was written.
+	"""
+	error: String
+	conflicts: [HostsBlockConflict!]!
 }
 
 type HttpBody {
@@ -5435,6 +5509,11 @@ type Mutation {
 	"""
 	applyAgentConfig(nodeId: ID!, agentKeys: [String!]): ApplyAgentConfigOutput!
 	"""
+	Sets the operator's host-to-host address, or clears it for automatic selection.
+	`old` is the operator-set value read by the caller, or null when none.
+	"""
+	updateNodeHostAddress(id: ID!, old: String, new: String): ID!
+	"""
 	Inserts a new node, returning the ID of the new node.
 	
 	A `runAsRootDraft` that is not null on an agent whose kind is not `SENSOR` is refused, naming
@@ -6486,6 +6565,10 @@ type NfsBody {
 }
 
 type Node {
+	"""
+	The host-to-host address and this Host Agent's last host table answer.
+	"""
+	hostAddress: NodeHostAddress
 	id: ID!
 	name: String!
 	nameDraft: String
@@ -6533,6 +6616,34 @@ type NodeEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+The host-to-host address and the Host Agent's last host table answer.
+"""
+type NodeHostAddress {
+	"""
+	The address other hosts' blocks currently get for this host, or null when unknown.
+	"""
+	address: String
+	source: NodeHostAddressSource!
+	"""
+	The IP this host's Host Agent is connected from, or null when not connected.
+	"""
+	connectionAddress: String
+	"""
+	The last answer of this host's Host Agent to the host table, or null when none.
+	"""
+	hostsBlock: HostsBlockResult
+}
+
+"""
+The origin of the host-to-host address in the managed host table.
+"""
+enum NodeHostAddressSource {
+	INSTALLER
+	CONNECTION
+	OPERATOR
 }
 
 input NodeInput {
@@ -6593,6 +6704,10 @@ type NodeStatus {
 	state the host reports.
 	"""
 	externalServices: [ExternalServiceSnapshot!]!
+	"""
+	The host-to-host address and this Host Agent's last host table answer.
+	"""
+	hostAddress: NodeHostAddress
 	id: ID!
 	"""
 	The RAM size in bytes within the range representable by a `u64`.
@@ -7618,6 +7733,11 @@ type Query {
 	"""
 	endpoints(customerId: ID, standing: String, connected: Boolean, after: String, before: String, first: Int, last: Int): SentaEndpointConnection!
 	"""
+	Lists the customer's endpoints that used `ip` at `at`, including a
+	five-minute margin, in ascending endpoint id order.
+	"""
+	endpointsByIp(customerId: ID!, ip: String!, at: DateTime!): [SentaEndpoint!]!
+	"""
 	Returns `REview`'s active list and how far it has reached each Giganto
 	node.
 	"""
@@ -7777,6 +7897,10 @@ type Query {
 	A network for the given ID.
 	"""
 	network(id: ID!): Network!
+	"""
+	Whether the installer's host table is usable and managed.
+	"""
+	etcHostsManaged: Boolean!
 	"""
 	A list of nodes.
 	"""
@@ -8336,7 +8460,7 @@ type RawAccessReadBody {
 """
 The body of the raw event a detection event is about.
 """
-union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody
+union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | AmsiBody | EtwBody
 
 """
 A raw event, named by its kind, the name of its sensor and its time.
@@ -8405,6 +8529,11 @@ enum RawEventKind {
 	JOURNALD
 	AUDITD
 	ARP
+	SYSMON_SERVICE_STATE_CHANGE
+	SYSMON_CONFIG_CHANGE
+	SYSMON_ERROR
+	AMSI
+	ETW
 }
 
 type RawEventTarget {
@@ -9946,31 +10075,9 @@ A set of subscription defined in the schema.
 """
 type Subscription {
 	"""
-	A stream of detection events with timestamp on or after `start`.
-	
-	Each detection model is tracked on its own: a poll delivers, in key
-	order, every event whose time is at or after its model's next-delivery
-	time, and delivering an event moves only that model's time, to just
-	past the event's time.
+	Notifies the caller to re-read detection events by arrival for changed customers.
 	"""
-	eventStream(		start: DateTime!,
-		"""
-		The fetch interval in seconds, from 1 to 86400 (one day) inclusive. Omitted or null values use 20 seconds.
-		"""
-		fetchInterval: Int,		eventStuckCheckInterval: Int
-	): DetectionEvent!
-	"""
-	Streams the outliers stored from `start` on, of the models that belong
-	to the customers the caller had when the subscription started.
-	
-	Each fetch reads at most 100 models, counted among those models only.
-	"""
-	rankedOutlierStream(		start: DateTime!,
-		"""
-		The fetch interval in seconds, from 1 to 86400 (one day) inclusive. Omitted or null values use 60 seconds.
-		"""
-		fetchInterval: Int
-	): RankedOutlier!
+	detectionEventArrivals: DetectionEventArrivals!
 }
 
 type SuspiciousTlsTrafficDetail {
@@ -9978,6 +10085,31 @@ type SuspiciousTlsTrafficDetail {
 	The detection model, always `SUSPICIOUS_TLS_TRAFFIC`.
 	"""
 	detectionModel: DetectionModel!
+}
+
+type SysmonConfigChangeBody {
+	agentName: String!
+	agentId: String!
+	configuration: String!
+	configurationFileHash: String!
+	endpoint: SentaEndpointHeader
+}
+
+type SysmonErrorBody {
+	agentName: String!
+	agentId: String!
+	id: String!
+	description: String!
+	endpoint: SentaEndpointHeader
+}
+
+type SysmonServiceStateChangeBody {
+	agentName: String!
+	agentId: String!
+	state: String!
+	version: String!
+	schemaVersion: String!
+	endpoint: SentaEndpointHeader
 }
 
 """

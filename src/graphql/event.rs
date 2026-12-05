@@ -9,25 +9,20 @@ mod group;
 #[allow(clippy::await_holding_lock)]
 mod tests;
 
-use std::{cmp, collections::HashMap, sync::Arc};
+use std::cmp;
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
 use async_graphql::{
-    Context, ID, InputObject, Object, Result, StringNumber, Subscription,
+    Context, ID, InputObject, Object, Result, StringNumber,
     connection::{Connection, Edge, EmptyFields},
-    resolver_utils::EnumType,
 };
-use futures::channel::mpsc::{UnboundedSender, unbounded};
-use futures_util::stream::Stream;
 use num_traits::FromPrimitive;
 use review_database::{
     self as database, IndexedTable, MAX_RAW_EVENT_KEYS, RawEventKey, Store, StoredDetectionEvent,
     TriagePolicyInput as DbTriagePolicyInput,
-    event::{Direction, EventDb, EventFilter, EventIterator, InternalNetworks, InvalidEvent},
+    event::{Direction, EventFilter, EventIterator, InternalNetworks, InvalidEvent},
     types::{Endpoint, EventCategory, HostNetworkGroup},
 };
-use review_protocol::types as protocol;
-use tokio::time;
 use tracing::{error, warn};
 
 use self::arrival::DetectionEventArrivalPage;
@@ -44,160 +39,8 @@ use super::{
 use crate::{error_with_caller, graphql::query, warn_with_caller};
 
 const DEFAULT_CONNECTION_SIZE: usize = 100;
-const DEFAULT_EVENT_FETCH_INTERVAL_SECS: u64 = 20;
-const DEFAULT_EVENT_STUCK_CHECK_INTERVAL_SECS: u64 = 300;
-const ADD_TIME_FOR_NEXT_COMPARE: i64 = 1;
-
-#[derive(Default)]
-pub(super) struct EventStream;
-
 #[derive(Default)]
 pub(super) struct EventQuery;
-
-#[Subscription]
-impl EventStream {
-    /// A stream of detection events with timestamp on or after `start`.
-    ///
-    /// Each detection model is tracked on its own: a poll delivers, in key
-    /// order, every event whose time is at or after its model's next-delivery
-    /// time, and delivering an event moves only that model's time, to just
-    /// past the event's time.
-    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
-        .or(RoleGuard::new(Role::SecurityAdministrator))
-        .or(RoleGuard::new(Role::SecurityManager))
-        .or(RoleGuard::new(Role::SecurityMonitor))")]
-    async fn event_stream(
-        &self,
-        ctx: &Context<'_>,
-        start: Timestamp,
-        #[graphql(
-            desc = "The fetch interval in seconds, from 1 to 86400 (one day) inclusive. Omitted or null values use 20 seconds.",
-            validator(
-                minimum = 1,
-                custom = "|value: &u64| async_graphql::validators::maximum(value, super::MAX_STREAM_FETCH_INTERVAL_SECS)"
-            )
-        )]
-        fetch_interval: Option<u64>,
-        event_stuck_check_interval: Option<u64>,
-    ) -> Result<impl Stream<Item = DetectionEvent> + use<>> {
-        use std::sync::RwLock;
-        let start = timestamp_nanos(start.into())?;
-        let store = ctx.data::<Arc<RwLock<Store>>>()?.clone();
-        let fetch_interval_secs = fetch_interval.unwrap_or(DEFAULT_EVENT_FETCH_INTERVAL_SECS);
-        let caller = crate::auth::Caller(ctx.data_opt::<crate::auth::MtlsIdentity>()).to_string();
-        let role = ctx
-            .data_opt::<super::RoleGuard>()
-            .map(|super::RoleGuard::Role(role)| *role);
-        let (tx, rx) = unbounded();
-        tokio::spawn(async move {
-            let fetch = fetch_events(
-                store,
-                start,
-                tx,
-                fetch_interval_secs,
-                event_stuck_check_interval,
-            )
-            .await;
-            if let Err(e) = fetch {
-                error_with_caller!(caller: caller, role: role, "Failed to fetch events: {e:?}");
-            }
-        });
-        Ok(rx)
-    }
-}
-
-/// How far an event stream has delivered, per detection model.
-struct StreamProgress {
-    /// The time below which no event is scanned for unless some model's
-    /// next-delivery time is still below it; the stuck check raises it.
-    floor: i64,
-    /// The next-delivery time of each detection model, in epoch nanoseconds.
-    next: HashMap<protocol::DetectionModel, i64>,
-}
-
-impl StreamProgress {
-    /// Starts every detection model, and the floor, at `start`.
-    fn new(start: i64) -> Self {
-        let next = DetectionModel::items()
-            .iter()
-            .map(|item| (protocol::DetectionModel::from(item.value), start))
-            .collect();
-        Self { floor: start, next }
-    }
-
-    /// Raises every model stuck at the floor to the smallest next-delivery
-    /// time above it, and the floor with them, if any model is above it.
-    fn advance_stuck(&mut self) {
-        let floor = self.floor;
-        let Some(raised) = self.next.values().copied().filter(|&t| t > floor).min() else {
-            return;
-        };
-        for time in self.next.values_mut() {
-            if *time == floor {
-                *time = raised;
-            }
-        }
-        self.floor = raised;
-    }
-
-    /// Returns the earliest next-delivery time, from which a poll scans.
-    fn scan_start(&self) -> i64 {
-        self.next.values().copied().min().unwrap_or(self.floor)
-    }
-
-    /// Delivers, in key order, every visible record at or after its model's
-    /// next-delivery time, moving that model's time just past each one.
-    fn poll(
-        &mut self,
-        events: &EventDb<'_>,
-        mut deliver: impl FnMut(i128, StoredDetectionEvent) -> Result<()>,
-    ) -> Result<()> {
-        let start_key = i128::from(self.scan_start()) << 64;
-        for item in events.iter_from(start_key, Direction::Forward) {
-            let (key, record) = item.map_err(|e| format!("Failed to read EventDb: {e:?}"))?;
-            let event_time = i64::try_from(key >> 64)?;
-            let Some(next) = self.next.get_mut(&record.event().detection_model) else {
-                continue;
-            };
-            if event_time >= *next {
-                *next = event_time + ADD_TIME_FOR_NEXT_COMPARE;
-                deliver(key, record)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-async fn fetch_events(
-    store: Arc<std::sync::RwLock<Store>>,
-    start_time: i64,
-    tx: UnboundedSender<DetectionEvent>,
-    fetch_interval_secs: u64,
-    event_stuck_check_interval: Option<u64>,
-) -> Result<()> {
-    let mut itv = time::interval(time::Duration::from_secs(fetch_interval_secs));
-    let stuck_check_interval =
-        event_stuck_check_interval.unwrap_or(DEFAULT_EVENT_STUCK_CHECK_INTERVAL_SECS);
-    let mut last_stuck_check = std::time::Instant::now();
-    let mut progress = StreamProgress::new(start_time);
-
-    loop {
-        itv.tick().await;
-
-        if last_stuck_check.elapsed().as_secs() >= stuck_check_interval {
-            progress.advance_stuck();
-            last_stuck_check = std::time::Instant::now();
-        }
-
-        let db = store
-            .read()
-            .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
-        progress.poll(&db.events(), |key, record| {
-            tx.unbounded_send(DetectionEvent::new(key, record))?;
-            Ok(())
-        })?;
-    }
-}
 
 #[Object]
 impl EventQuery {

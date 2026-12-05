@@ -24,6 +24,8 @@ pub(crate) fn is_host_kind(kind: &str) -> bool {
         "endpoint_windows_event_log" => "windows_event_log",
         "endpoint_journald" => "journald",
         "endpoint_auditd" => "auditd",
+        "endpoint_amsi" => "amsi",
+        "endpoint_etw" => "etw",
         _ => kind,
     };
     filter::RawEventKind::items().iter().any(|item| {
@@ -195,6 +197,11 @@ mod tests {
             "endpoint_windows_event_log",
             "endpoint_journald",
             "endpoint_auditd",
+            "sysmon_service_state_change",
+            "sysmon_config_change",
+            "sysmon_error",
+            "endpoint_amsi",
+            "endpoint_etw",
         ] {
             assert!(is_host_kind(name));
         }

@@ -97,6 +97,7 @@ pub(super) fn insert_generator_node_with(
         hostname: hostname.to_string(),
     };
     let node = Node {
+        host_address: None,
         id: u32::MAX,
         name: hostname.to_string(),
         name_draft: Some(hostname.to_string()),

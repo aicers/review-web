@@ -61,6 +61,11 @@ pub(super) enum RawEventBody<'a> {
     Journald(JournaldBody<'a>),
     Auditd(AuditdBody<'a>),
     Arp(ArpBody<'a>),
+    SysmonServiceStateChange(SysmonServiceStateChangeBody<'a>),
+    SysmonConfigChange(SysmonConfigChangeBody<'a>),
+    SysmonError(SysmonErrorBody<'a>),
+    Amsi(AmsiBody<'a>),
+    Etw(EtwBody<'a>),
 }
 
 impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
@@ -142,6 +147,15 @@ impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
             protocol::RawEventBody::Journald(body) => Self::Journald(JournaldBody(body)),
             protocol::RawEventBody::Auditd(body) => Self::Auditd(AuditdBody(body)),
             protocol::RawEventBody::Arp(body) => Self::Arp(ArpBody(body)),
+            protocol::RawEventBody::SysmonServiceStateChange(body) => {
+                Self::SysmonServiceStateChange(SysmonServiceStateChangeBody(body))
+            }
+            protocol::RawEventBody::SysmonConfigChange(body) => {
+                Self::SysmonConfigChange(SysmonConfigChangeBody(body))
+            }
+            protocol::RawEventBody::SysmonError(body) => Self::SysmonError(SysmonErrorBody(body)),
+            protocol::RawEventBody::Amsi(body) => Self::Amsi(AmsiBody(body)),
+            protocol::RawEventBody::Etw(body) => Self::Etw(EtwBody(body)),
         }
     }
 }
@@ -3478,4 +3492,230 @@ impl ArpBody<'_> {
 pub(super) fn mac_address(mac: [u8; 6]) -> String {
     let [byte0, byte1, byte2, byte3, byte4, byte5] = mac;
     format!("{byte0:02x}:{byte1:02x}:{byte2:02x}:{byte3:02x}:{byte4:02x}:{byte5:02x}")
+}
+
+/// The `SysmonServiceStateChange` raw event body.
+pub(super) struct SysmonServiceStateChangeBody<'a>(&'a raw_event::SysmonServiceStateChange);
+
+#[Object]
+impl SysmonServiceStateChangeBody<'_> {
+    async fn agent_name(&self) -> &str {
+        &self.0.agent_name
+    }
+
+    async fn agent_id(&self) -> &str {
+        &self.0.agent_id
+    }
+
+    async fn state(&self) -> &str {
+        &self.0.state
+    }
+
+    async fn version(&self) -> &str {
+        &self.0.version
+    }
+
+    async fn schema_version(&self) -> &str {
+        &self.0.schema_version
+    }
+
+    async fn endpoint(&self) -> Option<SentaEndpointHeader<'_>> {
+        self.0.endpoint.as_ref().map(SentaEndpointHeader)
+    }
+}
+
+/// The `SysmonConfigChange` raw event body.
+pub(super) struct SysmonConfigChangeBody<'a>(&'a raw_event::SysmonConfigChange);
+
+#[Object]
+impl SysmonConfigChangeBody<'_> {
+    async fn agent_name(&self) -> &str {
+        &self.0.agent_name
+    }
+
+    async fn agent_id(&self) -> &str {
+        &self.0.agent_id
+    }
+
+    async fn configuration(&self) -> &str {
+        &self.0.configuration
+    }
+
+    async fn configuration_file_hash(&self) -> &str {
+        &self.0.configuration_file_hash
+    }
+
+    async fn endpoint(&self) -> Option<SentaEndpointHeader<'_>> {
+        self.0.endpoint.as_ref().map(SentaEndpointHeader)
+    }
+}
+
+/// The `SysmonError` raw event body.
+pub(super) struct SysmonErrorBody<'a>(&'a raw_event::SysmonError);
+
+#[Object]
+impl SysmonErrorBody<'_> {
+    async fn agent_name(&self) -> &str {
+        &self.0.agent_name
+    }
+
+    async fn agent_id(&self) -> &str {
+        &self.0.agent_id
+    }
+
+    async fn id(&self) -> &str {
+        &self.0.id
+    }
+
+    async fn description(&self) -> &str {
+        &self.0.description
+    }
+
+    async fn endpoint(&self) -> Option<SentaEndpointHeader<'_>> {
+        self.0.endpoint.as_ref().map(SentaEndpointHeader)
+    }
+}
+
+/// The `Amsi` raw event body.
+pub(super) struct AmsiBody<'a>(&'a raw_event::Amsi);
+
+#[Object]
+impl AmsiBody<'_> {
+    async fn app_name(&self) -> &str {
+        &self.0.app_name
+    }
+
+    async fn app_family(&self) -> &str {
+        &self.0.app_family
+    }
+
+    async fn content_name(&self) -> Option<&str> {
+        self.0.content_name.as_deref()
+    }
+
+    async fn session(&self) -> Option<StringNumber<u64>> {
+        self.0.session.map(StringNumber)
+    }
+
+    async fn process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.process_id.map(StringNumber)
+    }
+
+    async fn process_start_time(&self) -> Option<StringNumber<i64>> {
+        self.0.process_start_time.map(StringNumber)
+    }
+
+    async fn process_image(&self) -> Option<&str> {
+        self.0.process_image.as_deref()
+    }
+
+    async fn user_sid(&self) -> Option<&str> {
+        self.0.user_sid.as_deref()
+    }
+
+    async fn content_state(&self) -> &str {
+        &self.0.content_state
+    }
+
+    async fn content_text(&self) -> Option<&str> {
+        self.0.content_text.as_deref()
+    }
+
+    async fn content_bytes(&self) -> Option<String> {
+        self.0.content_bytes.as_deref().map(hex)
+    }
+
+    async fn original_size(&self) -> StringNumber<u64> {
+        StringNumber(self.0.original_size)
+    }
+
+    async fn truncated(&self) -> bool {
+        self.0.truncated
+    }
+
+    async fn content_sha256(&self) -> &str {
+        &self.0.content_sha256
+    }
+
+    async fn stored_sha256(&self) -> Option<&str> {
+        self.0.stored_sha256.as_deref()
+    }
+
+    async fn suppressed_count(&self) -> Option<StringNumber<u64>> {
+        self.0.suppressed_count.map(StringNumber)
+    }
+
+    async fn provider_dropped(&self) -> StringNumber<u64> {
+        StringNumber(self.0.provider_dropped)
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// The `Etw` raw event body.
+pub(super) struct EtwBody<'a>(&'a raw_event::Etw);
+
+#[Object]
+impl EtwBody<'_> {
+    async fn provider(&self) -> &str {
+        &self.0.provider
+    }
+
+    async fn provider_guid(&self) -> String {
+        self.0.provider_guid.hyphenated().to_string()
+    }
+
+    async fn event_id(&self) -> u16 {
+        self.0.event_id
+    }
+
+    async fn version(&self) -> u8 {
+        self.0.version
+    }
+
+    async fn level(&self) -> u8 {
+        self.0.level
+    }
+
+    async fn opcode(&self) -> u8 {
+        self.0.opcode
+    }
+
+    async fn task(&self) -> u16 {
+        self.0.task
+    }
+
+    async fn keywords(&self) -> StringNumber<u64> {
+        StringNumber(self.0.keywords)
+    }
+
+    async fn process_id(&self) -> StringNumber<u32> {
+        StringNumber(self.0.process_id)
+    }
+
+    async fn thread_id(&self) -> StringNumber<u32> {
+        StringNumber(self.0.thread_id)
+    }
+
+    async fn process_start_time(&self) -> Option<StringNumber<i64>> {
+        self.0.process_start_time.map(StringNumber)
+    }
+
+    async fn process_image(&self) -> Option<&str> {
+        self.0.process_image.as_deref()
+    }
+
+    async fn properties(&self) -> Vec<SentaEndpointLogField<'_>> {
+        self.0
+            .properties
+            .iter()
+            .map(SentaEndpointLogField)
+            .collect()
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
 }
