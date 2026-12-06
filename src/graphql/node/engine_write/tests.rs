@@ -2385,6 +2385,118 @@ async fn a_server_daily_tls_detector_takes_window_outlier_only() {
 }
 
 #[tokio::test]
+async fn window_outlier_pcap_sessions_is_checked_by_draft_save_and_apply() {
+    let f = fixture().await;
+    let p = f.tls_policies();
+    for (value, code) in [
+        ("0", "BOUND_VIOLATED"),
+        ("1001", "BOUND_VIOLATED"),
+        ("\"100\"", "INVALID_DOCUMENT"),
+    ] {
+        let document = format!(
+            "{}\n[detectors.detection_models.window_outlier]\npcap_sessions = {value}\n",
+            f.doc(TLS_MODEL, &[&p.typed[0]], "")
+        );
+        assert_eq!(
+            f.refused_everywhere(&document).await,
+            (
+                code.to_string(),
+                "detectors[0].detection_models.window_outlier.pcap_sessions".to_string(),
+                value.to_string(),
+                Value::from(1),
+            ),
+            "{document}"
+        );
+    }
+    let document = format!(
+        "{}\n[detectors.detection_models.far_outlier]\npcap_sessions = 100\n",
+        f.doc(URL_MODEL, &[&f.sensor_a], "")
+    );
+    assert_eq!(
+        f.refused_everywhere(&document).await,
+        (
+            "UNKNOWN_FIELD".to_string(),
+            "detectors[0].detection_models.far_outlier.pcap_sessions".to_string(),
+            String::new(),
+            Value::from(1),
+        )
+    );
+}
+
+#[tokio::test]
+async fn apply_keeps_window_outlier_pcap_sessions_at_its_bounds() {
+    for mutation in MUTATIONS {
+        for value in [1, 1000] {
+            let f = fixture().await;
+            let p = f.tls_policies();
+            let document = format!(
+                "{}\n[detectors.detection_models.window_outlier]\npcap_sessions = {value}\n",
+                f.doc(TLS_MODEL, &[&p.typed[0]], "")
+            );
+            ok(f.save(&f.engine_a, Some(&document)).await);
+            ok(f.apply_through(mutation).await);
+            assert_eq!(
+                f.stored_sections().unwrap()["window_outlier"]["pcap_sessions"].as_integer(),
+                Some(value),
+                "{mutation}: {document}"
+            );
+            assert_eq!(f.agent(&f.engine_a).draft, Some(config(&document)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn apply_fills_window_outlier_pcap_sessions_without_rewriting_the_draft() {
+    for mutation in MUTATIONS {
+        for section in [
+            "",
+            "[detectors.detection_models.window_outlier]\nenabled = true\n",
+        ] {
+            let f = fixture().await;
+            let p = f.tls_policies();
+            let document = format!("{}\n{section}", f.doc(TLS_MODEL, &[&p.typed[0]], ""));
+            ok(f.save(&f.engine_a, Some(&document)).await);
+            ok(f.apply_through(mutation).await);
+            assert_eq!(
+                f.stored_sections(),
+                Some(sections(
+                    "[window_outlier]\nenabled = true\npcap_sessions = 100\n"
+                )),
+                "{mutation}: {document}"
+            );
+            assert_eq!(f.agent(&f.engine_a).draft, Some(config(&document)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_node_refuses_a_detector_before_checking_pcap_sessions() {
+    let f = fixture().await;
+    let p = f.tls_policies();
+    // A new node has no applied profile or model instance, so it cannot
+    // accept a detector, regardless of the operator value's validity.
+    for value in ["0", "1001", "\"100\"", "1", "1000"] {
+        let document = format!(
+            "{}\n[detectors.detection_models.window_outlier]\npcap_sessions = {value}\n",
+            f.doc(TLS_MODEL, &[&p.typed[0]], "")
+        );
+        let res = f
+            .sys(&insert_node(A, "new.example.com", Some(&document)))
+            .await;
+        assert_eq!(
+            refused(&res),
+            (
+                "SOURCE_NOT_ALLOWED".to_string(),
+                "detectors[0].sources[0]".to_string(),
+                p.typed[0].clone(),
+                Value::from(1),
+            ),
+            "{document}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn source_sensors_is_checked_by_draft_save_and_apply_alike() {
     let f = fixture().await;
     let p = f.tls_policies();

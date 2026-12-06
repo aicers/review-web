@@ -1411,6 +1411,11 @@ fn label_db_match_value(line: &str) -> String {
     format!("[detectors.detection_models.label_db_match]\n{line}\n")
 }
 
+/// Returns a `window_outlier` section with the value `line`.
+fn window_outlier_value(line: &str) -> String {
+    format!("[detectors.detection_models.window_outlier]\n{line}\n")
+}
+
 /// Returns a `columns` list of one entry naming the stored label DB, with
 /// `cells` after its `db`.
 fn column(column_ids: &str, cells: &str) -> String {
@@ -1477,6 +1482,15 @@ fn values_at_their_bounds_are_accepted() {
     for cells in [", min_score = 1.0", ", min_score = 0.001"] {
         f.check(&f.with_sections(URL_MODEL, &label_db_match(&column("[0, 15]", cells))))
             .expect(cells);
+    }
+    let f = TlsDetectors::new();
+    for line in ["pcap_sessions = 1", "pcap_sessions = 1000"] {
+        let document = format!(
+            "{}\n{}",
+            f.document(TLS_MODEL, &f.typed, ""),
+            window_outlier_value(line)
+        );
+        f.check(&document).expect(line);
     }
 }
 
@@ -1563,6 +1577,14 @@ fn every_section_refusal_has_its_code_field_and_value() {
             ("UNKNOWN_FIELD", value_path("protocol"), ""),
         ),
         (
+            "[detectors.detection_models.far_outlier]\npcap_sessions = 100\n".to_string(),
+            (
+                "UNKNOWN_FIELD",
+                format!("{SECTIONS}.far_outlier.pcap_sessions"),
+                "",
+            ),
+        ),
+        (
             label_db_match(&column("[1]", ", path = \"/x\"")),
             ("UNKNOWN_FIELD", entry("path"), ""),
         ),
@@ -1635,6 +1657,26 @@ fn every_section_refusal_has_its_code_field_and_value() {
     assert_eq!(format_len(HTTP_URL_CSV), 33);
     f.check(&f.with_sections(URL_MODEL, &label_db_match(&column("[32]", ""))))
         .unwrap();
+
+    let f = TlsDetectors::new();
+    for (value, code) in [
+        ("0", "BOUND_VIOLATED"),
+        ("1001", "BOUND_VIOLATED"),
+        ("\"100\"", "INVALID_DOCUMENT"),
+    ] {
+        let document = format!(
+            "{}\n{}",
+            f.document(TLS_MODEL, &f.typed, ""),
+            window_outlier_value(&format!("pcap_sessions = {value}"))
+        );
+        assert_refused(
+            &f.detectors,
+            &document,
+            code,
+            &format!("{SECTIONS}.window_outlier.pcap_sessions"),
+            value,
+        );
+    }
 }
 
 #[test]
