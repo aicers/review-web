@@ -510,6 +510,16 @@ fn a_refusal_names_its_cause_and_another_error_keeps_its_context() {
     assert!(error.message.contains("1001"), "{}", error.message);
     assert!(error.extensions.is_none());
 
+    let error = dai_refusal(
+        anyhow::Error::new(review_database::DaiDevicesByIdError::TooManyIds { count: 1001 })
+            .context("reading device rows"),
+    );
+    assert_eq!(
+        error.message,
+        "a by-id device read takes at most 1000 ids, not 1001"
+    );
+    assert!(error.extensions.is_none());
+
     let error = dai_refusal(anyhow::anyhow!("disk full").context("reading the sites"));
     assert_eq!(error.message, "reading the sites: disk full");
 }

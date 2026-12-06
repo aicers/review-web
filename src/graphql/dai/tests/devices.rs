@@ -45,6 +45,192 @@ fn devices(filter: &str, page: &str) -> String {
     )
 }
 
+fn devices_by_id(ids: &[&str]) -> String {
+    format!(
+        r#"{{ daiDevicesById(customerId: "{CUSTOMER}", deviceIds: {}) {{
+            askedId device {{ deviceId aliasIds representativeName verdict activity
+                firstSeen lastSeen currentIps {{ site ip start }}
+                latestBinding {{ site ip start end endEstimated }}
+            }}
+        }} }}"#,
+        json!(ids)
+    )
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Checks each stage of one alias chain against both reads.
+async fn by_id_keeps_order_duplicates_and_missing_ids_and_follows_alias_chains() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    let now = agent.at(55);
+    let (first, second, third, foreign) = {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                named_ack(agent.at(1), "10.0.0.1", 1, "desk-01"),
+                ack(agent.at(1), "10.0.0.2", 2),
+                ack(agent.at(1), "10.0.0.3", 3),
+            ],
+        );
+        agent.reach(&store, &[Kind::DhcpLease], agent.at(60));
+        apply_all(&store);
+        let imported = store
+            .import_dai_devices(
+                super::OTHER,
+                &[DaiImportRow {
+                    asset_id: "FOREIGN".to_string(),
+                    ..DaiImportRow::default()
+                }],
+            )
+            .unwrap();
+        let review_database::DaiImportOutcome::Created { device: foreign } = imported[0] else {
+            panic!("the foreign import creates one device");
+        };
+        (
+            device_of_mac(&store, 1),
+            device_of_mac(&store, 2),
+            device_of_mac(&store, 3),
+            foreign.to_string(),
+        )
+    };
+
+    let value = data_at(
+        &schema,
+        &devices_by_id(&[&third, &first, &second, &third]),
+        now,
+    )
+    .await;
+    let ids: Vec<_> = value["daiDevicesById"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["device"]["deviceId"].clone())
+        .collect();
+    assert_eq!(json!(ids), json!([third, first, second, third]));
+
+    // Each step checks identical list rows from both reads, including the
+    // empty list, a single alias, and a chain of two merges.
+    for (survivor, old, expected_aliases) in [
+        (&first, None, vec![]),
+        (&second, Some(&first), vec![first.clone()]),
+        (&third, Some(&second), vec![first.clone(), second.clone()]),
+    ] {
+        if let Some(old) = old {
+            data(&schema, &format!(
+                r#"mutation {{ mergeDaiDevices(customerId: "{CUSTOMER}", survivor: "{survivor}", others: ["{old}"]) }}"#
+            )).await;
+        }
+        let list = data_at(
+            &schema,
+            &devices("", "").replace("deviceId verdict", "deviceId aliasIds verdict"),
+            now,
+        )
+        .await;
+        let row = nodes(&list, "daiDevices")
+            .into_iter()
+            .find(|row| row["deviceId"] == *survivor)
+            .unwrap();
+        assert_eq!(row["aliasIds"], json!(expected_aliases));
+
+        let asked = [
+            "malformed",
+            first.as_str(),
+            survivor.as_str(),
+            "00000000-0000-4000-8000-000000000000",
+            first.as_str(),
+            &foreign,
+            "",
+            "6B7D2C4E-9A1F-4C3B-8E5D-0F1A2B3C4D5E",
+        ];
+        let value = data_at(&schema, &devices_by_id(&asked), now).await;
+        let got = value["daiDevicesById"].as_array().unwrap();
+        assert_eq!(got.len(), asked.len());
+        for (lookup, asked) in got.iter().zip(asked) {
+            assert_eq!(lookup["askedId"], json!(asked));
+        }
+        for index in [0, 3, 5, 6, 7] {
+            assert_eq!(got[index]["device"], Value::Null);
+        }
+        for index in [1, 2, 4] {
+            assert_eq!(&got[index]["device"], row);
+        }
+        // Parsing may normalize an id, but askedId preserves its spelling.
+        let spelling = format!(" {} ", first.to_uppercase());
+        let value = data_at(&schema, &devices_by_id(&[&spelling]), now).await;
+        assert_eq!(value["daiDevicesById"][0]["askedId"], json!(spelling));
+        assert_eq!(&value["daiDevicesById"][0]["device"], row);
+    }
+}
+
+#[tokio::test]
+async fn by_id_uses_the_request_time_for_current_ips_and_latest_binding() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let id = {
+        let store = schema.store();
+        agent.send(&store, vec![ack(agent.at(1), "10.0.0.1", 1)]);
+        agent.reach(&store, &[Kind::DhcpLease], agent.at(60));
+        apply_all(&store);
+        device_of_mac(&store, 1)
+    };
+    for (now, current) in [(agent.at(5), true), (agent.at(55), false)] {
+        let value = data_at(&schema, &devices_by_id(&[&id]), now).await;
+        let row = &value["daiDevicesById"][0]["device"];
+        let list = data_at(
+            &schema,
+            &devices("", "").replace("deviceId verdict", "deviceId aliasIds verdict"),
+            now,
+        )
+        .await;
+        assert_eq!(row, nodes(&list, "daiDevices")[0]);
+        if current {
+            assert_eq!(
+                row["currentIps"],
+                json!([{ "site": site, "ip": "10.0.0.1", "start": rfc3339(agent.at(1)) }])
+            );
+            assert_eq!(row["latestBinding"], Value::Null);
+        } else {
+            assert_eq!(row["currentIps"], json!([]));
+            assert_eq!(
+                row["latestBinding"],
+                json!({
+                    "site": site, "ip": "10.0.0.1", "start": rfc3339(agent.at(1)),
+                    "end": rfc3339(agent.at(11)), "endEstimated": true
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn by_id_accepts_empty_and_1000_ids_and_refuses_1001_including_malformed() {
+    let schema = TestSchema::new().await;
+    let id = "00000000-0000-4000-8000-000000000000";
+    let value = data(&schema, &devices_by_id(&[])).await;
+    assert_eq!(value, json!({ "daiDevicesById": [] }));
+    let value = data(&schema, &devices_by_id(&vec![id; 1000])).await;
+    let got = value["daiDevicesById"].as_array().unwrap();
+    assert_eq!(got.len(), 1000);
+    assert!(
+        got.iter()
+            .all(|row| *row == json!({ "askedId": id, "device": null }))
+    );
+    let value = data(&schema, &devices_by_id(&["malformed", ""])).await;
+    assert_eq!(
+        value["daiDevicesById"],
+        json!([
+            { "askedId": "malformed", "device": null },
+            { "askedId": "", "device": null }
+        ])
+    );
+    for ids in [vec![id; 1001], vec!["malformed"; 1001]] {
+        let error = refused(&schema, &devices_by_id(&ids)).await;
+        assert!(error.message.contains("1000"), "{}", error.message);
+        assert!(error.message.contains("1001"), "{}", error.message);
+    }
+}
+
 fn ip_devices(filter: &str, page: &str) -> String {
     format!(
         r#"{{ daiIpOnlyDevices(customerId: "{CUSTOMER}", filter: {{ {filter} }}{page}) {{

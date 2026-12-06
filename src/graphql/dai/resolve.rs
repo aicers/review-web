@@ -23,9 +23,13 @@ impl DaiResolveQuery {
     /// item, in order: an answer, or the item's own error.
     ///
     /// An item gives exactly one of `at`, or both `from` and `to`, a closed
-    /// window. An item without `site` is resolved at the customer's one site
-    /// in use, which a multi-site customer does not have. More than 1,000
-    /// items refuse the whole call. With `withExplanation`, each answer
+    /// window. An item with non-empty `sensors` and no `site` is resolved at
+    /// the site their history selects at that time or over that window;
+    /// sensors spanning sites fail only that item. Giving both `site` and
+    /// non-empty `sensors` also fails only that item. Without either, the
+    /// customer's one site in use is selected; a multi-site customer needs
+    /// a site or sensors. Null and empty `sensors` mean no sensors. More
+    /// than 1,000 items refuse the whole call. With `withExplanation`, each answer
     /// carries the bindings that decided it and the causes of an evidence
     /// gap.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -82,9 +86,15 @@ impl DaiResolveQuery {
 /// window.
 #[derive(InputObject)]
 struct DaiResolveItemInput {
-    /// The site token; null for the customer's one site in use, which only a
-    /// customer that is not multi-site has.
+    /// The site token; cannot be given with non-empty `sensors`. If null,
+    /// sensors select the site from their history at the time or over the
+    /// window. Without sensors, uses the customer's one site in use, which
+    /// only a customer that is not multi-site has.
     site: Option<String>,
+    /// The sensors that saw the address; their site history selects one
+    /// site at the time or over the window. Null and empty mean no sensors.
+    /// Cannot be non-empty when `site` is given.
+    sensors: Option<Vec<String>>,
     /// The IP address.
     ip: String,
     /// The time; given alone, without `from` and `to`.
@@ -121,6 +131,7 @@ impl DaiResolveItemInput {
         };
         Ok(DaiResolveItem {
             site: self.site,
+            sensors: self.sensors.unwrap_or_default(),
             ip,
             when,
         })
@@ -139,8 +150,13 @@ enum DaiResolveOutcome {
 enum DaiResolveItemErrorCode {
     /// The site token is not one of the customer's sites.
     UnknownSite,
-    /// The item has no site token and the customer is multi-site.
+    /// The item has neither a site token nor sensors and the customer is
+    /// multi-site.
     SiteRequired,
+    /// The item gives both a site token and a non-empty sensor list.
+    SiteAndSensors,
+    /// The sensors do not agree on one site at the time or over the window.
+    SiteAmbiguous,
     /// The item has no site token and the customer has no site at all.
     NoSite,
     /// The window's `from` is after its `to`.
@@ -163,6 +179,8 @@ impl From<DaiResolveItemError> for DaiResolveItemFailure {
         let code = match error {
             DaiResolveItemError::UnknownSite { .. } => DaiResolveItemErrorCode::UnknownSite,
             DaiResolveItemError::SiteRequired => DaiResolveItemErrorCode::SiteRequired,
+            DaiResolveItemError::SiteAndSensors => DaiResolveItemErrorCode::SiteAndSensors,
+            DaiResolveItemError::SiteAmbiguous => DaiResolveItemErrorCode::SiteAmbiguous,
             DaiResolveItemError::NoSite => DaiResolveItemErrorCode::NoSite,
             DaiResolveItemError::InvertedWindow { .. } => DaiResolveItemErrorCode::InvertedWindow,
         };
@@ -262,6 +280,19 @@ impl DaiResolveSubject {
     /// The token of the site the item was resolved at.
     async fn site(&self) -> &str {
         &self.inner.site
+    }
+
+    /// The resolved site's display name; null at the default site and for
+    /// a customer that is not multi-site.
+    async fn site_name(&self) -> Option<&str> {
+        self.inner.site_name.as_deref()
+    }
+
+    /// The device's representative name when `subjectId` is `dev:<id>`,
+    /// including an evidence gap; null otherwise or when the device has no
+    /// representative name.
+    async fn device_name(&self) -> Option<&str> {
+        self.inner.device_name.as_deref()
     }
 
     /// The current ids of the devices the evidence gives, in id order.

@@ -10,10 +10,11 @@ use async_graphql::{
 };
 use ipnet::IpNet;
 use review_database::{
-    DaiBindingSpan, DaiCurrentIp, DaiDeviceAlias, DaiDeviceBinding, DaiDeviceChange,
-    DaiDeviceDetail, DaiDeviceFilter, DaiDeviceIdentifier, DaiDeviceListRow, DaiDeviceName,
-    DaiFieldChange, DaiIpDeviceFilter, DaiIpDeviceRow, DaiPage, DaiPageDirection, DaiPageRequest,
-    DaiSearchMatch, DaiSearchTarget, DaiService, DaiSoftware, DaiTimeRange,
+    DAI_DEVICES_BY_ID_MAX_IDS, DaiBindingSpan, DaiCurrentIp, DaiDeviceAlias, DaiDeviceBinding,
+    DaiDeviceChange, DaiDeviceDetail, DaiDeviceFilter, DaiDeviceIdentifier, DaiDeviceListRow,
+    DaiDeviceName, DaiDevicesByIdError, DaiFieldChange, DaiIpDeviceFilter, DaiIpDeviceRow, DaiPage,
+    DaiPageDirection, DaiPageRequest, DaiSearchMatch, DaiSearchTarget, DaiService, DaiSoftware,
+    DaiTimeRange,
 };
 
 use super::{
@@ -129,6 +130,61 @@ pub(super) struct DaiDeviceQuery;
 
 #[Object]
 impl DaiDeviceQuery {
+    /// Returns one lookup per asked device id, in input order, including
+    /// duplicates. Old ids follow aliases to the current device's list row
+    /// as of the request time. Unknown or malformed ids have a null device.
+    /// More than 1,000 ids refuse the whole call; an empty list returns an
+    /// empty list.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_devices_by_id(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The customer whose devices to read; requires access to the customer.")]
+        customer_id: ID,
+        #[graphql(desc = "Up to 1,000 device ids, with duplicates kept in their input positions.")]
+        device_ids: Vec<ID>,
+    ) -> Result<Vec<DaiDeviceLookup>> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        if device_ids.len() > DAI_DEVICES_BY_ID_MAX_IDS {
+            return Err(DaiDevicesByIdError::TooManyIds {
+                count: device_ids.len(),
+            }
+            .to_string()
+            .into());
+        }
+        let now = request_time(ctx)?;
+        let asked: Vec<_> = device_ids
+            .into_iter()
+            .map(|id| {
+                let parsed = parse_device_id::<uuid::Uuid>(&id).ok();
+                (id, parsed)
+            })
+            .collect();
+        let valid: Vec<_> = asked.iter().filter_map(|(_, id)| *id).collect();
+        let store = crate::graphql::get_store(ctx)?;
+        let mut rows = store
+            .dai_devices_by_id(customer_id, &valid, now)
+            .map_err(dai_refusal)?
+            .into_iter();
+        asked
+            .into_iter()
+            .map(|(asked_id, id)| {
+                let device = if id.is_some() {
+                    rows.next()
+                        .ok_or("review-database answered fewer ids than it was given")?
+                        .1
+                        .map(|inner| DaiDevice { inner })
+                } else {
+                    None
+                };
+                Ok(DaiDeviceLookup { asked_id, device })
+            })
+            .collect()
+    }
+
     /// The customer's devices that match `filter`, ordered by device id.
     ///
     /// Each row carries the device's current IPs, the bindings in effect
@@ -379,10 +435,29 @@ struct DaiDevice {
     inner: DaiDeviceListRow,
 }
 
+/// The current device, if any, for one asked id.
+#[derive(SimpleObject)]
+struct DaiDeviceLookup {
+    /// The id exactly as asked, including when malformed or an alias.
+    asked_id: ID,
+    /// The current device's list row; null for an unknown or malformed id.
+    device: Option<DaiDevice>,
+}
+
 #[Object]
 impl DaiDevice {
     async fn device_id(&self) -> ID {
         ID(self.inner.device.to_string())
+    }
+
+    /// Every old id that leads to this device, including alias chains,
+    /// in review-database order; empty when the device has no aliases.
+    async fn alias_ids(&self) -> Vec<ID> {
+        self.inner
+            .alias_ids
+            .iter()
+            .map(|id| ID(id.to_string()))
+            .collect()
     }
 
     async fn verdict(&self) -> DaiVerdict {

@@ -26,6 +26,9 @@ fn queries(customer: u32) -> Vec<String> {
         format!(
             r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ deviceId }} }}"#
         ),
+        format!(
+            r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ askedId device {{ deviceId }} }} }}"#
+        ),
         format!(r#"{{ daiSearch(customerId: "{customer}", text: "printer") {{ truncated }} }}"#),
         format!(r#"{{ daiCollectionStatus(customerId: "{customer}") {{ candidateRanges }} }}"#),
         format!(r#"{{ daiRangeCandidates(customerId: "{customer}") {{ range }} }}"#),
@@ -78,6 +81,15 @@ fn mutations(customer: u32) -> Vec<String> {
 
 fn is_forbidden(res: &async_graphql::Response) -> bool {
     res.errors.iter().any(|error| error.message == "Forbidden")
+}
+
+#[tokio::test]
+async fn every_query_refuses_a_caller_without_a_role() {
+    let schema = TestSchema::new().await;
+    for query in queries(CUSTOMER) {
+        let res = schema.schema.execute(query.clone()).await;
+        assert!(is_forbidden(&res), "{query}: {:?}", res.errors);
+    }
 }
 
 #[tokio::test]

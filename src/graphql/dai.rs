@@ -361,6 +361,10 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Ok(refusal) => return refusal.to_string().into(),
         Err(error) => error,
     };
+    let error = match error.downcast::<review_database::DaiDevicesByIdError>() {
+        Ok(refusal) => return refusal.to_string().into(),
+        Err(error) => error,
+    };
     match error.downcast::<DaiResolveError>() {
         Ok(refusal) => refusal.to_string().into(),
         Err(error) => format!("{error:#}").into(),
