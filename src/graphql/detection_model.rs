@@ -948,9 +948,14 @@ mod tests {
             "cells": null,
         });
         for entry in entries {
-            if ["LABEL_DB_MATCH", "ARP_DHCP_MISMATCH", "ROGUE_DHCP_SERVER"]
-                .iter()
-                .any(|model| entry["detectionModel"] == *model)
+            if [
+                "LABEL_DB_MATCH",
+                "ARP_DHCP_MISMATCH",
+                "ROGUE_DHCP_SERVER",
+                "WINDOW_OUTLIER",
+            ]
+            .iter()
+            .any(|model| entry["detectionModel"] == *model)
             {
                 continue;
             }
@@ -963,6 +968,25 @@ mod tests {
                 serde_json::json!([expected_enabled]),
                 "{entry}"
             );
+        }
+        for (model, values) in [
+            (
+                "WINDOW_OUTLIER",
+                serde_json::json!([
+                    enabled,
+                    {
+                        "name": "pcap_sessions", "valueType": "INTEGER", "defaultValue": "100",
+                        "min": "1", "max": "1000", "minExclusive": false, "cells": null,
+                    }
+                ]),
+            ),
+            ("FAR_OUTLIER", serde_json::json!([enabled])),
+        ] {
+            let row = entries
+                .iter()
+                .find(|entry| entry["detectionModel"] == model)
+                .unwrap();
+            assert_eq!(row["operatorValues"], values, "{model}");
         }
         let watchlist = entries.first().unwrap();
         assert_eq!(watchlist["detectionModel"], "WATCHLIST_MATCH");
