@@ -202,15 +202,58 @@ pub(super) fn installed_identity<'a>(
     }
 }
 
+pub(super) trait InstallStateRow {
+    fn package_id(&self) -> Option<std::borrow::Cow<'_, str>>;
+    fn installed_version(&self) -> Option<&str>;
+    fn installed_commit(&self) -> Option<&str>;
+    fn lifecycle(&self) -> Option<Lifecycle>;
+    fn installer_managed(&self) -> bool {
+        false
+    }
+}
+
+pub(super) async fn update_state_for_row(
+    ctx: &Context<'_>,
+    row: &impl InstallStateRow,
+) -> Result<UpdateState> {
+    if row.installer_managed() {
+        return Ok(UpdateState::NOT_CHECKED);
+    }
+    let package_id = row.package_id();
+    let installed = installed_identity(
+        row.installed_version(),
+        row.installed_commit(),
+        row.lifecycle(),
+    );
+    update_state(ctx, package_id.as_deref(), installed).await
+}
+
+pub(super) async fn withdrawal_state_for_row(
+    ctx: &Context<'_>,
+    row: &impl InstallStateRow,
+) -> Result<WithdrawalState> {
+    if row.installer_managed() {
+        return Ok(WithdrawalState::NOT_CHECKED);
+    }
+    let package_id = row.package_id();
+    let installed = installed_identity(
+        row.installed_version(),
+        row.installed_commit(),
+        row.lifecycle(),
+    );
+    withdrawal_state(ctx, package_id.as_deref(), installed).await
+}
+
 /// Returns whether the store holds an update of the installed build of one
 /// row.
 ///
-/// `package_id` is `None` for a row no package deploys and for a core
-/// component excluded from update; both answer [`UpdateState::NOT_CHECKED`]
-/// and consult no store. Everything else asks this request's
-/// [`LatestBuildMemo`], which asks the deployer's
+/// `package_id` is `None` for a row no package deploys; that answers
+/// [`UpdateState::NOT_CHECKED`] and consults no store. Everything else asks
+/// this request's [`LatestBuildMemo`], which asks the deployer's
 /// [`update_target`](crate::backend::PackageDeployer::update_target) at most
 /// once per package-id and installed build.
+///
+/// Installer-managed core rows are skipped by [`update_state_for_row`].
 ///
 /// An update is available exactly when the row has an installed build and
 /// the deployer answers `Some`. This crate trusts that answer and does not
@@ -261,11 +304,7 @@ pub(super) async fn update_state(
 /// asks this request's [`WithdrawalMemo`], which asks the deployer at most once
 /// per `(package-id, version, commit)`.
 ///
-/// A core row never passes `None` for `package_id`:
-/// `CoreComponent::withdrawal_state` answers
-/// [`WithdrawalState::NOT_CHECKED`] for an installer-managed row itself,
-/// without calling this helper, and calls it with `Some(&self.component)`
-/// for every other core row.
+/// Installer-managed core rows are skipped by [`withdrawal_state_for_row`].
 ///
 /// The check is independent of [`update_state`]: it is made whatever
 /// `update_target` answered, and neither one's failure is reported as the

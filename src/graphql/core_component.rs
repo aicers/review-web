@@ -8,13 +8,15 @@
 //! which is the wrong guard for a class that gets no customer scoping
 //! precisely because it is control-plane.
 
+use std::borrow::Cow;
+
 use async_graphql::{ComplexObject, Context, Object, Result, SimpleObject};
 use review_database::{self as database, Iterable};
 use tracing::info;
 
 use super::{
     Role, RoleGuard,
-    install_state::{self, Lifecycle, UpdateState, WithdrawalState},
+    install_state::{self, Lifecycle},
     operation_attempt::{self, OperationAttempt},
 };
 use crate::info_with_caller;
@@ -114,7 +116,9 @@ impl CoreComponent {
     /// context. A failed lookup is not an error: it is reported through
     /// `updateCheckFailed`.
     async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.available)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
     }
 
     /// Whether this response's lookup of an update for the build installed for
@@ -130,7 +134,9 @@ impl CoreComponent {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.update_state(ctx).await?.check_failed)
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// Whether the trust generation active for this response withdraws the
@@ -150,7 +156,9 @@ impl CoreComponent {
     /// context. A failed check is not an error: it is reported through
     /// `withdrawalCheckFailed`.
     async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.withdrawn)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
     }
 
     /// Whether this response's check of whether this row's installed
@@ -167,7 +175,9 @@ impl CoreComponent {
     /// Returns an error if the package deployer is missing from the GraphQL
     /// context.
     async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
-        Ok(self.withdrawal_state(ctx).await?.check_failed)
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
     }
 
     /// The current operation attempt for this row's `(host, component)`, or
@@ -191,37 +201,21 @@ impl CoreComponent {
     }
 }
 
-impl CoreComponent {
-    async fn update_state(&self, ctx: &Context<'_>) -> Result<UpdateState> {
-        if self.installer_managed {
-            return Ok(UpdateState::NOT_CHECKED);
-        }
-        install_state::update_state(
-            ctx,
-            Some(&self.component),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                Some(self.lifecycle),
-            ),
-        )
-        .await
+impl install_state::InstallStateRow for CoreComponent {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(&self.component))
     }
-
-    async fn withdrawal_state(&self, ctx: &Context<'_>) -> Result<WithdrawalState> {
-        if self.installer_managed {
-            return Ok(WithdrawalState::NOT_CHECKED);
-        }
-        install_state::withdrawal_state(
-            ctx,
-            Some(&self.component),
-            install_state::installed_identity(
-                self.installed_version.as_deref(),
-                self.installed_commit.as_deref(),
-                Some(self.lifecycle),
-            ),
-        )
-        .await
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        Some(self.lifecycle)
+    }
+    fn installer_managed(&self) -> bool {
+        self.installer_managed
     }
 }
 
