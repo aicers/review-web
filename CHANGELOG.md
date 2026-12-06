@@ -4,6 +4,18 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.74.0](https://github.com/aicers/review-web/compare/0.73.1...0.74.0) - 2026-12-06
+
+### Added
+
+- *(signature)* [**breaking**] validate and commit signature mutations atomically ([#1358](https://github.com/aicers/review-web/pull/1358))
+
+### Other
+
+- *(deps)* raise review-database for the WindowOutlier pcap_sessions value ([#1365](https://github.com/aicers/review-web/pull/1365))
+- *(graphql)* share install-state resolution across row types ([#1362](https://github.com/aicers/review-web/pull/1362))
+- *(graphql)* unify filtered and unfiltered edge pagination ([#1346](https://github.com/aicers/review-web/pull/1346))
+
 ## [0.73.1](https://github.com/aicers/review-web/compare/0.73.0...0.73.1) - 2026-12-05
 
 ### Added
