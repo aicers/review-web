@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.74.1](https://github.com/aicers/review-web/compare/0.74.0...0.74.1) - 2026-12-06
+
+### Added
+
+- add sensor resolution, site and device names, aliases and batch device lookups ([#1367](https://github.com/aicers/review-web/pull/1367))
+
 ## [0.74.0](https://github.com/aicers/review-web/compare/0.73.1...0.74.0) - 2026-12-06
 
 ### Added
