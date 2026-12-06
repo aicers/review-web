@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     Agent, CUSTOMER, MINUTE, OTHER, ack, apply_all, data_at, default_site, enable, ip, kerberos,
-    mac, mac_text, ntlm, refused, rfc3339, sensor, wall_clock,
+    mac, mac_text, named_ack, ntlm, refused, rfc3339, sensor, wall_clock,
 };
 use crate::graphql::TestSchema;
 use crate::graphql::time_series_generation_test_support::{
@@ -51,6 +51,199 @@ fn window(addr: &str, from: i64, to: i64) -> String {
         rfc3339(from),
         rfc3339(to)
     )
+}
+
+fn with_sensors(item: &str, sensors: &str) -> String {
+    item.replacen('{', &format!("{{ sensors: {sensors},"), 1)
+}
+
+#[tokio::test]
+async fn sensors_choose_the_site_from_history_and_errors_keep_their_position() {
+    let schema = TestSchema::new().await;
+    let (agent, default) = collecting(&schema);
+    let b = sensor(&schema.store(), "b.example.com", CUSTOMER);
+    let before = agent.at(0);
+    let north = schema
+        .store()
+        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b))
+        .unwrap();
+    let after = agent.at(10);
+    let sensors = json!([b]).to_string();
+    let both = json!([agent.sensor, b]).to_string();
+    let item = at("10.0.0.9", after);
+    let items = [
+        item.clone(),
+        with_sensors(&item, &sensors),
+        with_sensors(&at_site(&north, "10.0.0.9", after), &sensors),
+        with_sensors(&item, &both),
+        with_sensors(&window("10.0.0.9", after, after + MINUTE), &sensors),
+        with_sensors(&at("10.0.0.9", before), &sensors),
+        with_sensors(&window("10.0.0.9", before, after), &sensors),
+        with_sensors(&item, "[]"),
+        with_sensors(&item, "null"),
+    ];
+    let value = data_at(&schema, &resolve(CUSTOMER, &items, false), after).await;
+    let got = answers(&value);
+    assert_eq!(got[0]["code"], json!("SITE_REQUIRED"));
+    assert_eq!(got[1]["site"], json!(north));
+    assert_eq!(got[2]["code"], json!("SITE_AND_SENSORS"));
+    assert_eq!(got[3]["code"], json!("SITE_AMBIGUOUS"));
+    assert_eq!(got[4]["site"], json!(north));
+    assert_eq!(got[5]["site"], json!(default));
+    assert_eq!(got[6]["code"], json!("SITE_AMBIGUOUS"));
+    assert_eq!(got[7], got[0]);
+    assert_eq!(got[8], got[0]);
+}
+
+#[tokio::test]
+async fn null_empty_and_absent_sensors_preserve_site_selection() {
+    let schema = TestSchema::new().await;
+    let (agent, site) = collecting(&schema);
+    for item in [
+        at("10.0.0.9", agent.start),
+        at_site(&site, "10.0.0.9", agent.start),
+    ] {
+        let items = [
+            item.clone(),
+            with_sensors(&item, "null"),
+            with_sensors(&item, "[]"),
+        ];
+        let value = data_at(&schema, &resolve(CUSTOMER, &items, false), agent.start).await;
+        let got = answers(&value);
+        assert_eq!(got[0]["site"], json!(site));
+        assert_eq!(got[1], got[0]);
+        assert_eq!(got[2], got[0]);
+    }
+}
+
+fn resolve_names(items: &[String]) -> String {
+    resolve(CUSTOMER, items, false).replace(
+        "kind subjectId site deviceIds evidenceSources",
+        "kind subjectId site deviceIds evidenceSources siteName deviceName",
+    )
+}
+
+#[tokio::test]
+async fn sensors_resolve_the_device_at_their_site_when_another_site_has_the_same_ip() {
+    let schema = TestSchema::new().await;
+    let (mut default_agent, default) = collecting(&schema);
+    let (mut north_agent, north) = {
+        let store = schema.store();
+        let sensor = sensor(&store, "north.example.com", CUSTOMER);
+        let site = store
+            .create_dai_site(CUSTOMER, "North office", std::slice::from_ref(&sensor))
+            .unwrap();
+        (Agent::start(&store, &sensor, CUSTOMER), site)
+    };
+    let time = default_agent.at(56);
+    {
+        let store = schema.store();
+        default_agent.send(&store, vec![named_ack(time, "10.0.0.1", 1, "default-desk")]);
+        north_agent.send(&store, vec![named_ack(time, "10.0.0.1", 2, "north-desk")]);
+        for agent in [&mut default_agent, &mut north_agent] {
+            agent.reach(&store, &[Kind::DhcpLease], time + 4 * MINUTE);
+        }
+        apply_all(&store);
+    }
+    let sensors = json!([north_agent.sensor]).to_string();
+    let items = [
+        with_sensors(&at("10.0.0.1", time), &sensors),
+        at_site(&north, "10.0.0.1", time),
+        with_sensors(&window("10.0.0.1", time, time + MINUTE), &sensors),
+        at_site(&default, "10.0.0.1", time),
+    ];
+    let value = data_at(&schema, &resolve_names(&items), time + 4 * MINUTE).await;
+    let got = answers(&value);
+    assert_eq!(got[0]["kind"], json!("DEVICE"));
+    assert_eq!(got[0]["site"], json!(north));
+    assert_eq!(got[0]["siteName"], json!("North office"));
+    assert_eq!(got[0]["deviceName"], json!("north-desk"));
+    assert_eq!(got[0], got[1]);
+    assert_eq!(got[0], got[2]);
+    assert_eq!(got[3]["kind"], json!("DEVICE"));
+    assert_eq!(got[3]["deviceName"], json!("default-desk"));
+    assert_ne!(got[0]["subjectId"], got[3]["subjectId"]);
+}
+
+#[tokio::test]
+async fn answers_expose_site_and_representative_device_names() {
+    let schema = TestSchema::new().await;
+    let (mut agent, default) = collecting(&schema);
+    let start = agent.start;
+    let t = |minutes: i64| start + minutes * MINUTE;
+    {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                named_ack(t(55), "10.0.0.1", 1, "desk-01"),
+                ack(t(55), "10.0.0.2", 2),
+            ],
+        );
+        agent.reach(&store, &[Kind::DhcpLease], t(60));
+        apply_all(&store);
+    }
+    let items = [
+        at("10.0.0.1", t(56)),
+        at("10.0.0.1", t(62)),
+        at("10.0.0.2", t(56)),
+        at("10.0.0.2", t(62)),
+        at("10.0.0.9", t(56)),
+        at("10.0.0.9", t(62)),
+    ];
+    let value = data_at(&schema, &resolve_names(&items), t(61)).await;
+    let got = answers(&value);
+    for (index, kind, name) in [
+        (0, "DEVICE", Some("desk-01")),
+        (1, "EVIDENCE_GAP", Some("desk-01")),
+        (2, "DEVICE", None),
+        (3, "EVIDENCE_GAP", None),
+        (4, "IP_SUBJECT", None),
+        (5, "EVIDENCE_GAP", None),
+    ] {
+        assert_eq!(got[index]["kind"], json!(kind));
+        assert_eq!(got[index]["deviceName"], json!(name));
+        assert_eq!(got[index]["siteName"], Value::Null);
+        assert_eq!(
+            got[index]["subjectId"]
+                .as_str()
+                .unwrap()
+                .starts_with("dev:"),
+            index < 4
+        );
+    }
+
+    let (north, b) = {
+        let store = schema.store();
+        let b = sensor(&store, "b.example.com", CUSTOMER);
+        let north = store
+            .create_dai_site(CUSTOMER, "North office", std::slice::from_ref(&b))
+            .unwrap();
+        (north, b)
+    };
+    let items = [
+        at_site(&north, "10.0.0.9", t(56)),
+        at_site(&default, "10.0.0.1", t(56)),
+    ];
+    let value = data_at(&schema, &resolve_names(&items), t(61)).await;
+    assert_eq!(answers(&value)[0]["siteName"], json!("North office"));
+    assert_eq!(answers(&value)[0]["deviceName"], Value::Null);
+    assert_eq!(answers(&value)[1]["siteName"], Value::Null);
+    assert_eq!(answers(&value)[1]["deviceName"], json!("desk-01"));
+
+    // A single site in use can also be a non-default site.
+    schema
+        .store()
+        .update_dai_site(CUSTOMER, &north, "North office", &[agent.sensor, b])
+        .unwrap();
+    let value = data_at(
+        &schema,
+        &resolve_names(&[at_site(&north, "10.0.0.9", t(56))]),
+        t(61),
+    )
+    .await;
+    assert_eq!(answers(&value)[0]["site"], json!(north));
+    assert_eq!(answers(&value)[0]["siteName"], Value::Null);
 }
 
 /// Returns the answers of a `daiResolve` response.

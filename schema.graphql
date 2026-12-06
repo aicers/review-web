@@ -1720,6 +1720,11 @@ type DaiDecidingBinding {
 
 type DaiDevice {
 	deviceId: ID!
+	"""
+	Every old id that leads to this device, including alias chains,
+	in review-database order; empty when the device has no aliases.
+	"""
+	aliasIds: [ID!]!
 	verdict: DaiVerdict!
 	activity: DaiActivity!
 	representativeName: String
@@ -1931,6 +1936,20 @@ type DaiDeviceIdentifier {
 	When the identifier was last confirmed.
 	"""
 	lastConfirmed: DateTime
+}
+
+"""
+The current device, if any, for one asked id.
+"""
+type DaiDeviceLookup {
+	"""
+	The id exactly as asked, including when malformed or an alias.
+	"""
+	askedId: ID!
+	"""
+	The current device's list row; null for an unknown or malformed id.
+	"""
+	device: DaiDevice
 }
 
 type DaiDeviceName {
@@ -2434,6 +2453,17 @@ type DaiResolveAnswer {
 	"""
 	site: String!
 	"""
+	The resolved site's display name; null at the default site and for
+	a customer that is not multi-site.
+	"""
+	siteName: String
+	"""
+	The device's representative name when `subjectId` is `dev:<id>`,
+	including an evidence gap; null otherwise or when the device has no
+	representative name.
+	"""
+	deviceName: String
+	"""
 	The current ids of the devices the evidence gives, in id order.
 	"""
 	deviceIds: [ID!]!
@@ -2468,9 +2498,18 @@ enum DaiResolveItemErrorCode {
 	"""
 	UNKNOWN_SITE
 	"""
-	The item has no site token and the customer is multi-site.
+	The item has neither a site token nor sensors and the customer is
+	multi-site.
 	"""
 	SITE_REQUIRED
+	"""
+	The item gives both a site token and a non-empty sensor list.
+	"""
+	SITE_AND_SENSORS
+	"""
+	The sensors do not agree on one site at the time or over the window.
+	"""
+	SITE_AMBIGUOUS
 	"""
 	The item has no site token and the customer has no site at all.
 	"""
@@ -2496,10 +2535,18 @@ window.
 """
 input DaiResolveItemInput {
 	"""
-	The site token; null for the customer's one site in use, which only a
-	customer that is not multi-site has.
+	The site token; cannot be given with non-empty `sensors`. If null,
+	sensors select the site from their history at the time or over the
+	window. Without sensors, uses the customer's one site in use, which
+	only a customer that is not multi-site has.
 	"""
 	site: String
+	"""
+	The sensors that saw the address; their site history selects one
+	site at the time or over the window. Null and empty mean no sensors.
+	Cannot be non-empty when `site` is given.
+	"""
+	sensors: [String!]
 	"""
 	The IP address.
 	"""
@@ -8313,13 +8360,34 @@ type Query {
 	item, in order: an answer, or the item's own error.
 	
 	An item gives exactly one of `at`, or both `from` and `to`, a closed
-	window. An item without `site` is resolved at the customer's one site
-	in use, which a multi-site customer does not have. More than 1,000
-	items refuse the whole call. With `withExplanation`, each answer
+	window. An item with non-empty `sensors` and no `site` is resolved at
+	the site their history selects at that time or over that window;
+	sensors spanning sites fail only that item. Giving both `site` and
+	non-empty `sensors` also fails only that item. Without either, the
+	customer's one site in use is selected; a multi-site customer needs
+	a site or sensors. Null and empty `sensors` mean no sensors. More
+	than 1,000 items refuse the whole call. With `withExplanation`, each answer
 	carries the bindings that decided it and the causes of an evidence
 	gap.
 	"""
 	daiResolve(customerId: ID!, items: [DaiResolveItemInput!]!, withExplanation: Boolean! = false): [DaiResolveOutcome!]!
+	"""
+	Returns one lookup per asked device id, in input order, including
+	duplicates. Old ids follow aliases to the current device's list row
+	as of the request time. Unknown or malformed ids have a null device.
+	More than 1,000 ids refuse the whole call; an empty list returns an
+	empty list.
+	"""
+	daiDevicesById(
+		"""
+		The customer whose devices to read; requires access to the customer.
+		"""
+		customerId: ID!,
+		"""
+		Up to 1,000 device ids, with duplicates kept in their input positions.
+		"""
+		deviceIds: [ID!]!
+	): [DaiDeviceLookup!]!
 	"""
 	The customer's devices that match `filter`, ordered by device id.
 	
