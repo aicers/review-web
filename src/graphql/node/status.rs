@@ -11,9 +11,13 @@ use tracing::info;
 
 use super::{
     super::{Role, RoleGuard, SharedAgentManager, customer_access},
-    ManagerNodeHostname, NodeStatus, NodeStatusQuery, NodeStatusTotalCount,
-    matches_manager_hostname,
+    ManagerNodeHostname, NodeStatusQuery, matches_manager_hostname,
     time_sync::NodeTimeSync,
+};
+use super::{
+    AgentKind, AgentStatus, BoundAddr, ComplexObject, Cow, Deserialize, ExternalServiceKind,
+    ExternalServiceStatus, ID, Indexable, Lifecycle, NodeProfile, Options, Serialize, SimpleObject,
+    StringNumber, database, host_address, install_state, scoped_node_count,
 };
 use crate::graphql::query_with_constraints;
 use crate::info_with_caller;
@@ -851,5 +855,510 @@ mod tests {
                 }
             })
         );
+    }
+}
+
+/// One agent of a node, as the status read path renders it.
+///
+/// It carries the same install state `Agent` does, because `nodeStatusList` is
+/// one of the two routes that state has to be readable on. It stays a
+/// snapshot rather than becoming an `Agent`: the configuration payload and the
+/// node identity belong to the list path, not to a status poll. `instance` is
+/// what tells two rows of one kind on one host apart here, since a snapshot
+/// carries no `key`.
+#[derive(Clone, Deserialize, Serialize, SimpleObject, PartialEq)]
+#[graphql(complex)]
+pub struct AgentSnapshot {
+    kind: AgentKind,
+    stored_status: AgentStatus,
+
+    /// Serialized TOML string containing the configuration of the agent.
+    config: Option<String>,
+
+    /// Serialized TOML string containing the draft configuration of the agent.
+    draft: Option<String>,
+
+    /// The instance number this entry is, or null for an entry with no
+    /// instance dimension and for one written before any number was recorded.
+    #[graphql(skip)]
+    instance: Option<u32>,
+
+    /// The version of the build installed on the host, as the host reports it.
+    ///
+    /// An opaque display label that is not required to be semver. It is null
+    /// together with `installedCommit` or not at all.
+    installed_version: Option<String>,
+
+    /// The commit of the build installed on the host, as the host reports it.
+    ///
+    /// Null together with `installedVersion` or not at all.
+    installed_commit: Option<String>,
+
+    /// The install and run state of the build on the host, or null if the
+    /// entry's kind maps to no package-id.
+    lifecycle: Option<Lifecycle>,
+}
+
+#[ComplexObject]
+impl AgentSnapshot {
+    /// The instance number this entry is, rendered as a decimal string.
+    ///
+    /// It is a `StringNumber` rather than an `Int` because the stored number
+    /// is a `u32`, whose upper half has no valid `Int` representation.
+    async fn instance(&self) -> Option<StringNumber<u32>> {
+        self.instance.map(StringNumber)
+    }
+
+    /// Whether the store holds a build newer than the one installed for this
+    /// entry that counts as an update of it.
+    ///
+    /// With a release build installed, only a newer release build counts (a
+    /// test build of the same version does not); with a test build
+    /// installed, or a build the store does not serve, any newer build
+    /// counts, release or test. An older build never does. It is `false`
+    /// for an entry with nothing installed and for one whose kind maps to
+    /// no package-id.
+    ///
+    /// A `false` here is only "up to date" when `updateCheckFailed` is
+    /// `false`; the two must be read together.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context. A failed lookup is not an error: it is reported through
+    /// `updateCheckFailed`.
+    async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
+    }
+
+    /// Whether this response's lookup of an update for the build installed for
+    /// this entry failed.
+    ///
+    /// When it is `true`, `updateAvailable` is `false`, and a client must not
+    /// render that pair as "up to date".
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context.
+    async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
+    }
+
+    /// Whether the trust generation active for this response withdraws the
+    /// build installed for this entry.
+    ///
+    /// A withdrawn build is no longer served for new installs or updates, but
+    /// stays installed where it already runs; the remedy is to update this
+    /// entry to another build.
+    ///
+    /// A `false` here is "not withdrawn" only when `withdrawalCheckFailed` is
+    /// `false`; the two must be read together. An entry with nothing installed
+    /// and one whose kind maps to no package-id are both `false`, and consult
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context. A failed check is not an error: it is reported through
+    /// `withdrawalCheckFailed`.
+    async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
+    }
+
+    /// Whether this response's check of whether this entry's installed
+    /// build is withdrawn failed.
+    ///
+    /// It is `true` only when the check failed, and `installedBuildWithdrawn`
+    /// is then `false` because nothing was answered; a client must not render
+    /// that pair as "not withdrawn". An entry with nothing installed and one
+    /// whose kind maps to no package-id are both `false`: nothing was asked,
+    /// so nothing failed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context.
+    async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
+    }
+}
+
+impl install_state::InstallStateRow for AgentSnapshot {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        database::AgentKind::from(self.kind)
+            .package_id()
+            .map(Cow::Borrowed)
+    }
+
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        self.lifecycle
+    }
+}
+
+/// One external service of a node, as the status read path renders it.
+///
+/// The counterpart of [`AgentSnapshot`], and a snapshot for the same reason.
+#[derive(Clone, Deserialize, Serialize, SimpleObject, PartialEq)]
+#[graphql(complex)]
+pub struct ExternalServiceSnapshot {
+    kind: ExternalServiceKind,
+    stored_status: ExternalServiceStatus,
+
+    /// Serialized TOML string containing the draft configuration of the external service.
+    draft: Option<String>,
+
+    /// The instance number this entry is, or null for an entry with no
+    /// instance dimension and for one written before any number was recorded.
+    #[graphql(skip)]
+    instance: Option<u32>,
+
+    /// The version of the build installed on the host, as the host reports it.
+    ///
+    /// An opaque display label that is not required to be semver. It is null
+    /// together with `installedCommit` or not at all.
+    installed_version: Option<String>,
+
+    /// The commit of the build installed on the host, as the host reports it.
+    ///
+    /// Null together with `installedVersion` or not at all.
+    installed_commit: Option<String>,
+
+    /// The install and run state of the build on the host, or null if the
+    /// entry's kind maps to no package-id.
+    ///
+    /// `TI_CONTAINER` deploys from no package, so it reports null here rather
+    /// than `NOT_INSTALLED`.
+    lifecycle: Option<Lifecycle>,
+
+    /// The addresses this instance is currently bound to.
+    ///
+    /// An instance that has bound nothing yields the empty list, never null.
+    bound_addrs: Vec<BoundAddr>,
+}
+
+#[ComplexObject]
+impl ExternalServiceSnapshot {
+    /// The instance number this entry is, rendered as a decimal string.
+    ///
+    /// It is a `StringNumber` rather than an `Int` because the stored number
+    /// is a `u32`, whose upper half has no valid `Int` representation.
+    async fn instance(&self) -> Option<StringNumber<u32>> {
+        self.instance.map(StringNumber)
+    }
+
+    /// Whether the store holds a build newer than the one installed for this
+    /// entry that counts as an update of it.
+    ///
+    /// With a release build installed, only a newer release build counts (a
+    /// test build of the same version does not); with a test build
+    /// installed, or a build the store does not serve, any newer build
+    /// counts, release or test. An older build never does. It is `false`
+    /// for an entry with nothing installed and for one whose kind maps to
+    /// no package-id.
+    ///
+    /// A `false` here is only "up to date" when `updateCheckFailed` is
+    /// `false`; the two must be read together.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context. A failed lookup is not an error: it is reported through
+    /// `updateCheckFailed`.
+    async fn update_available(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .available)
+    }
+
+    /// Whether this response's lookup of an update for the build installed for
+    /// this entry failed.
+    ///
+    /// When it is `true`, `updateAvailable` is `false`, and a client must not
+    /// render that pair as "up to date".
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context.
+    async fn update_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::update_state_for_row(ctx, self)
+            .await?
+            .check_failed)
+    }
+
+    /// Whether the trust generation active for this response withdraws the
+    /// build installed for this entry.
+    ///
+    /// A withdrawn build is no longer served for new installs or updates, but
+    /// stays installed where it already runs; the remedy is to update this
+    /// entry to another build.
+    ///
+    /// A `false` here is "not withdrawn" only when `withdrawalCheckFailed` is
+    /// `false`; the two must be read together. An entry with nothing installed
+    /// and one whose kind maps to no package-id are both `false`, and consult
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context. A failed check is not an error: it is reported through
+    /// `withdrawalCheckFailed`.
+    async fn installed_build_withdrawn(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .withdrawn)
+    }
+
+    /// Whether this response's check of whether this entry's installed
+    /// build is withdrawn failed.
+    ///
+    /// It is `true` only when the check failed, and `installedBuildWithdrawn`
+    /// is then `false` because nothing was answered; a client must not render
+    /// that pair as "not withdrawn". An entry with nothing installed and one
+    /// whose kind maps to no package-id are both `false`: nothing was asked,
+    /// so nothing failed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the package deployer is missing from the GraphQL
+    /// context.
+    async fn withdrawal_check_failed(&self, ctx: &Context<'_>) -> Result<bool> {
+        Ok(install_state::withdrawal_state_for_row(ctx, self)
+            .await?
+            .check_failed)
+    }
+}
+
+impl install_state::InstallStateRow for ExternalServiceSnapshot {
+    fn package_id(&self) -> Option<Cow<'_, str>> {
+        database::ExternalServiceKind::from(self.kind)
+            .package_id()
+            .map(Cow::Borrowed)
+    }
+
+    fn installed_version(&self) -> Option<&str> {
+        self.installed_version.as_deref()
+    }
+    fn installed_commit(&self) -> Option<&str> {
+        self.installed_commit.as_deref()
+    }
+    fn lifecycle(&self) -> Option<Lifecycle> {
+        self.lifecycle
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, SimpleObject)]
+#[graphql(complex)]
+pub(super) struct NodeStatus {
+    #[graphql(skip)]
+    id: u32,
+
+    /// The name of the node.
+    ///
+    /// This is the user-defined name for the node, which may or may not be the same as the node's
+    /// hostname. The name should not be confused with the node's hostname, even though they could
+    /// be identical by coincidence.
+    name: String,
+    name_draft: Option<String>,
+
+    profile: Option<NodeProfile>,
+    profile_draft: Option<NodeProfile>,
+
+    /// The average CPU usage in percent.
+    cpu_usage: Option<f32>,
+
+    /// The RAM size in bytes.
+    #[graphql(skip)]
+    total_memory: Option<u64>,
+
+    /// The amount of used RAM in bytes.
+    #[graphql(skip)]
+    used_memory: Option<u64>,
+
+    /// The total disk space in bytes.
+    #[graphql(skip)]
+    total_disk_space: Option<u64>,
+
+    /// The total disk space in bytes that is currently used.
+    #[graphql(skip)]
+    used_disk_space: Option<u64>,
+
+    /// The round-trip time to the node.
+    #[graphql(skip)]
+    ping: Option<Duration>,
+
+    /// The node's time synchronization, as its Host Agent reports it. Null when the Host Agent is
+    /// not connected, does not support the request, fails it, or does not answer within 6 seconds.
+    time_sync: Option<NodeTimeSync>,
+
+    /// Indicates whether the Manager server is running on this node or not.
+    manager: bool,
+
+    /// The list of agents running on the node. `AgentSnapshot` contains the agent's kind, stored
+    /// status in the database, config and draft configurations, and the build state the host
+    /// reports.
+    agents: Vec<AgentSnapshot>,
+
+    /// The list of external services running on the node. `ExternalServiceSnapshot` contains the
+    /// external service's kind, stored status in the database, draft configurations, and the build
+    /// state the host reports.
+    external_services: Vec<ExternalServiceSnapshot>,
+}
+
+#[ComplexObject]
+impl NodeStatus {
+    /// The host-to-host address and this Host Agent's last host table answer.
+    async fn host_address(&self, ctx: &Context<'_>) -> Option<host_address::NodeHostAddress> {
+        host_address::load(ctx, self.profile.as_ref().map(|profile| &profile.inner)).await
+    }
+
+    async fn id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+    /// The RAM size in bytes within the range representable by a `u64`.
+    async fn total_memory(&self) -> Option<StringNumber<u64>> {
+        self.total_memory.map(StringNumber)
+    }
+    /// The amount of used RAM in bytes within the range representable by a `u64`.
+    async fn used_memory(&self) -> Option<StringNumber<u64>> {
+        self.used_memory.map(StringNumber)
+    }
+    /// The total disk space in bytes within the range representable by a `u64`.
+    async fn total_disk_space(&self) -> Option<StringNumber<u64>> {
+        self.total_disk_space.map(StringNumber)
+    }
+    /// The total disk space in bytes that is currently used within the range representable by a
+    /// `u64`.
+    async fn used_disk_space(&self) -> Option<StringNumber<u64>> {
+        self.used_disk_space.map(StringNumber)
+    }
+    /// The round-trip time to the node in seconds.
+    async fn ping(&self) -> Option<f64> {
+        self.ping.map(|d| d.as_secs_f64())
+    }
+}
+
+impl NodeStatus {
+    fn new(
+        node: database::Node,
+        resource_usage: Option<&review_protocol::types::ResourceUsage>,
+        ping: Option<Duration>,
+        time_sync: Option<NodeTimeSync>,
+        manager: bool,
+    ) -> Self {
+        let agents = node
+            .agents
+            .iter()
+            .map(|agent| {
+                let state = install_state::projected_state(
+                    agent.kind.package_id(),
+                    agent.installed_version.as_deref(),
+                    agent.installed_commit.as_deref(),
+                    agent.lifecycle,
+                );
+                AgentSnapshot {
+                    kind: agent.kind.into(),
+                    stored_status: agent.status.into(),
+                    config: agent.config.as_ref().map(ToString::to_string),
+                    draft: agent.draft.as_ref().map(ToString::to_string),
+                    instance: agent.instance,
+                    installed_version: state.version,
+                    installed_commit: state.commit,
+                    lifecycle: state.lifecycle,
+                }
+            })
+            .collect();
+
+        let external_services = node
+            .external_services
+            .iter()
+            .map(|service| {
+                let state = install_state::projected_state(
+                    service.kind.package_id(),
+                    service.installed_version.as_deref(),
+                    service.installed_commit.as_deref(),
+                    service.lifecycle,
+                );
+                ExternalServiceSnapshot {
+                    kind: service.kind.into(),
+                    stored_status: service.status.into(),
+                    draft: service.draft.as_ref().map(ToString::to_string),
+                    instance: service.instance,
+                    installed_version: state.version,
+                    installed_commit: state.commit,
+                    lifecycle: state.lifecycle,
+                    bound_addrs: service.bound_addrs.iter().map(Into::into).collect(),
+                }
+            })
+            .collect();
+
+        Self {
+            id: node.id,
+            name: node.name,
+            name_draft: node.name_draft,
+            profile: node.profile.as_ref().map(Into::into),
+            profile_draft: node.profile_draft.as_ref().map(Into::into),
+            cpu_usage: resource_usage.as_ref().map(|x| x.cpu_usage),
+            total_memory: resource_usage.as_ref().map(|x| x.total_memory),
+            used_memory: resource_usage.as_ref().map(|x| x.used_memory),
+            total_disk_space: resource_usage
+                .as_ref()
+                .map(|x| x.disk_used_bytes + x.disk_available_bytes),
+            used_disk_space: resource_usage.as_ref().map(|x| x.disk_used_bytes),
+            ping,
+            time_sync,
+            manager,
+            agents,
+            external_services,
+        }
+    }
+}
+
+struct NodeStatusTotalCount;
+
+#[Object]
+impl NodeStatusTotalCount {
+    /// The total number of edges.
+    async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
+        Ok(StringNumber(scoped_node_count(ctx)?))
+    }
+}
+
+impl Indexable for NodeStatus {
+    fn key(&self) -> Cow<'_, [u8]> {
+        Cow::Borrowed(self.name.as_bytes())
+    }
+
+    fn index(&self) -> u32 {
+        self.id
+    }
+
+    fn make_indexed_key(key: Cow<[u8]>, _index: u32) -> Cow<[u8]> {
+        key
+    }
+
+    fn value(&self) -> Vec<u8> {
+        bincode::DefaultOptions::new()
+            .serialize(self)
+            .expect("serializable")
+    }
+
+    fn set_index(&mut self, index: u32) {
+        self.id = index;
     }
 }
