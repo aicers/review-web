@@ -421,7 +421,7 @@ mod tests {
     /// Answers the three system log collector methods from a script, each at
     /// most once, and records what they were asked.
     ///
-    /// Other required methods use the shared error stubs.
+    /// The other methods panic: none of these operations reaches them.
     struct CollectorDeployer {
         calls: Arc<Calls>,
         list: Mutex<Option<Result<Vec<SystemLogCollectorState>, anyhow::Error>>>,
