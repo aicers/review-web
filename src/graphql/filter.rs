@@ -59,6 +59,25 @@ pub(super) enum DetectionModel {
     SigmaSignature,
     ArpDhcpMismatch,
     RogueDhcpServer,
+    ThreatFeedMatch,
+    AgenticAttackSignature,
+    AgenticAttackIndicator,
+}
+
+/// The kind of a normalized indicator. The same text in two kinds is two
+/// distinct indicators.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::IndicatorKind")]
+pub(super) enum IndicatorKind {
+    /// An IP network in CIDR notation, a single address included.
+    IpNetwork,
+    /// A domain, matching its subdomains too.
+    Domain,
+    Url,
+    /// A JA3 TLS fingerprint.
+    #[graphql(name = "JA3")]
+    Ja3,
+    UserAgent,
 }
 
 /// The kind of the raw event a detection event is about.
@@ -125,7 +144,32 @@ mod tests {
     use async_graphql::resolver_utils::EnumType;
     use review_protocol::types as protocol;
 
-    use super::{DetectionModel, RawEventKind};
+    use super::{DetectionModel, IndicatorKind, RawEventKind};
+
+    #[test]
+    fn indicator_kinds_round_trip_with_their_graphql_names() {
+        use async_graphql::InputType;
+
+        for (kind, name) in [
+            (protocol::IndicatorKind::IpNetwork, "IP_NETWORK"),
+            (protocol::IndicatorKind::Domain, "DOMAIN"),
+            (protocol::IndicatorKind::Url, "URL"),
+            (protocol::IndicatorKind::Ja3, "JA3"),
+            (protocol::IndicatorKind::UserAgent, "USER_AGENT"),
+        ] {
+            let graphql = IndicatorKind::from(kind);
+            assert_eq!(
+                graphql.to_value(),
+                async_graphql::Value::Enum(async_graphql::Name::new(name))
+            );
+            assert_eq!(
+                IndicatorKind::parse(Some(graphql.to_value())).unwrap(),
+                graphql
+            );
+            assert_eq!(protocol::IndicatorKind::from(graphql), kind);
+        }
+        assert_eq!(IndicatorKind::items().len(), 5);
+    }
 
     #[test]
     fn every_detection_model_round_trips() {
@@ -156,6 +200,21 @@ mod tests {
                 28,
                 "ROGUE_DHCP_SERVER",
             ),
+            (
+                protocol::DetectionModel::ThreatFeedMatch,
+                24,
+                "THREAT_FEED_MATCH",
+            ),
+            (
+                protocol::DetectionModel::AgenticAttackSignature,
+                25,
+                "AGENTIC_ATTACK_SIGNATURE",
+            ),
+            (
+                protocol::DetectionModel::AgenticAttackIndicator,
+                26,
+                "AGENTIC_ATTACK_INDICATOR",
+            ),
         ] {
             assert_eq!(u32::from(model), number);
             let graphql = DetectionModel::from(model);
@@ -168,9 +227,6 @@ mod tests {
                 DetectionModel::parse(Some(graphql.to_value())).unwrap(),
                 graphql
             );
-        }
-        for number in 24..=26 {
-            assert!(protocol::DetectionModel::try_from(number).is_err());
         }
         let arp = RawEventKind::from(protocol::RawEventKind::Arp);
         assert_eq!(

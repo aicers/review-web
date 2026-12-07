@@ -683,6 +683,7 @@ mod mtls_integration {
 
         let config = ServerConfig {
             signature_source_max_bytes: review_web::DEFAULT_SIGNATURE_SOURCE_MAX_BYTES,
+            indicator_list_max_bytes: review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
             addr: SocketAddr::new(addr_ip, port),
             cert_manager: Arc::new(StaticCertManager {
                 cert_path: server_cert_path,

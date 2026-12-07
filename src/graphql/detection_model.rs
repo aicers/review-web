@@ -981,6 +981,10 @@ mod tests {
                 ]),
             ),
             ("FAR_OUTLIER", serde_json::json!([enabled])),
+            // Enabling a model does not enable an indicator list or source.
+            ("THREAT_FEED_MATCH", serde_json::json!([enabled])),
+            ("AGENTIC_ATTACK_SIGNATURE", serde_json::json!([enabled])),
+            ("AGENTIC_ATTACK_INDICATOR", serde_json::json!([enabled])),
         ] {
             let row = entries
                 .iter()
