@@ -37,6 +37,7 @@ mod filter;
 mod filter_report;
 mod host_scope;
 pub(crate) mod indicator;
+mod indicator_list;
 mod install_state;
 mod ip_location;
 pub(crate) mod label_db;
@@ -259,6 +260,7 @@ struct SubQueryTwoA(
 #[derive(MergedObject, Default)]
 struct SubQueryTwoB(
     signature::SignatureQuery,
+    indicator_list::IndicatorListQuery,
     core_component::CoreComponentQuery,
     operation_attempt::OperationAttemptQuery,
     triage::TriageResponseQuery,
@@ -319,6 +321,7 @@ struct SubMutationTwoA(
 #[derive(MergedObject, Default)]
 struct SubMutationTwoB(
     signature::SignatureMutation,
+    indicator_list::IndicatorListMutation,
     label_db::LabelDbMutation,
     node::DeployMutation,
     triage::TriageResponseMutation,

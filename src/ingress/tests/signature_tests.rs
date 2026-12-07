@@ -249,7 +249,12 @@ async fn invalid_parameters_never_read_or_call() {
 
 #[tokio::test]
 async fn parameter_bounds_and_all_sources_are_accepted() {
-    for source in ["et_open", "sigma_hq", "sigma_hq_emerging"] {
+    for source in [
+        "et_open",
+        "sigma_hq",
+        "sigma_hq_emerging",
+        "agentic_attack_detections",
+    ] {
         for (label, url) in [
             ("v".to_owned(), "u".to_owned()),
             ("%C3%A9".repeat(128), "u".repeat(2048)),
@@ -274,6 +279,29 @@ async fn parameter_bounds_and_all_sources_are_accepted() {
     )
     .await;
     assert_eq!(sent.status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn the_agentic_attack_source_is_ingested_as_the_fourth_source() {
+    let manager = Arc::new(Manager::default());
+    let sent = send_signature(
+        &Caller::Role(Role::SystemAdministrator),
+        "source=agentic_attack_detections&origin=upload",
+        Body::from("archive"),
+        manager.clone(),
+        CAP,
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::ACCEPTED, "{}", sent.raw);
+    assert_eq!(
+        manager.observed.lock().unwrap().uploads,
+        vec![SignatureSourceUpload {
+            source: review_protocol::types::SignatureSource::AgenticAttackDetections,
+            origin: review_database::SignatureOrigin::Upload,
+            fetch_label: None,
+            fetched_url: None,
+        }]
+    );
 }
 
 #[tokio::test]

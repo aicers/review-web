@@ -865,6 +865,9 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "SIGMA_SIGNATURE",
             "ARP_DHCP_MISMATCH",
             "ROGUE_DHCP_SERVER",
+            "THREAT_FEED_MATCH",
+            "AGENTIC_ATTACK_SIGNATURE",
+            "AGENTIC_ATTACK_INDICATOR",
         ],
         "{REGENERATE}"
     );
@@ -1179,7 +1182,13 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
         .unwrap();
     assert_eq!(
         details[sigma + 1..],
-        ["ArpDhcpMismatchDetail", "RogueDhcpServerDetail"]
+        [
+            "ArpDhcpMismatchDetail",
+            "RogueDhcpServerDetail",
+            "ThreatFeedMatchDetail",
+            "AgenticAttackSignatureDetail",
+            "AgenticAttackIndicatorDetail",
+        ]
     );
 }
 
@@ -1316,4 +1325,83 @@ fn subscription_surface_is_detection_arrivals_only() {
         fields(&sdl, "CustomerArrivalVersion"),
         ["customerId: ID!", "version: String!"]
     );
+}
+
+/// Daily truncation sums carry a discriminated rule or indicator key in
+/// place of the rule-only source and rule id.
+#[test]
+fn truncation_daily_sums_carry_a_rule_or_indicator_key() {
+    let sdl = rendered_sdl();
+    let fields = |header: &str| -> Vec<String> {
+        definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("\"\"\"") && line.contains(':'))
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_eq!(
+        fields("type SignatureTruncationDailySum {"),
+        [
+            "detectionModel: DetectionModel!",
+            "key: TruncationKey!",
+            "count: StringNumber!",
+        ],
+        "{REGENERATE}"
+    );
+    assert_eq!(
+        union_members(&sdl, "TruncationKey"),
+        ["RuleTruncationKey", "IndicatorTruncationKey"]
+    );
+    assert_eq!(
+        fields("type RuleTruncationKey {"),
+        ["source: SignatureSource!", "ruleId: String!"]
+    );
+    assert_eq!(
+        fields("type IndicatorTruncationKey {"),
+        [
+            "listId: ID!",
+            "indicatorKind: IndicatorKind!",
+            "indicator: String!",
+        ]
+    );
+    assert_eq!(
+        enum_values(&sdl, "IndicatorKind"),
+        ["IP_NETWORK", "DOMAIN", "URL", "JA3", "USER_AGENT"]
+    );
+    assert_eq!(
+        enum_values(&sdl, "SignatureSource"),
+        [
+            "ET_OPEN",
+            "SIGMA_HQ",
+            "SIGMA_HQ_EMERGING",
+            "AGENTIC_ATTACK_DETECTIONS",
+        ]
+    );
+}
+
+/// The indicator list operations are separate from the model indicator
+/// operations, which keep their names.
+#[test]
+fn indicator_list_operations_sit_beside_the_model_indicator_ones() {
+    let sdl = rendered_sdl();
+    let query = definition(&sdl, "type Query {");
+    for field in [
+        "\n\tindicatorLists: [IndicatorList!]!\n",
+        "\n\tindicatorListVersion(id: ID!): IndicatorListVersion\n",
+        "\n\tindicatorList: [ModelIndicator!]!\n",
+    ] {
+        assert!(query.contains(field), "{field}: {REGENERATE}");
+    }
+    let mutation = definition(&sdl, "type Mutation {");
+    for field in [
+        "\n\tupsertIndicatorList(definition: IndicatorListUpsertInput!): ID!\n",
+        "\n\tremoveIndicatorList(list: ID!): ID!\n",
+        "\n\tsetIndicatorListEnabled(list: ID!, enabled: Boolean!): ID!\n",
+        "\n\tapproveIndicatorListVersion(versionId: ID!): ID!\n",
+        "\n\trollbackIndicatorList(list: ID!): ID!\n",
+        "\n\tresumeIndicatorListAutoApply(list: ID!): ID!\n",
+    ] {
+        assert!(mutation.contains(field), "{field}: {REGENERATE}");
+    }
 }

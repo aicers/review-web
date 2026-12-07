@@ -12,7 +12,11 @@ use super::{
     body::{ArpBody, mac_address},
     detection::EndpointRole,
 };
-use crate::graphql::{filter::DetectionModel, hex, timestamp::Timestamp};
+use crate::graphql::{
+    filter::{DetectionModel, IndicatorKind},
+    hex,
+    timestamp::Timestamp,
+};
 
 /// What a detection model found, as its own detail.
 #[derive(Union)]
@@ -43,6 +47,9 @@ pub(super) enum Detail<'a> {
     SigmaSignature(SigmaSignatureDetail<'a>),
     ArpDhcpMismatch(ArpDhcpMismatchDetail<'a>),
     RogueDhcpServer(RogueDhcpServerDetail<'a>),
+    ThreatFeedMatch(ThreatFeedMatchDetail<'a>),
+    AgenticAttackSignature(AgenticAttackSignatureDetail<'a>),
+    AgenticAttackIndicator(AgenticAttackIndicatorDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
@@ -108,6 +115,15 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::FarOutlier(detail) => Self::FarOutlier(FarOutlierDetail(detail)),
             protocol::Detail::WindowOutlier(detail) => {
                 Self::WindowOutlier(WindowOutlierDetail(detail))
+            }
+            protocol::Detail::ThreatFeedMatch(detail) => {
+                Self::ThreatFeedMatch(ThreatFeedMatchDetail(detail))
+            }
+            protocol::Detail::AgenticAttackSignature(detail) => {
+                Self::AgenticAttackSignature(AgenticAttackSignatureDetail(detail))
+            }
+            protocol::Detail::AgenticAttackIndicator(detail) => {
+                Self::AgenticAttackIndicator(AgenticAttackIndicatorDetail(detail))
             }
         }
     }
@@ -609,7 +625,7 @@ impl SlotDeviation<'_> {
     }
 }
 
-// The union needs distinct object names for the three models even though the
+// The union needs distinct object names for the four models even though the
 // protocol shares their payload. Borrow the event just like the other details.
 macro_rules! signature_detail {
     ($name:ident) => {
@@ -666,6 +682,85 @@ macro_rules! signature_detail {
 signature_detail!(EtSignatureDetail);
 signature_detail!(EtPolicySignatureDetail);
 signature_detail!(SigmaSignatureDetail);
+signature_detail!(AgenticAttackSignatureDetail);
+
+// As with the signature details, the two indicator models share a payload but
+// need distinct object names in the union.
+macro_rules! indicator_detail {
+    ($name:ident) => {
+        pub(super) struct $name<'a>(&'a protocol::IndicatorMatchDetail);
+
+        #[Object]
+        impl $name<'_> {
+            /// The id of the list holding the indicator.
+            async fn list_id(&self) -> &str {
+                &self.0.list_id
+            }
+            /// The list's name.
+            async fn list_name(&self) -> &str {
+                &self.0.list_name
+            }
+            /// The version time of the list version that was applied.
+            async fn list_version_time(&self) -> async_graphql::Result<Timestamp> {
+                Ok(jiff::Timestamp::from_nanosecond(i128::from(self.0.list_version_time))?.into())
+            }
+            /// The kind of the indicator that matched.
+            async fn indicator_kind(&self) -> IndicatorKind {
+                self.0.indicator_kind.into()
+            }
+            /// The normalized list value: the CIDR or matched parent domain,
+            /// not the observed address or subdomain.
+            async fn indicator(&self) -> &str {
+                &self.0.indicator
+            }
+            /// The raw event kind and field that matched, such as
+            /// `conn.orig_addr` or `http.host+uri`.
+            async fn matched_field(&self) -> &str {
+                &self.0.matched_field
+            }
+            /// The side of an IP match.
+            async fn matched_side(&self) -> Option<EndpointRole> {
+                self.0.matched_side.map(Into::into)
+            }
+            /// The source's reference for the indicator.
+            async fn reference(&self) -> Option<&str> {
+                self.0.reference.as_deref()
+            }
+            /// The source's metadata for the indicator.
+            async fn context(&self) -> Option<IndicatorContext<'_>> {
+                self.0.context.as_ref().map(IndicatorContext)
+            }
+        }
+    };
+}
+
+indicator_detail!(ThreatFeedMatchDetail);
+indicator_detail!(AgenticAttackIndicatorDetail);
+
+/// The metadata an agentic attack indicator source gives an indicator; each
+/// value is null when the source left it blank.
+pub(super) struct IndicatorContext<'a>(&'a protocol::IndicatorContext);
+
+#[Object]
+impl IndicatorContext<'_> {
+    async fn framework(&self) -> Option<&str> {
+        self.0.framework.as_deref()
+    }
+    async fn actor(&self) -> Option<&str> {
+        self.0.actor.as_deref()
+    }
+    async fn source(&self) -> Option<&str> {
+        self.0.source.as_deref()
+    }
+    async fn source_url(&self) -> Option<&str> {
+        self.0.source_url.as_deref()
+    }
+    /// The source's review date, a UTC `YYYY-MM-DD` date as the source gave
+    /// it.
+    async fn review_by(&self) -> Option<&str> {
+        self.0.review_by.as_deref()
+    }
+}
 
 /// The detail of an `ArpDhcpMismatch` detection event.
 pub(super) struct ArpDhcpMismatchDetail<'a>(&'a protocol::ArpDhcpMismatchDetail);

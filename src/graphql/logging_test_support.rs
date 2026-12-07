@@ -52,6 +52,11 @@ impl CapturedEvents {
             .collect()
     }
 
+    /// Returns every field of every captured event, rendered as text.
+    pub(super) fn rendered(&self) -> String {
+        format!("{:?}", self.events.lock().unwrap())
+    }
+
     pub(super) fn assert_fields(&self, message: &str, caller: &str, role: Option<&str>) {
         let events = self.events.lock().unwrap();
         let matching: Vec<_> = events
