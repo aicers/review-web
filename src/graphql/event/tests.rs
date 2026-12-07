@@ -984,6 +984,181 @@ async fn event_lookup_by_id_returns_matching_event() {
     );
 }
 
+mod dns_body {
+    use review_protocol::types::{RawEventBody, RawEventKind, raw_event};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::graphql::event_test_support::{dns_body, raw_event};
+
+    async fn query(body: raw_event::Dns) -> Value {
+        let schema = TestSchema::new().await;
+        let event = raw_event(
+            Timestamp::from_second(1_700_000_000).unwrap(),
+            "dns",
+            RawEventKind::Dns,
+            RawEventBody::Dns(body),
+            Detail::DnsCovertChannel,
+        );
+        let key = schema.store().events().put_event(&event).unwrap();
+        let response = schema
+            .execute_as_system_admin(&format!(
+                r#"{{ event(id: "{key}") {{ target {{ ... on RawEventTarget {{ body {{
+                    ... on DnsBody {{
+                        origAddr origPort respAddr respPort proto startTime duration
+                        origPkts respPkts origL2Bytes respL2Bytes query transId rtt
+                        qclass qtype rcode aaFlag tcFlag rdFlag raFlag adFlag cdFlag
+                        answers {{ name rtype class ttl data }}
+                        authorities {{ name rtype class ttl data }}
+                        additionals {{ name rtype class ttl data }}
+                        edns {{ udpPayloadSize extendedRcode version dnssecOk options {{ code data }} }}
+                    }}
+                }} }} }} }} }}"#
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.into_json().unwrap()["event"]["target"]["body"].take()
+    }
+
+    fn empty_body() -> raw_event::Dns {
+        dns_body("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn empty_sections_and_absent_edns_preserve_other_fields() {
+        assert_eq!(
+            query(empty_body()).await,
+            json!({
+                "origAddr": "192.0.2.1", "origPort": 10000,
+                "respAddr": "192.0.2.2", "respPort": 53, "proto": 17,
+                "startTime": "0", "duration": "0", "origPkts": "0", "respPkts": "0",
+                "origL2Bytes": "0", "respL2Bytes": "0", "query": "domain", "transId": 0,
+                "rtt": "0", "qclass": 0, "qtype": 0, "rcode": 0,
+                "aaFlag": false, "tcFlag": false, "rdFlag": false, "raFlag": false,
+                "adFlag": false, "cdFlag": false,
+                "answers": [], "authorities": [], "additionals": [], "edns": null,
+            })
+        );
+    }
+
+    fn records(records: &[raw_event::DnsResourceRecord]) -> Vec<Value> {
+        records
+            .iter()
+            .map(|record| {
+                json!({
+                    "name": record.name, "rtype": record.rtype, "class": record.class,
+                    "ttl": record.ttl.to_string(), "data": record.data.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn structured_sections_flags_and_edns_use_protocol_display() {
+        use raw_event::DnsRecordData;
+
+        let mut body = empty_body();
+        let values = [
+            (1, DnsRecordData::Address("192.0.2.5".parse().unwrap())),
+            (28, DnsRecordData::Address("2001:db8::5".parse().unwrap())),
+            (5, DnsRecordData::Name("alias.example".into())),
+            (
+                15,
+                DnsRecordData::Mx {
+                    preference: 10,
+                    exchange: "mail.example".into(),
+                },
+            ),
+            (
+                33,
+                DnsRecordData::Srv {
+                    priority: 1,
+                    weight: 2,
+                    port: 443,
+                    target: "service.example".into(),
+                },
+            ),
+            (
+                16,
+                DnsRecordData::Txt(vec![b"first".to_vec(), vec![0xff, b'"', b'\\']]),
+            ),
+            (
+                6,
+                DnsRecordData::Soa {
+                    mname: "ns.example".into(),
+                    rname: "hostmaster.example".into(),
+                    serial: u32::MAX,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86400,
+                    minimum: 60,
+                },
+            ),
+            (65535, DnsRecordData::Raw(vec![0, 10, 128, 255])),
+            (65000, DnsRecordData::Text("imported value".into())),
+        ];
+        for (index, (rtype, data)) in values.into_iter().enumerate() {
+            let record = raw_event::DnsResourceRecord {
+                name: format!("record-{index}.example"),
+                rtype,
+                class: 0x8001,
+                ttl: u32::MAX,
+                data,
+            };
+            match index {
+                0..=3 => body.answers.push(record),
+                4..=6 => body.authorities.push(record),
+                _ => body.additionals.push(record),
+            }
+        }
+        body.ad_flag = true;
+        body.cd_flag = true;
+        body.edns = Some(raw_event::DnsEdns {
+            udp_payload_size: 4096,
+            extended_rcode: 255,
+            version: 1,
+            dnssec_ok: true,
+            options: vec![
+                raw_event::DnsEdnsOption {
+                    code: 65001,
+                    data: vec![0, 127, 128, 255],
+                },
+                raw_event::DnsEdnsOption {
+                    code: 12,
+                    data: vec![],
+                },
+            ],
+        });
+        let answers = records(&body.answers);
+        let authorities = records(&body.authorities);
+        let additionals = records(&body.additionals);
+        let answer_texts = body.answer_texts();
+        let result = query(body).await;
+        assert_eq!(result["answers"], json!(answers));
+        assert_eq!(result["authorities"], json!(authorities));
+        assert_eq!(result["additionals"], json!(additionals));
+        assert_eq!(
+            result["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|record| record["data"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            answer_texts,
+        );
+        assert_eq!(result["adFlag"], true);
+        assert_eq!(result["cdFlag"], true);
+        assert_eq!(result["answers"][0]["ttl"], "4294967295");
+        assert_eq!(
+            result["edns"],
+            json!({
+                "udpPayloadSize": 4096, "extendedRcode": 255, "version": 1, "dnssecOk": true,
+                "options": [{"code": 65001, "data": [0, 127, 128, 255]}, {"code": 12, "data": []}],
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn single_endpoint_event_countries_use_stored_codes_without_locator() {
     let schema = TestSchema::new().await;
