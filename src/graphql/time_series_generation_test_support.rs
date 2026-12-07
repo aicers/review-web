@@ -3,23 +3,20 @@
 //! and networks that policies need.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
-use async_trait::async_trait;
 use review_database::{
     Agent, AgentKind, AgentStatus, CounterpartScope, EndpointRole, GroupByUnit, HostNetworkGroup,
     Lifecycle, Measure, ModelInstance, ModelMethod, NewTimeSeriesGenerationPolicy,
     NewTrainingDefinition, Node, NodeProfile, NodeUpdate, OwnedNetwork, RawEventKind, SlotSize,
     Store, TimeSeriesGenerationPolicy, TimeSeriesTypeRef, WindowSize, event::NetworkType,
 };
-use review_protocol::types::ResourceUsage;
 use tempfile::TempDir;
 
 use super::{
-    AgentManager, SharedAgentManager,
+    SharedAgentManager,
     customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
     run_test_support::insert_data_store_node,
 };
@@ -406,14 +403,7 @@ impl DeliveryRecorder {
     }
 }
 
-#[async_trait]
-impl AgentManager for DeliveryRecorder {
-    async fn request_customer_data_deletion(
-        &self,
-        _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-    ) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
+impl_test_agent_manager! { DeliveryRecorder {
 
     async fn send_agent_specific_internal_networks(
         &self,
@@ -450,30 +440,10 @@ impl AgentManager for DeliveryRecorder {
             .push(generators.to_vec());
     }
 
-    async fn capabilities(&self, _hostname: &str) -> Result<BTreeSet<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn get_resource_usage(&self, _hostname: &str) -> Result<ResourceUsage, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn ping(&self, _hostname: &str) -> Result<Duration, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
     async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
         Ok(())
     }
-}
+} }
 
 /// The customer of the policies of a [`PolicyFixture`].
 pub(super) const POLICY_CUSTOMER: u32 = 1;

@@ -7,15 +7,13 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use review_database::{
-    Agent, AgentKind, AgentStatus, HostNetworkGroup, Lifecycle, ModelInstance, NetworkListEntry,
-    Node, NodeProfile,
+    Agent, AgentKind, AgentStatus, HostNetworkGroup, Lifecycle, NetworkListEntry, Node, NodeProfile,
 };
 use tokio::sync::Notify;
 
 use super::{
-    AgentManager, SharedAgentManager, TestSchema,
+    SharedAgentManager, TestSchema,
     customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
 };
 
@@ -180,14 +178,7 @@ impl RecordingAgentManager {
     }
 }
 
-#[async_trait]
-impl AgentManager for RecordingAgentManager {
-    async fn request_customer_data_deletion(
-        &self,
-        _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-    ) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
+impl_test_agent_manager! { RecordingAgentManager {
 
     async fn send_agent_specific_internal_networks(
         &self,
@@ -220,8 +211,6 @@ impl AgentManager for RecordingAgentManager {
         Ok(HashMap::new())
     }
 
-    async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
-
     async fn capabilities(
         &self,
         hostname: &str,
@@ -236,22 +225,14 @@ impl AgentManager for RecordingAgentManager {
         anyhow::bail!("{hostname} is unreachable")
     }
 
-    async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
     async fn ping(&self, hostname: &str) -> Result<Duration, anyhow::Error> {
         anyhow::bail!("{hostname} is unreachable")
-    }
-
-    async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
     }
 
     async fn update_config(&self, agent_lookup_key: &str) -> Result<(), anyhow::Error> {
         anyhow::bail!("{agent_lookup_key} is unreachable")
     }
-}
+} }
 
 /// Returns a schema whose agent manager records every push.
 pub(super) async fn recording_schema() -> (TestSchema, Pushes) {

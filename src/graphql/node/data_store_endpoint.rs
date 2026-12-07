@@ -151,18 +151,13 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use review_database::{ExternalServiceKind, Lifecycle, ModelInstance, Node, NodeProfile, Role};
+    use review_database::{ExternalServiceKind, Lifecycle, Node, NodeProfile, Role};
     use serde_json::{Value, json};
 
     use super::super::test_support::{installed_service, put_node};
     use crate::{
         backend::DataStoreReadEndpoint,
-        graphql::{
-            AgentManager, SharedAgentManager, TestSchema,
-            customer::{
-                NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair,
-            },
-        },
+        graphql::{SharedAgentManager, TestSchema},
     };
 
     const QUERY: &str = "{ dataStoreEndpoints { serverName port addrs } }";
@@ -181,8 +176,7 @@ mod tests {
     /// Answers the endpoint read per `(hostname, instance)` and records every
     /// pair it was asked about. A pair it has no answer for fails.
     ///
-    /// The other methods panic: a test that reaches one is testing something
-    /// this query does not do.
+    /// Other required methods use the shared error stubs.
     struct EndpointStub {
         reads: Arc<EndpointReads>,
         answers: HashMap<(String, u32), DataStoreReadEndpoint>,
@@ -206,14 +200,7 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl AgentManager for EndpointStub {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
+    impl_test_agent_manager! { EndpointStub {
 
         async fn data_store_read_endpoint(
             &self,
@@ -231,65 +218,7 @@ mod tests {
             }
         }
 
-        async fn send_agent_specific_internal_networks(
-            &self,
-            _networks: &[NetworksTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn send_agent_specific_exclusion_list(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn send_agent_specific_watchlist(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn online_apps_by_host_id(
-            &self,
-        ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
-
-        async fn capabilities(
-            &self,
-            _hostname: &str,
-        ) -> Result<std::collections::BTreeSet<String>, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn get_resource_usage(
-            &self,
-            _hostname: &str,
-        ) -> Result<review_protocol::types::ResourceUsage, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn ping(&self, _hostname: &str) -> Result<std::time::Duration, anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-
-        async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the endpoint read only")
-        }
-    }
+    } }
 
     fn endpoint(server_name: &str, port: u16, addrs: &[&str]) -> DataStoreReadEndpoint {
         DataStoreReadEndpoint {

@@ -9,7 +9,6 @@ use std::{
 };
 
 use async_graphql::Value as GqlValue;
-use async_trait::async_trait;
 use review_database::{
     AgentKind, AgentStatus, ClusteringModelTypeRef, CompletionMode, DetectionModelsSectionError,
     Lifecycle, ModelInstance, Node, NodeProfile, NodeUpdate, OperatorValueType, Store,
@@ -23,7 +22,7 @@ use super::{
     test_support::{node_draft_input, node_input, stored_node},
 };
 use crate::graphql::{
-    AgentManager, SharedAgentManager, TestSchema,
+    SharedAgentManager, TestSchema,
     customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
     model_test_support::TestModel,
     time_series_generation_test_support::{insert_generator_node, insert_policy, sensor_name},
@@ -72,14 +71,7 @@ impl Calls {
 /// sends, and accepts them all.
 struct Recorder(Calls);
 
-#[async_trait]
-impl AgentManager for Recorder {
-    async fn request_customer_data_deletion(
-        &self,
-        _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-    ) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
+impl_test_agent_manager! { Recorder {
 
     async fn send_agent_specific_internal_networks(
         &self,
@@ -143,16 +135,8 @@ impl AgentManager for Recorder {
         anyhow::bail!("{hostname} is unreachable")
     }
 
-    async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
     async fn ping(&self, hostname: &str) -> Result<Duration, anyhow::Error> {
         anyhow::bail!("{hostname} is unreachable")
-    }
-
-    async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
     }
 
     async fn update_config(&self, agent_lookup_key: &str) -> Result<(), anyhow::Error> {
@@ -164,7 +148,7 @@ impl AgentManager for Recorder {
             .push(agent_lookup_key.to_string());
         Ok(())
     }
-}
+} }
 
 /// A test schema with a node [`HOST`] of customer 1 carrying a Sensor and a
 /// Time Series Generator, and another generator that holds a time series

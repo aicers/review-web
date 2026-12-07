@@ -3825,13 +3825,13 @@ mod tests {
     use ipnet::IpNet;
     use review_database::{
         Agent, AgentStatus, ExternalService, ExternalServiceStatus, HostNetworkGroup,
-        ModelInstance, NetworkListEntry, NodeProfile, OperationFailureKind, OperationPhase,
-        OperationRetryPolicy, OwnedNetwork, SentaEndpointIpHistory, event::NetworkType,
+        NetworkListEntry, NodeProfile, OperationFailureKind, OperationPhase, OperationRetryPolicy,
+        OwnedNetwork, SentaEndpointIpHistory, event::NetworkType,
     };
     use rocksdb::{OptimisticTransactionDB, Options, SingleThreaded};
 
     use super::*;
-    use crate::backend::{AgentManager, PackageDeployer, ResourceUsage};
+    use crate::backend::{PackageDeployer, ResourceUsage};
     use crate::graphql::model_test_support::{
         TestModel, insert_definition, insert_engine_node, insert_indicator,
         name_in_applied_document,
@@ -3995,8 +3995,7 @@ mod tests {
         .unwrap();
     }
 
-    #[async_trait]
-    impl AgentManager for RecordingAgentManager {
+    impl_test_agent_manager! { RecordingAgentManager {
         async fn request_customer_data_deletion(
             &self,
             targets: &[CustomerDataDeletionTarget],
@@ -4109,8 +4108,6 @@ mod tests {
             Ok(HashMap::new())
         }
 
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
-
         async fn capabilities(&self, _hostname: &str) -> anyhow::Result<BTreeSet<String>> {
             Ok(BTreeSet::new())
         }
@@ -4142,7 +4139,7 @@ mod tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
-    }
+    } }
 
     /// What [`RecordingDeployer`] does with one `remove` call.
     #[derive(Clone, Debug)]

@@ -1116,7 +1116,7 @@ mod tests {
     use assert_json_diff::assert_json_eq;
     use review_database::{
         Agent, AgentKind, AgentStatus, BuildSelector, Lifecycle, ListenerBinding,
-        ListenerTransport, ModelInstance, Node, NodeProfile, PortOwner, RequestKeyError, Role,
+        ListenerTransport, Node, NodeProfile, PortOwner, RequestKeyError, Role,
     };
     use review_protocol::types::{
         capability::{NODE_PACKAGE, ROLLBACK_SUPERVISOR},
@@ -1130,15 +1130,14 @@ mod tests {
     use super::{BuildSelectorInput, bind_package_class, build_selector, is_uuid_v4};
     use crate::{
         backend::{
-            AgentManager, BindAddrInput as BackendBindAddrInput, BuildId, CORE_PACKAGE_IDS,
+            BindAddrInput as BackendBindAddrInput, BuildId, CORE_PACKAGE_IDS,
             ConfigTemplateCatalog, ConfigTemplateSummary, DeployError, DeployOutcome,
             HostOnboarder, HostOnboardingTicket as BackendHostOnboardingTicket, JoinToken,
             LocalizedText as BackendLocalizedText, MODULE_PACKAGE_IDS, OperationId,
             PackageDeployer, RunningRoxydBuild as BackendRunningRoxydBuild, ServableBuild,
         },
         graphql::{
-            BoxedHostOnboarder, Mutation, NetworkListItemsTargetAgentLookupKeysPair,
-            NetworksTargetAgentLookupKeysPair, Query, RoleGuard, Schema, SharedAgentManager,
+            BoxedHostOnboarder, Mutation, Query, RoleGuard, Schema, SharedAgentManager,
             SharedPackageDeployer, Subscription, TestSchema,
         },
     };
@@ -1791,8 +1790,7 @@ mod tests {
     /// Answers the capability read from a fixed script and records every host
     /// it was asked about.
     ///
-    /// The other methods panic: a test that reaches one is testing something
-    /// these mutations do not do.
+    /// Other required methods use the shared error stubs.
     struct CapabilityStub {
         reads: Arc<CapabilityReads>,
         advertised: Advertised,
@@ -1816,14 +1814,7 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl AgentManager for CapabilityStub {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            unimplemented!()
-        }
+    impl_test_agent_manager! { CapabilityStub {
 
         async fn capabilities(
             &self,
@@ -1836,59 +1827,7 @@ mod tests {
             }
         }
 
-        async fn send_agent_specific_internal_networks(
-            &self,
-            _networks: &[NetworksTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn send_agent_specific_exclusion_list(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn send_agent_specific_watchlist(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn online_apps_by_host_id(
-            &self,
-        ) -> Result<std::collections::HashMap<String, Vec<(String, String)>>, anyhow::Error>
-        {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
-
-        async fn get_resource_usage(
-            &self,
-            _hostname: &str,
-        ) -> Result<review_protocol::types::ResourceUsage, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn ping(&self, _hostname: &str) -> Result<std::time::Duration, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-    }
+    } }
 
     #[derive(Clone, Default)]
     struct LogCapture(Arc<Mutex<Vec<u8>>>);

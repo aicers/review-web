@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::backend::{SignatureRule as BackendRule, SignatureRulePage};
 use crate::graphql::TestSchema;
-use crate::tests::signature_test_support::impl_signature_test_manager;
 
 #[derive(Default)]
 struct Manager {
@@ -21,7 +20,7 @@ struct Manager {
     reject_mutation: bool,
 }
 
-impl_signature_test_manager! { Manager {
+impl_test_agent_manager! { Manager {
     async fn apply_signature_mutation(
         &self,
         mutation: SignatureSnapshotMutation<'_>,

@@ -270,19 +270,17 @@ impl SystemLogCollectorMutation {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::{BTreeSet, HashMap},
+        collections::BTreeSet,
         sync::{Arc, Mutex},
-        time::Duration,
     };
 
     use assert_json_diff::assert_json_eq;
     use review_database::{
-        BuildSelector, ListenerBinding, ListenerTransport, ModelInstance, OperationAction,
+        BuildSelector, ListenerBinding, ListenerTransport, OperationAction,
         OperationAttempt as Record, OperationOutcome, OperationPhase, OperationRetryPolicy,
         PortOwner, Role, SystemLogCollector as Row, SystemLogCollectorRefusal as Refusal,
     };
     use review_protocol::types::{
-        ResourceUsage,
         capability::ROLLBACK_SUPERVISOR,
         node::{
             BootstrapMaterial, DeliveryMode, FailurePolicy as BackendFailurePolicy, PackageState,
@@ -292,14 +290,10 @@ mod tests {
 
     use crate::{
         backend::{
-            AgentManager, BindAddrInput, BuildId, ConfigTemplateCatalog, DeployError,
-            DeployOutcome, OperationId, PackageDeployer, ServableBuild, SystemLogCollectorState,
+            BindAddrInput, BuildId, ConfigTemplateCatalog, DeployError, DeployOutcome, OperationId,
+            PackageDeployer, ServableBuild, SystemLogCollectorState,
         },
-        customer_data_deletion::CustomerDataDeletionTarget,
-        graphql::{
-            NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair,
-            SharedAgentManager, SharedPackageDeployer, TestSchema,
-        },
+        graphql::{SharedAgentManager, SharedPackageDeployer, TestSchema},
     };
 
     const HOST: &str = "host1.example.com";
@@ -427,7 +421,7 @@ mod tests {
     /// Answers the three system log collector methods from a script, each at
     /// most once, and records what they were asked.
     ///
-    /// The other methods panic: none of these operations reaches them.
+    /// Other required methods use the shared error stubs.
     struct CollectorDeployer {
         calls: Arc<Calls>,
         list: Mutex<Option<Result<Vec<SystemLogCollectorState>, anyhow::Error>>>,
@@ -649,7 +643,7 @@ mod tests {
     /// Advertises a fixed capability set for every host and records every
     /// host it was asked about, in order.
     ///
-    /// The other methods panic: none of these operations reaches them.
+    /// Other required methods use the shared error stubs.
     struct CapabilityStub {
         reads: Arc<Mutex<Vec<String>>>,
         advertised: &'static [&'static str],
@@ -668,43 +662,7 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl AgentManager for CapabilityStub {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn send_agent_specific_internal_networks(
-            &self,
-            _networks: &[NetworksTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn send_agent_specific_exclusion_list(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn send_agent_specific_watchlist(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn online_apps_by_host_id(
-            &self,
-        ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
+    impl_test_agent_manager! { CapabilityStub {
 
         async fn capabilities(&self, hostname: &str) -> Result<BTreeSet<String>, anyhow::Error> {
             self.reads.lock().unwrap().push(hostname.to_string());
@@ -715,29 +673,7 @@ mod tests {
                 .collect())
         }
 
-        async fn get_resource_usage(
-            &self,
-            _hostname: &str,
-        ) -> Result<ResourceUsage, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn ping(&self, _hostname: &str) -> Result<Duration, anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-
-        async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
-            unimplemented!("this stub answers the capability read only")
-        }
-    }
+    } }
 
     /// A schema whose deployer is `deployer` and whose every host advertises
     /// `advertised`, returned with the capability reads it records.

@@ -144,22 +144,17 @@ fn manager_node(ctx: &Context<'_>) -> Result<(u32, String)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::collections::{HashMap, HashSet};
     use std::future::pending;
     use std::sync::{Arc, Mutex};
 
-    use async_trait::async_trait;
-    use review_database::ModelInstance;
     use review_protocol::types::ResourceUsage;
     use serde_json::json;
     use tokio::sync::Barrier;
 
     use super::*;
+    use crate::graphql::TestSchema;
     use crate::graphql::node::test_support::insert_active_node;
-    use crate::graphql::{
-        AgentManager, TestSchema,
-        customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
-    };
 
     const FOLLOWER: &str = "follower.example.com";
     const SERVERS: [&str; 2] = ["192.0.2.10", "ntp.example.internal"];
@@ -213,47 +208,7 @@ mod tests {
         }
     }
 
-    #[async_trait]
-    impl AgentManager for StubAgentManager {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn send_agent_specific_internal_networks(
-            &self,
-            _networks: &[NetworksTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn send_agent_specific_exclusion_list(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn send_agent_specific_watchlist(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn online_apps_by_host_id(
-            &self,
-        ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
-
-        async fn capabilities(&self, _hostname: &str) -> Result<BTreeSet<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
+    impl_test_agent_manager! { StubAgentManager {
 
         async fn get_resource_usage(
             &self,
@@ -267,10 +222,6 @@ mod tests {
                 disk_used_bytes: 100,
                 disk_available_bytes: 900,
             })
-        }
-
-        async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
         }
 
         async fn ping(&self, _hostname: &str) -> Result<Duration, anyhow::Error> {
@@ -308,15 +259,7 @@ mod tests {
                 .clone()
                 .map_err(|e| anyhow::anyhow!("{e}"))
         }
-
-        async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-    }
+    } }
 
     fn manager_hostname() -> String {
         let hostname = gethostname::gethostname().to_string_lossy().into_owned();

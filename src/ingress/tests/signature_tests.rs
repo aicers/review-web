@@ -1,7 +1,6 @@
 use super::*;
 use crate::backend::{SharedAgentManager, SignatureIngestError, SignatureSourceUpload};
 use crate::ingress::{SIGNATURE_SOURCE_UPLOAD_PATH, SignatureRefusalCode, SignatureSourceLimit};
-use crate::tests::signature_test_support::impl_signature_test_manager;
 
 const VALID: &str = "source=et_open&origin=upload";
 const VERSION_ID: u64 = (1 << 53) + 1;
@@ -23,7 +22,7 @@ struct Manager {
     record_bytes: bool,
 }
 
-impl_signature_test_manager! { Manager {
+impl_test_agent_manager! { Manager {
     async fn ingest_signature_source(&self, upload: SignatureSourceUpload, mut body: IngressStream) -> Result<u64, SignatureIngestError> {
         self.observed.lock().unwrap().uploads.push(upload);
         while let Some(item) = body.next().await {
@@ -45,7 +44,7 @@ impl_signature_test_manager! { Manager {
 } }
 
 struct DefaultManager;
-impl_signature_test_manager! { DefaultManager {} }
+impl_test_agent_manager! { DefaultManager {} }
 
 async fn send_signature(
     caller: &Caller,

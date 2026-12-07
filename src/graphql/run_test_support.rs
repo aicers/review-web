@@ -9,17 +9,13 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use review_database::{
     Agent, AgentKind, AgentStatus, ExternalService, ExternalServiceKind, ExternalServiceStatus,
     Lifecycle, ModelInstance, Node, NodeProfile, RunId, Store,
 };
 use tokio::sync::Notify;
 
-use super::{
-    AgentManager, TestSchema,
-    customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
-};
+use super::TestSchema;
 use crate::backend::{DataStoreReadEndpoint, EngineRefused};
 
 /// The port of `publish_srv_addr` in every test Data Store's draft.
@@ -180,43 +176,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .expect("no test thread panics while holding the lock")
 }
 
-#[async_trait]
-impl AgentManager for Relay {
-    async fn request_customer_data_deletion(
-        &self,
-        _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-    ) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn send_agent_specific_internal_networks(
-        &self,
-        _networks: &[NetworksTargetAgentLookupKeysPair],
-    ) -> Result<Vec<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn send_agent_specific_exclusion_list(
-        &self,
-        _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-    ) -> Result<Vec<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn send_agent_specific_watchlist(
-        &self,
-        _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-    ) -> Result<Vec<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
+impl_test_agent_manager! { Relay {
 
     async fn online_apps_by_host_id(
         &self,
     ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
         Ok(lock(&self.0.online_apps).clone())
     }
-
-    async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
 
     async fn capabilities(
         &self,
@@ -232,16 +198,8 @@ impl AgentManager for Relay {
         anyhow::bail!("{hostname} is unreachable")
     }
 
-    async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
     async fn ping(&self, hostname: &str) -> Result<Duration, anyhow::Error> {
         anyhow::bail!("{hostname} is unreachable")
-    }
-
-    async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        anyhow::bail!("not expected to be called")
     }
 
     async fn update_config(&self, agent_lookup_key: &str) -> Result<(), anyhow::Error> {
@@ -358,7 +316,7 @@ impl AgentManager for Relay {
             None,
         )
     }
-}
+} }
 
 /// Returns a schema whose agent manager is a recording relay, and the relay.
 pub(super) async fn relay_schema() -> (TestSchema, Relay) {
