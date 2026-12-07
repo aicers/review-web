@@ -3429,7 +3429,6 @@ type DnsBody {
 	origL2Bytes: StringNumber!
 	respL2Bytes: StringNumber!
 	query: String!
-	answer: [String!]!
 	transId: Int!
 	rtt: StringNumber!
 	qclass: Int!
@@ -3439,7 +3438,30 @@ type DnsBody {
 	tcFlag: Boolean!
 	rdFlag: Boolean!
 	raFlag: Boolean!
-	ttl: [Int!]!
+	"""
+	The authenticated data (AD) header flag.
+	"""
+	adFlag: Boolean!
+	"""
+	The checking disabled (CD) header flag.
+	"""
+	cdFlag: Boolean!
+	"""
+	The resource records in the DNS answer section, in wire order.
+	"""
+	answers: [DnsResourceRecord!]!
+	"""
+	The resource records in the DNS authority section, in wire order.
+	"""
+	authorities: [DnsResourceRecord!]!
+	"""
+	The resource records in the DNS additional section, in wire order, excluding OPT.
+	"""
+	additionals: [DnsResourceRecord!]!
+	"""
+	The EDNS OPT pseudo-record, carried here and never in `additionals`.
+	"""
+	edns: DnsEdns
 }
 
 type DnsCovertChannelDetail {
@@ -3447,6 +3469,40 @@ type DnsCovertChannelDetail {
 	The detection model, always `DNS_COVERT_CHANNEL`.
 	"""
 	detectionModel: DetectionModel!
+}
+
+type DnsEdns {
+	"""
+	The advertised UDP payload size in bytes.
+	"""
+	udpPayloadSize: Int!
+	"""
+	The extended response code.
+	"""
+	extendedRcode: Int!
+	"""
+	The EDNS version.
+	"""
+	version: Int!
+	"""
+	The DNSSEC OK (DO) flag.
+	"""
+	dnssecOk: Boolean!
+	"""
+	The EDNS options in wire order.
+	"""
+	options: [DnsEdnsOption!]!
+}
+
+type DnsEdnsOption {
+	"""
+	The option code.
+	"""
+	code: Int!
+	"""
+	The raw option bytes as integers.
+	"""
+	data: [Int!]!
 }
 
 type DnsQueryBody {
@@ -3460,6 +3516,29 @@ type DnsQueryBody {
 	image: String!
 	user: String!
 	endpoint: SentaEndpointHeader
+}
+
+type DnsResourceRecord {
+	"""
+	The owner name.
+	"""
+	name: String!
+	"""
+	The resource record type code.
+	"""
+	rtype: Int!
+	"""
+	The resource record class code.
+	"""
+	class: Int!
+	"""
+	The time to live in seconds.
+	"""
+	ttl: StringNumber!
+	"""
+	The record value as text, formatted by review-protocol's `DnsRecordData` Display.
+	"""
+	data: String!
 }
 
 type DomainGenerationAlgorithmDetail {

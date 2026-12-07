@@ -33,6 +33,82 @@ fn committed_sdl_matches_rendered_schema() {
     assert!(rendered_sdl() == COMMITTED_SDL, "{REGENERATE}");
 }
 
+/// DNS sections replace the flat answer and TTL fields without changing the other fields.
+#[test]
+fn dns_body_exposes_structured_sections_and_edns() {
+    let sdl = rendered_sdl();
+    for (header, expected) in [
+        (
+            "type DnsBody {",
+            vec![
+                "origAddr: String!",
+                "origPort: Int!",
+                "respAddr: String!",
+                "respPort: Int!",
+                "proto: Int!",
+                "startTime: StringNumber!",
+                "duration: StringNumber!",
+                "origPkts: StringNumber!",
+                "respPkts: StringNumber!",
+                "origL2Bytes: StringNumber!",
+                "respL2Bytes: StringNumber!",
+                "query: String!",
+                "transId: Int!",
+                "rtt: StringNumber!",
+                "qclass: Int!",
+                "qtype: Int!",
+                "rcode: Int!",
+                "aaFlag: Boolean!",
+                "tcFlag: Boolean!",
+                "rdFlag: Boolean!",
+                "raFlag: Boolean!",
+                "adFlag: Boolean!",
+                "cdFlag: Boolean!",
+                "answers: [DnsResourceRecord!]!",
+                "authorities: [DnsResourceRecord!]!",
+                "additionals: [DnsResourceRecord!]!",
+                "edns: DnsEdns",
+            ],
+        ),
+        (
+            "type DnsResourceRecord {",
+            vec![
+                "name: String!",
+                "rtype: Int!",
+                "class: Int!",
+                "ttl: StringNumber!",
+                "data: String!",
+            ],
+        ),
+        (
+            "type DnsEdns {",
+            vec![
+                "udpPayloadSize: Int!",
+                "extendedRcode: Int!",
+                "version: Int!",
+                "dnssecOk: Boolean!",
+                "options: [DnsEdnsOption!]!",
+            ],
+        ),
+        ("type DnsEdnsOption {", vec!["code: Int!", "data: [Int!]!"]),
+    ] {
+        let mut in_description = false;
+        let fields: Vec<_> = definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                if *line == "\"\"\"" {
+                    in_description = !in_description;
+                    false
+                } else {
+                    !in_description && !line.is_empty()
+                }
+            })
+            .collect();
+        assert_eq!(fields, expected, "{header}: {REGENERATE}");
+    }
+}
+
 /// The retired process list has no query or object left in the schema.
 #[test]
 fn schema_has_no_process_list() {

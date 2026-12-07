@@ -91,7 +91,6 @@ pub(crate) fn dns_body(orig: IpAddr, resp: IpAddr) -> raw_event::Dns {
         orig_l2_bytes: 0,
         resp_l2_bytes: 0,
         query: "domain".to_string(),
-        answer: Vec::new(),
         trans_id: 0,
         rtt: 0,
         qclass: 0,
@@ -101,7 +100,12 @@ pub(crate) fn dns_body(orig: IpAddr, resp: IpAddr) -> raw_event::Dns {
         tc_flag: false,
         rd_flag: false,
         ra_flag: false,
-        ttl: Vec::new(),
+        ad_flag: false,
+        cd_flag: false,
+        answers: Vec::new(),
+        authorities: Vec::new(),
+        additionals: Vec::new(),
+        edns: None,
     }
 }
 

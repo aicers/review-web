@@ -279,10 +279,6 @@ impl DnsBody<'_> {
         &self.0.query
     }
 
-    async fn answer(&self) -> &[String] {
-        &self.0.answer
-    }
-
     async fn trans_id(&self) -> u16 {
         self.0.trans_id
     }
@@ -319,8 +315,112 @@ impl DnsBody<'_> {
         self.0.ra_flag
     }
 
-    async fn ttl(&self) -> &[i32] {
-        &self.0.ttl
+    /// The authenticated data (AD) header flag.
+    async fn ad_flag(&self) -> bool {
+        self.0.ad_flag
+    }
+
+    /// The checking disabled (CD) header flag.
+    async fn cd_flag(&self) -> bool {
+        self.0.cd_flag
+    }
+
+    /// The resource records in the DNS answer section, in wire order.
+    async fn answers(&self) -> Vec<DnsResourceRecord<'_>> {
+        self.0.answers.iter().map(DnsResourceRecord).collect()
+    }
+
+    /// The resource records in the DNS authority section, in wire order.
+    async fn authorities(&self) -> Vec<DnsResourceRecord<'_>> {
+        self.0.authorities.iter().map(DnsResourceRecord).collect()
+    }
+
+    /// The resource records in the DNS additional section, in wire order, excluding OPT.
+    async fn additionals(&self) -> Vec<DnsResourceRecord<'_>> {
+        self.0.additionals.iter().map(DnsResourceRecord).collect()
+    }
+
+    /// The EDNS OPT pseudo-record, carried here and never in `additionals`.
+    async fn edns(&self) -> Option<DnsEdns<'_>> {
+        self.0.edns.as_ref().map(DnsEdns)
+    }
+}
+
+/// A DNS resource record with its owner, metadata and value as text.
+struct DnsResourceRecord<'a>(&'a raw_event::DnsResourceRecord);
+
+#[Object]
+impl DnsResourceRecord<'_> {
+    /// The owner name.
+    async fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// The resource record type code.
+    async fn rtype(&self) -> u16 {
+        self.0.rtype
+    }
+
+    /// The resource record class code.
+    async fn class(&self) -> u16 {
+        self.0.class
+    }
+
+    /// The time to live in seconds.
+    async fn ttl(&self) -> StringNumber<u32> {
+        StringNumber(self.0.ttl)
+    }
+
+    /// The record value as text, formatted by review-protocol's `DnsRecordData` Display.
+    async fn data(&self) -> String {
+        self.0.data.to_string()
+    }
+}
+
+/// EDNS metadata from an OPT pseudo-record.
+struct DnsEdns<'a>(&'a raw_event::DnsEdns);
+
+#[Object]
+impl DnsEdns<'_> {
+    /// The advertised UDP payload size in bytes.
+    async fn udp_payload_size(&self) -> u16 {
+        self.0.udp_payload_size
+    }
+
+    /// The extended response code.
+    async fn extended_rcode(&self) -> u8 {
+        self.0.extended_rcode
+    }
+
+    /// The EDNS version.
+    async fn version(&self) -> u8 {
+        self.0.version
+    }
+
+    /// The DNSSEC OK (DO) flag.
+    async fn dnssec_ok(&self) -> bool {
+        self.0.dnssec_ok
+    }
+
+    /// The EDNS options in wire order.
+    async fn options(&self) -> Vec<DnsEdnsOption<'_>> {
+        self.0.options.iter().map(DnsEdnsOption).collect()
+    }
+}
+
+/// An EDNS option's code and raw payload.
+struct DnsEdnsOption<'a>(&'a raw_event::DnsEdnsOption);
+
+#[Object]
+impl DnsEdnsOption<'_> {
+    /// The option code.
+    async fn code(&self) -> u16 {
+        self.0.code
+    }
+
+    /// The raw option bytes as integers.
+    async fn data(&self) -> &[u8] {
+        &self.0.data
     }
 }
 
