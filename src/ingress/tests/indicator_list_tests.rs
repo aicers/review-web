@@ -2,6 +2,7 @@ use super::*;
 use crate::backend::{IndicatorListIngestError, IndicatorListUpload, SharedAgentManager};
 use crate::ingress::{
     INDICATOR_LIST_UPLOAD_PATH, IndicatorListLimit, IndicatorListRefusalCode, parse_utc_timestamp,
+    strict_query_pairs,
 };
 use crate::tests::signature_test_support::impl_signature_test_manager;
 
@@ -256,6 +257,19 @@ async fn invalid_parameters_never_read_or_call() {
         "list=on_list&origin=fetch&fetched_url=https%3A%2F%2Fkey%40feed.example",
         "list=on_list&origin=fetch&fetched_url=user%40feed.example%2Flist",
         "list=on_list&origin=fetch&fetched_url=https%3A%2F%2F%40feed.example%3Fq",
+        // Malformed escapes and invalid UTF-8, which forgiving decoding would
+        // keep as literal text or replace with U+FFFD.
+        "list=on_list&origin=fetch&fetched_url=%FF",
+        "list=on_list&origin=fetch&fetched_url=https%3A%2F%2Ffeed.example%2F%ZZ",
+        "list=on_list&origin=fetch&fetched_url=https%3A%2F%2Ffeed.example%2F%",
+        "list=on_list&origin=fetch&fetched_url=https%3A%2F%2Ffeed.example%2F%4",
+        "list=on_list&origin=fetch&fetched_url=https%3A%2F%2Ffeed.example%2F%C3%28",
+        "list=%FF&origin=upload",
+        "list=on%ZZlist&origin=upload",
+        "list=on_list%&origin=upload",
+        "list=on_list%C3&origin=upload",
+        "list=on_list&origin=upload&%FF=x",
+        "list=on_list&origin=upl%6Fad%ZZ",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -313,6 +327,49 @@ async fn invalid_parameters_never_read_or_call() {
         assert_eq!(manager.produced.load(Ordering::SeqCst), 0);
         assert_eq!(manager.observed.lock().unwrap().uploads.len(), 0);
     }
+}
+
+#[test]
+fn query_components_decode_strictly() {
+    let pairs = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strict_query_pairs(""), Some(Vec::new()));
+    assert_eq!(
+        strict_query_pairs("a=b+c&&%6c%69st=%2A%2a%C3%A9&flag&x=y=z"),
+        Some(pairs(&[
+            ("a", "b c"),
+            ("list", "**\u{e9}"),
+            ("flag", ""),
+            ("x", "y=z")
+        ]))
+    );
+    for query in [
+        "a=%", "a=%4", "a=%G0", "a=%0G", "a=%FF", "a=%C3", "a=%C3%28", "%ZZ=b", "a=%+1",
+    ] {
+        assert_eq!(strict_query_pairs(query), None, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn an_encoded_utf8_list_id_reaches_the_receiver_decoded() {
+    let manager = Arc::new(Manager::default());
+    let sent = send_list(
+        &admin(),
+        "list=caf%C3%A9&origin=upload",
+        Body::empty(),
+        manager.clone(),
+        CAP,
+    )
+    .await;
+    // The mock knows no such list; what matters is the id it was given.
+    assert_eq!(sent.status, StatusCode::NOT_FOUND, "{}", sent.raw);
+    let observed = manager.observed.lock().unwrap();
+    assert_eq!(observed.uploads.len(), 1);
+    assert_eq!(observed.uploads[0].list_id, "caf\u{e9}");
 }
 
 #[test]

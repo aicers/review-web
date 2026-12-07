@@ -25,7 +25,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Extension, Query, rejection::QueryRejection},
+    extract::{Extension, Query, RawQuery, rejection::QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
@@ -1010,12 +1010,58 @@ fn parse_utc_timestamp(value: &str) -> Option<jiff::Timestamp> {
     value.parse().ok()
 }
 
-fn indicator_list_parameters(
-    parameters: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Option<IndicatorListUpload> {
+/// Decodes one `application/x-www-form-urlencoded` component strictly: `+`
+/// becomes a space, every `%` must start a two-digit hexadecimal escape, and
+/// the decoded bytes must be UTF-8.
+///
+/// The forgiving decoder behind axum's `Query` keeps a malformed escape as
+/// literal text and replaces invalid UTF-8 with U+FFFD, which would let an
+/// altered value through instead of refusing it.
+fn decode_query_component(component: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(component.len());
+    let mut rest = component.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        match byte {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                let (hex, tail) = rest.split_first_chunk::<2>()?;
+                let digits = std::str::from_utf8(hex).ok()?;
+                if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+                    return None;
+                }
+                bytes.push(u8::from_str_radix(digits, 16).ok()?);
+                rest = tail;
+            }
+            _ => bytes.push(byte),
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Splits a raw query string into decoded name–value pairs, refusing the
+/// whole query if any component is malformed.
+///
+/// Empty segments are skipped and a segment without `=` has an empty value,
+/// as form decoding treats them.
+fn strict_query_pairs(query: &str) -> Option<Vec<(String, String)>> {
+    query
+        .split('&')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            let (name, value) = segment.split_once('=').unwrap_or((segment, ""));
+            Some((
+                decode_query_component(name)?,
+                decode_query_component(value)?,
+            ))
+        })
+        .collect()
+}
+
+fn indicator_list_parameters(query: Option<&str>) -> Option<IndicatorListUpload> {
     use review_database::IndicatorOrigin;
 
-    let Query(parameters) = parameters.ok()?;
+    let parameters = strict_query_pairs(query.unwrap_or_default())?;
     let mut list_id = None;
     let mut origin = None;
     let mut fetched_url = None;
@@ -1079,7 +1125,7 @@ async fn upload_indicator_list(
     Extension(IndicatorListLimit(limit)): Extension<IndicatorListLimit>,
     peer: Option<Extension<Arc<TlsPeerInfo>>>,
     auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
-    parameters: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    RawQuery(query): RawQuery,
     body: Body,
 ) -> Result<(StatusCode, Json<AcceptedIndicatorList>), IngressError<IndicatorListRefusalCode>> {
     let actor =
@@ -1092,7 +1138,7 @@ async fn upload_indicator_list(
         )
         .into());
     }
-    let upload = indicator_list_parameters(parameters).ok_or_else(|| {
+    let upload = indicator_list_parameters(query.as_deref()).ok_or_else(|| {
         indicator_list_refusal(
             &actor.name,
             IndicatorListRefusalCode::InvalidParameter,
