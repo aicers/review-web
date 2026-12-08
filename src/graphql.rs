@@ -173,7 +173,49 @@ pub(super) fn schema<O>(
 where
     O: HostOnboarder + 'static,
 {
-    let host_onboarder: BoxedHostOnboarder = Box::new(host_onboarder);
+    build_schema(
+        store,
+        agent_manager,
+        package_deployer,
+        Box::new(host_onboarder),
+        ip_locator,
+        cert_manager,
+        endpoint_manager,
+        manager_node_hostname,
+        tls_reload_handle,
+        maintenance_gate,
+        active_query_send_gate,
+        customer_data_deletion_manager,
+        detection_arrivals,
+        Arc::new(network_list::NetworkListsLock::default()),
+        Arc::new(engine_config::EngineConfigLock::default()),
+        Arc::new(dai::DaiWritesLock::default()),
+    )
+}
+
+/// Builds the schema served by `schema()` and used by `TestSchema`.
+///
+/// Both paths insert their context data and extensions only here, and this
+/// function finishes the schema, so a key cannot be added to one path alone.
+#[allow(clippy::too_many_arguments)]
+fn build_schema(
+    store: Arc<RwLock<Store>>,
+    agent_manager: SharedAgentManager,
+    package_deployer: SharedPackageDeployer,
+    host_onboarder: BoxedHostOnboarder,
+    ip_locator: Option<Arc<ip2location::DB>>,
+    cert_manager: Arc<dyn CertManager>,
+    endpoint_manager: SharedEndpointManager,
+    manager_node_hostname: Option<String>,
+    tls_reload_handle: Arc<Notify>,
+    maintenance_gate: MaintenanceGate,
+    active_query_send_gate: crate::active_query::ActiveQuerySendGate,
+    customer_data_deletion_manager: Arc<CustomerDataDeletionTaskManager>,
+    detection_arrivals: tokio::sync::watch::Receiver<crate::DetectionArrivalTable>,
+    network_lists_lock: Arc<network_list::NetworkListsLock>,
+    engine_config_lock: Arc<engine_config::EngineConfigLock>,
+    dai_writes_lock: Arc<dai::DaiWritesLock>,
+) -> Schema {
     let mut builder = Schema::build(
         Query::default(),
         Mutation::default(),
@@ -193,12 +235,11 @@ where
         customer_data_deletion_manager.time_series_generation_policies_lock(),
     ))
     .data(customer_data_deletion_manager)
-    .data(Arc::new(network_list::NetworkListsLock::default()))
-    .data(Arc::new(engine_config::EngineConfigLock::default()))
-    .data(Arc::new(dai::DaiWritesLock::default()))
+    .data(network_lists_lock)
+    .data(engine_config_lock)
+    .data(dai_writes_lock)
     .extension(install_state::LatestBuildMemoExtension)
     .extension(MaintenanceExtension::new(maintenance_gate));
-
     if let Some(ip_locator) = ip_locator {
         builder = builder.data(ip_locator);
     }
@@ -1540,11 +1581,44 @@ impl HostOnboarder for MockHostOnboarder {
 }
 
 #[cfg(test)]
+#[derive(Default)]
+struct TestCertManager {
+    fail: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl CertManager for TestCertManager {
+    fn cert_path(&self) -> std::result::Result<std::path::PathBuf, anyhow::Error> {
+        Ok(std::path::PathBuf::new())
+    }
+
+    fn key_path(&self) -> std::result::Result<std::path::PathBuf, anyhow::Error> {
+        Ok(std::path::PathBuf::new())
+    }
+
+    fn update_certificate(
+        &self,
+        _cert: String,
+        _key: String,
+    ) -> std::result::Result<Vec<ParsedCertificate>, anyhow::Error> {
+        if self.fail.load(Ordering::SeqCst) {
+            anyhow::bail!("certificate update failed");
+        }
+        Ok(vec![ParsedCertificate {
+            common_name: Some("example.test".to_owned()),
+            subject_alternative_name: Some(vec!["www.example.test".to_owned()]),
+        }])
+    }
+}
+
+#[cfg(test)]
 struct TestSchema {
     dir: tempfile::TempDir,         // to delete the data directory when dropped
     _backup_dir: tempfile::TempDir, // to delete the backup directory when dropped
     store: Arc<RwLock<Store>>,
     schema: Schema,
+    cert_manager: Arc<TestCertManager>,
+    tls_reload_handle: Arc<Notify>,
     test_addr: Option<SocketAddr>, // to simulate the client address
     next_customer_id: AtomicU32,   // handed out by `setup_customer_and_node`
     network_lists_lock: Arc<network_list::NetworkListsLock>,
@@ -1682,33 +1756,36 @@ impl TestSchema {
         let time_series_generation_policies_lock =
             Arc::clone(customer_data_deletion_manager.time_series_generation_policies_lock());
 
-        let builder = Schema::build(
-            Query::default(),
-            Mutation::default(),
-            Subscription::default(),
-        )
-        .data(agent_manager)
-        .data(package_deployer)
-        .data(Box::new(MockHostOnboarder {}) as Box<dyn HostOnboarder>)
-        .data(Arc::new(MockEndpointManager) as SharedEndpointManager)
-        .data(store.clone())
-        .data(network_lists_lock.clone())
-        .data(engine_config_lock.clone())
-        .data(dai_writes_lock.clone())
-        .data(active_query_send_gate.clone())
-        .data(time_series_generation_policies_lock.clone())
-        .data(customer_data_deletion_manager)
-        .data(node::ManagerNodeHostname(manager_node_hostname))
-        .extension(install_state::LatestBuildMemoExtension)
-        .extension(MaintenanceExtension::new(MaintenanceGate::new()));
-
-        let schema = builder.finish();
+        let cert_manager = Arc::new(TestCertManager::default());
+        let tls_reload_handle = Arc::new(Notify::new());
+        let (_, detection_arrivals) =
+            tokio::sync::watch::channel(crate::DetectionArrivalTable::default());
+        let schema = build_schema(
+            Arc::clone(&store),
+            agent_manager,
+            package_deployer,
+            Box::new(MockHostOnboarder {}),
+            None,
+            cert_manager.clone(),
+            Arc::new(MockEndpointManager),
+            manager_node_hostname,
+            Arc::clone(&tls_reload_handle),
+            MaintenanceGate::new(),
+            active_query_send_gate.clone(),
+            customer_data_deletion_manager,
+            detection_arrivals,
+            Arc::clone(&network_lists_lock),
+            Arc::clone(&engine_config_lock),
+            Arc::clone(&dai_writes_lock),
+        );
 
         Self {
             dir: db_dir,
             _backup_dir: backup_dir,
             store,
             schema,
+            cert_manager,
+            tls_reload_handle,
             test_addr,
             next_customer_id: AtomicU32::new(0),
             network_lists_lock,

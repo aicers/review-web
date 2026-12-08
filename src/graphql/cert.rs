@@ -48,3 +48,65 @@ impl CertMutation {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use async_graphql::value;
+    use tokio::time::timeout;
+
+    use super::super::{Role, RoleGuard, TestSchema};
+
+    const UPDATE: &str = r#"mutation {
+        updateCertificate(cert: "certificate", key: "key") {
+            parsedCertificate { commonName subjectAlternativeName }
+        }
+    }"#;
+
+    #[tokio::test]
+    async fn update_certificate_notifies_after_success() {
+        let schema = TestSchema::new().await;
+        let notified = schema.tls_reload_handle.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let response = schema
+            .execute_with_guard(UPDATE, RoleGuard::Role(Role::SystemAdministrator))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data,
+            value!({
+                "updateCertificate": { "parsedCertificate": [{
+                    "commonName": "example.test",
+                    "subjectAlternativeName": ["www.example.test"]
+                }] }
+            })
+        );
+        timeout(Duration::from_secs(1), notified)
+            .await
+            .expect("TLS reload waiter should wake");
+    }
+
+    #[tokio::test]
+    async fn update_certificate_error_does_not_notify() {
+        let schema = TestSchema::new().await;
+        schema.cert_manager.fail.store(true, Ordering::SeqCst);
+        let notified = schema.tls_reload_handle.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let response = schema
+            .execute_with_guard(UPDATE, RoleGuard::Role(Role::SystemAdministrator))
+            .await;
+        assert_eq!(response.errors.len(), 1);
+        assert!(
+            response.errors[0]
+                .message
+                .contains("certificate update failed")
+        );
+        assert!(timeout(Duration::from_millis(50), notified).await.is_err());
+    }
+}
