@@ -123,21 +123,12 @@ async fn load(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{BTreeSet, HashMap},
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-        time::Duration,
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
 
-    use async_trait::async_trait;
-
-    use crate::graphql::{
-        AgentManager, SharedAgentManager, TestSchema,
-        customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
-    };
+    use crate::graphql::{SharedAgentManager, TestSchema};
 
     const TOR_EXIT_NODE_LIST_QUERY: &str =
         r"query{torExitNodeList(first:10){edges{node{ipAddress}}}}";
@@ -160,28 +151,7 @@ mod tests {
         }
     }
 
-    /// Implements `AgentManager` for `$manager` with the given methods, and
-    /// with each method listed under `unreachable` failing, since these tests
-    /// never reach it.
-    ///
-    /// The failing methods all expand from one template line, so the stubs
-    /// these tests never run count as one uncovered line rather than two per
-    /// method.
-    macro_rules! impl_agent_manager {
-        (
-            $manager:ty { $($method:tt)* }
-            unreachable { $(fn $name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)* }
-        ) => {
-            #[async_trait]
-            impl AgentManager for $manager {
-                $($method)*
-
-                $(async fn $name(&self $(, $arg: $ty)*) -> Result<$ret, anyhow::Error> { anyhow::bail!("not expected to be called") })*
-            }
-        };
-    }
-
-    impl_agent_manager! {
+    impl_test_agent_manager! {
         BroadcastAgentManager {
             async fn broadcast_tor_exit_node_list(&self) -> Result<(), anyhow::Error> {
                 self.broadcasts.fetch_add(1, Ordering::SeqCst);
@@ -190,21 +160,6 @@ mod tests {
                 }
                 Ok(())
             }
-
-            async fn time_series_generation_policies_changed(&self, _generators: &[review_database::ModelInstance]) {}
-        }
-        unreachable {
-            fn request_customer_data_deletion(&self, _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget]) -> ();
-            fn send_agent_specific_internal_networks(&self, _networks: &[NetworksTargetAgentLookupKeysPair]) -> Vec<String>;
-            fn send_agent_specific_exclusion_list(&self, _networks: &[NetworkListItemsTargetAgentLookupKeysPair]) -> Vec<String>;
-            fn send_agent_specific_watchlist(&self, _networks: &[NetworkListItemsTargetAgentLookupKeysPair]) -> Vec<String>;
-            fn online_apps_by_host_id(&self) -> HashMap<String, Vec<(String, String)>>;
-            fn capabilities(&self, _hostname: &str) -> BTreeSet<String>;
-            fn get_resource_usage(&self, _hostname: &str) -> review_protocol::types::ResourceUsage;
-            fn halt(&self, _hostname: &str) -> ();
-            fn ping(&self, _hostname: &str) -> Duration;
-            fn reboot(&self, _hostname: &str) -> ();
-            fn update_config(&self, _agent_lookup_key: &str) -> ();
         }
     }
 

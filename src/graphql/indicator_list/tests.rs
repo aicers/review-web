@@ -18,7 +18,6 @@ use crate::backend::{
 };
 use crate::graphql::TestSchema;
 use crate::graphql::logging_test_support::CapturedEvents;
-use crate::tests::signature_test_support::impl_signature_test_manager;
 
 const UNREADABLE_SUMMARY: &[u8] = b"\xff{\"secret-summary-marker\": true";
 
@@ -31,7 +30,7 @@ struct Recorder {
     fail_push: bool,
 }
 
-impl_signature_test_manager! { Recorder {
+impl_test_agent_manager! { Recorder {
     async fn mutate_indicator_list(
         &self,
         command: IndicatorListCommand,

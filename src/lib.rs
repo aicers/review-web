@@ -1,3 +1,9 @@
+#![cfg_attr(test, recursion_limit = "512")]
+
+#[cfg(test)]
+#[macro_use]
+mod test_agent_manager;
+
 pub mod active_query;
 pub mod auth;
 pub mod backend;
@@ -912,7 +918,6 @@ pub(crate) use warn_with_caller;
 
 #[cfg(test)]
 mod tests {
-    pub(crate) mod signature_test_support;
 
     use std::{io::Write, sync::Mutex, time::Duration};
 

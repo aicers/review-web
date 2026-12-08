@@ -855,8 +855,7 @@ fn trend_count(value: f64) -> Option<usize> {
 struct MockAgentManager {}
 
 #[cfg(test)]
-#[async_trait::async_trait]
-impl AgentManager for MockAgentManager {
+impl_test_agent_manager! { MockAgentManager {
     async fn request_customer_data_deletion(
         &self,
         _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
@@ -902,12 +901,6 @@ impl AgentManager for MockAgentManager {
         Ok(std::collections::HashMap::new())
     }
 
-    async fn time_series_generation_policies_changed(
-        &self,
-        _generators: &[review_database::ModelInstance],
-    ) {
-    }
-
     // The mock host advertises the rollback supervisor, so the deployment
     // mutations' default `ROLLBACK` is not refused by the capability gate. A
     // test about the gate itself substitutes its own manager.
@@ -930,22 +923,11 @@ impl AgentManager for MockAgentManager {
         anyhow::bail!("the mock host reports no resource usage")
     }
 
-    async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        unimplemented!()
-    }
-
     async fn ping(&self, _hostname: &str) -> Result<std::time::Duration, anyhow::Error> {
         anyhow::bail!("the mock host answers no ping")
     }
 
-    async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        unimplemented!()
-    }
-
-    async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
-        unimplemented!()
-    }
-}
+} }
 
 /// What a [`MockPackageDeployer`] does with the four operations that fail with
 /// [`DeployError`].

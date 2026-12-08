@@ -1,61 +1,16 @@
 use std::{collections::HashMap, time::Duration};
 
-use async_trait::async_trait;
-use review_database::ModelInstance;
 use review_protocol::types::ResourceUsage;
-
-use crate::graphql::{
-    AgentManager,
-    customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
-};
 
 pub(super) struct MockAgentManager {
     pub(super) online_apps_by_host_id: HashMap<String, Vec<(String, String)>>,
 }
 
-#[async_trait]
-impl AgentManager for MockAgentManager {
-    async fn request_customer_data_deletion(
-        &self,
-        _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-    ) -> Result<(), anyhow::Error> {
-        unimplemented!()
-    }
-
-    async fn send_agent_specific_internal_networks(
-        &self,
-        _networks: &[NetworksTargetAgentLookupKeysPair],
-    ) -> Result<Vec<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn send_agent_specific_exclusion_list(
-        &self,
-        _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-    ) -> Result<Vec<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
-    async fn send_agent_specific_watchlist(
-        &self,
-        _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-    ) -> Result<Vec<String>, anyhow::Error> {
-        anyhow::bail!("not expected to be called")
-    }
-
+impl_test_agent_manager! { MockAgentManager {
     async fn online_apps_by_host_id(
         &self,
     ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
         Ok(self.online_apps_by_host_id.clone())
-    }
-
-    async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
-
-    async fn capabilities(
-        &self,
-        _hostname: &str,
-    ) -> Result<std::collections::BTreeSet<String>, anyhow::Error> {
-        unimplemented!()
     }
 
     async fn get_resource_usage(&self, _hostname: &str) -> Result<ResourceUsage, anyhow::Error> {
@@ -68,22 +23,14 @@ impl AgentManager for MockAgentManager {
         })
     }
 
-    async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        unimplemented!()
-    }
-
     async fn ping(&self, _hostname: &str) -> Result<Duration, anyhow::Error> {
         Ok(Duration::from_micros(10))
-    }
-
-    async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-        unimplemented!()
     }
 
     async fn update_config(&self, _agent_lookup_key: &str) -> Result<(), anyhow::Error> {
         Ok(())
     }
-}
+} }
 
 pub(super) fn insert_apps(
     host: &str,

@@ -4,8 +4,7 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
-use review_database::{ModelInstance, Node, Store};
+use review_database::{Node, Store};
 use review_protocol::types::{ResourceUsage, node::NodeHostsConflict};
 use serde_json::{Value, json};
 
@@ -67,8 +66,7 @@ impl Manager {
     }
 }
 
-#[async_trait]
-impl AgentManager for Manager {
+impl_test_agent_manager! { Manager {
     async fn etc_hosts_view(&self, hostnames: &[String]) -> anyhow::Result<EtcHostsView> {
         self.requests.lock().unwrap().push(hostnames.to_vec());
         let mut view = self
@@ -146,7 +144,6 @@ impl AgentManager for Manager {
     ) -> anyhow::Result<HashMap<String, Vec<(String, String)>>> {
         Ok(HashMap::new())
     }
-    async fn time_series_generation_policies_changed(&self, _: &[ModelInstance]) {}
     async fn capabilities(&self, _: &str) -> anyhow::Result<BTreeSet<String>> {
         Ok(BTreeSet::new())
     }
@@ -162,7 +159,7 @@ impl AgentManager for Manager {
     async fn reboot(&self, _: &str) -> anyhow::Result<()> {
         unreachable!()
     }
-}
+} }
 
 fn host(source: HostAddressSource) -> EtcHostsHost {
     EtcHostsHost {

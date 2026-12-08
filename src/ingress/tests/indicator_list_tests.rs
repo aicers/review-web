@@ -4,7 +4,6 @@ use crate::ingress::{
     INDICATOR_LIST_UPLOAD_PATH, IndicatorListLimit, IndicatorListRefusalCode, parse_utc_timestamp,
     strict_query_pairs,
 };
-use crate::tests::signature_test_support::impl_signature_test_manager;
 
 const VERSION_ID: u64 = (1 << 53) + 1;
 const UPLOAD: &str = "list=on_list&origin=upload";
@@ -37,7 +36,7 @@ struct Manager {
     record_bytes: bool,
 }
 
-impl_signature_test_manager! { Manager {
+impl_test_agent_manager! { Manager {
     async fn ingest_indicator_list(&self, upload: IndicatorListUpload, mut body: IngressStream) -> Result<u64, IndicatorListIngestError> {
         let list = upload.list_id.clone();
         self.observed.lock().unwrap().uploads.push(upload);
@@ -74,7 +73,7 @@ impl_signature_test_manager! { Manager {
 } }
 
 struct DefaultManager;
-impl_signature_test_manager! { DefaultManager {} }
+impl_test_agent_manager! { DefaultManager {} }
 
 async fn send_list(
     caller: &Caller,

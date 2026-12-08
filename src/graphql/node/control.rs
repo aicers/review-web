@@ -1206,8 +1206,7 @@ mod tests {
 
     use assert_json_diff::assert_json_eq;
     use async_trait::async_trait;
-    use ipnet::IpNet;
-    use review_database::{AgentStatus, ModelInstance};
+    use review_database::AgentStatus;
     use serde_json::json;
 
     use super::super::test_support::{
@@ -1215,7 +1214,7 @@ mod tests {
         node_input, put_node, stored_node,
     };
     use crate::graphql::{
-        AgentManager, Role, SharedAgentManager, TestSchema,
+        Role, SharedAgentManager, TestSchema,
         customer::{NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair},
         gen_agent_lookup_key,
         push_test_support::{
@@ -3321,24 +3320,7 @@ mod tests {
         pub available_agents: Vec<String>,
     }
 
-    #[async_trait]
-    impl AgentManager for MockAgentManager {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            unimplemented!()
-        }
-
-        async fn broadcast_trusted_domains(&self) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-        async fn broadcast_trusted_user_agent_list(
-            &self,
-            _list: &[String],
-        ) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
+    impl_test_agent_manager! { MockAgentManager {
         async fn send_agent_specific_internal_networks(
             &self,
             _networks: &[NetworksTargetAgentLookupKeysPair],
@@ -3365,8 +3347,6 @@ mod tests {
         ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
             Ok(self.online_apps_by_host_id.clone())
         }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
 
         async fn capabilities(
             &self,
@@ -3405,38 +3385,13 @@ mod tests {
                 anyhow::bail!("Notifying agent {agent_lookup_key} to update config failed")
             }
         }
-
-        async fn update_traffic_filter_rules(
-            &self,
-            _key: &str,
-            _rules: &[(IpNet, Option<Vec<u16>>, Option<Vec<u16>>)],
-        ) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-    }
+    } }
 
     struct FailingMockAgentManager {
         pub online_apps_by_host_id: HashMap<String, Vec<(String, String)>>,
     }
 
-    #[async_trait]
-    impl AgentManager for FailingMockAgentManager {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            unimplemented!()
-        }
-
-        async fn broadcast_trusted_domains(&self) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-        async fn broadcast_trusted_user_agent_list(
-            &self,
-            _list: &[String],
-        ) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
+    impl_test_agent_manager! { FailingMockAgentManager {
         async fn send_agent_specific_internal_networks(
             &self,
             _networks: &[NetworksTargetAgentLookupKeysPair],
@@ -3463,8 +3418,6 @@ mod tests {
         ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
             Ok(self.online_apps_by_host_id.clone())
         }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
 
         async fn capabilities(
             &self,
@@ -3495,15 +3448,7 @@ mod tests {
         async fn update_config(&self, agent_lookup_key: &str) -> Result<(), anyhow::Error> {
             anyhow::bail!("Notifying agent {agent_lookup_key} to update config failed")
         }
-
-        async fn update_traffic_filter_rules(
-            &self,
-            _key: &str,
-            _rules: &[(IpNet, Option<Vec<u16>>, Option<Vec<u16>>)],
-        ) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-    }
+    } }
 
     #[tokio::test]
     async fn test_node_reboot() {
@@ -5740,43 +5685,12 @@ mod tests {
         }
     }
 
-    #[async_trait]
-    impl AgentManager for RecordingAgentManager {
-        async fn request_customer_data_deletion(
-            &self,
-            _targets: &[crate::customer_data_deletion::CustomerDataDeletionTarget],
-        ) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn send_agent_specific_internal_networks(
-            &self,
-            _networks: &[NetworksTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn send_agent_specific_exclusion_list(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
-        async fn send_agent_specific_watchlist(
-            &self,
-            _networks: &[NetworkListItemsTargetAgentLookupKeysPair],
-        ) -> Result<Vec<String>, anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
+    impl_test_agent_manager! { RecordingAgentManager {
         async fn online_apps_by_host_id(
             &self,
         ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {
             Ok(HashMap::new())
         }
-
-        async fn time_series_generation_policies_changed(&self, _generators: &[ModelInstance]) {}
 
         async fn capabilities(
             &self,
@@ -5795,16 +5709,8 @@ mod tests {
             anyhow::bail!("{hostname} is unreachable")
         }
 
-        async fn halt(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
-        }
-
         async fn ping(&self, hostname: &str) -> Result<Duration, anyhow::Error> {
             anyhow::bail!("{hostname} is unreachable")
-        }
-
-        async fn reboot(&self, _hostname: &str) -> Result<(), anyhow::Error> {
-            anyhow::bail!("not expected to be called")
         }
 
         async fn update_config(&self, agent_lookup_key: &str) -> Result<(), anyhow::Error> {
@@ -5820,7 +5726,7 @@ mod tests {
                 Ok(())
             }
         }
-    }
+    } }
 
     const GIGANTO_HOST: &str = "node1.example.com";
 
