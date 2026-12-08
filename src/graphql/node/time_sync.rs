@@ -209,7 +209,6 @@ mod tests {
     }
 
     impl_test_agent_manager! { StubAgentManager {
-
         async fn get_resource_usage(
             &self,
             _hostname: &str,

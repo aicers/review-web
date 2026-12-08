@@ -201,7 +201,6 @@ mod tests {
     }
 
     impl_test_agent_manager! { EndpointStub {
-
         async fn data_store_read_endpoint(
             &self,
             hostname: &str,

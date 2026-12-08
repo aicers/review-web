@@ -72,7 +72,6 @@ impl Calls {
 struct Recorder(Calls);
 
 impl_test_agent_manager! { Recorder {
-
     async fn send_agent_specific_internal_networks(
         &self,
         _networks: &[NetworksTargetAgentLookupKeysPair],

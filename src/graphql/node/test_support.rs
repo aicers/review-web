@@ -7,7 +7,6 @@ pub(super) struct MockAgentManager {
 }
 
 impl_test_agent_manager! { MockAgentManager {
-
     async fn online_apps_by_host_id(
         &self,
     ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {

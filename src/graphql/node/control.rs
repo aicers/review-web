@@ -5686,7 +5686,6 @@ mod tests {
     }
 
     impl_test_agent_manager! { RecordingAgentManager {
-
         async fn online_apps_by_host_id(
             &self,
         ) -> Result<HashMap<String, Vec<(String, String)>>, anyhow::Error> {

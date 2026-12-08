@@ -144,7 +144,6 @@ impl_test_agent_manager! { Manager {
     ) -> anyhow::Result<HashMap<String, Vec<(String, String)>>> {
         Ok(HashMap::new())
     }
-
     async fn capabilities(&self, _: &str) -> anyhow::Result<BTreeSet<String>> {
         Ok(BTreeSet::new())
     }

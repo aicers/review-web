@@ -1815,7 +1815,6 @@ mod tests {
     }
 
     impl_test_agent_manager! { CapabilityStub {
-
         async fn capabilities(
             &self,
             hostname: &str,

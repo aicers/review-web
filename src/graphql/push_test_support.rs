@@ -179,7 +179,6 @@ impl RecordingAgentManager {
 }
 
 impl_test_agent_manager! { RecordingAgentManager {
-
     async fn send_agent_specific_internal_networks(
         &self,
         networks: &[NetworksTargetAgentLookupKeysPair],

@@ -404,7 +404,6 @@ impl DeliveryRecorder {
 }
 
 impl_test_agent_manager! { DeliveryRecorder {
-
     async fn send_agent_specific_internal_networks(
         &self,
         _networks: &[NetworksTargetAgentLookupKeysPair],
