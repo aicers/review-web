@@ -1043,3 +1043,109 @@ fn an_engine_refusal_is_built_and_downcast_from_another_crate() {
     let unreachable = anyhow::anyhow!("no live connection");
     assert!(unreachable.downcast_ref::<EngineRefused>().is_none());
 }
+
+/// `REview` writes the summary JSON and builds the commands from another
+/// crate, so the data carriers are constructible and the JSON shape is fixed
+/// here.
+#[test]
+fn indicator_list_carriers_are_built_outside_the_crate() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use review_protocol::types::IndicatorKind;
+    use review_web::backend::{
+        IndicatorColumn, IndicatorCompression, IndicatorCsvHeader, IndicatorFormat,
+        IndicatorKindSelection, IndicatorListCommand, IndicatorListDefinition,
+        IndicatorListIngestError, IndicatorListMutationError, IndicatorListUpload,
+        IndicatorListUpsert, IndicatorRowFilter, IndicatorSafetyCheck, IndicatorSample,
+        IndicatorSampleDisposition, IndicatorVersionSummary,
+    };
+
+    let summary = IndicatorVersionSummary {
+        source_modified_at: Some("2026-01-02T03:04:05Z".parse().unwrap()),
+        accepted: vec![(IndicatorKind::Domain, 3)],
+        discarded: vec![("duplicate".into(), 1)],
+        added: 3,
+        removed: 0,
+        samples: vec![IndicatorSample {
+            kind: IndicatorKind::Domain,
+            value: "evil.example".into(),
+            disposition: IndicatorSampleDisposition::Added,
+        }],
+        safety: IndicatorSafetyCheck::Skipped,
+        safety_reason: None,
+    };
+    let json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "source_modified_at": "2026-01-02T03:04:05Z",
+            "accepted": [["Domain", 3]],
+            "discarded": [["duplicate", 1]],
+            "added": 3,
+            "removed": 0,
+            "samples": [{"kind": "Domain", "value": "evil.example", "disposition": "Added"}],
+            "safety": "Skipped",
+            "safety_reason": null,
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<IndicatorVersionSummary>(json).unwrap(),
+        summary
+    );
+
+    let definition = IndicatorListDefinition {
+        compression: IndicatorCompression::Zip,
+        format: IndicatorFormat::Csv {
+            delimiter: b',',
+            header: IndicatorCsvHeader::FirstRow,
+            value: IndicatorColumn::Name("ioc".into()),
+        },
+        kind: IndicatorKindSelection::Mapping {
+            column: IndicatorColumn::Number(2),
+            values: BTreeMap::from([("ip".into(), IndicatorKind::IpNetwork)]),
+        },
+        row_filter: Some(IndicatorRowFilter {
+            column: IndicatorColumn::Name("status".into()),
+            exclude: BTreeSet::from(["offline".into()]),
+        }),
+    };
+    assert_eq!(definition.validate(), Ok(()));
+    let mut user_agent = definition.clone();
+    user_agent.kind = IndicatorKindSelection::Fixed(IndicatorKind::UserAgent);
+    assert!(user_agent.validate().is_err());
+    let upsert = IndicatorListUpsert {
+        list_id: "feed".into(),
+        name: "Feed".into(),
+        score: 0.5,
+        definition: Some(definition),
+    };
+    assert_eq!(upsert.validate(), Ok(()));
+    let _ = IndicatorListCommand::Upsert { definition: upsert };
+    let _ = IndicatorListUpload {
+        list_id: "feed".into(),
+        origin: review_database::IndicatorOrigin::Upload,
+        source_modified_at: None,
+        fetched_url: None,
+    };
+    for error in [
+        IndicatorListIngestError::UnknownList,
+        IndicatorListIngestError::ListOff,
+        IndicatorListIngestError::TooLarge,
+        IndicatorListIngestError::Transport,
+        IndicatorListIngestError::Unavailable,
+    ] {
+        assert_ne!(error.to_string(), "");
+    }
+    assert_eq!(
+        IndicatorListMutationError::Unavailable.to_string(),
+        "the indicator list manager is unavailable"
+    );
+    assert_eq!(
+        review_web::backend::AGENTIC_ATTACK_INDICATOR_LIST_ID,
+        "agentic_attack_indicators"
+    );
+    assert_eq!(
+        review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
+        64 * 1024 * 1024
+    );
+}

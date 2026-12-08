@@ -1,6 +1,7 @@
 //! HTTP ingress for content that cannot travel over GraphQL.
 //!
-//! Signed packages, signature sources and trust-set generations reach `REView`
+//! Signed packages, signature sources, indicator lists and trust-set
+//! generations reach `REView`
 //! as streamed request bodies rather than as base64 in mutations. Everything here forwards
 //! bytes as they arrive: nothing on these paths collects a body into a buffer,
 //! and each byte cap is enforced chunk by chunk while the body is still being
@@ -24,7 +25,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Extension, Query, rejection::QueryRejection},
+    extract::{Extension, Query, RawQuery, rejection::QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
@@ -44,9 +45,10 @@ use crate::auth::{MtlsAuthenticator, validate_context_jwt};
 use crate::{
     Error,
     backend::{
-        AcceptedPackage, CORE_PACKAGE_IDS, IngressStream, IngressStreamError, MODULE_PACKAGE_IDS,
-        PackageIngestError, PackageStoreReceiver, SharedAgentManager, SignatureIngestError,
-        SignatureSourceUpload, TrustActivation, TrustIngestError, TrustManager,
+        AcceptedPackage, CORE_PACKAGE_IDS, IndicatorListIngestError, IndicatorListUpload,
+        IngressStream, IngressStreamError, MODULE_PACKAGE_IDS, PackageIngestError,
+        PackageStoreReceiver, SharedAgentManager, SignatureIngestError, SignatureSourceUpload,
+        TrustActivation, TrustIngestError, TrustManager,
     },
 };
 
@@ -69,6 +71,20 @@ pub const PACKAGE_UPLOAD_PATH: &str = "/api/package/upload";
 /// Embedding applications and the BFF use this contract; renaming it requires
 /// a coordinated change, as with [`PACKAGE_UPLOAD_PATH`].
 pub const SIGNATURE_SOURCE_UPLOAD_PATH: &str = "/api/signature-source/upload";
+
+/// The published path for streamed indicator list file uploads.
+///
+/// Embedding applications and the BFF use this contract; renaming it requires
+/// a coordinated change, as with [`PACKAGE_UPLOAD_PATH`].
+pub const INDICATOR_LIST_UPLOAD_PATH: &str = "/api/indicator-list/upload";
+
+const MAX_INDICATOR_FETCHED_URL_BYTES: usize = 2_048;
+
+const ERR_INDICATOR_ROLE: &str = "uploading an indicator list is not permitted for this role";
+const ERR_INDICATOR_PARAMETER: &str = "the indicator list parameters are invalid";
+const ERR_INDICATOR_UNKNOWN_LIST: &str = "the indicator list does not exist";
+const ERR_INDICATOR_LIST_OFF: &str = "the indicator list is off";
+const ERR_INDICATOR_UNAVAILABLE: &str = "the indicator list receiver is unavailable";
 
 const MAX_SIGNATURE_FETCH_LABEL_BYTES: usize = 256;
 const MAX_SIGNATURE_FETCHED_URL_BYTES: usize = 2_048;
@@ -294,6 +310,7 @@ pub(crate) fn router() -> Router {
     Router::new()
         .route(PACKAGE_UPLOAD_PATH, post(upload_package))
         .route(SIGNATURE_SOURCE_UPLOAD_PATH, post(upload_signature_source))
+        .route(INDICATOR_LIST_UPLOAD_PATH, post(upload_indicator_list))
         .route(TRUST_GENERATION_PATH, post(submit_trust_generation))
 }
 
@@ -780,6 +797,7 @@ fn signature_parameters(
                     "et_open" => SignatureSource::EtOpen,
                     "sigma_hq" => SignatureSource::SigmaHq,
                     "sigma_hq_emerging" => SignatureSource::SigmaHqEmerging,
+                    "agentic_attack_detections" => SignatureSource::AgenticAttackDetections,
                     _ => return None,
                 });
             }
@@ -869,8 +887,287 @@ async fn upload_signature_source(
     ))
 }
 
+/// The inclusive cap for a streamed indicator list file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IndicatorListLimit(pub(crate) u64);
+
+/// A refusal code the indicator-list route answers after authentication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
+enum IndicatorListRefusalCode {
+    RoleNotPermitted,
+    InvalidParameter,
+    UnknownList,
+    ListOff,
+    TooLarge,
+    Transport,
+    Unavailable,
+}
+
+impl RefusalCode for IndicatorListRefusalCode {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::RoleNotPermitted => StatusCode::FORBIDDEN,
+            Self::InvalidParameter | Self::Transport => StatusCode::BAD_REQUEST,
+            Self::UnknownList => StatusCode::NOT_FOUND,
+            Self::ListOff => StatusCode::CONFLICT,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
+
+impl IndicatorListRefusalCode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::RoleNotPermitted => "ROLE_NOT_PERMITTED",
+            Self::InvalidParameter => "INVALID_PARAMETER",
+            Self::UnknownList => "UNKNOWN_LIST",
+            Self::ListOff => "LIST_OFF",
+            Self::TooLarge => "TOO_LARGE",
+            Self::Transport => "TRANSPORT",
+            Self::Unavailable => "UNAVAILABLE",
+        }
+    }
+}
+
+/// Logs and builds a refusal. Neither the query string nor anything the
+/// receiver knows is logged: a fetched address may carry a sanitized key
+/// placeholder, and the receiver's state is its own.
+fn indicator_list_refusal(
+    actor: &str,
+    code: IndicatorListRefusalCode,
+    error: &'static str,
+) -> Refusal<IndicatorListRefusalCode> {
+    warn!(
+        actor,
+        route = INDICATOR_LIST_UPLOAD_PATH,
+        code = code.name(),
+        "an indicator list upload was refused"
+    );
+    Refusal::new(code, error)
+}
+
+fn map_indicator_list_ingest_error(
+    error: &IndicatorListIngestError,
+    actor: &str,
+) -> Refusal<IndicatorListRefusalCode> {
+    let (code, text) = match error {
+        IndicatorListIngestError::UnknownList => (
+            IndicatorListRefusalCode::UnknownList,
+            ERR_INDICATOR_UNKNOWN_LIST,
+        ),
+        IndicatorListIngestError::ListOff => {
+            (IndicatorListRefusalCode::ListOff, ERR_INDICATOR_LIST_OFF)
+        }
+        IndicatorListIngestError::TooLarge => (IndicatorListRefusalCode::TooLarge, ERR_TOO_LARGE),
+        IndicatorListIngestError::Transport => (IndicatorListRefusalCode::Transport, ERR_TRANSPORT),
+        IndicatorListIngestError::Unavailable => (
+            IndicatorListRefusalCode::Unavailable,
+            ERR_INDICATOR_UNAVAILABLE,
+        ),
+    };
+    indicator_list_refusal(actor, code, text)
+}
+
+/// Returns whether an address carries user information: an `@` in its
+/// authority, before the path, query or fragment.
+///
+/// review-database refuses to store such an address, so the route refuses it
+/// before any byte is read.
+fn has_user_info(address: &str) -> bool {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    rest.split(['/', '?', '#'])
+        .next()
+        .is_some_and(|authority| authority.contains('@'))
+}
+
+/// Parses an RFC 3339 UTC timestamp written with `T` and ending in `Z`,
+/// such as `2026-01-02T03:04:05Z` or `2026-01-02T03:04:05.5Z`.
+///
+/// Jiff alone also takes offsets, a space separator and other forms; the
+/// shape is checked first so the route takes only the one the caller
+/// produces.
+fn parse_utc_timestamp(value: &str) -> Option<jiff::Timestamp> {
+    let bytes = value.as_bytes();
+    let (head, tail) = bytes.split_at_checked(19)?;
+    let shaped = head.iter().enumerate().all(|(i, b)| match i {
+        4 | 7 => *b == b'-',
+        10 => *b == b'T',
+        13 | 16 => *b == b':',
+        _ => b.is_ascii_digit(),
+    });
+    let fraction = match tail {
+        [b'Z'] => true,
+        [b'.', digits @ .., b'Z'] => {
+            (1..=9).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    };
+    if !shaped || !fraction {
+        return None;
+    }
+    value.parse().ok()
+}
+
+/// Decodes one `application/x-www-form-urlencoded` component strictly: `+`
+/// becomes a space, every `%` must start a two-digit hexadecimal escape, and
+/// the decoded bytes must be UTF-8.
+///
+/// The forgiving decoder behind axum's `Query` keeps a malformed escape as
+/// literal text and replaces invalid UTF-8 with U+FFFD, which would let an
+/// altered value through instead of refusing it.
+fn decode_query_component(component: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(component.len());
+    let mut rest = component.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        match byte {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                let (hex, tail) = rest.split_first_chunk::<2>()?;
+                let digits = std::str::from_utf8(hex).ok()?;
+                if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+                    return None;
+                }
+                bytes.push(u8::from_str_radix(digits, 16).ok()?);
+                rest = tail;
+            }
+            _ => bytes.push(byte),
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Splits a raw query string into decoded name–value pairs, refusing the
+/// whole query if any component is malformed.
+///
+/// Empty segments are skipped and a segment without `=` has an empty value,
+/// as form decoding treats them.
+fn strict_query_pairs(query: &str) -> Option<Vec<(String, String)>> {
+    query
+        .split('&')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            let (name, value) = segment.split_once('=').unwrap_or((segment, ""));
+            Some((
+                decode_query_component(name)?,
+                decode_query_component(value)?,
+            ))
+        })
+        .collect()
+}
+
+fn indicator_list_parameters(query: Option<&str>) -> Option<IndicatorListUpload> {
+    use review_database::IndicatorOrigin;
+
+    let parameters = strict_query_pairs(query.unwrap_or_default())?;
+    let mut list_id = None;
+    let mut origin = None;
+    let mut fetched_url = None;
+    let mut source_modified_at = None;
+    for (name, value) in parameters {
+        if value.is_empty() {
+            return None;
+        }
+        match name.as_str() {
+            "list" if list_id.is_none() => list_id = Some(value),
+            "origin" if origin.is_none() => {
+                origin = Some(match value.as_str() {
+                    "fetch" => IndicatorOrigin::Fetch,
+                    "upload" => IndicatorOrigin::Upload,
+                    _ => return None,
+                });
+            }
+            "fetched_url"
+                if fetched_url.is_none()
+                    && value.len() <= MAX_INDICATOR_FETCHED_URL_BYTES
+                    && !has_user_info(&value) =>
+            {
+                fetched_url = Some(value);
+            }
+            "source_modified_at" if source_modified_at.is_none() => {
+                source_modified_at = Some(parse_utc_timestamp(&value)?);
+            }
+            _ => return None,
+        }
+    }
+    let origin = origin?;
+    match origin {
+        IndicatorOrigin::Fetch if fetched_url.is_none() => return None,
+        IndicatorOrigin::Upload if fetched_url.is_some() || source_modified_at.is_some() => {
+            return None;
+        }
+        IndicatorOrigin::Fetch | IndicatorOrigin::Upload => {}
+    }
+    Some(IndicatorListUpload {
+        list_id: list_id?,
+        origin,
+        source_modified_at,
+        fetched_url,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcceptedIndicatorList {
+    version_id: String,
+}
+
+/// Accepts an indicator list file from an mTLS-authenticated system
+/// administrator and streams it to the manager.
+///
+/// Authentication, the role and the parameters are checked before the body
+/// is read, so a refused body is dropped unread.
+async fn upload_indicator_list(
+    Extension(authenticator): Extension<Arc<dyn MtlsAuthenticator>>,
+    Extension(manager): Extension<SharedAgentManager>,
+    Extension(IndicatorListLimit(limit)): Extension<IndicatorListLimit>,
+    peer: Option<Extension<Arc<TlsPeerInfo>>>,
+    auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
+    RawQuery(query): RawQuery,
+    body: Body,
+) -> Result<(StatusCode, Json<AcceptedIndicatorList>), IngressError<IndicatorListRefusalCode>> {
+    let actor =
+        authenticate(authenticator.as_ref(), peer, auth).map_err(IngressError::Unauthenticated)?;
+    if actor.role != Role::SystemAdministrator {
+        return Err(indicator_list_refusal(
+            &actor.name,
+            IndicatorListRefusalCode::RoleNotPermitted,
+            ERR_INDICATOR_ROLE,
+        )
+        .into());
+    }
+    let upload = indicator_list_parameters(query.as_deref()).ok_or_else(|| {
+        indicator_list_refusal(
+            &actor.name,
+            IndicatorListRefusalCode::InvalidParameter,
+            ERR_INDICATOR_PARAMETER,
+        )
+    })?;
+    let list_id = upload.list_id.clone();
+    let version_id = manager
+        .ingest_indicator_list(upload, capped_stream(body.into_data_stream(), limit))
+        .await
+        .map_err(|error| map_indicator_list_ingest_error(&error, &actor.name))?;
+    info!(
+        actor = actor.name,
+        route = INDICATOR_LIST_UPLOAD_PATH,
+        list_id,
+        version_id,
+        "an indicator list upload was accepted"
+    );
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(AcceptedIndicatorList {
+            version_id: version_id.to_string(),
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    mod indicator_list_tests;
     mod signature_tests;
     use std::{
         io::{self, Write},
@@ -1281,6 +1578,12 @@ mod tests {
         Anonymous,
         Invalid,
         Role(Role),
+        /// A well-formed context JWT for the role, signed by a key other than
+        /// the client certificate's, so it is not bound to the connection.
+        Unbound(Role),
+        /// A valid context JWT for the role on a connection that presented
+        /// no client certificate.
+        NoCertificate(Role),
     }
 
     struct Sent {
@@ -1440,23 +1743,27 @@ mod tests {
         let cert_der = CertificateDer::from(cert.der().to_vec());
         let key_der = key_pair.serialize_der();
 
+        let sign = |role: &Role, key_der: &[u8]| {
+            let claims = ContextClaims {
+                role: role.to_string(),
+                customer_ids: Some(vec![1]),
+                exp: (jiff::Timestamp::now() + SignedDuration::from_mins(5)).as_second(),
+            };
+            encode(
+                &Header::new(Algorithm::ES256),
+                &claims,
+                &EncodingKey::from_ec_der(key_der),
+            )
+            .expect("the key was generated for ES256")
+        };
         let token = match caller {
             Caller::Anonymous => None,
             Caller::Invalid => Some("not.a.token".to_string()),
-            Caller::Role(role) => {
-                let claims = ContextClaims {
-                    role: role.to_string(),
-                    customer_ids: Some(vec![1]),
-                    exp: (jiff::Timestamp::now() + SignedDuration::from_mins(5)).as_second(),
-                };
-                Some(
-                    encode(
-                        &Header::new(Algorithm::ES256),
-                        &claims,
-                        &EncodingKey::from_ec_der(&key_der),
-                    )
-                    .expect("the key was generated for ES256"),
-                )
+            Caller::Role(role) | Caller::NoCertificate(role) => Some(sign(role, &key_der)),
+            Caller::Unbound(role) => {
+                let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+                    .expect("P-256 is supported in tests");
+                Some(sign(role, &other.serialize_der()))
             }
         };
 
@@ -1468,9 +1775,11 @@ mod tests {
             builder = builder.header("authorization", format!("Bearer {token}"));
         }
         let mut request = builder.body(body).expect("a well-formed request");
-        request.extensions_mut().insert(Arc::new(TlsPeerInfo {
-            certs: vec![cert_der],
-        }));
+        if !matches!(caller, Caller::NoCertificate(_)) {
+            request.extensions_mut().insert(Arc::new(TlsPeerInfo {
+                certs: vec![cert_der],
+            }));
+        }
         run(router, request).await
     }
 

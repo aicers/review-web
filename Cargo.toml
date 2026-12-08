@@ -1,6 +1,6 @@
 [package]
 name = "review-web"
-version = "0.74.1"
+version = "0.76.0"
 edition = "2024"
 publish = false
 
@@ -22,15 +22,15 @@ humantime = "2"
 ip2location = "0.6.0"
 ipnet = { version = "2", features = ["serde"] }
 itertools = "0.15"
-jiff = "1"
+jiff = { version = "1", features = ["serde"] }
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 num-traits = "0.2"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
 ] }
-review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.81.0" }
-review-protocol = { git = "https://github.com/aicers/review-protocol.git", tag = "0.42.0" }
+review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.83.0" }
+review-protocol = { git = "https://github.com/aicers/review-protocol.git", tag = "0.45.0" }
 rustls = { version = "0.23", default-features = false, features = [
   "aws_lc_rs",
   "std",

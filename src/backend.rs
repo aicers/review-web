@@ -22,6 +22,7 @@ use review_database::{
 };
 pub use review_protocol::types::ResourceUsage;
 use review_protocol::types::node::{BootstrapMaterial, DeliveryMode, FailurePolicy, PackageState};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::customer_data_deletion::{
@@ -151,6 +152,467 @@ pub struct SignatureRulePage {
     pub total_count: usize,
 }
 
+/// The id of the list `REview` keeps for the agentic attack indicators it
+/// extracts from the `AgenticAttackDetections` signature source.
+///
+/// The list is source-owned: its definition cannot be replaced, it cannot be
+/// removed, and its state follows the source's enablement rather than
+/// `setIndicatorListEnabled`.
+pub const AGENTIC_ATTACK_INDICATOR_LIST_ID: &str = "agentic_attack_indicators";
+
+/// An indicator list file and its provenance supplied by an uploader.
+///
+/// No field carries a credential. `fetched_url` is the sanitized address the
+/// caller made from the list's address template, with `{key}` replaced by
+/// `***`; it is never a redirected final URL and never carries user
+/// information in its authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndicatorListUpload {
+    /// The id of the list the file is a version of.
+    pub list_id: String,
+    /// Whether the file was fetched from the list's feed or uploaded by an
+    /// operator.
+    pub origin: review_database::IndicatorOrigin,
+    /// The feed's `Last-Modified` time, when a fetch got one; `None` for an
+    /// upload.
+    ///
+    /// The receiver keeps it in the version's
+    /// [`IndicatorVersionSummary::source_modified_at`]; it is not the
+    /// version time.
+    pub source_modified_at: Option<jiff::Timestamp>,
+    /// The sanitized address a fetch read the file from; `None` for an
+    /// upload.
+    pub fetched_url: Option<String>,
+}
+
+/// A failure to ingest an indicator list file.
+///
+/// No variant carries text, so nothing the receiver knows about the file or
+/// its feed reaches the response.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum IndicatorListIngestError {
+    /// No list has the id.
+    #[error("the indicator list does not exist")]
+    UnknownList,
+    /// The list is off, so it takes no new version.
+    #[error("the indicator list is off")]
+    ListOff,
+    /// The stream ended with [`IngressStreamError::TooLarge`].
+    #[error("the indicator list file exceeded the configured maximum size")]
+    TooLarge,
+    /// The stream ended with [`IngressStreamError::Transport`].
+    #[error("reading the indicator list file failed")]
+    Transport,
+    /// The receiver cannot take the file now, or is not implemented.
+    #[error("the indicator list receiver is unavailable")]
+    Unavailable,
+}
+
+/// The compression of an indicator list file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndicatorCompression {
+    /// Uncompressed UTF-8 bytes.
+    None,
+    /// A gzip stream.
+    Gzip,
+    /// A zip archive holding exactly one file.
+    Zip,
+}
+
+/// A CSV column or a JSON-lines field.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IndicatorColumn {
+    /// A CSV header name or a top-level JSON field name.
+    Name(String),
+    /// A CSV column number, starting at one.
+    Number(usize),
+}
+
+/// Where a CSV file's column names come from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndicatorCsvHeader {
+    /// Every row carries values; columns are selected by number.
+    None,
+    /// The first row carries the column names.
+    FirstRow,
+}
+
+/// The row format of an indicator list file and the value it selects.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IndicatorFormat {
+    /// One value per line; blank lines and lines starting with `#` are
+    /// ignored.
+    Lines,
+    /// CSV with a one-byte ASCII delimiter.
+    Csv {
+        /// The delimiter: an ASCII byte other than NUL, `"`, CR, LF and `#`.
+        delimiter: u8,
+        /// Where column names come from.
+        header: IndicatorCsvHeader,
+        /// The column holding the indicator value.
+        value: IndicatorColumn,
+    },
+    /// One JSON object per line.
+    JsonLines {
+        /// The top-level field holding the indicator value.
+        value: String,
+    },
+}
+
+/// How the kind of each indicator in a file is decided.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IndicatorKindSelection {
+    /// Every row has this kind.
+    Fixed(review_protocol::types::IndicatorKind),
+    /// A column or field holds a source type, mapped exactly to a kind; a
+    /// row whose type is not in the map is discarded.
+    Mapping {
+        /// The type column or field.
+        column: IndicatorColumn,
+        /// The source types and their kinds.
+        values: std::collections::BTreeMap<String, review_protocol::types::IndicatorKind>,
+    },
+}
+
+/// Rows dropped because one column holds one of the given values exactly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndicatorRowFilter {
+    /// The column or field to compare.
+    pub column: IndicatorColumn,
+    /// The case-sensitive values whose rows are dropped.
+    pub exclude: BTreeSet<String>,
+}
+
+/// The parsing definition of a general (operator-registered) indicator list.
+///
+/// It is the part of `rulec`'s definition schema 1 a general registration
+/// may use, narrowed to at most one row filter. `REview` converts it one to
+/// one into a `rulec::indicator::Definition` that
+/// `Definition::validate_registration` accepts: the same compression,
+/// format, kind selection and filter, no reference column, no metadata
+/// check, no last-comment header and no quote spacing.
+///
+/// A value of this type may still be one `rulec` refuses;
+/// [`validate`](Self::validate) checks it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndicatorListDefinition {
+    pub compression: IndicatorCompression,
+    pub format: IndicatorFormat,
+    pub kind: IndicatorKindSelection,
+    pub row_filter: Option<IndicatorRowFilter>,
+}
+
+/// Why an indicator list definition or registration is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{reason}")]
+pub struct InvalidIndicatorDefinition {
+    /// What is wrong, in a fixed English sentence fragment.
+    pub reason: &'static str,
+}
+
+impl IndicatorListDefinition {
+    /// Checks the definition against what a general registration may use.
+    ///
+    /// It refuses every structure `rulec`'s `Definition::validate` refuses —
+    /// a column selected on a lines list, a numbered column on a JSON-lines
+    /// list, column number 0, a named column on a header-less CSV, an empty
+    /// name, an invalid delimiter and an empty kind mapping — and, as
+    /// `Definition::validate_registration` does, the User-Agent kind,
+    /// whether fixed or mapped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first problem found.
+    pub fn validate(&self) -> Result<(), InvalidIndicatorDefinition> {
+        use review_protocol::types::IndicatorKind;
+
+        let invalid = |reason| Err(InvalidIndicatorDefinition { reason });
+        let mut columns = Vec::new();
+        match &self.format {
+            IndicatorFormat::Lines => {}
+            IndicatorFormat::Csv {
+                delimiter, value, ..
+            } => {
+                if !delimiter.is_ascii() || matches!(*delimiter, 0 | b'"' | b'\r' | b'\n' | b'#') {
+                    return invalid("the CSV delimiter is not an allowed ASCII byte");
+                }
+                columns.push(value);
+            }
+            IndicatorFormat::JsonLines { value } => {
+                if value.is_empty() {
+                    return invalid("the JSON value field is empty");
+                }
+            }
+        }
+        match &self.kind {
+            IndicatorKindSelection::Fixed(kind) => {
+                if *kind == IndicatorKind::UserAgent {
+                    return invalid("a general list cannot hold User-Agent indicators");
+                }
+            }
+            IndicatorKindSelection::Mapping { column, values } => {
+                if values.is_empty() {
+                    return invalid("the kind mapping is empty");
+                }
+                if values
+                    .values()
+                    .any(|kind| *kind == IndicatorKind::UserAgent)
+                {
+                    return invalid("a general list cannot hold User-Agent indicators");
+                }
+                columns.push(column);
+            }
+        }
+        columns.extend(self.row_filter.iter().map(|filter| &filter.column));
+        for column in columns {
+            match (&self.format, column) {
+                (IndicatorFormat::Lines, _) => {
+                    return invalid("a lines list cannot select a column");
+                }
+                (_, IndicatorColumn::Name(name)) if name.is_empty() => {
+                    return invalid("a column name is empty");
+                }
+                (IndicatorFormat::JsonLines { .. }, IndicatorColumn::Number(_)) => {
+                    return invalid("a JSON-lines list selects fields by name");
+                }
+                (_, IndicatorColumn::Number(0)) => {
+                    return invalid("CSV column numbers start at one");
+                }
+                (
+                    IndicatorFormat::Csv {
+                        header: IndicatorCsvHeader::None,
+                        ..
+                    },
+                    IndicatorColumn::Name(_),
+                ) => {
+                    return invalid("a CSV list without a header selects columns by number");
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A registration of a general indicator list, or a change of an existing
+/// list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorListUpsert {
+    /// The list's id; not empty.
+    pub list_id: String,
+    /// The list's name; not empty.
+    pub name: String,
+    /// The score given to an indicator without its own: finite, in
+    /// `[0, 1]`.
+    pub score: f32,
+    /// The parsing definition. Required to register a general list; `None`
+    /// on a change keeps the current one. It is never accepted for a
+    /// prefilled or source-owned list.
+    pub definition: Option<IndicatorListDefinition>,
+}
+
+impl IndicatorListUpsert {
+    /// Checks the fields a caller can check without reading any state: a
+    /// nonempty id and name, a finite score in `[0, 1]`, and a valid
+    /// definition when one is given.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first problem found.
+    pub fn validate(&self) -> Result<(), InvalidIndicatorDefinition> {
+        if self.list_id.is_empty() {
+            return Err(InvalidIndicatorDefinition {
+                reason: "the list id is empty",
+            });
+        }
+        if self.name.is_empty() {
+            return Err(InvalidIndicatorDefinition {
+                reason: "the list name is empty",
+            });
+        }
+        if !self.score.is_finite() || !(0.0..=1.0).contains(&self.score) {
+            return Err(InvalidIndicatorDefinition {
+                reason: "the score is not a finite number from 0 to 1",
+            });
+        }
+        self.definition
+            .as_ref()
+            .map_or(Ok(()), IndicatorListDefinition::validate)
+    }
+}
+
+/// A command that changes indicator lists, executed by
+/// [`AgentManager::mutate_indicator_list`].
+///
+/// Every variant states what `REview` guarantees when the command succeeds.
+/// Shared by all of them:
+///
+/// - The manager validates the command against the current state again when
+///   it executes it, whatever the caller checked before.
+/// - A changed list's state, name, score or published content, or its
+///   removal, commits in one transaction together with the increment of
+///   the installation-wide indicator push revision, before the command
+///   returns success. A command that changes nothing (a no-op) leaves the
+///   revision unchanged.
+/// - Registering a list, which starts off and publishes nothing, raises no
+///   revision.
+/// - Work scheduled for later — parsing, reparsing, applying — raises the
+///   revision atomically with the published content it changes, when it
+///   changes it.
+/// - A refused command changes no list, version, definition or revision.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndicatorListCommand {
+    /// Registers a general list, or changes an existing list.
+    ///
+    /// A new list is a general list for `ThreatFeedMatch`; it starts off,
+    /// with the definition as its current, unapproved one, and needs one.
+    /// A prefilled or source-owned list takes only name and score changes; a
+    /// definition for one is refused with
+    /// [`IndicatorListMutationError::ProtectedList`], and no change turns a
+    /// general list into a prefilled or source-owned one.
+    ///
+    /// A changed general definition — format, value selection, kinds or
+    /// mapping, or row filter — becomes the list's current definition under
+    /// a new definition revision; a name or score change alone advances no
+    /// definition revision. A changed definition pauses automatic
+    /// application and schedules a reparse of the retained applied archive
+    /// under the new definition into a pending version. The applied version
+    /// keeps its content and its approved definition until an operator
+    /// approves the pending version. Without an applied archive, the list
+    /// waits for the next ingestion.
+    Upsert { definition: IndicatorListUpsert },
+    /// Removes a general list with all its versions, archives, bundles and
+    /// definitions, withdrawing it from the engines.
+    ///
+    /// A prefilled or source-owned list is refused with
+    /// [`IndicatorListMutationError::ProtectedList`].
+    Remove { list_id: String },
+    /// Turns a list on for approval, or off.
+    ///
+    /// Enabling an off list puts it in `pending_approval` and immediately
+    /// makes its retained applied version, or else its retained previous
+    /// version, the pending version; with neither, the list waits for the
+    /// next ingestion. Enabling a list that is pending approval or on is a
+    /// no-op. Disabling from any state turns the list off, keeps its
+    /// versions and withdraws it from the engines.
+    ///
+    /// The list `agentic_attack_indicators` is refused in both directions;
+    /// its state follows the `AgenticAttackDetections` signature source.
+    SetEnabled { list_id: String, enabled: bool },
+    /// Approves a version: a pending first version, a version the safety
+    /// check rejected (forcing it), or a pending version while automatic
+    /// application is paused.
+    ///
+    /// On success the version is applied, its definition becomes the list's
+    /// approved one, and automatic application resumes. A `parsing` or
+    /// `failed` version cannot be approved.
+    ApproveVersion { version_id: u64 },
+    /// Restores the previous version as the applied one, removes the version
+    /// rolled back from and clears the previous slot, and pauses automatic
+    /// application.
+    ///
+    /// Refused when the list has no previous version.
+    Rollback { list_id: String },
+    /// Resumes automatic application after a pause.
+    ///
+    /// Refused while the list's current definition is not approved.
+    ResumeAutoApply { list_id: String },
+}
+
+/// A refused indicator list command.
+///
+/// No variant carries text, so nothing internal to the manager reaches the
+/// response. Every refusal leaves list state and the push revision exactly
+/// as they were.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum IndicatorListMutationError {
+    /// No list has the id.
+    #[error("the indicator list does not exist")]
+    UnknownList,
+    /// No version has the id.
+    #[error("the indicator list version does not exist")]
+    UnknownVersion,
+    /// The list or version is in a state the command does not take.
+    #[error("the indicator list or version is in a state the command does not take")]
+    InvalidState,
+    /// The registration or definition is invalid.
+    #[error("the indicator list definition is invalid")]
+    InvalidDefinition,
+    /// The list is prefilled or source-owned, and the command would change
+    /// what only `REview` may.
+    #[error("the indicator list is protected")]
+    ProtectedList,
+    /// The manager cannot execute the command now, or does not implement it.
+    #[error("the indicator list manager is unavailable")]
+    Unavailable,
+}
+
+/// How a version's safety check ended.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum IndicatorSafetyCheck {
+    /// The version needs an operator's approval: it is the list's first, or
+    /// automatic application is paused.
+    ManualApprovalRequired,
+    /// The version passed.
+    Passed,
+    /// The version passed with a warning about how much it grew.
+    IncreaseWarning,
+    /// The version was rejected.
+    Rejected,
+    /// No check ran: the version comes from the daily re-filtering of an
+    /// applied version.
+    Skipped,
+}
+
+/// How a sampled indicator differs from the applied version.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum IndicatorSampleDisposition {
+    /// Accepted, when there was no applied version to compare with.
+    Accepted,
+    /// Present only in this version.
+    Added,
+    /// Present only in the applied version.
+    Removed,
+}
+
+/// One sampled indicator of a version.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IndicatorSample {
+    pub kind: review_protocol::types::IndicatorKind,
+    /// The normalized value.
+    pub value: String,
+    pub disposition: IndicatorSampleDisposition,
+}
+
+/// The summary of a parsed indicator list version.
+///
+/// `REview` stores the UTF-8 JSON (`serde_json`) of this type as the opaque
+/// summary bytes of `review_database::IndicatorListVersion`, written from
+/// `rulec`'s result summary and its own safety check; the GraphQL API reads
+/// it back. A version still parsing or whose parse failed has no summary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IndicatorVersionSummary {
+    /// The upload's `source_modified_at`; `None` for an upload without one
+    /// and for `agentic_attack_indicators`, whose version time is the
+    /// source release's commit date.
+    pub source_modified_at: Option<jiff::Timestamp>,
+    /// The unique indicators accepted, counted per kind.
+    pub accepted: Vec<(review_protocol::types::IndicatorKind, u64)>,
+    /// The rows discarded, counted per reason: the `Display` text of
+    /// `rulec`'s discard reason, a value-bearing reason included.
+    pub discarded: Vec<(String, u64)>,
+    /// The indicators not in the applied version, or all accepted ones
+    /// without an applied version.
+    pub added: u64,
+    /// The indicators of the applied version not in this one.
+    pub removed: u64,
+    /// At most 20 sampled indicators.
+    pub samples: Vec<IndicatorSample>,
+    pub safety: IndicatorSafetyCheck,
+    /// Why the safety check ended as it did, when it says.
+    pub safety_reason: Option<String>,
+}
+
 #[async_trait]
 pub trait AgentManager: Send + Sync {
     /// Validates and commits a signature edit as one operation.
@@ -232,6 +694,120 @@ pub trait AgentManager: Send + Sync {
         _limit: usize,
     ) -> Result<SignatureRulePage, anyhow::Error> {
         Err(anyhow!("Not supported"))
+    }
+
+    /// Accepts an indicator list file and returns its stored version id.
+    ///
+    /// Check the list's current state first: refuse an unknown list with
+    /// [`IndicatorListIngestError::UnknownList`] and a list that is off with
+    /// [`IndicatorListIngestError::ListOff`]; a list pending approval or on
+    /// takes the file. Read the stream to its end, store the file as a
+    /// `parsing` version of the list — its version time when it was
+    /// received, except for `agentic_attack_indicators`, whose version time
+    /// is the source release's commit date — and return the version's id
+    /// before parsing it in the background. Acceptance means stored for
+    /// parsing, not approved or applied. Keep `upload.source_modified_at` for
+    /// the version's [`IndicatorVersionSummary`] and `upload.fetched_url` as
+    /// its received address.
+    ///
+    /// Like [`PackageStoreReceiver::accept_package`], the receiver must store
+    /// nothing on the stream's single error item: no archive and no version
+    /// remains after [`IngressStreamError::TooLarge`], which maps to
+    /// [`IndicatorListIngestError::TooLarge`], or
+    /// [`IngressStreamError::Transport`], which maps to
+    /// [`IndicatorListIngestError::Transport`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the ingestion failure, or `Unavailable` by default.
+    async fn ingest_indicator_list(
+        &self,
+        _upload: IndicatorListUpload,
+        _body: IngressStream,
+    ) -> Result<u64, IndicatorListIngestError> {
+        Err(IndicatorListIngestError::Unavailable)
+    }
+
+    /// Validates and executes an indicator list command, returning the id
+    /// of the list it affected — including a list it removed.
+    ///
+    /// The manager owns every write the command makes: list records,
+    /// versions, archives, bundles, definitions, retention cleanup and the
+    /// installation-wide indicator push revision. It checks the command
+    /// against the current state again when it executes it, and enforces
+    /// the protections the caller already applied: no definition for and
+    /// no removal of a prefilled or source-owned list, no `SetEnabled` for
+    /// `agentic_attack_indicators`, and no User-Agent kind, fixed or mapped,
+    /// in a general definition.
+    ///
+    /// A changed list's state, name, score or published content, or its
+    /// removal, commits atomically with the increment of the push revision
+    /// before this returns `Ok`. A no-op command, and registering a list,
+    /// leave the revision unchanged. Background work the command schedules
+    /// (reparsing under a changed definition, extraction, application)
+    /// raises the revision atomically with any published content it later
+    /// changes. Each [`IndicatorListCommand`] variant states its own
+    /// guarantees, among them that enabling an off list immediately makes
+    /// its retained applied, or else previous, version pending, and that a
+    /// changed definition is reparsed into a pending version while the
+    /// applied version keeps its content and approved definition until
+    /// approval.
+    ///
+    /// The caller requests delivery with
+    /// [`send_indicator_lists`](Self::send_indicator_lists) after a
+    /// successful command; a delivery failure does not undo the command.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal, or `Unavailable` by default. A refused command
+    /// changes no state and no revision.
+    async fn mutate_indicator_list(
+        &self,
+        _command: IndicatorListCommand,
+    ) -> Result<String, IndicatorListMutationError> {
+        Err(IndicatorListMutationError::Unavailable)
+    }
+
+    /// Sends the current indicator lists to the given engine lookup keys.
+    ///
+    /// An empty slice targets every connected Semi-supervised Engine (Hog).
+    /// Returns the lookup keys whose delivery was initiated.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when sending fails or is unsupported.
+    async fn send_indicator_lists(
+        &self,
+        _agent_lookup_keys: &[String],
+    ) -> Result<Vec<String>, anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Turns the `AgenticAttackDetections` signature source on or off,
+    /// returning whether anything changed.
+    ///
+    /// The manager owns the source and list writes. Disabling the source
+    /// also turns `agentic_attack_indicators` off. Enabling it puts the list
+    /// in `pending_approval` and schedules extraction from the latest
+    /// retained source archive to supply a pending version, or waits for
+    /// the next ingestion when there is no archive. The source and list
+    /// state changes and the indicator push revision increment commit
+    /// atomically before this returns `Ok(true)`; extraction publishes the
+    /// pending content afterwards. Requesting the current setting is a
+    /// no-op that returns `Ok(false)` and changes no revision.
+    ///
+    /// The caller requests both signature rule and indicator list delivery
+    /// after a change.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal, or `Unavailable` by default. A refusal changes
+    /// no state and no revision.
+    async fn set_agentic_attack_source_enabled(
+        &self,
+        _enabled: bool,
+    ) -> Result<bool, IndicatorListMutationError> {
+        Err(IndicatorListMutationError::Unavailable)
     }
 
     async fn request_customer_data_deletion(

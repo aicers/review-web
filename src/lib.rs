@@ -58,7 +58,9 @@ use crate::backend::{
     AgentManager, CertManager, EndpointManager, HostOnboarder, PackageStoreReceiver,
     SharedAgentManager, SharedPackageDeployer, TrustManager,
 };
-use crate::ingress::{PackageUploadLimit, SignatureSourceLimit, TrustGenerationLimit};
+use crate::ingress::{
+    IndicatorListLimit, PackageUploadLimit, SignatureSourceLimit, TrustGenerationLimit,
+};
 
 const ERR_MTLS_REQUIRED: &str = "mTLS is required";
 const ERR_MTLS_MISSING_CERT: &str = "mTLS client certificate is missing";
@@ -141,6 +143,10 @@ const _: () =
 /// sized to the fetcher's 64 MiB fetch cap.
 pub const DEFAULT_SIGNATURE_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The default indicator-list upload cap: 64 MiB, the same as a fetched feed
+/// may be.
+pub const DEFAULT_INDICATOR_LIST_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Detection-event arrival versions supplied by the embedding application.
 #[derive(Clone, Debug, Default)]
 pub struct DetectionArrivalTable {
@@ -195,6 +201,12 @@ pub struct ServerConfig {
     /// this many bytes is accepted; one byte more is refused mid-stream with
     /// `413`.
     pub signature_source_max_bytes: u64,
+    /// The effective maximum indicator-list request-body size in bytes.
+    ///
+    /// The shipped default is [`DEFAULT_INDICATOR_LIST_MAX_BYTES`]. Exactly
+    /// this many bytes is accepted; one byte more is refused mid-stream with
+    /// `413`.
+    pub indicator_list_max_bytes: u64,
     /// Verifies and activates a trust generation streamed to the trust-plane
     /// ingress route.
     pub trust_manager: Arc<dyn TrustManager>,
@@ -290,6 +302,9 @@ where
                 .layer(Extension(Arc::clone(&agent_manager)))
                 .layer(Extension(SignatureSourceLimit(
                     config.signature_source_max_bytes,
+                )))
+                .layer(Extension(IndicatorListLimit(
+                    config.indicator_list_max_bytes,
                 )))
                 .layer(Extension(config.package_store.clone()))
                 .layer(Extension(PackageUploadLimit(

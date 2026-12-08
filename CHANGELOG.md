@@ -4,6 +4,18 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.76.0](https://github.com/aicers/review-web/compare/0.75.0...0.76.0) - 2026-12-07
+
+### Added
+
+- [**breaking**] add indicator list upload, management and status to the API ([#1376](https://github.com/aicers/review-web/pull/1376))
+
+## [0.75.0](https://github.com/aicers/review-web/compare/0.74.1...0.75.0) - 2026-12-07
+
+### Added
+
+- [**breaking**] expose structured DNS sections, flags and EDNS in DnsBody ([#1374](https://github.com/aicers/review-web/pull/1374))
+
 ## [0.74.1](https://github.com/aicers/review-web/compare/0.74.0...0.74.1) - 2026-12-06
 
 ### Added

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use async_graphql::{
     Context, Enum, ErrorExtensions, ID, InputObject, Object, Result, SimpleObject, StringNumber,
+    Union,
 };
 use review_database::{self as database, Store};
 use review_protocol::types as protocol;
@@ -11,8 +12,8 @@ use tracing::warn;
 
 use super::{
     Role, RoleGuard, SharedAgentManager, customer_access,
-    filter::{DetectionModel, RawEventKind},
-    get_store, hex,
+    filter::{DetectionModel, IndicatorKind, RawEventKind},
+    get_store, hex, indicator_list,
     timestamp::Timestamp,
 };
 use crate::backend::{SignatureRuleFilter, SignatureSnapshotMutation};
@@ -26,7 +27,18 @@ pub(super) enum SignatureSource {
     EtOpen,
     SigmaHq,
     SigmaHqEmerging,
+    /// The agentic attack detection rules, whose release also supplies the
+    /// `agentic_attack_indicators` list.
+    AgenticAttackDetections,
 }
+
+/// Every signature source, in source number order.
+const SOURCES: [protocol::SignatureSource; 4] = [
+    protocol::SignatureSource::EtOpen,
+    protocol::SignatureSource::SigmaHq,
+    protocol::SignatureSource::SigmaHqEmerging,
+    protocol::SignatureSource::AgenticAttackDetections,
+];
 
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
 #[graphql(remote = "database::SignatureVersionState")]
@@ -211,6 +223,29 @@ impl From<protocol::LoadedSignatureSet> for LoadedSignatureSet {
     }
 }
 
+/// One indicator list an engine has loaded.
+#[derive(SimpleObject)]
+struct LoadedIndicatorList {
+    list_id: ID,
+    /// The id of the list version the engine loaded.
+    version_id: ID,
+    /// The number of indicators loaded.
+    indicators: StringNumber<u64>,
+    /// Why loading failed; null on success.
+    load_error: Option<String>,
+}
+
+impl From<protocol::LoadedIndicatorList> for LoadedIndicatorList {
+    fn from(value: protocol::LoadedIndicatorList) -> Self {
+        Self {
+            list_id: ID(value.list_id),
+            version_id: ID(value.version_id.to_string()),
+            indicators: StringNumber(value.indicators),
+            load_error: value.load_error,
+        }
+    }
+}
+
 #[derive(SimpleObject)]
 struct OsGatedSkipCount {
     raw_event_kind: RawEventKind,
@@ -223,16 +258,63 @@ struct SignatureEngineStatus {
     agent_key: String,
     received_at: Timestamp,
     loaded: Vec<LoadedSignatureSet>,
+    /// The indicator lists the engine has loaded.
+    indicator_lists: Vec<LoadedIndicatorList>,
     os_gated_skipped: Vec<OsGatedSkipCount>,
     home_net_fallback: bool,
     truncated_overflow: StringNumber<u64>,
 }
 
+/// A rule, by its source and id.
+#[derive(SimpleObject)]
+struct RuleTruncationKey {
+    source: SignatureSource,
+    rule_id: String,
+}
+
+/// A normalized indicator, by its list, kind and value together: the same
+/// text in two kinds is two keys.
+#[derive(SimpleObject)]
+struct IndicatorTruncationKey {
+    list_id: ID,
+    indicator_kind: IndicatorKind,
+    /// The normalized list value.
+    indicator: String,
+}
+
+/// The rule or indicator whose detection events were cut.
+#[derive(Union)]
+enum TruncationKey {
+    Rule(RuleTruncationKey),
+    Indicator(IndicatorTruncationKey),
+}
+
+impl From<protocol::TruncationKey> for TruncationKey {
+    fn from(value: protocol::TruncationKey) -> Self {
+        match value {
+            protocol::TruncationKey::Rule { source, rule_id } => Self::Rule(RuleTruncationKey {
+                source: source.into(),
+                rule_id,
+            }),
+            protocol::TruncationKey::Indicator {
+                list_id,
+                indicator_kind,
+                indicator,
+            } => Self::Indicator(IndicatorTruncationKey {
+                list_id: ID(list_id),
+                indicator_kind: indicator_kind.into(),
+                indicator,
+            }),
+        }
+    }
+}
+
+/// The detection events of one model and one rule or indicator that the
+/// engines cut on one UTC date.
 #[derive(SimpleObject)]
 struct SignatureTruncationDailySum {
     detection_model: DetectionModel,
-    source: SignatureSource,
-    rule_id: String,
+    key: TruncationKey,
     count: StringNumber<u64>,
 }
 
@@ -269,8 +351,7 @@ impl SignatureStatusOverview {
             .into_iter()
             .map(|row| SignatureTruncationDailySum {
                 detection_model: row.detection_model.into(),
-                source: row.source.into(),
-                rule_id: row.rule_id,
+                key: row.key.into(),
                 count: StringNumber(row.count),
             })
             .collect())
@@ -287,37 +368,33 @@ impl SignatureQuery {
     )]
     async fn signature_sources(&self, ctx: &Context<'_>) -> Result<Vec<SignatureSourceState>> {
         let store = get_store(ctx)?;
-        [
-            protocol::SignatureSource::EtOpen,
-            protocol::SignatureSource::SigmaHq,
-            protocol::SignatureSource::SigmaHqEmerging,
-        ]
-        .into_iter()
-        .map(|source| {
-            let row = store.signature_source(source)?;
-            Ok(SignatureSourceState {
-                source: source.into(),
-                enabled: row.enabled,
-                applied: row
-                    .applied
-                    .map(|id| named_version(&store, id))
-                    .transpose()?,
-                staged: row.staged.map(|id| named_version(&store, id)).transpose()?,
-                kept: row
-                    .kept
-                    .into_iter()
-                    .map(|id| named_version(&store, id))
-                    .collect::<Result<_>>()?,
-                versions: store
-                    .signature_versions_of_source(source)?
-                    .into_iter()
-                    .rev()
-                    .map(Into::into)
-                    .collect(),
-                last_reconversion: row.last_reconversion.map(Into::into),
+        SOURCES
+            .into_iter()
+            .map(|source| {
+                let row = store.signature_source(source)?;
+                Ok(SignatureSourceState {
+                    source: source.into(),
+                    enabled: row.enabled,
+                    applied: row
+                        .applied
+                        .map(|id| named_version(&store, id))
+                        .transpose()?,
+                    staged: row.staged.map(|id| named_version(&store, id)).transpose()?,
+                    kept: row
+                        .kept
+                        .into_iter()
+                        .map(|id| named_version(&store, id))
+                        .collect::<Result<_>>()?,
+                    versions: store
+                        .signature_versions_of_source(source)?
+                        .into_iter()
+                        .rev()
+                        .map(Into::into)
+                        .collect(),
+                    last_reconversion: row.last_reconversion.map(Into::into),
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 
     #[graphql(
@@ -401,6 +478,12 @@ impl SignatureQuery {
                 agent_key: instance.agent_key,
                 received_at: status.received_at.into(),
                 loaded: status.report.loaded.into_iter().map(Into::into).collect(),
+                indicator_lists: status
+                    .report
+                    .indicator_lists
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
                 os_gated_skipped: status
                     .report
                     .os_gated_skipped
@@ -462,6 +545,29 @@ async fn apply_signature_mutation(
     Ok(changed)
 }
 
+/// Turns the agentic attack source on or off through its own hook, which
+/// also changes `agentic_attack_indicators`, and requests both deliveries
+/// after a change.
+///
+/// Both deliveries are attempted even if one fails; a failure is logged and
+/// does not fail the committed change.
+async fn set_agentic_attack_source_enabled(ctx: &Context<'_>, enabled: bool) -> Result<bool> {
+    let manager = ctx.data::<SharedAgentManager>()?;
+    let changed = manager
+        .set_agentic_attack_source_enabled(enabled)
+        .await
+        .map_err(indicator_list::mutation_error)?;
+    if changed {
+        if let Err(error) = manager.send_signature_rules(&[]).await {
+            warn!("cannot send signature rule sets: {error:#}");
+        }
+        if let Err(error) = manager.send_indicator_lists(&[]).await {
+            warn!("cannot send indicator lists: {error:#}");
+        }
+    }
+    Ok(changed)
+}
+
 #[derive(Default)]
 pub(super) struct SignatureMutation;
 
@@ -494,6 +600,9 @@ impl SignatureMutation {
         source: SignatureSource,
         enabled: bool,
     ) -> Result<bool> {
+        if source == SignatureSource::AgenticAttackDetections {
+            return set_agentic_attack_source_enabled(ctx, enabled).await;
+        }
         apply_signature_mutation(
             ctx,
             SignatureSnapshotMutation::SetSourceEnabled {

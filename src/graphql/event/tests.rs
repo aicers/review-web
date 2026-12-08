@@ -984,6 +984,181 @@ async fn event_lookup_by_id_returns_matching_event() {
     );
 }
 
+mod dns_body {
+    use review_protocol::types::{RawEventBody, RawEventKind, raw_event};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::graphql::event_test_support::{dns_body, raw_event};
+
+    async fn query(body: raw_event::Dns) -> Value {
+        let schema = TestSchema::new().await;
+        let event = raw_event(
+            Timestamp::from_second(1_700_000_000).unwrap(),
+            "dns",
+            RawEventKind::Dns,
+            RawEventBody::Dns(body),
+            Detail::DnsCovertChannel,
+        );
+        let key = schema.store().events().put_event(&event).unwrap();
+        let response = schema
+            .execute_as_system_admin(&format!(
+                r#"{{ event(id: "{key}") {{ target {{ ... on RawEventTarget {{ body {{
+                    ... on DnsBody {{
+                        origAddr origPort respAddr respPort proto startTime duration
+                        origPkts respPkts origL2Bytes respL2Bytes query transId rtt
+                        qclass qtype rcode aaFlag tcFlag rdFlag raFlag adFlag cdFlag
+                        answers {{ name rtype class ttl data }}
+                        authorities {{ name rtype class ttl data }}
+                        additionals {{ name rtype class ttl data }}
+                        edns {{ udpPayloadSize extendedRcode version dnssecOk options {{ code data }} }}
+                    }}
+                }} }} }} }} }}"#
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.into_json().unwrap()["event"]["target"]["body"].take()
+    }
+
+    fn empty_body() -> raw_event::Dns {
+        dns_body("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn empty_sections_and_absent_edns_preserve_other_fields() {
+        assert_eq!(
+            query(empty_body()).await,
+            json!({
+                "origAddr": "192.0.2.1", "origPort": 10000,
+                "respAddr": "192.0.2.2", "respPort": 53, "proto": 17,
+                "startTime": "0", "duration": "0", "origPkts": "0", "respPkts": "0",
+                "origL2Bytes": "0", "respL2Bytes": "0", "query": "domain", "transId": 0,
+                "rtt": "0", "qclass": 0, "qtype": 0, "rcode": 0,
+                "aaFlag": false, "tcFlag": false, "rdFlag": false, "raFlag": false,
+                "adFlag": false, "cdFlag": false,
+                "answers": [], "authorities": [], "additionals": [], "edns": null,
+            })
+        );
+    }
+
+    fn records(records: &[raw_event::DnsResourceRecord]) -> Vec<Value> {
+        records
+            .iter()
+            .map(|record| {
+                json!({
+                    "name": record.name, "rtype": record.rtype, "class": record.class,
+                    "ttl": record.ttl.to_string(), "data": record.data.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn structured_sections_flags_and_edns_use_protocol_display() {
+        use raw_event::DnsRecordData;
+
+        let mut body = empty_body();
+        let values = [
+            (1, DnsRecordData::Address("192.0.2.5".parse().unwrap())),
+            (28, DnsRecordData::Address("2001:db8::5".parse().unwrap())),
+            (5, DnsRecordData::Name("alias.example".into())),
+            (
+                15,
+                DnsRecordData::Mx {
+                    preference: 10,
+                    exchange: "mail.example".into(),
+                },
+            ),
+            (
+                33,
+                DnsRecordData::Srv {
+                    priority: 1,
+                    weight: 2,
+                    port: 443,
+                    target: "service.example".into(),
+                },
+            ),
+            (
+                16,
+                DnsRecordData::Txt(vec![b"first".to_vec(), vec![0xff, b'"', b'\\']]),
+            ),
+            (
+                6,
+                DnsRecordData::Soa {
+                    mname: "ns.example".into(),
+                    rname: "hostmaster.example".into(),
+                    serial: u32::MAX,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86400,
+                    minimum: 60,
+                },
+            ),
+            (65535, DnsRecordData::Raw(vec![0, 10, 128, 255])),
+            (65000, DnsRecordData::Text("imported value".into())),
+        ];
+        for (index, (rtype, data)) in values.into_iter().enumerate() {
+            let record = raw_event::DnsResourceRecord {
+                name: format!("record-{index}.example"),
+                rtype,
+                class: 0x8001,
+                ttl: u32::MAX,
+                data,
+            };
+            match index {
+                0..=3 => body.answers.push(record),
+                4..=6 => body.authorities.push(record),
+                _ => body.additionals.push(record),
+            }
+        }
+        body.ad_flag = true;
+        body.cd_flag = true;
+        body.edns = Some(raw_event::DnsEdns {
+            udp_payload_size: 4096,
+            extended_rcode: 255,
+            version: 1,
+            dnssec_ok: true,
+            options: vec![
+                raw_event::DnsEdnsOption {
+                    code: 65001,
+                    data: vec![0, 127, 128, 255],
+                },
+                raw_event::DnsEdnsOption {
+                    code: 12,
+                    data: vec![],
+                },
+            ],
+        });
+        let answers = records(&body.answers);
+        let authorities = records(&body.authorities);
+        let additionals = records(&body.additionals);
+        let answer_texts = body.answer_texts();
+        let result = query(body).await;
+        assert_eq!(result["answers"], json!(answers));
+        assert_eq!(result["authorities"], json!(authorities));
+        assert_eq!(result["additionals"], json!(additionals));
+        assert_eq!(
+            result["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|record| record["data"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            answer_texts,
+        );
+        assert_eq!(result["adFlag"], true);
+        assert_eq!(result["cdFlag"], true);
+        assert_eq!(result["answers"][0]["ttl"], "4294967295");
+        assert_eq!(
+            result["edns"],
+            json!({
+                "udpPayloadSize": 4096, "extendedRcode": 255, "version": 1, "dnssecOk": true,
+                "options": [{"code": 65001, "data": [0, 127, 128, 255]}, {"code": 12, "data": []}],
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn single_endpoint_event_countries_use_stored_codes_without_locator() {
     let schema = TestSchema::new().await;
@@ -2513,6 +2688,9 @@ mod detection_event {
             "SigmaSignature",
             "ArpDhcpMismatch",
             "RogueDhcpServer",
+            "ThreatFeedMatch",
+            "AgenticAttackSignature",
+            "AgenticAttackIndicator",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -3374,6 +3552,197 @@ mod detection_event {
         );
         let expected: Vec<_> = [("ET_SIGNATURE","EtSignatureDetail"),("ET_POLICY_SIGNATURE","EtPolicySignatureDetail"),("SIGMA_SIGNATURE","SigmaSignatureDetail")].into_iter().map(|(model,name)| json!({"detectionModel":model,"detail":{"__typename":name,"source":"SIGMA_HQ","sourceVersion":"release","converterVersion":"converter","ruleId":"rule","ruleRevision":"3","ruleTitle":"Title","classification":"class","techniques":["T1059.001"],"severity":"high","author":"Author","matchedFields":["CommandLine"],"homeNetFallback":true,"eventChannel":"Security","eventId":u32::MAX.to_string()}})).collect();
         assert_eq!(nodes(&schema, &query).await, expected);
+    }
+
+    #[tokio::test]
+    async fn agentic_signature_detail_preserves_every_signature_field() {
+        use review_protocol::types::{SignatureMatchDetail, SignatureSource};
+        let schema = TestSchema::new().await;
+        schema
+            .store()
+            .events()
+            .put_event(&raw_event(
+                at(0),
+                "sensor1",
+                RawEventKind::Conn,
+                RawEventBody::Conn(conn_body(addr("10.0.0.1"), addr("10.0.0.2"))),
+                Detail::AgenticAttackSignature(SignatureMatchDetail {
+                    source: SignatureSource::AgenticAttackDetections,
+                    source_version: "2026.01".into(),
+                    converter_version: "0.2.0".into(),
+                    rule_id: "agentic-1".into(),
+                    rule_revision: None,
+                    rule_title: "Prompt injection".into(),
+                    classification: None,
+                    techniques: vec!["T1190".into(), "T1059".into()],
+                    severity: "critical".into(),
+                    author: None,
+                    matched_fields: vec![],
+                    home_net_fallback: false,
+                    event_channel: None,
+                    event_id: None,
+                }),
+            ))
+            .unwrap();
+        let fields = "source sourceVersion converterVersion ruleId ruleRevision ruleTitle classification techniques severity author matchedFields homeNetFallback eventChannel eventId";
+        assert_eq!(
+            nodes(
+                &schema,
+                &format!(
+                    "detectionModel detail {{__typename ... on AgenticAttackSignatureDetail {{{fields}}}}}"
+                )
+            )
+            .await,
+            [json!({"detectionModel":"AGENTIC_ATTACK_SIGNATURE","detail":{"__typename":"AgenticAttackSignatureDetail","source":"AGENTIC_ATTACK_DETECTIONS","sourceVersion":"2026.01","converterVersion":"0.2.0","ruleId":"agentic-1","ruleRevision":null,"ruleTitle":"Prompt injection","classification":null,"techniques":["T1190","T1059"],"severity":"critical","author":null,"matchedFields":[],"homeNetFallback":false,"eventChannel":null,"eventId":null}})]
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Every optional value is checked absent and present.
+    async fn indicator_details_preserve_every_field_and_optional_value() {
+        use review_protocol::types::{IndicatorContext, IndicatorKind, IndicatorMatchDetail};
+
+        let full = IndicatorContext {
+            framework: Some("MITRE ATLAS".into()),
+            actor: Some("actor".into()),
+            source: Some("source".into()),
+            source_url: Some("https://source.example/report".into()),
+            review_by: Some("2026-12-31".into()),
+        };
+        let without = |field: usize| {
+            let mut context = full.clone();
+            match field {
+                0 => context.framework = None,
+                1 => context.actor = None,
+                2 => context.source = None,
+                3 => context.source_url = None,
+                _ => context.review_by = None,
+            }
+            context
+        };
+        let base = IndicatorMatchDetail {
+            list_id: "feed".into(),
+            list_name: "Feed".into(),
+            list_version_time: 1_700_000_000_123_456_789,
+            indicator_kind: IndicatorKind::Domain,
+            // The matched parent domain, not the observed subdomain.
+            indicator: "evil.example".into(),
+            matched_field: "dns.query".into(),
+            matched_side: None,
+            reference: None,
+            context: None,
+        };
+        let mut details = vec![
+            Detail::ThreatFeedMatch(base.clone()),
+            Detail::ThreatFeedMatch(IndicatorMatchDetail {
+                list_version_time: i64::MAX,
+                indicator_kind: IndicatorKind::IpNetwork,
+                // The CIDR, not the observed address.
+                indicator: "203.0.113.0/24".into(),
+                matched_field: "conn.resp_addr".into(),
+                matched_side: Some(EndpointRole::Destination),
+                reference: Some("ref-1".into()),
+                ..base.clone()
+            }),
+            Detail::AgenticAttackIndicator(IndicatorMatchDetail {
+                list_id: "agentic_attack_indicators".into(),
+                list_version_time: i64::MIN,
+                indicator_kind: IndicatorKind::UserAgent,
+                indicator: "evil-agent/1.0".into(),
+                matched_field: "http.user_agent".into(),
+                matched_side: Some(EndpointRole::Source),
+                context: Some(full.clone()),
+                ..base.clone()
+            }),
+            Detail::AgenticAttackIndicator(IndicatorMatchDetail {
+                context: Some(IndicatorContext::default()),
+                ..base.clone()
+            }),
+        ];
+        details.extend((0..5).map(|field| {
+            Detail::AgenticAttackIndicator(IndicatorMatchDetail {
+                context: Some(without(field)),
+                ..base.clone()
+            })
+        }));
+        let schema = TestSchema::new().await;
+        for (second, detail) in details.into_iter().enumerate() {
+            schema
+                .store()
+                .events()
+                .put_event(&raw_event(
+                    at(i64::try_from(second).unwrap()),
+                    "sensor1",
+                    RawEventKind::Conn,
+                    RawEventBody::Conn(conn_body(addr("10.0.0.1"), addr("10.0.0.2"))),
+                    detail,
+                ))
+                .unwrap();
+        }
+        let fields = "listId listName listVersionTime indicatorKind indicator matchedField matchedSide reference context { framework actor source sourceUrl reviewBy }";
+        let nodes = nodes(
+            &schema,
+            &format!(
+                "detectionModel detail {{__typename ... on ThreatFeedMatchDetail {{{fields}}} ... on AgenticAttackIndicatorDetail {{{fields}}}}}"
+            ),
+        )
+        .await;
+        let full_json = json!({"framework":"MITRE ATLAS","actor":"actor","source":"source","sourceUrl":"https://source.example/report","reviewBy":"2026-12-31"});
+        let base_json = json!({"listId":"feed","listName":"Feed","listVersionTime":"2023-11-14T22:13:20.123456789Z","indicatorKind":"DOMAIN","indicator":"evil.example","matchedField":"dns.query","matchedSide":null,"reference":null,"context":null});
+        let with = |patch: Value| {
+            let mut detail = base_json.clone();
+            for (key, value) in patch.as_object().unwrap() {
+                detail[key] = value.clone();
+            }
+            detail
+        };
+        let threat = |detail: Value| {
+            let mut detail = detail;
+            detail["__typename"] = json!("ThreatFeedMatchDetail");
+            json!({"detectionModel":"THREAT_FEED_MATCH","detail":detail})
+        };
+        let agentic = |detail: Value| {
+            let mut detail = detail;
+            detail["__typename"] = json!("AgenticAttackIndicatorDetail");
+            json!({"detectionModel":"AGENTIC_ATTACK_INDICATOR","detail":detail})
+        };
+        let mut expected = vec![
+            threat(base_json.clone()),
+            threat(with(
+                json!({"listVersionTime":"2262-04-11T23:47:16.854775807Z","indicatorKind":"IP_NETWORK","indicator":"203.0.113.0/24","matchedField":"conn.resp_addr","matchedSide":"DESTINATION","reference":"ref-1"}),
+            )),
+            agentic(with(
+                json!({"listId":"agentic_attack_indicators","listVersionTime":"1677-09-21T00:12:43.145224192Z","indicatorKind":"USER_AGENT","indicator":"evil-agent/1.0","matchedField":"http.user_agent","matchedSide":"SOURCE","context":full_json}),
+            )),
+            agentic(with(
+                json!({"context":{"framework":null,"actor":null,"source":null,"sourceUrl":null,"reviewBy":null}}),
+            )),
+        ];
+        for key in ["framework", "actor", "source", "sourceUrl", "reviewBy"] {
+            let mut context = full_json.clone();
+            context[key] = Value::Null;
+            expected.push(agentic(with(json!({ "context": context }))));
+        }
+        assert_eq!(nodes, expected);
+
+        for (model, count) in [
+            ("THREAT_FEED_MATCH", 2),
+            ("AGENTIC_ATTACK_INDICATOR", 7),
+            ("AGENTIC_ATTACK_SIGNATURE", 0),
+        ] {
+            let data = data(
+                &schema,
+                &format!(
+                    "{{ eventList(filter: {{detectionModels: [{model}]}}) {{ totalCount }} }}"
+                ),
+            )
+            .await;
+            assert_eq!(
+                data["eventList"]["totalCount"],
+                json!(count.to_string()),
+                "{model}"
+            );
+        }
     }
 
     #[tokio::test]

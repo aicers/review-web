@@ -382,6 +382,64 @@ enum AgentStatus {
 	UNKNOWN
 }
 
+type AgenticAttackIndicatorDetail {
+	"""
+	The id of the list holding the indicator.
+	"""
+	listId: String!
+	"""
+	The list's name.
+	"""
+	listName: String!
+	"""
+	The version time of the list version that was applied.
+	"""
+	listVersionTime: DateTime!
+	"""
+	The kind of the indicator that matched.
+	"""
+	indicatorKind: IndicatorKind!
+	"""
+	The normalized list value: the CIDR or matched parent domain,
+	not the observed address or subdomain.
+	"""
+	indicator: String!
+	"""
+	The raw event kind and field that matched, such as
+	`conn.orig_addr` or `http.host+uri`.
+	"""
+	matchedField: String!
+	"""
+	The side of an IP match.
+	"""
+	matchedSide: EndpointRole
+	"""
+	The source's reference for the indicator.
+	"""
+	reference: String
+	"""
+	The source's metadata for the indicator.
+	"""
+	context: IndicatorContext
+}
+
+type AgenticAttackSignatureDetail {
+	source: SignatureSource!
+	sourceVersion: String!
+	converterVersion: String!
+	ruleId: String!
+	ruleRevision: String
+	ruleTitle: String!
+	classification: String
+	techniques: [String!]!
+	severity: String!
+	author: String
+	matchedFields: [String!]!
+	homeNetFallback: Boolean!
+	eventChannel: String
+	eventId: StringNumber
+}
+
 type AmsiBody {
 	appName: String!
 	appFamily: String!
@@ -2964,7 +3022,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail
 
 type DetectionEvent {
 	"""
@@ -3183,6 +3241,9 @@ enum DetectionModel {
 	SIGMA_SIGNATURE
 	ARP_DHCP_MISMATCH
 	ROGUE_DHCP_SERVER
+	THREAT_FEED_MATCH
+	AGENTIC_ATTACK_SIGNATURE
+	AGENTIC_ATTACK_INDICATOR
 }
 
 type DetectionModelEventCounter {
@@ -3429,7 +3490,6 @@ type DnsBody {
 	origL2Bytes: StringNumber!
 	respL2Bytes: StringNumber!
 	query: String!
-	answer: [String!]!
 	transId: Int!
 	rtt: StringNumber!
 	qclass: Int!
@@ -3439,7 +3499,30 @@ type DnsBody {
 	tcFlag: Boolean!
 	rdFlag: Boolean!
 	raFlag: Boolean!
-	ttl: [Int!]!
+	"""
+	The authenticated data (AD) header flag.
+	"""
+	adFlag: Boolean!
+	"""
+	The checking disabled (CD) header flag.
+	"""
+	cdFlag: Boolean!
+	"""
+	The resource records in the DNS answer section, in wire order.
+	"""
+	answers: [DnsResourceRecord!]!
+	"""
+	The resource records in the DNS authority section, in wire order.
+	"""
+	authorities: [DnsResourceRecord!]!
+	"""
+	The resource records in the DNS additional section, in wire order, excluding OPT.
+	"""
+	additionals: [DnsResourceRecord!]!
+	"""
+	The EDNS OPT pseudo-record, carried here and never in `additionals`.
+	"""
+	edns: DnsEdns
 }
 
 type DnsCovertChannelDetail {
@@ -3447,6 +3530,40 @@ type DnsCovertChannelDetail {
 	The detection model, always `DNS_COVERT_CHANNEL`.
 	"""
 	detectionModel: DetectionModel!
+}
+
+type DnsEdns {
+	"""
+	The advertised UDP payload size in bytes.
+	"""
+	udpPayloadSize: Int!
+	"""
+	The extended response code.
+	"""
+	extendedRcode: Int!
+	"""
+	The EDNS version.
+	"""
+	version: Int!
+	"""
+	The DNSSEC OK (DO) flag.
+	"""
+	dnssecOk: Boolean!
+	"""
+	The EDNS options in wire order.
+	"""
+	options: [DnsEdnsOption!]!
+}
+
+type DnsEdnsOption {
+	"""
+	The option code.
+	"""
+	code: Int!
+	"""
+	The raw option bytes as integers.
+	"""
+	data: [Int!]!
 }
 
 type DnsQueryBody {
@@ -3460,6 +3577,29 @@ type DnsQueryBody {
 	image: String!
 	user: String!
 	endpoint: SentaEndpointHeader
+}
+
+type DnsResourceRecord {
+	"""
+	The owner name.
+	"""
+	name: String!
+	"""
+	The resource record type code.
+	"""
+	rtype: Int!
+	"""
+	The resource record class code.
+	"""
+	class: Int!
+	"""
+	The time to live in seconds.
+	"""
+	ttl: StringNumber!
+	"""
+	The record value as text, formatted by review-protocol's `DnsRecordData` Display.
+	"""
+	data: String!
 }
 
 type DomainGenerationAlgorithmDetail {
@@ -4390,6 +4530,439 @@ type ImageLoadBody {
 }
 
 """
+A CSV column, by header name or by number from 1, or a JSON-lines field
+by name.
+"""
+input IndicatorColumnInput @oneOf {
+	name: String
+	number: Int
+}
+
+"""
+The compression of an indicator list file.
+"""
+enum IndicatorCompression {
+	NONE
+	GZIP
+	"""
+	A zip archive holding exactly one file.
+	"""
+	ZIP
+}
+
+type IndicatorContext {
+	framework: String
+	actor: String
+	source: String
+	sourceUrl: String
+	"""
+	The source's review date, a UTC `YYYY-MM-DD` date as the source gave
+	it.
+	"""
+	reviewBy: String
+}
+
+"""
+Where a CSV file's column names come from.
+"""
+enum IndicatorCsvHeader {
+	"""
+	No header: columns are selected by number.
+	"""
+	NONE
+	"""
+	The first row holds the column names.
+	"""
+	FIRST_ROW
+}
+
+type IndicatorDiscardCount {
+	"""
+	The reason rows were discarded, as the parser states it.
+	"""
+	reason: String!
+	count: StringNumber!
+}
+
+"""
+The row format of an indicator list file.
+"""
+enum IndicatorFormat {
+	"""
+	One value per line; blank lines and `#` comments are ignored. Selects
+	no column.
+	"""
+	LINES
+	"""
+	CSV: takes `csvDelimiter`, `csvHeader` and `valueColumn`.
+	"""
+	CSV
+	"""
+	One JSON object per line: takes `valueColumn` by name.
+	"""
+	JSON_LINES
+}
+
+"""
+The kind of a normalized indicator. The same text in two kinds is two
+distinct indicators.
+"""
+enum IndicatorKind {
+	"""
+	An IP network in CIDR notation, a single address included.
+	"""
+	IP_NETWORK
+	"""
+	A domain, matching its subdomains too.
+	"""
+	DOMAIN
+	URL
+	"""
+	A JA3 TLS fingerprint.
+	"""
+	JA3
+	USER_AGENT
+}
+
+type IndicatorKindCount {
+	kind: IndicatorKind!
+	count: StringNumber!
+}
+
+"""
+One source type of a kind mapping and the kind it maps to.
+"""
+input IndicatorKindMappingEntryInput {
+	"""
+	The exact, case-sensitive type value.
+	"""
+	sourceType: String!
+	kind: IndicatorKind!
+}
+
+"""
+A column or field holding each row's type, and the types accepted; a row
+of any other type is discarded.
+"""
+input IndicatorKindMappingInput {
+	column: IndicatorColumnInput!
+	values: [IndicatorKindMappingEntryInput!]!
+}
+
+type IndicatorList {
+	id: ID!
+	name: String!
+	"""
+	The model that matches the list's indicators.
+	"""
+	model: DetectionModel!
+	"""
+	The score given to an indicator without its own.
+	"""
+	score: Float!
+	"""
+	Whether the list was prefilled rather than registered by an operator.
+	"""
+	prefilled: Boolean!
+	"""
+	The revision of the definition new versions are parsed with.
+	"""
+	currentDefinitionRevision: StringNumber!
+	"""
+	The revision of the definition an operator approved last.
+	"""
+	approvedDefinitionRevision: StringNumber
+	state: IndicatorListState!
+	"""
+	Whether new versions wait for approval instead of being applied.
+	"""
+	autoApplyPaused: Boolean!
+	"""
+	The version engines match against.
+	"""
+	appliedVersion: IndicatorListVersion
+	"""
+	The version applied before, kept for rollback.
+	"""
+	previousVersion: IndicatorListVersion
+	"""
+	The version waiting for approval.
+	"""
+	pendingVersion: IndicatorListVersion
+	"""
+	The version rejected last.
+	"""
+	rejectedVersion: IndicatorListVersion
+	"""
+	When the current streak of rejections began; null without one.
+	"""
+	firstRejectionAt: DateTime
+	"""
+	The versions still being parsed, oldest first.
+	"""
+	parsingVersions: [IndicatorListVersion!]!
+	"""
+	The version whose parse failed last.
+	"""
+	failedVersion: IndicatorListVersion
+	"""
+	Every stored version, newest first.
+	"""
+	versions: [IndicatorListVersion!]!
+}
+
+"""
+The parsing definition of a general indicator list.
+
+Exactly one of `kind` and `kindMapping` is given. General lists hold IP
+networks, domains, URLs and JA3 fingerprints; `USER_AGENT` is refused,
+fixed or mapped.
+"""
+input IndicatorListDefinitionInput {
+	compression: IndicatorCompression!
+	format: IndicatorFormat!
+	"""
+	The CSV delimiter: one ASCII character other than NUL, `"`, CR, LF
+	and `#`. CSV only.
+	"""
+	csvDelimiter: String
+	"""
+	CSV only.
+	"""
+	csvHeader: IndicatorCsvHeader
+	"""
+	The column or field holding the value. Required for CSV and JSON
+	lines; refused for lines.
+	"""
+	valueColumn: IndicatorColumnInput
+	"""
+	The kind of every indicator.
+	"""
+	kind: IndicatorKind
+	"""
+	The column or field mapping each row's type to a kind.
+	"""
+	kindMapping: IndicatorKindMappingInput
+	"""
+	At most one row filter.
+	"""
+	rowFilter: IndicatorRowFilterInput
+}
+
+"""
+How an indicator list version was received.
+"""
+enum IndicatorListOrigin {
+	"""
+	Fetched from the list's feed.
+	"""
+	FETCH
+	"""
+	Uploaded by an operator.
+	"""
+	UPLOAD
+}
+
+"""
+Whether an indicator list's indicators are matched.
+"""
+enum IndicatorListState {
+	OFF
+	"""
+	Waiting for an operator to approve a version.
+	"""
+	PENDING_APPROVAL
+	ON
+}
+
+"""
+A registration of a general indicator list, or a change of an existing
+list.
+"""
+input IndicatorListUpsertInput {
+	listId: ID!
+	name: String!
+	"""
+	The score given to an indicator without its own, from 0 to 1.
+	"""
+	score: Float!
+	"""
+	The parsing definition. Required to register a list; omitted on a
+	change, the current one is kept. Refused for a prefilled list and for
+	`agentic_attack_indicators`.
+	"""
+	definition: IndicatorListDefinitionInput
+}
+
+type IndicatorListVersion {
+	id: ID!
+	listId: ID!
+	"""
+	When `REview` received the file; for `agentic_attack_indicators`, the
+	source release's commit date. Engines report it as the list version
+	time of a detection.
+	"""
+	versionTime: DateTime!
+	origin: IndicatorListOrigin!
+	"""
+	The sanitized address the file was fetched from.
+	"""
+	receivedAddress: String
+	"""
+	The SHA-256 digest of the file as received, in lowercase hexadecimal.
+	"""
+	originalSha256: String!
+	"""
+	The revision of the list definition the version is parsed with.
+	"""
+	definitionRevision: StringNumber!
+	"""
+	The version of the parser that parsed the file; null until a parse
+	succeeds.
+	"""
+	rulecVersion: String
+	state: IndicatorListVersionState!
+	"""
+	Why the parse failed.
+	"""
+	failureReason: String
+	"""
+	What parsing found; null while parsing, after a failure, or when the
+	stored summary cannot be read.
+	"""
+	summary: IndicatorVersionSummary
+}
+
+"""
+The state of an indicator list version.
+"""
+enum IndicatorListVersionState {
+	"""
+	Received; its parse has not finished.
+	"""
+	PARSING
+	"""
+	The list's pending version, waiting for approval.
+	"""
+	PENDING_APPROVAL
+	"""
+	The list's applied version.
+	"""
+	APPLIED
+	"""
+	The list's previous version, kept for rollback.
+	"""
+	PREVIOUS
+	"""
+	The list's rejected version.
+	"""
+	REJECTED
+	"""
+	Its parse failed.
+	"""
+	FAILED
+}
+
+"""
+Rows dropped because one column holds one of the given values exactly.
+"""
+input IndicatorRowFilterInput {
+	column: IndicatorColumnInput!
+	"""
+	The exact, case-sensitive values whose rows are dropped.
+	"""
+	exclude: [String!]!
+}
+
+"""
+How a version's safety check ended.
+"""
+enum IndicatorSafetyCheck {
+	"""
+	The version needs an operator's approval.
+	"""
+	MANUAL_APPROVAL_REQUIRED
+	PASSED
+	"""
+	Passed with a warning about how much the list grew.
+	"""
+	INCREASE_WARNING
+	REJECTED
+	"""
+	No check ran: the version comes from the daily re-filtering of an
+	applied version.
+	"""
+	SKIPPED
+}
+
+type IndicatorSample {
+	kind: IndicatorKind!
+	"""
+	The normalized value.
+	"""
+	value: String!
+	disposition: IndicatorSampleDisposition!
+}
+
+"""
+How a sampled indicator differs from the applied version.
+"""
+enum IndicatorSampleDisposition {
+	"""
+	Accepted, with no applied version to compare with.
+	"""
+	ACCEPTED
+	ADDED
+	REMOVED
+}
+
+"""
+A normalized indicator, by its list, kind and value together: the same
+text in two kinds is two keys.
+"""
+type IndicatorTruncationKey {
+	listId: ID!
+	indicatorKind: IndicatorKind!
+	"""
+	The normalized list value.
+	"""
+	indicator: String!
+}
+
+"""
+What parsing a version found, and how it compares with the applied
+version.
+"""
+type IndicatorVersionSummary {
+	"""
+	The feed's `Last-Modified` time, when the fetch got one.
+	"""
+	sourceModifiedAt: DateTime
+	"""
+	The unique indicators accepted, counted per kind.
+	"""
+	accepted: [IndicatorKindCount!]!
+	"""
+	The rows discarded, counted per reason.
+	"""
+	discarded: [IndicatorDiscardCount!]!
+	"""
+	The indicators not in the applied version.
+	"""
+	added: StringNumber!
+	"""
+	The indicators of the applied version not in this one.
+	"""
+	removed: StringNumber!
+	"""
+	At most 20 sampled indicators.
+	"""
+	samples: [IndicatorSample!]!
+	safety: IndicatorSafetyCheck!
+	safetyReason: String
+}
+
+"""
 What `installService` answers with.
 """
 union InstallServiceResult = InstallServiceSuccess | PortAllocationConflict | HostPortOccupied | HostOccupancyUnavailable | RequestKeyReused | CleanupPending | RollbackUnsupported | BuildNotServable | ConfigTemplateRequired | ConfigTemplateNotApplicable | UnknownConfigTemplate | ManifestFormatUnsupported
@@ -4663,6 +5236,25 @@ type LineSegment {
 	`[1.1, 1.2]` has a positive slope while the integer trend is `["1", "1"]`.
 	"""
 	regTrend: Regression!
+}
+
+"""
+One indicator list an engine has loaded.
+"""
+type LoadedIndicatorList {
+	listId: ID!
+	"""
+	The id of the list version the engine loaded.
+	"""
+	versionId: ID!
+	"""
+	The number of indicators loaded.
+	"""
+	indicators: StringNumber!
+	"""
+	Why loading failed; null on success.
+	"""
+	loadError: String
 }
 
 type LoadedSignatureSet {
@@ -6045,6 +6637,32 @@ type Mutation {
 	discardSignatureSourceVersion(id: ID!): ID!
 	setSignatureSourceEnabled(source: SignatureSource!, enabled: Boolean!): Boolean!
 	setSignatureRuleEnabled(source: SignatureSource!, ruleId: String!, enabled: Boolean!, account: String!): Boolean!
+	"""
+	Registers a general indicator list or changes a list, returning its
+	id.
+	"""
+	upsertIndicatorList(definition: IndicatorListUpsertInput!): ID!
+	"""
+	Removes a general indicator list with its versions, returning its id.
+	"""
+	removeIndicatorList(list: ID!): ID!
+	"""
+	Turns a list on for approval, or off, returning its id.
+	"""
+	setIndicatorListEnabled(list: ID!, enabled: Boolean!): ID!
+	"""
+	Approves a pending or rejected version, returning its list's id.
+	"""
+	approveIndicatorListVersion(versionId: ID!): ID!
+	"""
+	Restores a list's previous version, returning the list's id.
+	"""
+	rollbackIndicatorList(list: ID!): ID!
+	"""
+	Resumes automatic application of a list's new versions, returning its
+	id.
+	"""
+	resumeIndicatorListAutoApply(list: ID!): ID!
 	"""
 	Inserts a new label database, overwriting any existing database with the same name.
 	`dbfile` should be encoded string of `LabelDb` instance that is serialized
@@ -8124,6 +8742,14 @@ type Query {
 	signatureRules(filter: SignatureRuleFilterInput, offset: Int = 0, limit: Int = 100): SignatureRuleList!
 	signatureStatus: SignatureStatusOverview!
 	"""
+	Every indicator list, ordered by id.
+	"""
+	indicatorLists: [IndicatorList!]!
+	"""
+	An indicator list version; null if none has the id.
+	"""
+	indicatorListVersion(id: ID!): IndicatorListVersion
+	"""
 	The core-component registry: one entry per `(component, host)`.
 	
 	The registry is one row per pair — two singletons plus one row per host
@@ -8904,6 +9530,14 @@ enum RoundOutcome {
 	The round failed; the status's `reason` says why.
 	"""
 	FAILED
+}
+
+"""
+A rule, by its source and id.
+"""
+type RuleTruncationKey {
+	source: SignatureSource!
+	ruleId: String!
 }
 
 """
@@ -9750,6 +10384,10 @@ type SignatureEngineStatus {
 	agentKey: String!
 	receivedAt: DateTime!
 	loaded: [LoadedSignatureSet!]!
+	"""
+	The indicator lists the engine has loaded.
+	"""
+	indicatorLists: [LoadedIndicatorList!]!
 	osGatedSkipped: [OsGatedSkipCount!]!
 	homeNetFallback: Boolean!
 	truncatedOverflow: StringNumber!
@@ -9792,6 +10430,11 @@ enum SignatureSource {
 	ET_OPEN
 	SIGMA_HQ
 	SIGMA_HQ_EMERGING
+	"""
+	The agentic attack detection rules, whose release also supplies the
+	`agentic_attack_indicators` list.
+	"""
+	AGENTIC_ATTACK_DETECTIONS
 }
 
 enum SignatureSourceOrigin {
@@ -9839,10 +10482,13 @@ type SignatureStatusOverview {
 	truncationDailySums(date: String!): [SignatureTruncationDailySum!]!
 }
 
+"""
+The detection events of one model and one rule or indicator that the
+engines cut on one UTC date.
+"""
 type SignatureTruncationDailySum {
 	detectionModel: DetectionModel!
-	source: SignatureSource!
-	ruleId: String!
+	key: TruncationKey!
 	count: StringNumber!
 }
 
@@ -10318,6 +10964,47 @@ enum ThreatCategory {
 	PERSISTENCE
 	PRIVILEGE_ESCALATION
 	RESOURCE_DEVELOPMENT
+}
+
+type ThreatFeedMatchDetail {
+	"""
+	The id of the list holding the indicator.
+	"""
+	listId: String!
+	"""
+	The list's name.
+	"""
+	listName: String!
+	"""
+	The version time of the list version that was applied.
+	"""
+	listVersionTime: DateTime!
+	"""
+	The kind of the indicator that matched.
+	"""
+	indicatorKind: IndicatorKind!
+	"""
+	The normalized list value: the CIDR or matched parent domain,
+	not the observed address or subdomain.
+	"""
+	indicator: String!
+	"""
+	The raw event kind and field that matched, such as
+	`conn.orig_addr` or `http.host+uri`.
+	"""
+	matchedField: String!
+	"""
+	The side of an IP match.
+	"""
+	matchedSide: EndpointRole
+	"""
+	The source's reference for the indicator.
+	"""
+	reference: String
+	"""
+	The source's metadata for the indicator.
+	"""
+	context: IndicatorContext
 }
 
 """
@@ -11283,6 +11970,11 @@ type TriageScore {
 	policyId: ID!
 	score: Float!
 }
+
+"""
+The rule or indicator whose detection events were cut.
+"""
+union TruncationKey = RuleTruncationKey | IndicatorTruncationKey
 
 type TrustedDomain {
 	name: String!

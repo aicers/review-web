@@ -182,7 +182,7 @@ async fn empty_sources_and_all_role_guards() {
     let (schema, manager) = fixture(false).await;
     assert_eq!(
         data(&schema, SOURCES).await,
-        json!({"signatureSources": (["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING"].map(|source| json!({"source":source,"enabled":false,"applied":null,"staged":null,"kept":[],"versions":[],"lastReconversion":null})))})
+        json!({"signatureSources": (["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING", "AGENTIC_ATTACK_DETECTIONS"].map(|source| json!({"source":source,"enabled":false,"applied":null,"staged":null,"kept":[],"versions":[],"lastReconversion":null})))})
     );
     for role in [
         Role::SystemAdministrator,
@@ -711,9 +711,28 @@ async fn rule_filter_paging_and_boundaries() {
     );
 }
 
+fn rule_key(rule_id: &str) -> protocol::TruncationKey {
+    protocol::TruncationKey::Rule {
+        source: Source::EtOpen,
+        rule_id: rule_id.into(),
+    }
+}
+
+fn indicator_key(indicator_kind: protocol::IndicatorKind) -> protocol::TruncationKey {
+    protocol::TruncationKey::Indicator {
+        list_id: "feed".into(),
+        indicator_kind,
+        indicator: "evil.example".into(),
+    }
+}
+
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture covers mixed rule and indicator status.
 async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_wide() {
-    use protocol::{LoadedSignatureSet as Loaded, SignatureStatusReport, TruncatedCount};
+    use protocol::{
+        IndicatorKind, LoadedIndicatorList, LoadedSignatureSet as Loaded, SignatureStatusReport,
+        TruncatedCount,
+    };
 
     use crate::graphql::time_series_generation_test_support::insert_generator_node;
 
@@ -745,24 +764,53 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
                         failed_compile: 2,
                         load_error: Some("load error".into()),
                     }],
-                    truncated: vec![TruncatedCount {
-                        detection_model: Model::EtSignature,
-                        source: Source::EtOpen,
-                        rule_id: "one".into(),
+                    truncated: [
+                        (Model::EtSignature, rule_key("one"), 7),
+                        (Model::EtSignature, rule_key("big"), u64::MAX),
+                        (
+                            Model::ThreatFeedMatch,
+                            indicator_key(IndicatorKind::Domain),
+                            3,
+                        ),
+                        (
+                            Model::ThreatFeedMatch,
+                            indicator_key(IndicatorKind::UserAgent),
+                            5,
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(detection_model, key, count)| TruncatedCount {
+                        detection_model,
+                        key,
                         orig_addr: "10.0.0.1".parse().unwrap(),
                         window_start: time.as_nanosecond().try_into().unwrap(),
-                        count: 7,
-                    }],
+                        count,
+                    })
+                    .collect(),
                     truncated_overflow: 42,
                     os_gated_skipped: vec![(protocol::RawEventKind::WindowsEventLog, 3)],
                     home_net_fallback: true,
+                    indicator_lists: vec![
+                        LoadedIndicatorList {
+                            list_id: "feed".into(),
+                            version_id: u64::MAX,
+                            indicators: u64::MAX,
+                            load_error: None,
+                        },
+                        LoadedIndicatorList {
+                            list_id: "broken".into(),
+                            version_id: 9,
+                            indicators: 0,
+                            load_error: Some("unreadable bundle".into()),
+                        },
+                    ],
                 },
                 time,
             )
             .unwrap();
         instances.push(instance);
     }
-    let query = "{signatureStatus {reports {nodeId agentKey receivedAt loaded {source sourceVersion converterVersion rules failedCompile loadError} osGatedSkipped {rawEventKind count} homeNetFallback truncatedOverflow} truncationDailySums(date:\"2023-11-14\"){detectionModel source ruleId count}}}";
+    let query = "{signatureStatus {reports {nodeId agentKey receivedAt loaded {source sourceVersion converterVersion rules failedCompile loadError} indicatorLists {listId versionId indicators loadError} osGatedSkipped {rawEventKind count} homeNetFallback truncatedOverflow} truncationDailySums(date:\"2023-11-14\"){detectionModel count key {__typename ... on RuleTruncationKey {source ruleId} ... on IndicatorTruncationKey {listId indicatorKind indicator}}}}}";
     for (role, customers, expected) in [
         (Role::SystemAdministrator, None, 2),
         (Role::SecurityAdministrator, None, 2),
@@ -777,13 +825,23 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
         for (row, instance) in reports.iter().zip(&instances) {
             assert_eq!(
                 *row,
-                json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
+                json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"}],"indicatorLists":[{"listId":"feed","versionId":u64::MAX.to_string(),"indicators":u64::MAX.to_string(),"loadError":null},{"listId":"broken","versionId":"9","indicators":"0","loadError":"unreadable bundle"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
             );
         }
-        assert_eq!(
-            result["signatureStatus"]["truncationDailySums"],
-            json!([{"detectionModel":"ET_SIGNATURE","source":"ET_OPEN","ruleId":"one","count":"14"}])
-        );
+        let mut sums = result["signatureStatus"]["truncationDailySums"]
+            .as_array()
+            .unwrap()
+            .clone();
+        sums.sort_unstable_by_key(ToString::to_string);
+        let mut expected = vec![
+            json!({"detectionModel":"ET_SIGNATURE","count":"14","key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"one"}}),
+            json!({"detectionModel":"ET_SIGNATURE","count":u64::MAX.to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"big"}}),
+            // The same list and text in two kinds stay two keys.
+            json!({"detectionModel":"THREAT_FEED_MATCH","count":"6","key":{"__typename":"IndicatorTruncationKey","listId":"feed","indicatorKind":"DOMAIN","indicator":"evil.example"}}),
+            json!({"detectionModel":"THREAT_FEED_MATCH","count":"10","key":{"__typename":"IndicatorTruncationKey","listId":"feed","indicatorKind":"USER_AGENT","indicator":"evil.example"}}),
+        ];
+        expected.sort_unstable_by_key(ToString::to_string);
+        assert_eq!(sums, expected);
     }
     for date in [
         "20231114",
@@ -812,4 +870,240 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
         .await["signatureStatus"]["truncationDailySums"],
         json!([])
     );
+}
+
+/// A manager recording the agentic attack source hook, the signature path the
+/// other sources take, and both deliveries.
+#[derive(Default)]
+struct AgenticManager {
+    enabled_calls: Mutex<Vec<bool>>,
+    signature_mutations: Mutex<Vec<String>>,
+    signature_pushes: Mutex<Vec<Vec<String>>>,
+    indicator_pushes: Mutex<Vec<Vec<String>>>,
+    result: Mutex<Option<Result<bool, crate::backend::IndicatorListMutationError>>>,
+    fail_signature_push: bool,
+    fail_indicator_push: bool,
+}
+
+impl_signature_test_manager! { AgenticManager {
+    async fn apply_signature_mutation(
+        &self,
+        mutation: SignatureSnapshotMutation<'_>,
+    ) -> anyhow::Result<bool> {
+        self.signature_mutations.lock().unwrap().push(format!("{mutation:?}"));
+        Ok(true)
+    }
+
+    async fn set_agentic_attack_source_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<bool, crate::backend::IndicatorListMutationError> {
+        self.enabled_calls.lock().unwrap().push(enabled);
+        self.result.lock().unwrap().unwrap_or(Ok(true))
+    }
+
+    async fn send_signature_rules(&self, keys: &[String]) -> anyhow::Result<Vec<String>> {
+        self.signature_pushes.lock().unwrap().push(keys.to_vec());
+        if self.fail_signature_push {
+            anyhow::bail!("signature push failed");
+        }
+        Ok(Vec::new())
+    }
+
+    async fn send_indicator_lists(&self, keys: &[String]) -> anyhow::Result<Vec<String>> {
+        self.indicator_pushes.lock().unwrap().push(keys.to_vec());
+        if self.fail_indicator_push {
+            anyhow::bail!("indicator push failed");
+        }
+        Ok(Vec::new())
+    }
+} }
+
+fn agentic_query(enabled: bool) -> String {
+    format!(
+        "mutation {{setSignatureSourceEnabled(source:AGENTIC_ATTACK_DETECTIONS,enabled:{enabled})}}"
+    )
+}
+
+#[tokio::test]
+async fn agentic_source_enablement_uses_its_hook_and_requests_both_deliveries_on_change() {
+    for (fail_signature_push, fail_indicator_push) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let manager = Arc::new(AgenticManager {
+            fail_signature_push,
+            fail_indicator_push,
+            ..AgenticManager::default()
+        });
+        let schema = TestSchema::new_with_params(manager.clone(), None).await;
+        for (enabled, changed) in [(true, true), (false, false), (false, true)] {
+            *manager.result.lock().unwrap() = Some(Ok(changed));
+            let pushes = manager.signature_pushes.lock().unwrap().len();
+            let response = schema
+                .execute_as_system_admin(&agentic_query(enabled))
+                .await;
+            // A failed delivery does not fail the committed change.
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"setSignatureSourceEnabled": changed})
+            );
+            assert_eq!(manager.enabled_calls.lock().unwrap().last(), Some(&enabled));
+            let expected = pushes + usize::from(changed);
+            assert_eq!(manager.signature_pushes.lock().unwrap().len(), expected);
+            assert_eq!(manager.indicator_pushes.lock().unwrap().len(), expected);
+        }
+        assert_eq!(*manager.enabled_calls.lock().unwrap(), [true, false, false]);
+        assert!(
+            manager
+                .signature_pushes
+                .lock()
+                .unwrap()
+                .iter()
+                .chain(manager.indicator_pushes.lock().unwrap().iter())
+                .all(Vec::is_empty)
+        );
+        // The hook owns the writes; the store path is not taken.
+        assert!(manager.signature_mutations.lock().unwrap().is_empty());
+        assert!(
+            !schema
+                .store()
+                .signature_source(Source::AgenticAttackDetections)
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(schema.store().signature_push_revision().unwrap(), 0);
+        assert_eq!(schema.store().indicator_push_revision().unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn agentic_source_refusals_map_codes_and_deliver_nothing() {
+    use crate::backend::IndicatorListMutationError as E;
+
+    let manager = Arc::new(AgenticManager::default());
+    let schema = TestSchema::new_with_params(manager.clone(), None).await;
+    for (error, code) in [
+        (E::UnknownList, "UNKNOWN_INDICATOR_LIST"),
+        (E::UnknownVersion, "UNKNOWN_INDICATOR_VERSION"),
+        (E::InvalidState, "INVALID_INDICATOR_STATE"),
+        (E::InvalidDefinition, "INVALID_INDICATOR_DEFINITION"),
+        (E::ProtectedList, "PROTECTED_INDICATOR_LIST"),
+        (E::Unavailable, "INDICATOR_BACKEND_UNAVAILABLE"),
+    ] {
+        *manager.result.lock().unwrap() = Some(Err(error));
+        let response = schema.execute_as_system_admin(&agentic_query(true)).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, error.to_string());
+        assert_eq!(
+            response.errors[0].extensions.as_ref().unwrap().get("code"),
+            Some(&async_graphql::Value::from(code))
+        );
+    }
+    assert!(manager.signature_pushes.lock().unwrap().is_empty());
+    assert!(manager.indicator_pushes.lock().unwrap().is_empty());
+
+    // The default hook refuses explicitly.
+    let schema = TestSchema::new().await;
+    let response = schema.execute_as_system_admin(&agentic_query(true)).await;
+    assert_eq!(
+        response.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::Value::from("INDICATOR_BACKEND_UNAVAILABLE"))
+    );
+}
+
+#[tokio::test]
+async fn earlier_sources_keep_the_signature_mutation_path() {
+    let manager = Arc::new(AgenticManager::default());
+    let schema = TestSchema::new_with_params(manager.clone(), None).await;
+    for source in ["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING"] {
+        data(
+            &schema,
+            &format!("mutation {{setSignatureSourceEnabled(source:{source},enabled:true)}}"),
+        )
+        .await;
+    }
+    assert_eq!(
+        *manager.signature_mutations.lock().unwrap(),
+        [Source::EtOpen, Source::SigmaHq, Source::SigmaHqEmerging].map(|source| format!(
+            "{:?}",
+            SignatureSnapshotMutation::SetSourceEnabled {
+                source,
+                enabled: true
+            }
+        ))
+    );
+    assert!(manager.enabled_calls.lock().unwrap().is_empty());
+    assert_eq!(manager.signature_pushes.lock().unwrap().len(), 3);
+    assert!(manager.indicator_pushes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_agentic_source_takes_the_other_signature_operations() {
+    let (schema, manager) = fixture(false).await;
+    let id = schema
+        .store()
+        .ingest_signature_version(&NewSignatureVersion {
+            source: Source::AgenticAttackDetections,
+            source_version: "release",
+            order_key: SignatureOrderKey {
+                date: "2026-01-01".parse().unwrap(),
+                number: None,
+            },
+            fetch_label: None,
+            origin: SignatureOrigin::Upload,
+            fetched_url: None,
+            archive_sha256: [9; 32],
+            content_digest: &[9],
+            received_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            archive: b"archive",
+        })
+        .unwrap();
+    schema
+        .store()
+        .complete_signature_conversion(id, "converter", b"rules", "summary")
+        .unwrap();
+    assert_eq!(
+        data(
+            &schema,
+            &format!("{{signatureSourceVersion(id:\"{id}\"){{source state}}}}")
+        )
+        .await,
+        json!({"signatureSourceVersion":{"source":"AGENTIC_ATTACK_DETECTIONS","state":"STAGED"}})
+    );
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{id}\")}}"),
+    )
+    .await;
+    data(
+        &schema,
+        "mutation {setSignatureRuleEnabled(source:AGENTIC_ATTACK_DETECTIONS,ruleId:\"r\",enabled:false,account:\"operator\")}",
+    )
+    .await;
+    let sources = data(&schema, SOURCES).await;
+    let row = &sources["signatureSources"][3];
+    assert_eq!(row["source"], "AGENTIC_ATTACK_DETECTIONS");
+    // Disabled by default; applying a version does not enable it.
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["applied"]["id"], id.to_string());
+    assert_eq!(
+        schema.store().signature_disabled_rules().unwrap(),
+        vec![(Source::AgenticAttackDetections, "r".to_owned())]
+    );
+    data(
+        &schema,
+        "{signatureRules(filter:{sources:[AGENTIC_ATTACK_DETECTIONS],models:[AGENTIC_ATTACK_SIGNATURE]}){totalCount}}",
+    )
+    .await;
+    assert_eq!(
+        manager.listings.lock().unwrap()[0].0,
+        SignatureRuleFilter {
+            sources: vec![Source::AgenticAttackDetections],
+            models: vec![Model::AgenticAttackSignature],
+            rule_id: None,
+            text: None,
+        }
+    );
+    assert_eq!(manager.pushes.lock().unwrap().len(), 2);
 }
