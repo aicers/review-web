@@ -223,6 +223,12 @@ pub(crate) fn daily_tls_definition(
     address: &str,
     extra: &str,
 ) -> String {
+    // Each type fixes its own measured `eps`, so the definition takes the
+    // catalog's value.
+    let eps = review_database::time_series_type(type_id)
+        .and_then(|t| t.fixed.iter().find(|fixed| fixed.key == "eps"))
+        .map(|fixed| crate::graphql::clustering_model_type::value_text(&fixed.value))
+        .expect("a daily TLS type fixes eps");
     let template = format!(
         r#"type = "{type_id}"
 type_version = 1
@@ -234,7 +240,7 @@ window_end = "{end}"
 batch_size = 1000000
 max_event_id_num = 50
 algorithm = "dbscan"
-eps = 2.0
+eps = {eps}
 precision = 2
 numbers_of_top_n = []
 slot_size = 300
