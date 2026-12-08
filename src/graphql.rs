@@ -172,11 +172,12 @@ pub(super) fn schema<O>(
 where
     O: HostOnboarder + 'static,
 {
-    let mut builder = schema_builder(
+    build_schema(
         store,
         agent_manager,
         package_deployer,
         Box::new(host_onboarder),
+        ip_locator,
         cert_manager,
         endpoint_manager,
         manager_node_hostname,
@@ -188,19 +189,20 @@ where
         Arc::new(network_list::NetworkListsLock::default()),
         Arc::new(engine_config::EngineConfigLock::default()),
         Arc::new(dai::DaiWritesLock::default()),
-    );
-    if let Some(ip_locator) = ip_locator {
-        builder = builder.data(ip_locator);
-    }
-    builder.finish()
+    )
 }
 
+/// Builds the schema served by `schema()` and used by `TestSchema`.
+///
+/// Both paths insert their context data and extensions only here, and this
+/// function finishes the schema, so a key cannot be added to one path alone.
 #[allow(clippy::too_many_arguments)]
-fn schema_builder(
+fn build_schema(
     store: Arc<RwLock<Store>>,
     agent_manager: SharedAgentManager,
     package_deployer: SharedPackageDeployer,
     host_onboarder: BoxedHostOnboarder,
+    ip_locator: Option<Arc<ip2location::DB>>,
     cert_manager: Arc<dyn CertManager>,
     endpoint_manager: SharedEndpointManager,
     manager_node_hostname: Option<String>,
@@ -212,8 +214,8 @@ fn schema_builder(
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
     dai_writes_lock: Arc<dai::DaiWritesLock>,
-) -> async_graphql::SchemaBuilder<Query, Mutation, Subscription> {
-    Schema::build(
+) -> Schema {
+    let mut builder = Schema::build(
         Query::default(),
         Mutation::default(),
         Subscription::default(),
@@ -236,7 +238,11 @@ fn schema_builder(
     .data(engine_config_lock)
     .data(dai_writes_lock)
     .extension(install_state::LatestBuildMemoExtension)
-    .extension(MaintenanceExtension::new(maintenance_gate))
+    .extension(MaintenanceExtension::new(maintenance_gate));
+    if let Some(ip_locator) = ip_locator {
+        builder = builder.data(ip_locator);
+    }
+    builder.finish()
 }
 
 /// A set of queries defined in the schema.
@@ -1769,11 +1775,12 @@ impl TestSchema {
         let tls_reload_handle = Arc::new(Notify::new());
         let (_, detection_arrivals) =
             tokio::sync::watch::channel(crate::DetectionArrivalTable::default());
-        let schema = schema_builder(
+        let schema = build_schema(
             Arc::clone(&store),
             agent_manager,
             package_deployer,
             Box::new(MockHostOnboarder {}),
+            None,
             cert_manager.clone(),
             Arc::new(MockEndpointManager),
             manager_node_hostname,
@@ -1785,8 +1792,7 @@ impl TestSchema {
             Arc::clone(&network_lists_lock),
             Arc::clone(&engine_config_lock),
             Arc::clone(&dai_writes_lock),
-        )
-        .finish();
+        );
 
         Self {
             dir: db_dir,
