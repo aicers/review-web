@@ -885,7 +885,7 @@ struct AgenticManager {
     fail_indicator_push: bool,
 }
 
-impl_signature_test_manager! { AgenticManager {
+impl_test_agent_manager! { AgenticManager {
     async fn apply_signature_mutation(
         &self,
         mutation: SignatureSnapshotMutation<'_>,
