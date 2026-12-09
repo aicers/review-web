@@ -132,6 +132,12 @@ fn decode_classical_claims(
     Ok(decode::<ContextClaims>(token, &key, &Validation::new(alg))?.claims)
 }
 
+/// Verifies an ML-DSA context JWT by hand, because jsonwebtoken cannot.
+///
+/// The claim checks below reproduce what `Validation::new` enforces for
+/// `decode_classical_claims`: a required `exp` checked with the default
+/// leeway, and no `aud`. A change to the validation of either path must be
+/// made in the other as well.
 fn decode_ml_dsa_claims(
     token: &str,
     pub_key: &SubjectPublicKeyInfo<'_>,
@@ -313,10 +319,11 @@ mod tests {
     use rustls::pki_types::CertificateDer;
     use serde::Serialize;
     use serde_json::json;
+    use x509_parser::prelude::FromDer;
 
     use super::{
-        Algorithm, ERR_JWT_ALG_EC_MISMATCH, ERR_MISSING_CUSTOMER_IDS, MtlsAuthError,
-        URL_SAFE_NO_PAD, validate_context_jwt,
+        Algorithm, ERR_JWT_ALG_EC_MISMATCH, ERR_MISSING_CUSTOMER_IDS, ML_DSA_44, MtlsAuthError,
+        SubjectPublicKeyInfo, URL_SAFE_NO_PAD, decode_ml_dsa_claims, validate_context_jwt,
     };
 
     const CUSTOMER_ID: u32 = 42;
@@ -476,7 +483,15 @@ mod tests {
     }
 
     fn sign_ml_dsa_token(key: &KeyPair, alg: &str, claims: &serde_json::Value) -> String {
-        let header = encode_jwt_json(&json!({"alg": alg, "typ": "JWT"}));
+        sign_ml_dsa_token_with_header(key, &json!({"alg": alg, "typ": "JWT"}), claims)
+    }
+
+    fn sign_ml_dsa_token_with_header(
+        key: &KeyPair,
+        header: &serde_json::Value,
+        claims: &serde_json::Value,
+    ) -> String {
+        let header = encode_jwt_json(header);
         let payload = encode_jwt_json(claims);
         let input = format!("{header}.{payload}");
         let signature = URL_SAFE_NO_PAD.encode(key.sign(input.as_bytes()).unwrap());
@@ -565,6 +580,111 @@ mod tests {
             json!({"role": ROLE, "exp": now + 300, "aud": "another service"}),
         ] {
             assert!(verify(invalid_claims).is_err());
+        }
+    }
+
+    #[test]
+    fn context_jwt_checks_ml_dsa_token_shape_and_critical_headers() {
+        let key = KeyPair::generate_for(&PKCS_ML_DSA_44).unwrap();
+        let cert = cert_for_key(&key);
+        let exp = (jiff::Timestamp::now() + SignedDuration::from_mins(5)).as_second();
+        let claims = json!({"role": ROLE, "exp": exp});
+        let expected = (database::Role::SystemAdministrator, None, exp);
+
+        // RFC 7797: `b64: true` is the default, so it may also be marked critical.
+        for header in [
+            json!({"alg": "ML-DSA-44", "b64": true}),
+            json!({"alg": "ML-DSA-44", "b64": true, "crit": ["b64"]}),
+        ] {
+            let token = sign_ml_dsa_token_with_header(&key, &header, &claims);
+            assert_eq!(validate_context_jwt(&token, &cert).unwrap(), expected);
+        }
+
+        let token = sign_ml_dsa_token(&key, "ML-DSA-44", &claims);
+        let mut invalid = vec![
+            token.rsplit_once('.').unwrap().0.to_string(),
+            format!("{token}.{SIGNATURE_PLACEHOLDER}"),
+        ];
+        invalid.extend(
+            [
+                json!({"alg": "ML-DSA-44", "b64": false}),
+                json!({"alg": "ML-DSA-44", "b64": false, "crit": ["b64"]}),
+                json!({"alg": "ML-DSA-44", "crit": ["b64"]}),
+                json!({"alg": "ML-DSA-44", "b64": true, "crit": ["exp"]}),
+                json!({"alg": "ML-DSA-44", "b64": true, "crit": ["b64", "exp"]}),
+            ]
+            .iter()
+            .map(|header| sign_ml_dsa_token_with_header(&key, header, &claims)),
+        );
+        for token in invalid {
+            let Err(MtlsAuthError::JsonWebToken(error)) = validate_context_jwt(&token, &cert)
+            else {
+                panic!("{token} must be rejected as an invalid token");
+            };
+            assert!(matches!(error.kind(), ErrorKind::InvalidToken));
+        }
+    }
+
+    #[test]
+    fn context_jwt_rejects_non_canonical_ml_dsa_public_keys() {
+        // DER TLV with a short- or two-byte long-form length.
+        fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            match u16::try_from(content.len()).unwrap() {
+                len @ 0..=0x7f => out.push(u8::try_from(len).unwrap()),
+                len => {
+                    out.push(0x82);
+                    out.extend(len.to_be_bytes());
+                }
+            }
+            out.extend(content);
+            out
+        }
+        // SubjectPublicKeyInfo for ML-DSA-44 (OID 2.16.840.1.101.3.4.3.17).
+        fn spki(with_null_parameters: bool, unused_bits: u8, key_len: usize) -> Vec<u8> {
+            let mut algorithm = der(
+                0x06,
+                &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11],
+            );
+            if with_null_parameters {
+                algorithm.extend([0x05, 0x00]);
+            }
+            let mut bits = vec![unused_bits];
+            bits.resize(key_len + 1, 0);
+            let mut content = der(0x30, &algorithm);
+            content.extend(der(0x03, &bits));
+            der(0x30, &content)
+        }
+
+        let token = [
+            encode_jwt_json(&json!({"alg": "ML-DSA-44"})),
+            encode_jwt_json(&json!({"role": ROLE})),
+            URL_SAFE_NO_PAD.encode(SIGNATURE_PLACEHOLDER),
+        ]
+        .join(".");
+        let verify = |der: Vec<u8>| {
+            let (rest, spki) = SubjectPublicKeyInfo::from_der(&der).unwrap();
+            assert_eq!(rest, &[0_u8; 0]);
+            decode_ml_dsa_claims(&token, &spki, "ML-DSA-44", &ML_DSA_44, 1312)
+        };
+
+        // A well-formed key passes the encoding check and fails on the signature.
+        let Err(MtlsAuthError::JsonWebToken(error)) = verify(spki(false, 0, 1312)) else {
+            panic!("a placeholder signature must be rejected");
+        };
+        assert!(matches!(error.kind(), ErrorKind::InvalidSignature));
+
+        for der in [
+            spki(true, 0, 1312),
+            spki(false, 1, 1312),
+            spki(false, 0, 1311),
+            spki(false, 0, 1952),
+        ] {
+            assert!(matches!(
+                verify(der),
+                Err(MtlsAuthError::InvalidToken(message))
+                    if message == "Invalid ML-DSA public key encoding"
+            ));
         }
     }
 
