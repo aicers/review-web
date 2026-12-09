@@ -9,6 +9,7 @@ anyhow = "1"
 async-graphql = { version = "7", features = ["string_number"] }
 async-graphql-axum = "7"
 async-trait = "0.1"
+aws-lc-rs = "1.19"
 axum = { version = "0.8", features = ["macros", "tokio", "ws"] }
 axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 axum-extra = { version = "0.12", features = ["typed-header"] }
@@ -31,7 +32,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.83.0" }
 review-protocol = { git = "https://github.com/aicers/review-protocol.git", tag = "0.45.0" }
-rustls = { version = "0.23", default-features = false, features = [
+rustls = { version = "0.23.46", default-features = false, features = [
   "aws_lc_rs",
   "std",
 ] } # should be the same version as what reqwest depends on
@@ -54,7 +55,7 @@ x509-parser = "0.18"
 assert-json-diff = "2"
 flate2 = "1"
 futures = "0.3"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rocksdb = "0.25"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "test-util"] }

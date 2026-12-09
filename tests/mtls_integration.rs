@@ -9,12 +9,14 @@ mod mtls_integration {
 
     use anyhow::Context;
     use async_trait::async_trait;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use futures::StreamExt;
     use jiff::SignedDuration;
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
     use rcgen::{
         BasicConstraints, Certificate, CertificateParams, DnType, IsCa, Issuer, KeyPair,
-        PKCS_ECDSA_P256_SHA256, PKCS_RSA_SHA256, SanType,
+        PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_44, PKCS_ML_DSA_65, PKCS_ML_DSA_87, PKCS_RSA_SHA256,
+        SanType, SignatureAlgorithm, SigningKey,
     };
     use reqwest::Certificate as ReqwestCertificate;
     use review_database::{BuildSelector, ListenerBinding, Store};
@@ -564,13 +566,20 @@ mod mtls_integration {
         issuer: &Issuer<'_, KeyPair>,
         dns_san: &str,
     ) -> anyhow::Result<(Certificate, KeyPair)> {
+        build_client_cert_for(issuer, dns_san, &PKCS_ECDSA_P256_SHA256)
+    }
+
+    fn build_client_cert_for(
+        issuer: &Issuer<'_, KeyPair>,
+        dns_san: &str,
+        alg: &'static SignatureAlgorithm,
+    ) -> anyhow::Result<(Certificate, KeyPair)> {
         let mut params = CertificateParams::new(vec![dns_san.to_string()])
             .context("create client certificate params")?;
         params
             .distinguished_name
             .push(DnType::CommonName, "review-web-test-client");
-        let key_pair =
-            KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).context("generate client key pair")?;
+        let key_pair = KeyPair::generate_for(alg).context("generate client key pair")?;
         let cert = params
             .signed_by(&key_pair, issuer)
             .context("sign client certificate")?;
@@ -792,18 +801,26 @@ mod mtls_integration {
         dns_san: &str,
     ) -> anyhow::Result<(reqwest::Client, KeyPair)> {
         let (client_cert, client_key) = build_client_cert(issuer, dns_san)?;
+        let client = build_http_client(ca_cert, &client_cert, &client_key)?;
+        Ok((client, client_key))
+    }
+
+    fn build_http_client(
+        ca_cert: &Certificate,
+        client_cert: &Certificate,
+        client_key: &KeyPair,
+    ) -> anyhow::Result<reqwest::Client> {
         let client_identity_pem = format!("{}\n{}", client_cert.pem(), client_key.serialize_pem());
         let identity = reqwest::Identity::from_pem(client_identity_pem.as_bytes())
             .context("build client identity")?;
         let ca_cert_reqwest = ReqwestCertificate::from_pem(ca_cert.pem().as_bytes())
             .context("build CA certificate")?;
-        let client = reqwest::Client::builder()
+        reqwest::Client::builder()
             .identity(identity)
             .add_root_certificate(ca_cert_reqwest)
             .use_rustls_tls()
             .build()
-            .context("build HTTP client")?;
-        Ok((client, client_key))
+            .context("build HTTP client")
     }
 
     fn build_client_without_identity(ca_cert: &Certificate) -> anyhow::Result<reqwest::Client> {
@@ -1301,18 +1318,29 @@ mod mtls_integration {
         (cert_der, key_pair)
     }
 
+    type TestWebSocket =
+        tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
+
     async fn connect_ws_with_protocol(
         server: &TestServer,
         client_dns: &str,
         protocol: Option<&str>,
-    ) -> anyhow::Result<(
-        tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
-        KeyPair,
-    )> {
+    ) -> anyhow::Result<(TestWebSocket, KeyPair)> {
+        let (client_cert, client_key) = build_client_cert(&server.issuer, client_dns)?;
+        let ws_stream =
+            connect_ws_with_identity(server, &client_cert, &client_key, protocol).await?;
+        Ok((ws_stream, client_key))
+    }
+
+    async fn connect_ws_with_identity(
+        server: &TestServer,
+        client_cert: &Certificate,
+        client_key: &KeyPair,
+        protocol: Option<&str>,
+    ) -> anyhow::Result<TestWebSocket> {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
         use tokio_rustls::TlsConnector;
 
-        let (client_cert, client_key) = build_client_cert(&server.issuer, client_dns)?;
         let client_cert_der = CertificateDer::from(client_cert.der().to_vec());
         let client_key_der =
             PrivateKeyDer::try_from(client_key.serialize_der()).map_err(|e| anyhow::anyhow!(e))?;
@@ -1376,17 +1404,86 @@ mod mtls_integration {
             response.headers()["Sec-WebSocket-Protocol"],
             "graphql-transport-ws"
         );
-        Ok((ws_stream, client_key))
+        Ok(ws_stream)
     }
 
     async fn connect_ws(
         server: &TestServer,
         client_dns: &str,
-    ) -> anyhow::Result<(
-        tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
-        KeyPair,
-    )> {
+    ) -> anyhow::Result<(TestWebSocket, KeyPair)> {
         connect_ws_with_protocol(server, client_dns, Some("graphql-transport-ws")).await
+    }
+
+    #[tokio::test]
+    async fn mtls_ml_dsa_context_jwt_across_ingress_paths() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let server = start_test_server()?;
+        let upload_limit = usize::try_from(PACKAGE_UPLOAD_MAX_BYTES)?;
+        for (jose_alg, key_alg) in [
+            ("ML-DSA-44", &PKCS_ML_DSA_44),
+            ("ML-DSA-65", &PKCS_ML_DSA_65),
+            ("ML-DSA-87", &PKCS_ML_DSA_87),
+        ] {
+            let (cert, key) = build_client_cert_for(&server.issuer, SERVICE_DNS, key_alg)?;
+            let header = serde_json::to_vec(&json!({"alg": jose_alg, "typ": "JWT"}))?;
+            let claims = serde_json::to_vec(&ContextClaims {
+                role: ROLE,
+                customer_ids: Some(vec![CUSTOMER_ID]),
+                exp: (jiff::Timestamp::now() + SignedDuration::from_mins(5)).as_second(),
+            })?;
+            let input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header),
+                URL_SAFE_NO_PAD.encode(claims),
+            );
+            let signature = key
+                .sign(input.as_bytes())
+                .context("sign ML-DSA context JWT")?;
+            let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature));
+
+            let client = build_http_client(&server.ca_cert, &cert, &key)?;
+            let response = send_graphql_request(&client, &server.url, Some(&token))
+                .await
+                .with_context(|| format!("{jose_alg} GraphQL HTTP request"))?;
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{jose_alg}");
+            let body: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
+            assert_eq!(body["data"]["__typename"], "Query", "{jose_alg}");
+
+            let mut ws =
+                connect_ws_with_identity(&server, &cert, &key, Some("graphql-transport-ws"))
+                    .await
+                    .with_context(|| format!("{jose_alg} GraphQL WebSocket connection"))?;
+            let init = json!({
+                "type": "connection_init",
+                "payload": {"Authorization": format!("Bearer {token}")}
+            });
+            ws.send(Message::Text(init.to_string().into())).await?;
+            let ack: serde_json::Value =
+                serde_json::from_str(recv_ws_message(&mut ws).await?.to_text()?)?;
+            assert_eq!(ack["type"], "connection_ack", "{jose_alg}");
+            ws.close(None).await?;
+
+            let response = send_package_upload(
+                &client,
+                &server.upload_url,
+                Some(&token),
+                vec![b'p'; upload_limit],
+            )
+            .await
+            .with_context(|| format!("{jose_alg} installer upload"))?;
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "{jose_alg}"
+            );
+            assert_ne!(upload_error(response).await?, "");
+        }
+
+        server.shutdown.notify_one();
+        server.shutdown.notified().await;
+        Ok(())
     }
 
     #[tokio::test]
