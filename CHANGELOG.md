@@ -4,6 +4,19 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.0](https://github.com/aicers/review-web/compare/0.76.0...0.77.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] expose host record detection models, host state events and truncation origins ([#1388](https://github.com/aicers/review-web/pull/1388))
+- *(auth)* verify context JWTs with ML-DSA client keys ([#1380](https://github.com/aicers/review-web/pull/1380))
+
+### Other
+
+- update shared instruction blocks to 0.7.0 ([#1378](https://github.com/aicers/review-web/pull/1378))
+- *(graphql)* share context and extension construction between served and test schemas ([#1369](https://github.com/aicers/review-web/pull/1369))
+- *(test)* unify AgentManager test stubs ([#1373](https://github.com/aicers/review-web/pull/1373))
+
 ## [0.76.0](https://github.com/aicers/review-web/compare/0.75.0...0.76.0) - 2026-12-07
 
 ### Added
