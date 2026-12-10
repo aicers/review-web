@@ -368,6 +368,9 @@ mod tests {
             backup_id: None,
             pre_update_version: None,
             privilege_profile: None,
+            managed_secrets: Vec::new(),
+            managed_config_digest: None,
+            apply_result: None,
         }
     }
 

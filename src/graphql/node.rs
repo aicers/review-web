@@ -8,12 +8,15 @@ mod data_store_endpoint;
 #[cfg(test)]
 mod deletion_lock_tests;
 mod engine_write;
+mod external_service_endpoint;
 // `pub(super)` so `graphql::operation_attempt` reaches `bind_package_class`:
 // the class binding has one comparison site for the whole crate.
 pub(super) mod deploy;
 mod host_address;
 mod input;
 mod installed_guard;
+#[cfg(test)]
+mod managed_config_tests;
 mod privilege_profile;
 mod status;
 #[cfg(test)]
@@ -36,13 +39,19 @@ use input::NodeInput;
 use review_database as database;
 use serde::{Deserialize, Serialize};
 use time_sync::NodeTimeSync;
+use tracing::warn;
 
 use super::{
+    SharedAgentManager,
     install_state::{self, Lifecycle},
     operation_attempt::{self, OperationAttempt},
 };
 
 pub(super) const SEMI_SUPERVISED_AGENT: &str = "hog";
+
+/// The prefix of the capability tag that names the platform a host agent runs
+/// on, as in `platform:linux-x86_64`.
+const PLATFORM_TAG_PREFIX: &str = "platform:";
 
 #[derive(Default)]
 pub(super) struct NodeQuery;
@@ -91,6 +100,12 @@ pub enum AgentKind {
 pub enum ExternalServiceKind {
     DataStore,
     TiContainer,
+    /// Siro, deployed from the `siro` package, whose configuration is a
+    /// managed config.
+    Siro,
+    /// `flared`, deployed from the `flared` package, whose configuration is a
+    /// managed config.
+    Flared,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize, Enum, Copy, Eq)]
@@ -406,10 +421,42 @@ pub struct ExternalService {
     /// the record stores a plain list, so "bound nowhere" and "we do not know
     /// where it is bound" are not distinguished.
     pub bound_addrs: Vec<BoundAddr>,
+
+    /// The digest of the managed config the host last applied and recorded,
+    /// as the host reports it, or null when none is stored.
+    ///
+    /// It is the stored value verbatim. A `SIRO` or `FLARED` row whose
+    /// `draftDigest` equals it has its draft applied; one whose `draftDigest`
+    /// differs has a change pending.
+    pub applied_config_digest: Option<String>,
+}
+
+/// Returns the managed-config digest of `draft`: the lowercase hexadecimal
+/// SHA-256 of its UTF-8 bytes.
+fn managed_config_digest(draft: &str) -> String {
+    super::hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, draft.as_bytes()).as_ref())
 }
 
 #[ComplexObject]
 impl ExternalService {
+    /// The digest of this row's draft as a managed config, or null for a null
+    /// draft and for a row of a kind other than `SIRO` or `FLARED`.
+    ///
+    /// It is the lowercase hexadecimal SHA-256 of the draft text's UTF-8
+    /// bytes, as stored and without parsing it, the same rule the host and
+    /// `REview` use for the managed-config digest; an empty draft has the
+    /// digest of zero bytes. Comparing it with `appliedConfigDigest` tells
+    /// whether the draft is applied.
+    async fn draft_digest(&self) -> Option<String> {
+        if !matches!(
+            self.kind,
+            ExternalServiceKind::Siro | ExternalServiceKind::Flared
+        ) {
+            return None;
+        }
+        self.draft.as_deref().map(managed_config_digest)
+    }
+
     /// The instance number this entry is, rendered as a decimal string.
     ///
     /// It is a `StringNumber` rather than an `Int` because the stored number
@@ -569,6 +616,7 @@ impl From<&database::ExternalService> for ExternalService {
             installed_commit: state.commit,
             lifecycle: state.lifecycle,
             bound_addrs: input.bound_addrs.iter().map(Into::into).collect(),
+            applied_config_digest: input.applied_config_digest.clone(),
         }
     }
 }
@@ -636,6 +684,45 @@ impl Node {
             .map(Into::into)
             .collect()
     }
+
+    /// The platform the node's Host Agent advertises, the value after
+    /// `platform:` of its platform capability tag: for example
+    /// `linux-x86_64`, `linux-aarch64` or `macos-aarch64`.
+    ///
+    /// Null means unknown, not Linux: it is null for a node without an applied
+    /// profile, when the advertised set has no `platform:` tag or more than
+    /// one, and when the capability set cannot be read, which is logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the agent manager is missing from the GraphQL
+    /// context.
+    async fn platform(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        let Some(profile) = self.inner.profile.as_ref() else {
+            return Ok(None);
+        };
+        let agent_manager = ctx.data::<SharedAgentManager>()?;
+        match agent_manager.capabilities(&profile.hostname).await {
+            Ok(tags) => Ok(advertised_platform(&tags).map(str::to_owned)),
+            Err(e) => {
+                warn!(
+                    "cannot read the capabilities of {} for its platform: {e:#}",
+                    profile.hostname
+                );
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Returns the value of the one `platform:` tag in `tags`, or `None` when
+/// there is none or more than one.
+fn advertised_platform(tags: &std::collections::BTreeSet<String>) -> Option<&str> {
+    let mut platforms = tags
+        .iter()
+        .filter_map(|tag| tag.strip_prefix(PLATFORM_TAG_PREFIX));
+    let platform = platforms.next()?;
+    platforms.next().is_none().then_some(platform)
 }
 
 #[Object]

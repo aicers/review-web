@@ -1881,6 +1881,8 @@ mod tests {
                 "reconverge",
                 "crusher",
                 "reproduce",
+                "siro",
+                "flared",
             ])
         );
         assert!(!observed.permitted.iter().any(|id| id == "bootroot"));

@@ -124,6 +124,10 @@ impl From<ExternalServiceInput> for review_database::ExternalService {
             lifecycle: review_database::Lifecycle::NotInstalled,
             bound_addrs: vec![],
             instance: None,
+            // Observed state the host reports; `merge_installation_state`
+            // fills both in from the stored row.
+            applied_config_digest: None,
+            applied_listen_port: None,
         }
     }
 }
@@ -346,6 +350,8 @@ pub(super) fn create_draft_update(
                         lifecycle: review_database::Lifecycle::NotInstalled,
                         bound_addrs: vec![],
                         instance: None,
+                        applied_config_digest: None,
+                        applied_listen_port: None,
                     })
                 })
                 .collect::<Result<Vec<_>, async_graphql::Error>>()

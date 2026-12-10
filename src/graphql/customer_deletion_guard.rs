@@ -744,6 +744,8 @@ mod tests {
             lifecycle: Lifecycle::Running,
             bound_addrs: vec![],
             instance,
+            applied_config_digest: None,
+            applied_listen_port: None,
         }
     }
 

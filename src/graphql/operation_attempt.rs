@@ -38,6 +38,13 @@ pub(crate) enum OperationAction {
     Update,
     Remove,
     Onboard,
+    /// An apply of a managed config to an installed Siro or `flared`
+    /// instance, without a package.
+    ///
+    /// Its package fields (`resolvedVersion`, `resolvedCommit`) may be null.
+    /// It is read with the same access tier as an `UPDATE` of the same
+    /// target.
+    ApplyConfig,
 }
 
 /// How far `review` has driven an attempt.
@@ -90,6 +97,22 @@ pub(crate) enum OperationFailureKind {
     BuildNotServable,
     NoConfirmation,
     Other,
+    /// The host refused the apply because another process already listens on
+    /// the configured listen port. Change the port and submit the operation
+    /// again.
+    PortInUse,
+    /// The host refused the apply because a service account the package needs
+    /// exists with other attributes. Fix the account on the host and submit
+    /// the operation again.
+    ServiceAccountConflict,
+    /// The host refused the apply because the namespace data root has an
+    /// unexpected owner or mode. Fix the directory on the host and submit the
+    /// operation again.
+    NamespaceRootUnexpected,
+    /// `REview` restarted before it sent the operation and no longer holds the
+    /// secret files the operation carried, so it never reached the host.
+    /// Submit the operation again with new secrets.
+    ManagedSecretsLost,
 }
 
 /// The compensation an attempt still owes.
@@ -701,6 +724,9 @@ mod tests {
             backup_id: None,
             pre_update_version: None,
             privilege_profile: None,
+            managed_secrets: Vec::new(),
+            managed_config_digest: None,
+            apply_result: None,
         }
     }
 
@@ -803,6 +829,8 @@ mod tests {
             lifecycle: Lifecycle::Running,
             bound_addrs: Vec::new(),
             instance,
+            applied_config_digest: None,
+            applied_listen_port: None,
         }
     }
 
@@ -863,6 +891,8 @@ mod tests {
             "reconverge",
             "crusher",
             "reproduce",
+            "siro",
+            "flared",
         ] {
             assert_eq!(
                 required_access(OperationAction::Update, target),
@@ -897,6 +927,82 @@ mod tests {
             required_access(OperationAction::Onboard, "hog"),
             AttemptAccess::SystemAdministratorOnly
         );
+    }
+
+    /// An apply of a managed config takes the tier an update of the same
+    /// target takes, whatever the target.
+    #[test]
+    fn an_apply_config_takes_the_tier_of_an_update() {
+        for target in [
+            "siro", "flared", "giganto", "hog", "roxyd", "review", "bootroot", "nonesuch", "",
+        ] {
+            assert_eq!(
+                required_access(OperationAction::ApplyConfig, target),
+                required_access(OperationAction::Update, target),
+                "{target}"
+            );
+        }
+    }
+
+    /// A stored `ApplyConfig` attempt of a module reads back as
+    /// `APPLY_CONFIG`, its empty package fields as null, and is held to the
+    /// host's customers as an update of the same target is.
+    #[tokio::test]
+    async fn an_apply_config_attempt_is_read_like_an_update() {
+        let schema = TestSchema::new().await;
+        insert_node(&schema.store(), "node1", HOST, CUSTOMER, vec![], vec![]);
+        for (key, target) in [("apply-siro", "siro"), ("apply-flared", "flared")] {
+            let mut row = attempt(key, OperationAction::ApplyConfig, HOST, target, Some(1));
+            row.package_digest = String::new();
+            row.resolved_version = String::new();
+            row.resolved_commit = String::new();
+            row.managed_config_digest = Some("d".repeat(64));
+            seed(&schema.store(), &row);
+        }
+        seed(
+            &schema.store(),
+            &attempt(
+                "update-siro",
+                OperationAction::Update,
+                HOST,
+                "siro",
+                Some(2),
+            ),
+        );
+
+        for key in ["apply-siro", "apply-flared"] {
+            let res = schema.execute_as_system_admin(&attempt_query(key)).await;
+            assert!(res.errors.is_empty(), "{key}: {:?}", res.errors);
+            let found = &res.data.into_json().unwrap()["operationAttempt"];
+            assert_eq!(found["action"], json!("APPLY_CONFIG"), "{key}");
+            assert_eq!(found["resolvedVersion"], json!(null), "{key}");
+            assert_eq!(found["resolvedCommit"], json!(null), "{key}");
+        }
+
+        for key in ["apply-siro", "apply-flared", "update-siro"] {
+            let allowed = schema
+                .execute_as_scoped_user(
+                    &attempt_query(key),
+                    Role::SecurityAdministrator,
+                    Some(vec![CUSTOMER]),
+                )
+                .await;
+            assert!(allowed.errors.is_empty(), "{key}: {:?}", allowed.errors);
+            assert_eq!(
+                allowed.data.into_json().unwrap()["operationAttempt"]["id"],
+                json!(key)
+            );
+
+            let refused = schema
+                .execute_as_scoped_user(
+                    &attempt_query(key),
+                    Role::SecurityAdministrator,
+                    Some(vec![OTHER_CUSTOMER]),
+                )
+                .await;
+            assert_eq!(refused.errors.len(), 1, "{key}: {:?}", refused.errors);
+            assert_eq!(refused.errors[0].message, "Forbidden", "{key}");
+        }
     }
 
     /// The attempt comes back under the key the client minted, with no
@@ -1191,7 +1297,7 @@ mod tests {
     }
 
     /// A `FAILED` attempt reads back the kind it was stored with, every one of
-    /// the ten, under its SDL name.
+    /// the fourteen, under its SDL name.
     #[tokio::test]
     async fn a_failed_attempt_carries_its_failure_kind() {
         let schema = TestSchema::new().await;
@@ -1215,6 +1321,19 @@ mod tests {
             (OperationFailureKind::BuildNotServable, "BUILD_NOT_SERVABLE"),
             (OperationFailureKind::NoConfirmation, "NO_CONFIRMATION"),
             (OperationFailureKind::Other, "OTHER"),
+            (OperationFailureKind::PortInUse, "PORT_IN_USE"),
+            (
+                OperationFailureKind::ServiceAccountConflict,
+                "SERVICE_ACCOUNT_CONFLICT",
+            ),
+            (
+                OperationFailureKind::NamespaceRootUnexpected,
+                "NAMESPACE_ROOT_UNEXPECTED",
+            ),
+            (
+                OperationFailureKind::ManagedSecretsLost,
+                "MANAGED_SECRETS_LOST",
+            ),
         ];
         for (instance, (kind, _)) in (1..).zip(kinds) {
             let key = format!("failed-{instance}");

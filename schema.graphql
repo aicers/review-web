@@ -4033,6 +4033,26 @@ type ExternalService {
 	"""
 	boundAddrs: [BoundAddr!]!
 	"""
+	The digest of the managed config the host last applied and recorded,
+	as the host reports it, or null when none is stored.
+	
+	It is the stored value verbatim. A `SIRO` or `FLARED` row whose
+	`draftDigest` equals it has its draft applied; one whose `draftDigest`
+	differs has a change pending.
+	"""
+	appliedConfigDigest: String
+	"""
+	The digest of this row's draft as a managed config, or null for a null
+	draft and for a row of a kind other than `SIRO` or `FLARED`.
+	
+	It is the lowercase hexadecimal SHA-256 of the draft text's UTF-8
+	bytes, as stored and without parsing it, the same rule the host and
+	`REview` use for the managed-config digest; an empty draft has the
+	digest of zero bytes. Comparing it with `appliedConfigDigest` tells
+	whether the draft is applied.
+	"""
+	draftDigest: String
+	"""
 	The instance number this entry is, rendered as a decimal string.
 	
 	It is a `StringNumber` rather than an `Int` because the stored number
@@ -4132,6 +4152,38 @@ type ExternalService {
 	latestOperationAttempt: OperationAttempt
 }
 
+"""
+The endpoint at which one Siro or `flared` instance is reached.
+"""
+type ExternalServiceEndpoint {
+	"""
+	The node the instance's row is on.
+	"""
+	nodeId: ID!
+	"""
+	The instance's certificate name,
+	`<instance:03>.<package id>.<hostname>`, for example
+	`001.siro.host1`.
+	"""
+	serverName: String!
+	"""
+	The listen port of the instance's last managed-config apply that passed
+	the host's health check, as the host reported it.
+	
+	It is never read from the draft, so a draft that was changed but not
+	applied does not move it. Null means the endpoint is not known yet, not
+	that the host holds no data of the instance.
+	"""
+	port: Int
+	"""
+	The node's addresses as text, in the order `REview` stored them for the
+	node; the first is the node's representative address.
+	
+	`[]` means `REview` could not answer the node's addresses.
+	"""
+	addrs: [String!]!
+}
+
 input ExternalServiceInput {
 	kind: ExternalServiceKind!
 	key: String!
@@ -4142,6 +4194,16 @@ input ExternalServiceInput {
 enum ExternalServiceKind {
 	DATA_STORE
 	TI_CONTAINER
+	"""
+	Siro, deployed from the `siro` package, whose configuration is a
+	managed config.
+	"""
+	SIRO
+	"""
+	`flared`, deployed from the `flared` package, whose configuration is a
+	managed config.
+	"""
+	FLARED
 }
 
 """
@@ -5981,6 +6043,17 @@ type Mutation {
 	or has received data from an endpoint of another customer. The
 	message names each such Data Store, its users, and how to free it.
 	
+	A request that would create a new deletion, because no deletion of the
+	customer exists, is refused the same way, with
+	`SIRO_OR_FLARED_ON_CUSTOMER_NODES`, while a node whose applied profile
+	is the customer's has a `SIRO` or `FLARED` row, with or without an
+	instance number. Siro and `flared` are shared by every customer, and
+	the deletion would delete the node they run on. The message names each
+	such node's hostname; remove Siro or `flared` from those nodes, or move
+	the nodes to another customer, then retry. A retry of an existing
+	deletion is not refused this way, and a deletion never removes a Siro
+	or `flared` row.
+	
 	Refused the same way, with `CUSTOMER_DATA_ALREADY_DELETED`, when the
 	customer's data was already deleted and it holds nodes, time series
 	generation policies, models or training definitions created since.
@@ -7001,6 +7074,10 @@ type Mutation {
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer of the node whose applied hostname is `host` is unfinished,
 	also while it is stopped.
+	
+	Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
+	review, when `target` is `siro` or `flared`: installing either carries
+	a managed config, which this build cannot send yet.
 	"""
 	installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false): InstallServiceResult!
 	"""
@@ -7016,6 +7093,9 @@ type Mutation {
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer of the node whose applied hostname is `host` is unfinished,
 	also while it is stopped.
+	
+	Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
+	review, when `target` is `siro` or `flared`, as `installService` is.
 	"""
 	updateService(host: String!, target: String!, instance: StringNumber!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK): UpdateServiceResult!
 	"""
@@ -7533,6 +7613,21 @@ type Node {
 	profileDraft: NodeProfile
 	agents: [Agent!]!
 	externalServices: [ExternalService!]!
+	"""
+	The platform the node's Host Agent advertises, the value after
+	`platform:` of its platform capability tag: for example
+	`linux-x86_64`, `linux-aarch64` or `macos-aarch64`.
+	
+	Null means unknown, not Linux: it is null for a node without an applied
+	profile, when the advertised set has no `platform:` tag or more than
+	one, and when the capability set cannot be read, which is logged.
+	
+	# Errors
+	
+	Returns an error if the agent manager is missing from the GraphQL
+	context.
+	"""
+	platform: String
 }
 
 type NodeConnection {
@@ -7800,6 +7895,15 @@ enum OperationAction {
 	UPDATE
 	REMOVE
 	ONBOARD
+	"""
+	An apply of a managed config to an installed Siro or `flared`
+	instance, without a package.
+	
+	Its package fields (`resolvedVersion`, `resolvedCommit`) may be null.
+	It is read with the same access tier as an `UPDATE` of the same
+	target.
+	"""
+	APPLY_CONFIG
 }
 
 type OperationAttempt {
@@ -7930,6 +8034,30 @@ enum OperationFailureKind {
 	BUILD_NOT_SERVABLE
 	NO_CONFIRMATION
 	OTHER
+	"""
+	The host refused the apply because another process already listens on
+	the configured listen port. Change the port and submit the operation
+	again.
+	"""
+	PORT_IN_USE
+	"""
+	The host refused the apply because a service account the package needs
+	exists with other attributes. Fix the account on the host and submit
+	the operation again.
+	"""
+	SERVICE_ACCOUNT_CONFLICT
+	"""
+	The host refused the apply because the namespace data root has an
+	unexpected owner or mode. Fix the directory on the host and submit the
+	operation again.
+	"""
+	NAMESPACE_ROOT_UNEXPECTED
+	"""
+	`REview` restarted before it sent the operation and no longer holds the
+	secret files the operation carried, so it never reached the host.
+	Submit the operation again with new secrets.
+	"""
+	MANAGED_SECRETS_LOST
 }
 
 """
@@ -8937,6 +9065,19 @@ type Query {
 	customer, since a Data Store is shared across customers.
 	"""
 	dataStoreEndpoints: [DataStoreEndpoint!]!
+	"""
+	A list of the endpoints of every Siro or every `flared` instance,
+	sorted by `serverName`.
+	
+	`kind` is `SIRO` or `FLARED`; any other kind is refused with an error.
+	An instance is listed when its row is of `kind`, it has an instance
+	number and its node has an applied profile, whatever its lifecycle.
+	`port` is the listen port the host last reported healthy, so a row the
+	host has not reported one for is listed with `port` null. The list is
+	not filtered by customer, since Siro and `flared` are shared across
+	customers.
+	"""
+	externalServiceEndpoints(kind: ExternalServiceKind!): [ExternalServiceEndpoint!]!
 	"""
 	A list of status of nodes.
 	"""
