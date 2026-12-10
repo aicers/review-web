@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.78.0](https://github.com/aicers/review-web/compare/0.77.0...0.78.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] add Siro and flared service kinds, node platform and endpoints ([#1392](https://github.com/aicers/review-web/pull/1392))
+
 ## [0.77.0](https://github.com/aicers/review-web/compare/0.76.0...0.77.0) - 2026-12-10
 
 ### Added
