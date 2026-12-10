@@ -51,13 +51,14 @@
 //!   device identification rows kept per sensor, such as its cursors, of a
 //!   sensor on such a node that no site of the customer lists.
 //! - A module registered by hand, with no instance number, is removed from the
-//!   records only, and keeps running.
+//!   records only, and keeps running. Siro and `flared` are the exception,
+//!   below.
 //! - A Data Store uninstalled with the customer leaves its data directory on
 //!   the host.
 //! - A Siro or `flared` instance is never uninstalled. A new deletion is
-//!   refused while one is on the customer's nodes; on a deletion created
-//!   before, its node keeps it, and the Review stage refuses to delete that
-//!   node.
+//!   refused while one is on the customer's nodes, with or without an
+//!   instance number; on a deletion created before, its node keeps it, and
+//!   the Review stage refuses to delete that node.
 //! - The modules on a given-up host keep running and writing until their
 //!   current certificates expire, and are no longer renewed. The customer's
 //!   data in a given-up Data Store stays in it.
@@ -3319,8 +3320,10 @@ async fn run_review_worker_and_persist(
 ///
 /// It refuses before touching anything while one of the customer's nodes
 /// still holds a row with an instance number, what the Central Manager
-/// installed and the earlier stages uninstall. A row without one, registered
-/// by hand, is removed from the records only, and its removal is logged.
+/// installed and the earlier stages uninstall, or a Siro or `flared` row,
+/// which every customer shares and the deletion never removes. Any other row
+/// without an instance number, registered by hand, is removed from the
+/// records only, and its removal is logged.
 ///
 /// It runs on a blocking worker: it waits for `policies_lock` there.
 // The steps are one sequence of stages, each with its test checkpoint, and read best in order.
@@ -3582,10 +3585,15 @@ fn delete_endpoint_rows(store: &Store, customer_id: u32) -> anyhow::Result<()> {
         .context("deleting the endpoint registration")
 }
 
-/// Refuses while one of `node_ids` holds a row with an instance number.
+/// Refuses while one of `node_ids` holds a row with an instance number, or a
+/// Siro or `flared` row without one.
 ///
 /// This is the numbered half of the check `removeNodes` applies; a row whose
-/// record is missing is left to `retry_failed_associated_deletions`.
+/// record is missing is left to `retry_failed_associated_deletions`. Siro and
+/// `flared` are shared by every customer, so a node carrying either is kept
+/// even when its row was registered by hand: a deletion created before the
+/// row was added is not refused when it is requested again, and this is what
+/// keeps the node.
 fn refuse_installed_modules(store: &Store, node_ids: &[u32]) -> anyhow::Result<()> {
     let mut installed = Vec::new();
     for node_id in node_ids {
@@ -3594,10 +3602,25 @@ fn refuse_installed_modules(store: &Store, node_ids: &[u32]) -> anyhow::Result<(
             .get_by_id(*node_id)
             .with_context(|| format!("retrieving node {node_id}"))?
         {
+            let host = node_host(&node);
             installed.extend(
-                node_numbered_rows(&node, node_host(&node))
+                node_numbered_rows(&node, host)
                     .into_iter()
                     .map(|row| format!("{} {}", row.host, row.name())),
+            );
+            installed.extend(
+                node.external_services
+                    .iter()
+                    .filter(|service| {
+                        service.instance.is_none() && SHARED_SERVICE_KINDS.contains(&service.kind)
+                    })
+                    .map(|service| {
+                        let package_id = service
+                            .kind
+                            .package_id()
+                            .map_or_else(|| format!("{:?}", service.kind), str::to_owned);
+                        format!("{host} {package_id} without an instance number")
+                    }),
             );
         }
     }
@@ -14363,12 +14386,14 @@ server_name = "{server_name}"
             vec![sensor_agent()],
             vec![shared_service(ExternalServiceKind::Siro, Some(1))],
         );
+        // A row registered by hand, without an instance number, does not
+        // refuse the retry either.
         put_customer_node_with(
             &test_store,
             1,
             "flared.example",
             Vec::new(),
-            vec![shared_service(ExternalServiceKind::Flared, Some(1))],
+            vec![shared_service(ExternalServiceKind::Flared, None)],
         );
         put_job(
             &test_store.store,
@@ -14489,5 +14514,79 @@ server_name = "{server_name}"
             [ExternalServiceKind::Siro, ExternalServiceKind::Flared]
         );
         assert_eq!(kept.agents, Vec::<Agent>::new());
+    }
+
+    /// A job created before Siro and `flared` rows without an instance number
+    /// were added to one of the customer's nodes keeps that node: its Review
+    /// stage refuses, and the rows stay.
+    #[tokio::test(start_paused = true)]
+    async fn the_review_stage_keeps_a_node_with_unnumbered_siro_or_flared() {
+        let test_store = TestStore::new();
+        let _clock = ClockGuard::install(&test_store);
+        let node = put_customer_node(
+            &test_store,
+            7,
+            A,
+            vec![numbered_agent(AgentKind::Sensor, 1)],
+        );
+        put_customer_data_store(&test_store, 7, B, 1, Vec::new());
+        put_job_in_stage_2(&test_store);
+        {
+            let store = read_store(&test_store.store).unwrap();
+            let mut map = store.node_map();
+            let (stored, _, _) = map.get_by_id(node).unwrap().unwrap();
+            let old = review_database::NodeUpdate::from(stored.clone());
+            let mut new = review_database::NodeUpdate::from(stored);
+            new.external_services = vec![
+                shared_service(ExternalServiceKind::Siro, None),
+                shared_service(ExternalServiceKind::Flared, None),
+            ];
+            map.update(node, &old, &new).unwrap();
+        }
+
+        let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+        let agent = Arc::new(RecordingAgentManager::with_store(&test_store.store));
+        let deployer = Arc::new(RecordingDeployer::new(&test_store.store).logging_with(&agent));
+        recover_customer_data_deletion_on_startup(Arc::clone(&test_store.store))
+            .unwrap()
+            .start(
+                deployer.clone(),
+                agent.clone(),
+                endpoints(),
+                Arc::clone(&manager),
+            )
+            .await
+            .unwrap();
+        finish_supervisor(&manager).await;
+
+        assert_eq!(
+            sorted(deployer.removes()),
+            sorted(vec![
+                remove_call(A, "piglet", 1),
+                remove_call(B, "giganto", 1)
+            ])
+        );
+        let stopped = job(&test_store.store, 7);
+        let review = review_of(&stopped);
+        assert_eq!(review.status, CustomerDataDeletionStatus::Failed);
+        assert_eq!(
+            review.error.as_deref(),
+            Some(
+                "the customer's nodes still hold installed modules: a.example siro without an \
+                 instance number, a.example flared without an instance number"
+            )
+        );
+        let store = read_store(&test_store.store).unwrap();
+        let (kept, _, _) = store.node_map().get_by_id(node).unwrap().unwrap();
+        assert_eq!(
+            kept.external_services
+                .iter()
+                .map(|service| (service.kind, service.instance))
+                .collect::<Vec<_>>(),
+            [
+                (ExternalServiceKind::Siro, None),
+                (ExternalServiceKind::Flared, None)
+            ]
+        );
     }
 }
