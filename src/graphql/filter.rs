@@ -62,6 +62,12 @@ pub(super) enum DetectionModel {
     ThreatFeedMatch,
     AgenticAttackSignature,
     AgenticAttackIndicator,
+    HostLogonBruteForce,
+    PasswordSpray,
+    DefenderAlert,
+    Kerberoasting,
+    HostStateChange,
+    EndpointTelemetryGap,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
@@ -137,6 +143,7 @@ pub(super) enum RawEventKind {
     SysmonError,
     Amsi,
     Etw,
+    HostState,
 }
 
 #[cfg(test)]
@@ -238,6 +245,67 @@ mod tests {
             protocol::RawEventKind::from(arp),
             protocol::RawEventKind::Arp
         );
+    }
+
+    #[test]
+    fn host_record_models_keep_their_wire_numbers_and_graphql_names() {
+        use async_graphql::InputType;
+
+        for (model, number, name) in [
+            (
+                protocol::DetectionModel::HostLogonBruteForce,
+                29,
+                "HOST_LOGON_BRUTE_FORCE",
+            ),
+            (
+                protocol::DetectionModel::PasswordSpray,
+                30,
+                "PASSWORD_SPRAY",
+            ),
+            (
+                protocol::DetectionModel::DefenderAlert,
+                31,
+                "DEFENDER_ALERT",
+            ),
+            (protocol::DetectionModel::Kerberoasting, 32, "KERBEROASTING"),
+            (
+                protocol::DetectionModel::HostStateChange,
+                33,
+                "HOST_STATE_CHANGE",
+            ),
+            (
+                protocol::DetectionModel::EndpointTelemetryGap,
+                34,
+                "ENDPOINT_TELEMETRY_GAP",
+            ),
+        ] {
+            assert_eq!(u32::from(model), number);
+            assert_eq!(protocol::DetectionModel::try_from(number).unwrap(), model);
+            let graphql = DetectionModel::from(model);
+            assert_eq!(
+                graphql.to_value(),
+                async_graphql::Value::Enum(async_graphql::Name::new(name))
+            );
+            assert_eq!(
+                DetectionModel::parse(Some(graphql.to_value())).unwrap(),
+                graphql
+            );
+            assert_eq!(protocol::DetectionModel::from(graphql), model);
+        }
+
+        let kind = protocol::RawEventKind::HostState;
+        assert_eq!(u32::from(kind), 83);
+        assert_eq!(protocol::RawEventKind::try_from(83).unwrap(), kind);
+        let graphql = RawEventKind::from(kind);
+        assert_eq!(
+            graphql.to_value(),
+            async_graphql::Value::Enum(async_graphql::Name::new("HOST_STATE"))
+        );
+        assert_eq!(
+            RawEventKind::parse(Some(graphql.to_value())).unwrap(),
+            graphql
+        );
+        assert_eq!(protocol::RawEventKind::from(graphql), kind);
     }
 
     #[test]

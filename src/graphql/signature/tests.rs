@@ -731,7 +731,7 @@ fn indicator_key(indicator_kind: protocol::IndicatorKind) -> protocol::Truncatio
 async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_wide() {
     use protocol::{
         IndicatorKind, LoadedIndicatorList, LoadedSignatureSet as Loaded, SignatureStatusReport,
-        TruncatedCount,
+        TruncatedCount, TruncationOrigin,
     };
 
     use crate::graphql::time_series_generation_test_support::insert_generator_node;
@@ -782,7 +782,7 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
                     .map(|(detection_model, key, count)| TruncatedCount {
                         detection_model,
                         key,
-                        orig_addr: "10.0.0.1".parse().unwrap(),
+                        origin: TruncationOrigin::Addr("10.0.0.1".parse().unwrap()),
                         window_start: time.as_nanosecond().try_into().unwrap(),
                         count,
                     })
@@ -869,6 +869,132 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
         )
         .await["signatureStatus"]["truncationDailySums"],
         json!([])
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture covers every truncation origin.
+async fn status_reports_list_truncated_counts_with_their_origins_in_report_order() {
+    use protocol::{
+        IndicatorKind, SignatureStatusReport, TruncatedCount, TruncationOrigin as Origin,
+    };
+
+    use crate::graphql::time_series_generation_test_support::insert_generator_node;
+
+    let (schema, _) = fixture(false).await;
+    let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let endpoint = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    let window = time.as_nanosecond().try_into().unwrap();
+    {
+        let store = schema.store();
+        let instance = insert_generator_node(&store, "a.example.com", 1);
+        let mut map = store.node_map();
+        let (mut node, _, _) = map.get_by_id(instance.node_id).unwrap().unwrap();
+        let old = database::NodeUpdate::from(node.clone());
+        for agent in &mut node.agents {
+            if agent.key == instance.agent_key {
+                agent.kind = database::AgentKind::SemiSupervised;
+            }
+        }
+        map.update(instance.node_id, &old, &database::NodeUpdate::from(node))
+            .unwrap();
+        store
+            .set_signature_status_report(
+                &instance,
+                &SignatureStatusReport {
+                    loaded: Vec::new(),
+                    truncated: vec![
+                        TruncatedCount {
+                            detection_model: Model::SigmaSignature,
+                            key: rule_key("sigma"),
+                            origin: Origin::Sensor("piglet.example.com".into()),
+                            window_start: i64::MIN,
+                            count: u64::MAX,
+                        },
+                        TruncatedCount {
+                            detection_model: Model::EtSignature,
+                            key: rule_key("et"),
+                            origin: Origin::Addr("192.0.2.7".parse().unwrap()),
+                            window_start: window,
+                            count: 1,
+                        },
+                        TruncatedCount {
+                            detection_model: Model::SigmaSignature,
+                            key: rule_key("host"),
+                            origin: Origin::Endpoint(endpoint),
+                            window_start: window,
+                            count: 2,
+                        },
+                        TruncatedCount {
+                            detection_model: Model::ThreatFeedMatch,
+                            key: indicator_key(IndicatorKind::Domain),
+                            origin: Origin::Addr("2001:db8::7".parse().unwrap()),
+                            window_start: i64::MAX,
+                            count: 3,
+                        },
+                    ],
+                    truncated_overflow: 5,
+                    os_gated_skipped: Vec::new(),
+                    home_net_fallback: false,
+                    indicator_lists: Vec::new(),
+                },
+                time,
+            )
+            .unwrap();
+    }
+
+    let query = "{signatureStatus {reports {truncatedOverflow truncated {
+        detectionModel windowStart count
+        key {__typename ... on RuleTruncationKey {source ruleId} ... on IndicatorTruncationKey {listId indicatorKind indicator}}
+        origin {__typename
+            ... on AddrTruncationOrigin {addr}
+            ... on EndpointTruncationOrigin {endpointId}
+            ... on SensorTruncationOrigin {sensor}}
+    }}}}";
+    let rule = |rule_id: &str| json!({"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":rule_id});
+    assert_eq!(
+        data(&schema, query).await,
+        json!({"signatureStatus": {"reports": [{
+            "truncatedOverflow": "5",
+            "truncated": [
+                {
+                    "detectionModel": "SIGMA_SIGNATURE",
+                    "windowStart": i64::MIN.to_string(),
+                    "count": u64::MAX.to_string(),
+                    "key": rule("sigma"),
+                    "origin": {"__typename": "SensorTruncationOrigin", "sensor": "piglet.example.com"},
+                },
+                {
+                    "detectionModel": "ET_SIGNATURE",
+                    "windowStart": window.to_string(),
+                    "count": "1",
+                    "key": rule("et"),
+                    "origin": {"__typename": "AddrTruncationOrigin", "addr": "192.0.2.7"},
+                },
+                {
+                    "detectionModel": "SIGMA_SIGNATURE",
+                    "windowStart": window.to_string(),
+                    "count": "2",
+                    "key": rule("host"),
+                    "origin": {
+                        "__typename": "EndpointTruncationOrigin",
+                        "endpointId": "01234567-89ab-cdef-0123-456789abcdef",
+                    },
+                },
+                {
+                    "detectionModel": "THREAT_FEED_MATCH",
+                    "windowStart": i64::MAX.to_string(),
+                    "count": "3",
+                    "key": {
+                        "__typename": "IndicatorTruncationKey",
+                        "listId": "feed",
+                        "indicatorKind": "DOMAIN",
+                        "indicator": "evil.example",
+                    },
+                    "origin": {"__typename": "AddrTruncationOrigin", "addr": "2001:db8::7"},
+                },
+            ],
+        }]}})
     );
 }
 

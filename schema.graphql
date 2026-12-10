@@ -1,3 +1,13 @@
+"""
+A network record's originator address.
+"""
+type AddrTruncationOrigin {
+	"""
+	The address, as text.
+	"""
+	addr: String!
+}
+
 type Agent {
 	nodeId: Int!
 	key: String!
@@ -3000,6 +3010,70 @@ type DceRpcContext {
 }
 
 """
+The detail of a `DefenderAlert` detection event: Windows event 1116 or
+1117 from Microsoft Defender. Each text field is null when the record
+lacks it.
+"""
+type DefenderAlertDetail {
+	"""
+	The Windows event id, 1116 or 1117.
+	"""
+	eventId: StringNumber!
+	"""
+	The threat's name.
+	"""
+	threatName: String
+	"""
+	The threat's id.
+	"""
+	threatId: String
+	"""
+	The severity name.
+	"""
+	severity: String
+	"""
+	The threat's category.
+	"""
+	category: String
+	"""
+	The detection's id.
+	"""
+	detectionId: String
+	"""
+	The user the detection names.
+	"""
+	detectionUser: String
+	"""
+	The process name the detection names.
+	"""
+	processName: String
+	"""
+	The action taken.
+	"""
+	action: String
+	"""
+	The error code.
+	"""
+	errorCode: String
+	"""
+	The detection origin.
+	"""
+	origin: String
+	"""
+	The engine version.
+	"""
+	engineVersion: String
+	"""
+	The signature version.
+	"""
+	signatureVersion: String
+	"""
+	The paths the detection names.
+	"""
+	paths: [String!]!
+}
+
+"""
 Whether the apply finished or was accepted for later reconciliation.
 
 A client must not read `ACCEPTED` as done: it means the update was answered
@@ -3022,7 +3096,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail
 
 type DetectionEvent {
 	"""
@@ -3244,6 +3318,12 @@ enum DetectionModel {
 	THREAT_FEED_MATCH
 	AGENTIC_ATTACK_SIGNATURE
 	AGENTIC_ATTACK_INDICATOR
+	HOST_LOGON_BRUTE_FORCE
+	PASSWORD_SPRAY
+	DEFENDER_ALERT
+	KERBEROASTING
+	HOST_STATE_CHANGE
+	ENDPOINT_TELEMETRY_GAP
 }
 
 type DetectionModelEventCounter {
@@ -3658,6 +3738,61 @@ The side of the traffic an address was observed on.
 enum EndpointRole {
 	SOURCE
 	DESTINATION
+}
+
+"""
+The detail of an `EndpointTelemetryGap` detection event: an endpoint whose
+host records stopped arriving while its address still made network
+connections.
+"""
+type EndpointTelemetryGapDetail {
+	"""
+	When a record from the endpoint was last received, in nanoseconds
+	since the Unix epoch.
+	"""
+	lastReceived: StringNumber!
+	"""
+	Since when the endpoint has been quiet, in nanoseconds since the Unix
+	epoch.
+	"""
+	quietSince: StringNumber!
+	"""
+	The time of the endpoint's last known host header, in nanoseconds
+	since the Unix epoch.
+	"""
+	lastHeaderTime: StringNumber!
+	"""
+	The endpoint address the network connections matched.
+	"""
+	matchedIp: String!
+	"""
+	The network sensor that saw the connections.
+	"""
+	networkSensor: String!
+	"""
+	The time of the first connection after the gap began, in nanoseconds
+	since the Unix epoch.
+	"""
+	firstConnAfterGap: StringNumber!
+	"""
+	The number of connections seen during the gap.
+	"""
+	connCount: StringNumber!
+	"""
+	The number of detections of this model that the producer's output
+	caps cut.
+	"""
+	truncated: StringNumber!
+}
+
+"""
+A host record's endpoint id.
+"""
+type EndpointTruncationOrigin {
+	"""
+	The endpoint id, a hyphenated UUID.
+	"""
+	endpointId: String!
 }
 
 """
@@ -4331,6 +4466,44 @@ enum GroupByUnit {
 	OWNED_NETWORK
 }
 
+"""
+The detail of a `HostLogonBruteForce` detection event: failed logons to
+one account on one endpoint.
+"""
+type HostLogonBruteForceDetail {
+	"""
+	The endpoint's operating system family: `windows`, `linux`, `macos`
+	or another value as sent.
+	"""
+	osFamily: String!
+	"""
+	The account the failed logons named.
+	"""
+	account: String!
+	"""
+	The number of failed logons.
+	"""
+	failures: StringNumber!
+	"""
+	The Windows logon types seen; empty on Linux.
+	"""
+	logonTypes: [StringNumber!]!
+	"""
+	The Windows `Status` and `SubStatus` pairs seen; empty on Linux.
+	"""
+	statuses: [LogonStatus!]!
+	"""
+	When a logon to the account then succeeded, in nanoseconds since the
+	Unix epoch; null when none did.
+	"""
+	succeededAt: StringNumber
+	"""
+	The number of detections of this model that the producer's output
+	caps cut.
+	"""
+	truncated: StringNumber!
+}
+
 type HostNetworkGroup {
 	hosts: [String!]!
 	networks: [String!]!
@@ -4413,6 +4586,78 @@ type HostPortOccupied {
 	The occupied port.
 	"""
 	port: Int!
+}
+
+"""
+The detail of a `HostStateChange` detection event: one row of a host state
+table that departs from the baseline snapshot.
+
+`key`, `before` and `after` are each one JSON object written as a string,
+with one member per field in stored order: text as a JSON string, an
+integer as a JSON integer with every digit kept, a boolean as a JSON
+boolean, a list as an array and nested fields as a nested object.
+"""
+type HostStateChangeDetail {
+	"""
+	The host state table, such as `startup_item` or `listening_port`.
+	"""
+	table: String!
+	"""
+	How the row departs from the baseline.
+	"""
+	change: HostStateChangeKind!
+	"""
+	The row's key fields, as a JSON object.
+	"""
+	key: String!
+	"""
+	The row in the baseline, as a JSON object; null when the baseline has
+	no such row.
+	"""
+	before: String
+	"""
+	The row in the current snapshot, as a JSON object.
+	"""
+	after: String!
+	"""
+	The baseline snapshot's number.
+	"""
+	baselineSnapshot: StringNumber!
+	"""
+	The baseline snapshot's time, in nanoseconds since the Unix epoch.
+	"""
+	baselineTime: StringNumber!
+	"""
+	The current snapshot's number.
+	"""
+	snapshot: StringNumber!
+	"""
+	The number of detections of this model that the producer's output
+	caps cut.
+	"""
+	truncated: StringNumber!
+}
+
+"""
+How a host state row departs from the baseline.
+"""
+enum HostStateChangeKind {
+	"""
+	The row is not in the baseline.
+	"""
+	ADDED
+	"""
+	The row's fields differ from the baseline's.
+	"""
+	MODIFIED
+	"""
+	The row gained a member.
+	"""
+	MEMBER_ADDED
+	"""
+	The row became disabled.
+	"""
+	DISABLED
 }
 
 type HostSubject {
@@ -5031,6 +5276,39 @@ type JournaldBody {
 	endpoint: SentaEndpointHeader!
 }
 
+"""
+The detail of a `Kerberoasting` detection event: Kerberos service tickets
+one client requested for many service names.
+"""
+type KerberoastingDetail {
+	"""
+	Ids of the domain controllers whose records were counted, as
+	hyphenated UUIDs.
+	"""
+	dcEndpointIds: [String!]!
+	"""
+	The account that requested the service tickets.
+	"""
+	account: String!
+	"""
+	The number of distinct service names requested.
+	"""
+	services: StringNumber!
+	"""
+	Some of the service names requested.
+	"""
+	serviceSample: [String!]!
+	"""
+	The ticket encryption types seen.
+	"""
+	encryptionTypes: [String!]!
+	"""
+	The number of detections of this model that the producer's output
+	caps cut.
+	"""
+	truncated: StringNumber!
+}
+
 type KerberosBody {
 	origAddr: String!
 	origPort: Int!
@@ -5279,6 +5557,20 @@ type LockyRansomwareDetail {
 	The detection model, always `LOCKY_RANSOMWARE`.
 	"""
 	detectionModel: DetectionModel!
+}
+
+"""
+A Windows `Status` and `SubStatus` pair of a failed logon.
+"""
+type LogonStatus {
+	"""
+	The `Status` code, as sent.
+	"""
+	status: String!
+	"""
+	The `SubStatus` code, as sent.
+	"""
+	subStatus: String!
 }
 
 type MalformedDnsBody {
@@ -7932,6 +8224,60 @@ type ParsedCertificate {
 	subjectAlternativeName: [String!]
 }
 
+"""
+The detail of a `PasswordSpray` detection event: failed logons from one
+remote source to many accounts, across endpoints.
+"""
+type PasswordSprayDetail {
+	"""
+	The number of distinct accounts tried.
+	"""
+	accounts: StringNumber!
+	"""
+	Some of the accounts tried.
+	"""
+	accountSample: [String!]!
+	"""
+	The number of failed logons.
+	"""
+	failures: StringNumber!
+	"""
+	Ids of the endpoints the logons targeted, as hyphenated UUIDs.
+	"""
+	endpoints: [String!]!
+	"""
+	The number of distinct endpoints the logons targeted.
+	"""
+	endpointsTotal: StringNumber!
+	"""
+	The logons that succeeded.
+	"""
+	succeeded: [PasswordSpraySuccess!]!
+	"""
+	The number of detections of this model that the producer's output
+	caps cut.
+	"""
+	truncated: StringNumber!
+}
+
+"""
+A logon that succeeded during a password spray.
+"""
+type PasswordSpraySuccess {
+	"""
+	The id of the endpoint logged on to, as a hyphenated UUID.
+	"""
+	endpointId: String!
+	"""
+	The account logged on as.
+	"""
+	account: String!
+	"""
+	When the logon succeeded, in nanoseconds since the Unix epoch.
+	"""
+	time: StringNumber!
+}
+
 type PipeEventBody {
 	agentName: String!
 	agentId: String!
@@ -9228,6 +9574,7 @@ enum RawEventKind {
 	SYSMON_ERROR
 	AMSI
 	ETW
+	HOST_STATE
 }
 
 type RawEventTarget {
@@ -9649,6 +9996,17 @@ type SensorSubject {
 	without one.
 	"""
 	sensor: String
+}
+
+"""
+The sensor name of a record with neither an originator address nor an
+endpoint id.
+"""
+type SensorTruncationOrigin {
+	"""
+	The sensor name.
+	"""
+	sensor: String!
 }
 
 """
@@ -10390,6 +10748,11 @@ type SignatureEngineStatus {
 	indicatorLists: [LoadedIndicatorList!]!
 	osGatedSkipped: [OsGatedSkipCount!]!
 	homeNetFallback: Boolean!
+	"""
+	The detection events the engine cut, one entry per count of the
+	report, in report order.
+	"""
+	truncated: [SignatureTruncatedCount!]!
 	truncatedOverflow: StringNumber!
 }
 
@@ -10480,6 +10843,33 @@ enum SignatureSourceVersionState {
 type SignatureStatusOverview {
 	reports: [SignatureEngineStatus!]!
 	truncationDailySums(date: String!): [SignatureTruncationDailySum!]!
+}
+
+"""
+The number of detection events of one model and one rule or indicator,
+from one origin, that an engine cut in one window.
+"""
+type SignatureTruncatedCount {
+	"""
+	The model whose detection events were cut.
+	"""
+	detectionModel: DetectionModel!
+	"""
+	The rule or normalized indicator the cut detection events matched.
+	"""
+	key: TruncationKey!
+	"""
+	Where the cut detection events came from.
+	"""
+	origin: TruncationOrigin!
+	"""
+	The start of the window, in nanoseconds since the Unix epoch, UTC.
+	"""
+	windowStart: StringNumber!
+	"""
+	The number of detection events cut.
+	"""
+	count: StringNumber!
 }
 
 """
@@ -11975,6 +12365,11 @@ type TriageScore {
 The rule or indicator whose detection events were cut.
 """
 union TruncationKey = RuleTruncationKey | IndicatorTruncationKey
+
+"""
+Where the detection events a truncated count counts came from.
+"""
+union TruncationOrigin = AddrTruncationOrigin | EndpointTruncationOrigin | SensorTruncationOrigin
 
 type TrustedDomain {
 	name: String!

@@ -815,8 +815,9 @@ mod tests {
         serde_json::json!({ "kind": kind, "roleSource": role_source })
     }
 
-    /// No model has an endpoint subject yet, so the property-table test does
-    /// not reach `ENDPOINT`; this checks its conversion directly.
+    /// Every model with an endpoint subject has a fixed role, so the
+    /// property-table test does not reach a per-event endpoint role; this
+    /// checks that conversion directly.
     #[test]
     fn an_endpoint_subject_keeps_its_role_source() {
         let kind = database::PrimarySubjectKind::Endpoint(database::RoleSource::PerEvent);
@@ -1011,7 +1012,41 @@ mod tests {
                 "ET_POLICY_SIGNATURE",
                 vec!["HTTP", "DNS", "TLS", "SSH", "CONN"],
             ),
-            ("SIGMA_SIGNATURE", vec!["HTTP", "DNS", "TLS", "CONN"]),
+            (
+                "SIGMA_SIGNATURE",
+                vec![
+                    "HTTP",
+                    "DNS",
+                    "TLS",
+                    "CONN",
+                    "PROCESS_CREATE",
+                    "FILE_CREATE_TIME",
+                    "NETWORK_CONNECT",
+                    "SYSMON_SERVICE_STATE_CHANGE",
+                    "PROCESS_TERMINATE",
+                    "DRIVER_LOAD",
+                    "IMAGE_LOAD",
+                    "CREATE_REMOTE_THREAD",
+                    "RAW_ACCESS_READ",
+                    "PROCESS_ACCESS",
+                    "FILE_CREATE",
+                    "REGISTRY_OBJECT_ADD_DEL",
+                    "REGISTRY_VALUE_SET",
+                    "REGISTRY_KEY_RENAME",
+                    "FILE_CREATE_STREAM_HASH",
+                    "SYSMON_CONFIG_CHANGE",
+                    "PIPE_EVENT",
+                    "DNS_QUERY",
+                    "FILE_DELETE",
+                    "PROCESS_TAMPER",
+                    "FILE_DELETE_DETECTED",
+                    "SYSMON_ERROR",
+                    "WINDOWS_EVENT_LOG",
+                    "JOURNALD",
+                    "AUDITD",
+                    "AMSI",
+                ],
+            ),
             ("ARP_DHCP_MISMATCH", vec!["ARP"]),
             ("ROGUE_DHCP_SERVER", vec!["DHCP"]),
         ] {
@@ -1074,6 +1109,102 @@ mod tests {
                 row["primarySubject"],
                 serde_json::json!({"kind": "HOST", "roleSource": role_source})
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn host_record_models_have_their_property_rows() {
+        let res = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        let entries = data["detectionModelProperties"].as_array().unwrap();
+        let fixed = |kind: &str, role: &str| serde_json::json!({"kind": kind, "roleSource": {"kind": "FIXED", "role": role}});
+        let raw_event = serde_json::json!({"kind": "RAW_EVENT", "roleSource": null});
+        let enabled = serde_json::json!([{
+            "name": "enabled", "valueType": "BOOLEAN", "defaultValue": "true",
+            "min": null, "max": null, "minExclusive": false, "cells": null,
+        }]);
+        for (model, number, family, categories, kinds, subject, score) in [
+            (
+                "HOST_LOGON_BRUTE_FORCE",
+                29,
+                "BEHAVIOR_THRESHOLD",
+                vec!["CREDENTIAL_ACCESS"],
+                vec!["WINDOWS_EVENT_LOG", "JOURNALD"],
+                fixed("ENDPOINT", "TARGET"),
+                "0.3, 0.5 or 0.7 as the failed logons to one endpoint from one remote address for one \
+                 account reach the threshold, 1.5 times it, or twice it; 0.9 when a logon succeeded \
+                 after the failures.",
+            ),
+            (
+                "PASSWORD_SPRAY",
+                30,
+                "BEHAVIOR_THRESHOLD",
+                vec!["CREDENTIAL_ACCESS"],
+                vec!["WINDOWS_EVENT_LOG", "JOURNALD"],
+                fixed("HOST", "ACTOR"),
+                "0.3, 0.5 or 0.7 as the distinct accounts one remote address failed to log on to \
+                 across the customer's endpoints reach the threshold, 1.5 times it, or twice it; 0.9 \
+                 when a logon succeeded after the spray.",
+            ),
+            (
+                "DEFENDER_ALERT",
+                31,
+                "KNOWN_THREAT",
+                vec!["EXECUTION"],
+                vec!["WINDOWS_EVENT_LOG"],
+                raw_event,
+                "Severity Microsoft Defender assigned to the threat.",
+            ),
+            (
+                "KERBEROASTING",
+                32,
+                "BEHAVIOR_THRESHOLD",
+                vec!["CREDENTIAL_ACCESS"],
+                vec!["WINDOWS_EVENT_LOG"],
+                fixed("HOST", "ACTOR"),
+                "0.3, 0.5 or 0.7 as the distinct services one account requested RC4-encrypted service \
+                 tickets for from one client address reach the threshold, 1.5 times it, or twice it.",
+            ),
+            (
+                "HOST_STATE_CHANGE",
+                33,
+                "BASELINE_DEVIATION",
+                vec!["PERSISTENCE", "COMMAND_AND_CONTROL", "DEFENSE_EVASION"],
+                vec!["HOST_STATE"],
+                fixed("ENDPOINT", "TARGET"),
+                "Fixed per host state table and kind of change.",
+            ),
+            (
+                "ENDPOINT_TELEMETRY_GAP",
+                34,
+                "BASELINE_DEVIATION",
+                vec!["DEFENSE_EVASION"],
+                vec!["CONN"],
+                fixed("ENDPOINT", "TARGET"),
+                "Fixed.",
+            ),
+        ] {
+            let model_value =
+                DetectionModel::parse(Some(Value::Enum(async_graphql::Name::new(model)))).unwrap();
+            assert_eq!(
+                u32::from(protocol::DetectionModel::from(model_value)),
+                number
+            );
+            let row = entries
+                .iter()
+                .find(|entry| entry["detectionModel"] == model)
+                .unwrap();
+            assert_eq!(row["family"], family, "{model}");
+            assert_eq!(row["categories"], serde_json::json!(categories), "{model}");
+            assert_eq!(row["learningMethod"], "SEMI_SUPERVISED", "{model}");
+            assert_eq!(row["rawEventKinds"], serde_json::json!(kinds), "{model}");
+            assert_eq!(row["primarySubject"], subject, "{model}");
+            assert_eq!(row["scoreMeaning"], score, "{model}");
+            assert_eq!(row["requiresDeviceAccountIdentification"], false, "{model}");
+            assert_eq!(row["operatorValues"], enabled, "{model}");
         }
     }
 

@@ -215,7 +215,8 @@ transform = "none"
 /// (`source` or `destination`) with the threat role `threat_role`, reading
 /// the time series generation policies `sources` from the Data Store
 /// `server_name` at `address`, with `extra` top-level lines in place of
-/// those of their keys, or after the window.
+/// those of their keys, or after the window. `eps` is the value the type
+/// fixes, or `2.0` for a type the catalog does not have.
 pub(crate) fn daily_tls_definition(
     (type_id, group_by, threat_role): (&str, &str, &str),
     sources: &[&str],
@@ -223,6 +224,7 @@ pub(crate) fn daily_tls_definition(
     address: &str,
     extra: &str,
 ) -> String {
+    let eps = fixed_eps(type_id).unwrap_or(2.0);
     let template = format!(
         r#"type = "{type_id}"
 type_version = 1
@@ -234,7 +236,7 @@ window_end = "{end}"
 batch_size = 1000000
 max_event_id_num = 50
 algorithm = "dbscan"
-eps = 2.0
+eps = {eps:?}
 precision = 2
 numbers_of_top_n = []
 slot_size = 300
@@ -250,6 +252,19 @@ transform = "none"
         data_store = data_store(server_name, address),
     );
     with_extra(&template, extra)
+}
+
+/// Returns the `eps` the time-series type `type_id` fixes, or `None` if the
+/// catalog has no such type or the type fixes no `eps`.
+fn fixed_eps(type_id: &str) -> Option<f64> {
+    review_database::time_series_type(type_id)?
+        .fixed
+        .iter()
+        .find(|fixed| fixed.key == "eps")
+        .and_then(|fixed| match fixed.value {
+            review_database::DefinitionValue::Float(eps) => Some(eps),
+            _ => None,
+        })
 }
 
 /// Returns a complete `server_daily_tls` version 1 definition, as
