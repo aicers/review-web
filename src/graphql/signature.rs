@@ -262,7 +262,85 @@ struct SignatureEngineStatus {
     indicator_lists: Vec<LoadedIndicatorList>,
     os_gated_skipped: Vec<OsGatedSkipCount>,
     home_net_fallback: bool,
+    /// The detection events the engine cut, one entry per count of the
+    /// report, in report order.
+    truncated: Vec<SignatureTruncatedCount>,
     truncated_overflow: StringNumber<u64>,
+}
+
+/// The number of detection events of one model and one rule or indicator,
+/// from one origin, that an engine cut in one window.
+#[derive(SimpleObject)]
+struct SignatureTruncatedCount {
+    /// The model whose detection events were cut.
+    detection_model: DetectionModel,
+    /// The rule or normalized indicator the cut detection events matched.
+    key: TruncationKey,
+    /// Where the cut detection events came from.
+    origin: TruncationOrigin,
+    /// The start of the window, in nanoseconds since the Unix epoch, UTC.
+    window_start: StringNumber<i64>,
+    /// The number of detection events cut.
+    count: StringNumber<u64>,
+}
+
+impl From<protocol::TruncatedCount> for SignatureTruncatedCount {
+    fn from(value: protocol::TruncatedCount) -> Self {
+        Self {
+            detection_model: value.detection_model.into(),
+            key: value.key.into(),
+            origin: value.origin.into(),
+            window_start: StringNumber(value.window_start),
+            count: StringNumber(value.count),
+        }
+    }
+}
+
+/// A network record's originator address.
+#[derive(SimpleObject)]
+struct AddrTruncationOrigin {
+    /// The address, as text.
+    addr: String,
+}
+
+/// A host record's endpoint id.
+#[derive(SimpleObject)]
+struct EndpointTruncationOrigin {
+    /// The endpoint id, a hyphenated UUID.
+    endpoint_id: String,
+}
+
+/// The sensor name of a record with neither an originator address nor an
+/// endpoint id.
+#[derive(SimpleObject)]
+struct SensorTruncationOrigin {
+    /// The sensor name.
+    sensor: String,
+}
+
+/// Where the detection events a truncated count counts came from.
+#[derive(Union)]
+enum TruncationOrigin {
+    Addr(AddrTruncationOrigin),
+    Endpoint(EndpointTruncationOrigin),
+    Sensor(SensorTruncationOrigin),
+}
+
+impl From<protocol::TruncationOrigin> for TruncationOrigin {
+    fn from(value: protocol::TruncationOrigin) -> Self {
+        // No wildcard arm: an origin added to review-protocol must be mapped.
+        match value {
+            protocol::TruncationOrigin::Addr(addr) => Self::Addr(AddrTruncationOrigin {
+                addr: addr.to_string(),
+            }),
+            protocol::TruncationOrigin::Endpoint(id) => Self::Endpoint(EndpointTruncationOrigin {
+                endpoint_id: id.hyphenated().to_string(),
+            }),
+            protocol::TruncationOrigin::Sensor(sensor) => {
+                Self::Sensor(SensorTruncationOrigin { sensor })
+            }
+        }
+    }
 }
 
 /// A rule, by its source and id.
@@ -494,6 +572,12 @@ impl SignatureQuery {
                     })
                     .collect(),
                 home_net_fallback: status.report.home_net_fallback,
+                truncated: status
+                    .report
+                    .truncated
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
                 truncated_overflow: StringNumber(status.report.truncated_overflow),
             });
         }

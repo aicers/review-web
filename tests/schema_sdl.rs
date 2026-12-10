@@ -868,6 +868,12 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "THREAT_FEED_MATCH",
             "AGENTIC_ATTACK_SIGNATURE",
             "AGENTIC_ATTACK_INDICATOR",
+            "HOST_LOGON_BRUTE_FORCE",
+            "PASSWORD_SPRAY",
+            "DEFENDER_ALERT",
+            "KERBEROASTING",
+            "HOST_STATE_CHANGE",
+            "ENDPOINT_TELEMETRY_GAP",
         ],
         "{REGENERATE}"
     );
@@ -1071,6 +1077,7 @@ fn endpoint_members_keep_their_positions_around_arp() {
             "SYSMON_ERROR",
             "AMSI",
             "ETW",
+            "HOST_STATE",
         ]
     );
 
@@ -1188,6 +1195,12 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "ThreatFeedMatchDetail",
             "AgenticAttackSignatureDetail",
             "AgenticAttackIndicatorDetail",
+            "HostLogonBruteForceDetail",
+            "PasswordSprayDetail",
+            "DefenderAlertDetail",
+            "KerberoastingDetail",
+            "HostStateChangeDetail",
+            "EndpointTelemetryGapDetail",
         ]
     );
 }
@@ -1404,4 +1417,161 @@ fn indicator_list_operations_sit_beside_the_model_indicator_ones() {
     ] {
         assert!(mutation.contains(field), "{field}: {REGENERATE}");
     }
+}
+
+/// The host record details and truncation origins expose every protocol
+/// field, wide integers and times as `StringNumber`.
+#[test]
+#[allow(clippy::too_many_lines)] // One table lists every new type's fields.
+fn host_record_details_and_truncation_origins_have_the_protocol_shapes() {
+    let sdl = rendered_sdl();
+    let fields = |header: &str| -> Vec<String> {
+        definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            // A field line starts with its name; a description line may hold
+            // a colon too, but after a space.
+            .filter(|line| {
+                line.split_once(':').is_some_and(|(name, _)| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())
+                })
+            })
+            .map(ToString::to_string)
+            .collect()
+    };
+    for (header, expected) in [
+        (
+            "type HostLogonBruteForceDetail {",
+            vec![
+                "osFamily: String!",
+                "account: String!",
+                "failures: StringNumber!",
+                "logonTypes: [StringNumber!]!",
+                "statuses: [LogonStatus!]!",
+                "succeededAt: StringNumber",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "type LogonStatus {",
+            vec!["status: String!", "subStatus: String!"],
+        ),
+        (
+            "type PasswordSprayDetail {",
+            vec![
+                "accounts: StringNumber!",
+                "accountSample: [String!]!",
+                "failures: StringNumber!",
+                "endpoints: [String!]!",
+                "endpointsTotal: StringNumber!",
+                "succeeded: [PasswordSpraySuccess!]!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "type PasswordSpraySuccess {",
+            vec![
+                "endpointId: String!",
+                "account: String!",
+                "time: StringNumber!",
+            ],
+        ),
+        (
+            "type DefenderAlertDetail {",
+            vec![
+                "eventId: StringNumber!",
+                "threatName: String",
+                "threatId: String",
+                "severity: String",
+                "category: String",
+                "detectionId: String",
+                "detectionUser: String",
+                "processName: String",
+                "action: String",
+                "errorCode: String",
+                "origin: String",
+                "engineVersion: String",
+                "signatureVersion: String",
+                "paths: [String!]!",
+            ],
+        ),
+        (
+            "type KerberoastingDetail {",
+            vec![
+                "dcEndpointIds: [String!]!",
+                "account: String!",
+                "services: StringNumber!",
+                "serviceSample: [String!]!",
+                "encryptionTypes: [String!]!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "type HostStateChangeDetail {",
+            vec![
+                "table: String!",
+                "change: HostStateChangeKind!",
+                "key: String!",
+                "before: String",
+                "after: String!",
+                "baselineSnapshot: StringNumber!",
+                "baselineTime: StringNumber!",
+                "snapshot: StringNumber!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "type EndpointTelemetryGapDetail {",
+            vec![
+                "lastReceived: StringNumber!",
+                "quietSince: StringNumber!",
+                "lastHeaderTime: StringNumber!",
+                "matchedIp: String!",
+                "networkSensor: String!",
+                "firstConnAfterGap: StringNumber!",
+                "connCount: StringNumber!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "type SignatureTruncatedCount {",
+            vec![
+                "detectionModel: DetectionModel!",
+                "key: TruncationKey!",
+                "origin: TruncationOrigin!",
+                "windowStart: StringNumber!",
+                "count: StringNumber!",
+            ],
+        ),
+        ("type AddrTruncationOrigin {", vec!["addr: String!"]),
+        (
+            "type EndpointTruncationOrigin {",
+            vec!["endpointId: String!"],
+        ),
+        ("type SensorTruncationOrigin {", vec!["sensor: String!"]),
+    ] {
+        assert_eq!(fields(header), expected, "{header}: {REGENERATE}");
+    }
+    assert_eq!(
+        enum_values(&sdl, "HostStateChangeKind"),
+        ["ADDED", "MODIFIED", "MEMBER_ADDED", "DISABLED"]
+    );
+    assert_eq!(
+        union_members(&sdl, "TruncationOrigin"),
+        [
+            "AddrTruncationOrigin",
+            "EndpointTruncationOrigin",
+            "SensorTruncationOrigin",
+        ]
+    );
+    let status = fields("type SignatureEngineStatus {");
+    let overflow = status
+        .iter()
+        .position(|field| field == "truncatedOverflow: StringNumber!")
+        .expect("truncatedOverflow is kept");
+    assert_eq!(
+        status.get(overflow - 1).map(String::as_str),
+        Some("truncated: [SignatureTruncatedCount!]!"),
+        "{REGENERATE}"
+    );
 }

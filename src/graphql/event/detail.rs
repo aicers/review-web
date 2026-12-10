@@ -5,11 +5,12 @@
 //! holding nothing exposes only its detection model. An integer type wider
 //! than a signed 32-bit integer is a `StringNumber`.
 
-use async_graphql::{Object, SimpleObject, StringNumber, Union};
-use review_protocol::types as protocol;
+use async_graphql::{Enum, Object, SimpleObject, StringNumber, Union};
+use review_protocol::types::{self as protocol, raw_event};
+use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
 use super::{
-    body::{ArpBody, mac_address},
+    body::{ArpBody, mac_address, os_family_name},
     detection::EndpointRole,
 };
 use crate::graphql::{
@@ -50,6 +51,12 @@ pub(super) enum Detail<'a> {
     ThreatFeedMatch(ThreatFeedMatchDetail<'a>),
     AgenticAttackSignature(AgenticAttackSignatureDetail<'a>),
     AgenticAttackIndicator(AgenticAttackIndicatorDetail<'a>),
+    HostLogonBruteForce(HostLogonBruteForceDetail<'a>),
+    PasswordSpray(PasswordSprayDetail<'a>),
+    DefenderAlert(DefenderAlertDetail<'a>),
+    Kerberoasting(KerberoastingDetail<'a>),
+    HostStateChange(HostStateChangeDetail<'a>),
+    EndpointTelemetryGap(EndpointTelemetryGapDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
@@ -124,6 +131,24 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
             }
             protocol::Detail::AgenticAttackIndicator(detail) => {
                 Self::AgenticAttackIndicator(AgenticAttackIndicatorDetail(detail))
+            }
+            protocol::Detail::HostLogonBruteForce(detail) => {
+                Self::HostLogonBruteForce(HostLogonBruteForceDetail(detail))
+            }
+            protocol::Detail::PasswordSpray(detail) => {
+                Self::PasswordSpray(PasswordSprayDetail(detail))
+            }
+            protocol::Detail::DefenderAlert(detail) => {
+                Self::DefenderAlert(DefenderAlertDetail(detail))
+            }
+            protocol::Detail::Kerberoasting(detail) => {
+                Self::Kerberoasting(KerberoastingDetail(detail))
+            }
+            protocol::Detail::HostStateChange(detail) => {
+                Self::HostStateChange(HostStateChangeDetail(detail))
+            }
+            protocol::Detail::EndpointTelemetryGap(detail) => {
+                Self::EndpointTelemetryGap(EndpointTelemetryGapDetail(detail))
             }
         }
     }
@@ -930,5 +955,440 @@ impl RogueDhcpServerDetail<'_> {
 
     async fn closed_early(&self) -> bool {
         self.0.closed_early
+    }
+}
+
+/// The detail of a `HostLogonBruteForce` detection event: failed logons to
+/// one account on one endpoint.
+pub(super) struct HostLogonBruteForceDetail<'a>(&'a protocol::HostLogonBruteForceDetail);
+
+/// The detail of a `HostLogonBruteForce` detection event: failed logons to
+/// one account on one endpoint.
+#[Object]
+impl HostLogonBruteForceDetail<'_> {
+    /// The endpoint's operating system family: `windows`, `linux`, `macos`
+    /// or another value as sent.
+    async fn os_family(&self) -> &str {
+        os_family_name(&self.0.os_family)
+    }
+
+    /// The account the failed logons named.
+    async fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// The number of failed logons.
+    async fn failures(&self) -> StringNumber<u64> {
+        StringNumber(self.0.failures)
+    }
+
+    /// The Windows logon types seen; empty on Linux.
+    async fn logon_types(&self) -> Vec<StringNumber<u32>> {
+        self.0
+            .logon_types
+            .iter()
+            .copied()
+            .map(StringNumber)
+            .collect()
+    }
+
+    /// The Windows `Status` and `SubStatus` pairs seen; empty on Linux.
+    async fn statuses(&self) -> Vec<LogonStatus<'_>> {
+        self.0
+            .statuses
+            .iter()
+            .map(|(status, sub_status)| LogonStatus { status, sub_status })
+            .collect()
+    }
+
+    /// When a logon to the account then succeeded, in nanoseconds since the
+    /// Unix epoch; null when none did.
+    async fn succeeded_at(&self) -> Option<StringNumber<i64>> {
+        self.0.succeeded_at.map(StringNumber)
+    }
+
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// A Windows `Status` and `SubStatus` pair of a failed logon.
+#[derive(SimpleObject)]
+pub(super) struct LogonStatus<'a> {
+    /// The `Status` code, as sent.
+    status: &'a str,
+    /// The `SubStatus` code, as sent.
+    sub_status: &'a str,
+}
+
+/// The detail of a `PasswordSpray` detection event: failed logons from one
+/// remote source to many accounts, across endpoints.
+pub(super) struct PasswordSprayDetail<'a>(&'a protocol::PasswordSprayDetail);
+
+/// The detail of a `PasswordSpray` detection event: failed logons from one
+/// remote source to many accounts, across endpoints.
+#[Object]
+impl PasswordSprayDetail<'_> {
+    /// The number of distinct accounts tried.
+    async fn accounts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.accounts)
+    }
+
+    /// Some of the accounts tried.
+    async fn account_sample(&self) -> &[String] {
+        &self.0.account_sample
+    }
+
+    /// The number of failed logons.
+    async fn failures(&self) -> StringNumber<u64> {
+        StringNumber(self.0.failures)
+    }
+
+    /// Ids of the endpoints the logons targeted, as hyphenated UUIDs.
+    async fn endpoints(&self) -> Vec<String> {
+        self.0
+            .endpoints
+            .iter()
+            .map(|id| id.hyphenated().to_string())
+            .collect()
+    }
+
+    /// The number of distinct endpoints the logons targeted.
+    async fn endpoints_total(&self) -> StringNumber<u64> {
+        StringNumber(self.0.endpoints_total)
+    }
+
+    /// The logons that succeeded.
+    async fn succeeded(&self) -> Vec<PasswordSpraySuccess<'_>> {
+        self.0.succeeded.iter().map(PasswordSpraySuccess).collect()
+    }
+
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// A logon that succeeded during a password spray.
+pub(super) struct PasswordSpraySuccess<'a>(&'a protocol::PasswordSpraySuccess);
+
+/// A logon that succeeded during a password spray.
+#[Object]
+impl PasswordSpraySuccess<'_> {
+    /// The id of the endpoint logged on to, as a hyphenated UUID.
+    async fn endpoint_id(&self) -> String {
+        self.0.endpoint_id.hyphenated().to_string()
+    }
+
+    /// The account logged on as.
+    async fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// When the logon succeeded, in nanoseconds since the Unix epoch.
+    async fn time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.time)
+    }
+}
+
+/// The detail of a `DefenderAlert` detection event: Windows event 1116 or
+/// 1117 from Microsoft Defender. Each text field is null when the record
+/// lacks it.
+pub(super) struct DefenderAlertDetail<'a>(&'a protocol::DefenderAlertDetail);
+
+/// The detail of a `DefenderAlert` detection event: Windows event 1116 or
+/// 1117 from Microsoft Defender. Each text field is null when the record
+/// lacks it.
+#[Object]
+impl DefenderAlertDetail<'_> {
+    /// The Windows event id, 1116 or 1117.
+    async fn event_id(&self) -> StringNumber<u32> {
+        StringNumber(self.0.event_id)
+    }
+
+    /// The threat's name.
+    async fn threat_name(&self) -> Option<&str> {
+        self.0.threat_name.as_deref()
+    }
+
+    /// The threat's id.
+    async fn threat_id(&self) -> Option<&str> {
+        self.0.threat_id.as_deref()
+    }
+
+    /// The severity name.
+    async fn severity(&self) -> Option<&str> {
+        self.0.severity.as_deref()
+    }
+
+    /// The threat's category.
+    async fn category(&self) -> Option<&str> {
+        self.0.category.as_deref()
+    }
+
+    /// The detection's id.
+    async fn detection_id(&self) -> Option<&str> {
+        self.0.detection_id.as_deref()
+    }
+
+    /// The user the detection names.
+    async fn detection_user(&self) -> Option<&str> {
+        self.0.detection_user.as_deref()
+    }
+
+    /// The process name the detection names.
+    async fn process_name(&self) -> Option<&str> {
+        self.0.process_name.as_deref()
+    }
+
+    /// The action taken.
+    async fn action(&self) -> Option<&str> {
+        self.0.action.as_deref()
+    }
+
+    /// The error code.
+    async fn error_code(&self) -> Option<&str> {
+        self.0.error_code.as_deref()
+    }
+
+    /// The detection origin.
+    async fn origin(&self) -> Option<&str> {
+        self.0.origin.as_deref()
+    }
+
+    /// The engine version.
+    async fn engine_version(&self) -> Option<&str> {
+        self.0.engine_version.as_deref()
+    }
+
+    /// The signature version.
+    async fn signature_version(&self) -> Option<&str> {
+        self.0.signature_version.as_deref()
+    }
+
+    /// The paths the detection names.
+    async fn paths(&self) -> &[String] {
+        &self.0.paths
+    }
+}
+
+/// The detail of a `Kerberoasting` detection event: Kerberos service tickets
+/// one client requested for many service names.
+pub(super) struct KerberoastingDetail<'a>(&'a protocol::KerberoastingDetail);
+
+/// The detail of a `Kerberoasting` detection event: Kerberos service tickets
+/// one client requested for many service names.
+#[Object]
+impl KerberoastingDetail<'_> {
+    /// Ids of the domain controllers whose records were counted, as
+    /// hyphenated UUIDs.
+    async fn dc_endpoint_ids(&self) -> Vec<String> {
+        self.0
+            .dc_endpoint_ids
+            .iter()
+            .map(|id| id.hyphenated().to_string())
+            .collect()
+    }
+
+    /// The account that requested the service tickets.
+    async fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// The number of distinct service names requested.
+    async fn services(&self) -> StringNumber<u64> {
+        StringNumber(self.0.services)
+    }
+
+    /// Some of the service names requested.
+    async fn service_sample(&self) -> &[String] {
+        &self.0.service_sample
+    }
+
+    /// The ticket encryption types seen.
+    async fn encryption_types(&self) -> &[String] {
+        &self.0.encryption_types
+    }
+
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// How a host state row departs from the baseline.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::HostStateChange")]
+pub(super) enum HostStateChangeKind {
+    /// The row is not in the baseline.
+    Added,
+    /// The row's fields differ from the baseline's.
+    Modified,
+    /// The row gained a member.
+    MemberAdded,
+    /// The row became disabled.
+    Disabled,
+}
+
+/// The detail of a `HostStateChange` detection event: one row of a host state
+/// table that departs from the baseline snapshot.
+pub(super) struct HostStateChangeDetail<'a>(&'a protocol::HostStateChangeDetail);
+
+/// The detail of a `HostStateChange` detection event: one row of a host state
+/// table that departs from the baseline snapshot.
+///
+/// `key`, `before` and `after` are each one JSON object written as a string,
+/// with one member per field in stored order: text as a JSON string, an
+/// integer as a JSON integer with every digit kept, a boolean as a JSON
+/// boolean, a list as an array and nested fields as a nested object.
+#[Object]
+impl HostStateChangeDetail<'_> {
+    /// The host state table, such as `startup_item` or `listening_port`.
+    async fn table(&self) -> &str {
+        &self.0.table
+    }
+
+    /// How the row departs from the baseline.
+    async fn change(&self) -> HostStateChangeKind {
+        self.0.change.into()
+    }
+
+    /// The row's key fields, as a JSON object.
+    async fn key(&self) -> async_graphql::Result<String> {
+        Ok(host_state_json(&self.0.key)?)
+    }
+
+    /// The row in the baseline, as a JSON object; null when the baseline has
+    /// no such row.
+    async fn before(&self) -> async_graphql::Result<Option<String>> {
+        Ok(self.0.before.as_deref().map(host_state_json).transpose()?)
+    }
+
+    /// The row in the current snapshot, as a JSON object.
+    async fn after(&self) -> async_graphql::Result<String> {
+        Ok(host_state_json(&self.0.after)?)
+    }
+
+    /// The baseline snapshot's number.
+    async fn baseline_snapshot(&self) -> StringNumber<u64> {
+        StringNumber(self.0.baseline_snapshot)
+    }
+
+    /// The baseline snapshot's time, in nanoseconds since the Unix epoch.
+    async fn baseline_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.baseline_time)
+    }
+
+    /// The current snapshot's number.
+    async fn snapshot(&self) -> StringNumber<u64> {
+        StringNumber(self.0.snapshot)
+    }
+
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// Writes host state fields as one JSON object, one member per field in
+/// stored order.
+fn host_state_json(fields: &[(String, raw_event::HostStateValue)]) -> serde_json::Result<String> {
+    serde_json::to_string(&HostStateFields(fields))
+}
+
+/// Host state fields serialized as a JSON object that keeps their order.
+struct HostStateFields<'a>(&'a [(String, raw_event::HostStateValue)]);
+
+impl Serialize for HostStateFields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, value) in self.0 {
+            map.serialize_entry(name, &HostStateJsonValue(value))?;
+        }
+        map.end()
+    }
+}
+
+/// A host state value serialized as the JSON value of its variant.
+struct HostStateJsonValue<'a>(&'a raw_event::HostStateValue);
+
+impl Serialize for HostStateJsonValue<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            raw_event::HostStateValue::Text(text) => serializer.serialize_str(text),
+            raw_event::HostStateValue::Int(int) => serializer.serialize_i64(*int),
+            raw_event::HostStateValue::Bool(bool) => serializer.serialize_bool(*bool),
+            raw_event::HostStateValue::List(values) => {
+                let mut seq = serializer.serialize_seq(Some(values.len()))?;
+                for value in values {
+                    seq.serialize_element(&HostStateJsonValue(value))?;
+                }
+                seq.end()
+            }
+            raw_event::HostStateValue::Fields(fields) => {
+                HostStateFields(fields).serialize(serializer)
+            }
+        }
+    }
+}
+
+/// The detail of an `EndpointTelemetryGap` detection event: an endpoint whose
+/// host records stopped arriving while its address still made network
+/// connections.
+pub(super) struct EndpointTelemetryGapDetail<'a>(&'a protocol::EndpointTelemetryGapDetail);
+
+/// The detail of an `EndpointTelemetryGap` detection event: an endpoint whose
+/// host records stopped arriving while its address still made network
+/// connections.
+#[Object]
+impl EndpointTelemetryGapDetail<'_> {
+    /// When a record from the endpoint was last received, in nanoseconds
+    /// since the Unix epoch.
+    async fn last_received(&self) -> StringNumber<i64> {
+        StringNumber(self.0.last_received)
+    }
+
+    /// Since when the endpoint has been quiet, in nanoseconds since the Unix
+    /// epoch.
+    async fn quiet_since(&self) -> StringNumber<i64> {
+        StringNumber(self.0.quiet_since)
+    }
+
+    /// The time of the endpoint's last known host header, in nanoseconds
+    /// since the Unix epoch.
+    async fn last_header_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.last_header_time)
+    }
+
+    /// The endpoint address the network connections matched.
+    async fn matched_ip(&self) -> String {
+        self.0.matched_ip.to_string()
+    }
+
+    /// The network sensor that saw the connections.
+    async fn network_sensor(&self) -> &str {
+        &self.0.network_sensor
+    }
+
+    /// The time of the first connection after the gap began, in nanoseconds
+    /// since the Unix epoch.
+    async fn first_conn_after_gap(&self) -> StringNumber<i64> {
+        StringNumber(self.0.first_conn_after_gap)
+    }
+
+    /// The number of connections seen during the gap.
+    async fn conn_count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.conn_count)
+    }
+
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
     }
 }

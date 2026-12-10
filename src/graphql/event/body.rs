@@ -3321,12 +3321,7 @@ impl SentaEndpointHeader<'_> {
     /// The operating system family: `windows`, `linux`, `macos` or another
     /// value as sent.
     async fn os_family(&self) -> &str {
-        match &self.0.os_family {
-            raw_event::OsFamily::Windows => "windows",
-            raw_event::OsFamily::Linux => "linux",
-            raw_event::OsFamily::Macos => "macos",
-            raw_event::OsFamily::Other(family) => family,
-        }
+        os_family_name(&self.0.os_family)
     }
 
     /// The operating system version.
@@ -3817,5 +3812,16 @@ impl EtwBody<'_> {
 
     async fn endpoint(&self) -> SentaEndpointHeader<'_> {
         SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// Returns the name of an operating system family: `windows`, `linux`,
+/// `macos` or another value as sent.
+pub(super) fn os_family_name(family: &raw_event::OsFamily) -> &str {
+    match family {
+        raw_event::OsFamily::Windows => "windows",
+        raw_event::OsFamily::Linux => "linux",
+        raw_event::OsFamily::Macos => "macos",
+        raw_event::OsFamily::Other(family) => family,
     }
 }

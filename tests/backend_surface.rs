@@ -230,6 +230,8 @@ impl PackageDeployer for OutsideDeployer {
             lifecycle: ProtocolLifecycle::Running,
             bound_addrs: vec![],
             privilege_profile: None,
+            managed_config_digest: None,
+            managed_config_listen_port: None,
         })
     }
 

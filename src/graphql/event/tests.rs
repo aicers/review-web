@@ -2691,6 +2691,12 @@ mod detection_event {
             "ThreatFeedMatch",
             "AgenticAttackSignature",
             "AgenticAttackIndicator",
+            "HostLogonBruteForce",
+            "PasswordSpray",
+            "DefenderAlert",
+            "Kerberoasting",
+            "HostStateChange",
+            "EndpointTelemetryGap",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -7282,6 +7288,109 @@ mod endpoint_customer_scope {
         );
     }
 
+    /// A `PasswordSpray` or `Kerberoasting` event has a host subject, the
+    /// remote address, and names an endpoint as its sensor; the event belongs
+    /// to that endpoint's customer.
+    #[tokio::test]
+    async fn host_subject_events_with_an_endpoint_sensor_belong_to_its_customer() {
+        use review_protocol::types::{KerberoastingDetail, PasswordSprayDetail};
+
+        let schema = TestSchema::new().await;
+        let keys: Vec<i128> = {
+            let store = schema.store();
+            insert_node(&store, CUSTOMER_A, "a", "a.example.com");
+            insert_node(&store, CUSTOMER_B, "b", "b.example.com");
+            enroll(&store, CUSTOMER_A, ENDPOINT_A);
+            enroll(&store, CUSTOMER_B, ENDPOINT_B);
+            let spray = Detail::PasswordSpray(PasswordSprayDetail {
+                accounts: 20,
+                account_sample: vec!["alice".to_string()],
+                failures: 40,
+                endpoints: vec![uuid(ENDPOINT_A)],
+                endpoints_total: 1,
+                succeeded: Vec::new(),
+                truncated: 0,
+            });
+            let kerberoasting = Detail::Kerberoasting(KerberoastingDetail {
+                dc_endpoint_ids: vec![uuid(ENDPOINT_B)],
+                account: "svc".to_string(),
+                services: 12,
+                service_sample: vec!["MSSQLSvc/db".to_string()],
+                encryption_types: vec!["0x17".to_string()],
+                truncated: 0,
+            });
+            let events = store.events();
+            [
+                (0, ENDPOINT_A, spray.clone()),
+                (1, ENDPOINT_B, spray),
+                (2, ENDPOINT_A, kerberoasting.clone()),
+                (3, ENDPOINT_B, kerberoasting),
+            ]
+            .into_iter()
+            .map(|(second, endpoint, detail)| {
+                let mut event = subject_event(
+                    at(second),
+                    Some(endpoint),
+                    PrimarySubject::Host {
+                        ip: "203.0.113.9".parse().unwrap(),
+                        role: ThreatRole::Actor,
+                    },
+                    Vec::new(),
+                    detail,
+                );
+                event.raw_event_kind = RawEventKind::WindowsEventLog;
+                events.put_event(&event).unwrap()
+            })
+            .collect()
+        };
+
+        let list = "{ eventList(filter: {}) {
+            totalCount edges { node { sensor detectionModel time } }
+        } }";
+        for (caller, expected) in [
+            (Caller::Scoped(&[CUSTOMER_A]), vec![0, 2]),
+            (Caller::Scoped(&[CUSTOMER_B]), vec![1, 3]),
+            (Caller::Scoped(&[CUSTOMER_A, CUSTOMER_B]), vec![0, 1, 2, 3]),
+            (Caller::Unscoped, vec![0, 1, 2, 3]),
+        ] {
+            let data = run(&schema, caller, list).await;
+            let nodes: Vec<Value> = data["eventList"]["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|edge| edge["node"].clone())
+                .collect();
+            let expected_nodes: Vec<Value> = expected
+                .iter()
+                .map(|&index: &i64| {
+                    let sensor = if index % 2 == 0 { ENDPOINT_A } else { ENDPOINT_B };
+                    let model = if index < 2 { "PASSWORD_SPRAY" } else { "KERBEROASTING" };
+                    json!({ "sensor": sensor, "detectionModel": model, "time": at(index).to_string() })
+                })
+                .collect();
+            assert_eq!(nodes, expected_nodes, "{caller:?}");
+            assert_eq!(
+                data["eventList"]["totalCount"],
+                expected.len().to_string(),
+                "{caller:?}"
+            );
+            for (index, key) in keys.iter().enumerate() {
+                let data = run(
+                    &schema,
+                    caller,
+                    &format!(r#"{{ event(id: "{key}") {{ sensor }} }}"#),
+                )
+                .await;
+                let index = i64::try_from(index).unwrap();
+                assert_eq!(
+                    !data["event"].is_null(),
+                    expected.contains(&index),
+                    "{caller:?}, event {index}"
+                );
+            }
+        }
+    }
+
     fn owned(network_type: NetworkType, cidr: &str) -> OwnedNetwork {
         OwnedNetwork {
             name: cidr.to_string(),
@@ -7435,4 +7544,604 @@ async fn retired_inline_triage_connection_is_absent() {
             "policy": { "name": "EventTriagePolicyInput" },
         })
     );
+}
+
+mod host_record_details {
+    use review_protocol::types::{
+        DefenderAlertDetail, EndpointTelemetryGapDetail, HostLogonBruteForceDetail,
+        HostStateChange, HostStateChangeDetail, KerberoastingDetail, PasswordSprayDetail,
+        PasswordSpraySuccess, PrimarySubject, RawEventBody, RawEventKind, ThreatRole, raw_event,
+    };
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::graphql::event_test_support::{raw_event, subject_event};
+
+    const ENDPOINT: &str = "00000000-0000-0000-0000-0000000000a1";
+    const ENDPOINT_2: &str = "00000000-0000-0000-0000-0000000000a2";
+    /// Above 2^53, where a JSON number would lose precision.
+    const WIDE: u64 = (1 << 53) + 1;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(1_700_000_000 + second).expect("a test time")
+    }
+
+    fn uuid(text: &str) -> Uuid {
+        text.parse().expect("a test endpoint id")
+    }
+
+    fn endpoint_subject() -> PrimarySubject {
+        PrimarySubject::Endpoint {
+            endpoint_id: uuid(ENDPOINT),
+            ips: Vec::new(),
+            default_route_ip: None,
+            net_state_source: raw_event::NetStateSource::Unknown,
+            role: ThreatRole::Target,
+        }
+    }
+
+    fn host_subject() -> PrimarySubject {
+        PrimarySubject::Host {
+            ip: "203.0.113.9".parse().unwrap(),
+            role: ThreatRole::Actor,
+        }
+    }
+
+    /// Stores `events` and returns the `detectionModel` and `detail { fields
+    /// }` of every stored event, in key order.
+    async fn stored_details(events: Vec<DetectionEvent>, fields: &str) -> Vec<Value> {
+        let schema = TestSchema::new().await;
+        {
+            let store = schema.store();
+            let db = store.events();
+            for event in &events {
+                db.put_event(event).unwrap();
+            }
+        }
+        let query = format!(
+            "{{ eventList(filter: {{}}) {{ edges {{ node {{
+                detectionModel detail {{ __typename {fields} }}
+            }} }} }} }}"
+        );
+        let res = schema.execute_as_system_admin(&query).await;
+        assert!(res.errors.is_empty(), "{query}: {:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        data["eventList"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"].clone())
+            .collect()
+    }
+
+    fn subject(
+        second: i64,
+        primary: PrimarySubject,
+        kind: RawEventKind,
+        detail: Detail,
+    ) -> DetectionEvent {
+        let mut event = subject_event(at(second), Some(ENDPOINT), primary, Vec::new(), detail);
+        event.raw_event_kind = kind;
+        event
+    }
+
+    #[tokio::test]
+    async fn host_logon_brute_force_details_are_returned_exactly() {
+        let events = vec![
+            subject(
+                0,
+                endpoint_subject(),
+                RawEventKind::WindowsEventLog,
+                Detail::HostLogonBruteForce(HostLogonBruteForceDetail {
+                    os_family: raw_event::OsFamily::Windows,
+                    account: "alice".to_string(),
+                    failures: WIDE,
+                    logon_types: vec![3, 10, u32::MAX],
+                    statuses: vec![
+                        ("0xC000006D".to_string(), "0xC000006A".to_string()),
+                        ("0xC000006D".to_string(), "0xC0000064".to_string()),
+                    ],
+                    succeeded_at: Some(i64::MIN),
+                    truncated: u64::MAX,
+                }),
+            ),
+            subject(
+                1,
+                endpoint_subject(),
+                RawEventKind::Journald,
+                Detail::HostLogonBruteForce(HostLogonBruteForceDetail {
+                    os_family: raw_event::OsFamily::Other("freebsd".to_string()),
+                    account: "root".to_string(),
+                    failures: 5,
+                    logon_types: Vec::new(),
+                    statuses: Vec::new(),
+                    succeeded_at: None,
+                    truncated: 0,
+                }),
+            ),
+            subject(
+                2,
+                endpoint_subject(),
+                RawEventKind::Journald,
+                Detail::HostLogonBruteForce(HostLogonBruteForceDetail {
+                    os_family: raw_event::OsFamily::Linux,
+                    account: "bob".to_string(),
+                    failures: 6,
+                    logon_types: Vec::new(),
+                    statuses: Vec::new(),
+                    succeeded_at: Some(1_700_000_002_000_000_000),
+                    truncated: 0,
+                }),
+            ),
+        ];
+        let fields = "... on HostLogonBruteForceDetail {
+            osFamily account failures logonTypes statuses { status subStatus }
+            succeededAt truncated
+        }";
+        assert_eq!(
+            stored_details(events, fields).await,
+            [
+                json!({ "detectionModel": "HOST_LOGON_BRUTE_FORCE", "detail": {
+                    "__typename": "HostLogonBruteForceDetail",
+                    "osFamily": "windows",
+                    "account": "alice",
+                    "failures": WIDE.to_string(),
+                    "logonTypes": ["3", "10", u32::MAX.to_string()],
+                    "statuses": [
+                        { "status": "0xC000006D", "subStatus": "0xC000006A" },
+                        { "status": "0xC000006D", "subStatus": "0xC0000064" },
+                    ],
+                    "succeededAt": i64::MIN.to_string(),
+                    "truncated": u64::MAX.to_string(),
+                } }),
+                json!({ "detectionModel": "HOST_LOGON_BRUTE_FORCE", "detail": {
+                    "__typename": "HostLogonBruteForceDetail",
+                    "osFamily": "freebsd",
+                    "account": "root",
+                    "failures": "5",
+                    "logonTypes": [],
+                    "statuses": [],
+                    "succeededAt": null,
+                    "truncated": "0",
+                } }),
+                json!({ "detectionModel": "HOST_LOGON_BRUTE_FORCE", "detail": {
+                    "__typename": "HostLogonBruteForceDetail",
+                    "osFamily": "linux",
+                    "account": "bob",
+                    "failures": "6",
+                    "logonTypes": [],
+                    "statuses": [],
+                    "succeededAt": "1700000002000000000",
+                    "truncated": "0",
+                } }),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn password_spray_details_are_returned_exactly() {
+        let events = vec![subject(
+            0,
+            host_subject(),
+            RawEventKind::WindowsEventLog,
+            Detail::PasswordSpray(PasswordSprayDetail {
+                accounts: WIDE,
+                account_sample: vec!["alice".to_string(), "bob".to_string()],
+                failures: 40,
+                endpoints: vec![uuid(ENDPOINT), uuid(ENDPOINT_2)],
+                endpoints_total: 2,
+                succeeded: vec![PasswordSpraySuccess {
+                    endpoint_id: uuid(ENDPOINT_2),
+                    account: "bob".to_string(),
+                    time: i64::MAX,
+                }],
+                truncated: u64::MAX,
+            }),
+        )];
+        let fields = "... on PasswordSprayDetail {
+            accounts accountSample failures endpoints endpointsTotal
+            succeeded { endpointId account time } truncated
+        }";
+        assert_eq!(
+            stored_details(events, fields).await,
+            [json!({ "detectionModel": "PASSWORD_SPRAY", "detail": {
+                "__typename": "PasswordSprayDetail",
+                "accounts": WIDE.to_string(),
+                "accountSample": ["alice", "bob"],
+                "failures": "40",
+                "endpoints": [ENDPOINT, ENDPOINT_2],
+                "endpointsTotal": "2",
+                "succeeded": [
+                    { "endpointId": ENDPOINT_2, "account": "bob", "time": i64::MAX.to_string() },
+                ],
+                "truncated": u64::MAX.to_string(),
+            } })]
+        );
+    }
+
+    fn windows_event_log() -> RawEventBody {
+        RawEventBody::WindowsEventLog(raw_event::WindowsEventLog {
+            channel: Some("Microsoft-Windows-Windows Defender/Operational".to_string()),
+            provider: None,
+            event_id: Some(1116),
+            version: None,
+            level: None,
+            task: None,
+            opcode: None,
+            keywords: None,
+            record_id: None,
+            computer: None,
+            user_sid: None,
+            event_data: None,
+            user_data_xml: None,
+            endpoint: raw_event::EndpointHeader {
+                endpoint_id: uuid(ENDPOINT),
+                stream: Uuid::nil(),
+                seq: 0,
+                event_time: 0,
+                collected_at: 0,
+                clock_offset: None,
+                hostname: "pc.example".to_string(),
+                ips: Vec::new(),
+                default_route_ip: None,
+                net_state_source: raw_event::NetStateSource::Unknown,
+                os_family: raw_event::OsFamily::Windows,
+                os_version: "10".to_string(),
+                collection_mode: raw_event::CollectionMode::Extended,
+                process_key: None,
+                schema: 1,
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn defender_alert_details_are_returned_exactly() {
+        let full = DefenderAlertDetail {
+            event_id: u32::MAX,
+            threat_name: Some("Trojan:Win32/Test".to_string()),
+            threat_id: Some("2147519003".to_string()),
+            severity: Some("Severe".to_string()),
+            category: Some("Trojan".to_string()),
+            detection_id: Some("{11111111-2222-3333-4444-555555555555}".to_string()),
+            detection_user: Some("PC\\alice".to_string()),
+            process_name: Some("C:\\Windows\\explorer.exe".to_string()),
+            action: Some("Quarantine".to_string()),
+            error_code: Some("0x00000000".to_string()),
+            origin: Some("Local machine".to_string()),
+            engine_version: Some("1.1.24030.4".to_string()),
+            signature_version: Some("1.409.1.0".to_string()),
+            paths: vec!["file:_C:\\a.exe".to_string(), "file:_C:\\b.exe".to_string()],
+        };
+        let empty = DefenderAlertDetail {
+            event_id: 1117,
+            threat_name: None,
+            threat_id: None,
+            severity: None,
+            category: None,
+            detection_id: None,
+            detection_user: None,
+            process_name: None,
+            action: None,
+            error_code: None,
+            origin: None,
+            engine_version: None,
+            signature_version: None,
+            paths: Vec::new(),
+        };
+        let events = [full, empty]
+            .into_iter()
+            .zip(0..)
+            .map(|(detail, second)| {
+                raw_event(
+                    at(second),
+                    ENDPOINT,
+                    RawEventKind::WindowsEventLog,
+                    windows_event_log(),
+                    Detail::DefenderAlert(detail),
+                )
+            })
+            .collect();
+        let fields = "... on DefenderAlertDetail {
+            eventId threatName threatId severity category detectionId detectionUser
+            processName action errorCode origin engineVersion signatureVersion paths
+        }";
+        assert_eq!(
+            stored_details(events, fields).await,
+            [
+                json!({ "detectionModel": "DEFENDER_ALERT", "detail": {
+                    "__typename": "DefenderAlertDetail",
+                    "eventId": u32::MAX.to_string(),
+                    "threatName": "Trojan:Win32/Test",
+                    "threatId": "2147519003",
+                    "severity": "Severe",
+                    "category": "Trojan",
+                    "detectionId": "{11111111-2222-3333-4444-555555555555}",
+                    "detectionUser": "PC\\alice",
+                    "processName": "C:\\Windows\\explorer.exe",
+                    "action": "Quarantine",
+                    "errorCode": "0x00000000",
+                    "origin": "Local machine",
+                    "engineVersion": "1.1.24030.4",
+                    "signatureVersion": "1.409.1.0",
+                    "paths": ["file:_C:\\a.exe", "file:_C:\\b.exe"],
+                } }),
+                json!({ "detectionModel": "DEFENDER_ALERT", "detail": {
+                    "__typename": "DefenderAlertDetail",
+                    "eventId": "1117",
+                    "threatName": null,
+                    "threatId": null,
+                    "severity": null,
+                    "category": null,
+                    "detectionId": null,
+                    "detectionUser": null,
+                    "processName": null,
+                    "action": null,
+                    "errorCode": null,
+                    "origin": null,
+                    "engineVersion": null,
+                    "signatureVersion": null,
+                    "paths": [],
+                } }),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn kerberoasting_details_are_returned_exactly() {
+        let events = vec![subject(
+            0,
+            host_subject(),
+            RawEventKind::WindowsEventLog,
+            Detail::Kerberoasting(KerberoastingDetail {
+                dc_endpoint_ids: vec![uuid(ENDPOINT), uuid(ENDPOINT_2)],
+                account: "svc-scan".to_string(),
+                services: WIDE,
+                service_sample: vec!["MSSQLSvc/db1".to_string(), "HTTP/web1".to_string()],
+                encryption_types: vec!["0x17".to_string()],
+                truncated: u64::MAX,
+            }),
+        )];
+        let fields = "... on KerberoastingDetail {
+            dcEndpointIds account services serviceSample encryptionTypes truncated
+        }";
+        assert_eq!(
+            stored_details(events, fields).await,
+            [json!({ "detectionModel": "KERBEROASTING", "detail": {
+                "__typename": "KerberoastingDetail",
+                "dcEndpointIds": [ENDPOINT, ENDPOINT_2],
+                "account": "svc-scan",
+                "services": WIDE.to_string(),
+                "serviceSample": ["MSSQLSvc/db1", "HTTP/web1"],
+                "encryptionTypes": ["0x17"],
+                "truncated": u64::MAX.to_string(),
+            } })]
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One fixture covers every value variant.
+    async fn host_state_change_details_render_rows_as_ordered_json() {
+        use raw_event::HostStateValue::{Bool, Fields, Int, List, Text};
+
+        let text = |value: &str| Text(value.to_string());
+        let field = |name: &str, value: raw_event::HostStateValue| (name.to_string(), value);
+        // Names out of sorted order, so a sorted rendering would differ.
+        let key = vec![
+            field("path", text("C:\\run\\\"x\".exe")),
+            field("name", text("x")),
+        ];
+        let before = vec![
+            field("zeta", Int(i64::MIN)),
+            field("alpha", Int(i64::MAX)),
+            field("enabled", Bool(false)),
+        ];
+        let after = vec![
+            field("zeta", Int(i64::MIN)),
+            field("alpha", Int(i64::MAX)),
+            field("enabled", Bool(true)),
+            field(
+                "members",
+                List(vec![text("a"), Int(-1), Bool(true), List(Vec::new())]),
+            ),
+            field(
+                "owner",
+                Fields(vec![
+                    field("sid", text("S-1-5-18")),
+                    field(
+                        "groups",
+                        List(vec![Fields(vec![
+                            field("id", Int(0)),
+                            field("names", List(vec![text("wheel")])),
+                        ])]),
+                    ),
+                    field("empty", Fields(Vec::new())),
+                ]),
+            ),
+        ];
+        let events = vec![
+            subject(
+                0,
+                endpoint_subject(),
+                RawEventKind::HostState,
+                Detail::HostStateChange(HostStateChangeDetail {
+                    table: "startup_item".to_string(),
+                    change: HostStateChange::Modified,
+                    key: key.clone(),
+                    before: Some(before),
+                    after,
+                    baseline_snapshot: WIDE,
+                    baseline_time: i64::MIN,
+                    snapshot: u64::MAX,
+                    truncated: 3,
+                }),
+            ),
+            subject(
+                1,
+                endpoint_subject(),
+                RawEventKind::HostState,
+                Detail::HostStateChange(HostStateChangeDetail {
+                    table: "listening_port".to_string(),
+                    change: HostStateChange::Added,
+                    key: Vec::new(),
+                    before: None,
+                    after: vec![field("port", Int(4444))],
+                    baseline_snapshot: 1,
+                    baseline_time: 1_700_000_000_000_000_000,
+                    snapshot: 2,
+                    truncated: 0,
+                }),
+            ),
+            subject(
+                2,
+                endpoint_subject(),
+                RawEventKind::HostState,
+                Detail::HostStateChange(HostStateChangeDetail {
+                    table: "group".to_string(),
+                    change: HostStateChange::MemberAdded,
+                    key: key.clone(),
+                    before: Some(Vec::new()),
+                    after: Vec::new(),
+                    baseline_snapshot: 1,
+                    baseline_time: 0,
+                    snapshot: 2,
+                    truncated: 0,
+                }),
+            ),
+            subject(
+                3,
+                endpoint_subject(),
+                RawEventKind::HostState,
+                Detail::HostStateChange(HostStateChangeDetail {
+                    table: "firewall".to_string(),
+                    change: HostStateChange::Disabled,
+                    key,
+                    before: None,
+                    after: Vec::new(),
+                    baseline_snapshot: 1,
+                    baseline_time: 0,
+                    snapshot: 2,
+                    truncated: 0,
+                }),
+            ),
+        ];
+        let fields = "... on HostStateChangeDetail {
+            table change key before after baselineSnapshot baselineTime snapshot truncated
+        }";
+        let details = stored_details(events, fields).await;
+
+        let key_json = r#"{"path":"C:\\run\\\"x\".exe","name":"x"}"#;
+        let before_json =
+            r#"{"zeta":-9223372036854775808,"alpha":9223372036854775807,"enabled":false}"#;
+        let after_json = concat!(
+            r#"{"zeta":-9223372036854775808,"alpha":9223372036854775807,"enabled":true,"#,
+            r#""members":["a",-1,true,[]],"#,
+            r#""owner":{"sid":"S-1-5-18","groups":[{"id":0,"names":["wheel"]}],"empty":{}}}"#,
+        );
+        assert_eq!(
+            details,
+            [
+                json!({ "detectionModel": "HOST_STATE_CHANGE", "detail": {
+                    "__typename": "HostStateChangeDetail",
+                    "table": "startup_item",
+                    "change": "MODIFIED",
+                    "key": key_json,
+                    "before": before_json,
+                    "after": after_json,
+                    "baselineSnapshot": WIDE.to_string(),
+                    "baselineTime": i64::MIN.to_string(),
+                    "snapshot": u64::MAX.to_string(),
+                    "truncated": "3",
+                } }),
+                json!({ "detectionModel": "HOST_STATE_CHANGE", "detail": {
+                    "__typename": "HostStateChangeDetail",
+                    "table": "listening_port",
+                    "change": "ADDED",
+                    "key": "{}",
+                    "before": null,
+                    "after": r#"{"port":4444}"#,
+                    "baselineSnapshot": "1",
+                    "baselineTime": "1700000000000000000",
+                    "snapshot": "2",
+                    "truncated": "0",
+                } }),
+                json!({ "detectionModel": "HOST_STATE_CHANGE", "detail": {
+                    "__typename": "HostStateChangeDetail",
+                    "table": "group",
+                    "change": "MEMBER_ADDED",
+                    "key": key_json,
+                    "before": "{}",
+                    "after": "{}",
+                    "baselineSnapshot": "1",
+                    "baselineTime": "0",
+                    "snapshot": "2",
+                    "truncated": "0",
+                } }),
+                json!({ "detectionModel": "HOST_STATE_CHANGE", "detail": {
+                    "__typename": "HostStateChangeDetail",
+                    "table": "firewall",
+                    "change": "DISABLED",
+                    "key": key_json,
+                    "before": null,
+                    "after": "{}",
+                    "baselineSnapshot": "1",
+                    "baselineTime": "0",
+                    "snapshot": "2",
+                    "truncated": "0",
+                } }),
+            ]
+        );
+
+        // The JSON keeps every digit of the integer extremes once parsed.
+        let after = details[0]["detail"]["after"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(after).unwrap();
+        assert_eq!(parsed["zeta"].as_i64(), Some(i64::MIN));
+        assert_eq!(parsed["alpha"].as_i64(), Some(i64::MAX));
+    }
+
+    #[tokio::test]
+    async fn endpoint_telemetry_gap_details_are_returned_exactly() {
+        let events = ["192.0.2.10", "2001:db8::10"]
+            .into_iter()
+            .zip(0..)
+            .map(|(ip, second)| {
+                subject(
+                    second,
+                    endpoint_subject(),
+                    RawEventKind::Conn,
+                    Detail::EndpointTelemetryGap(EndpointTelemetryGapDetail {
+                        last_received: i64::MIN,
+                        quiet_since: 1_700_000_000_000_000_000,
+                        last_header_time: i64::MAX,
+                        matched_ip: ip.parse().unwrap(),
+                        network_sensor: "piglet.example.com".to_string(),
+                        first_conn_after_gap: 1_700_000_100_000_000_000,
+                        conn_count: WIDE,
+                        truncated: u64::MAX,
+                    }),
+                )
+            })
+            .collect();
+        let fields = "... on EndpointTelemetryGapDetail {
+            lastReceived quietSince lastHeaderTime matchedIp networkSensor
+            firstConnAfterGap connCount truncated
+        }";
+        let expected = |ip: &str| {
+            json!({ "detectionModel": "ENDPOINT_TELEMETRY_GAP", "detail": {
+                "__typename": "EndpointTelemetryGapDetail",
+                "lastReceived": i64::MIN.to_string(),
+                "quietSince": "1700000000000000000",
+                "lastHeaderTime": i64::MAX.to_string(),
+                "matchedIp": ip,
+                "networkSensor": "piglet.example.com",
+                "firstConnAfterGap": "1700000100000000000",
+                "connCount": WIDE.to_string(),
+                "truncated": u64::MAX.to_string(),
+            } })
+        };
+        assert_eq!(
+            stored_details(events, fields).await,
+            [expected("192.0.2.10"), expected("2001:db8::10")]
+        );
+    }
 }

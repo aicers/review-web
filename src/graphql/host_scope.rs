@@ -205,8 +205,16 @@ mod tests {
         ] {
             assert!(is_host_kind(name));
         }
-        for name in ["log", "syslog", "periodic_time_series", "unrecognized"] {
-            assert!(!is_host_kind(name));
+        // A host state snapshot is stored under a name that maps to no
+        // `RawEventKind`, so a host scope never reads it as host telemetry.
+        for name in [
+            "log",
+            "syslog",
+            "periodic_time_series",
+            "unrecognized",
+            "endpoint_host_state",
+        ] {
+            assert!(!is_host_kind(name), "{name}");
         }
     }
 }
