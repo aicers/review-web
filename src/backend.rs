@@ -1054,6 +1054,22 @@ pub trait AgentManager: Send + Sync {
         Err(anyhow!("Not supported"))
     }
 
+    /// Returns the addresses `REview` stored for the node whose hostname is
+    /// `hostname`, in the order it stored them; the first is the node's
+    /// representative address.
+    ///
+    /// `externalServiceEndpoints` lists them as the addresses at which a Siro
+    /// or `flared` instance on that node is reached.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the node's addresses cannot be read. The default
+    /// implementation always returns an error, for an embedding application
+    /// that keeps no node addresses.
+    async fn node_addrs(&self, _hostname: &str) -> Result<Vec<IpAddr>, anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
     /// Updates the traffic filter rules for the given host.
     async fn update_traffic_filter_rules(
         &self,
@@ -1335,13 +1351,15 @@ pub trait CertManager: Send + Sync {
 /// to enumerate.
 // The list is declared here because every call site that classifies a target
 // by package class depends on it; the tests below assert its membership.
-pub(crate) const MODULE_PACKAGE_IDS: [&str; 6] = [
+pub(crate) const MODULE_PACKAGE_IDS: [&str; 8] = [
     "piglet",
     "giganto",
     "hog",
     "reconverge",
     "crusher",
     "reproduce",
+    "siro",
+    "flared",
 ];
 
 /// The canonical package-ids of the core-component packages.
@@ -2969,7 +2987,7 @@ mod tests {
     const BINARY_SHA256: &str = "5e0c2b1f9a8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b";
 
     #[test]
-    fn module_package_ids_are_the_six_modules() {
+    fn module_package_ids_are_the_eight_modules() {
         assert_eq!(
             MODULE_PACKAGE_IDS,
             [
@@ -2978,7 +2996,9 @@ mod tests {
                 "hog",
                 "reconverge",
                 "crusher",
-                "reproduce"
+                "reproduce",
+                "siro",
+                "flared",
             ]
         );
     }
@@ -3111,6 +3131,8 @@ mod tests {
         assert_eq!(AgentKind::LogCollector.package_id(), Some("reproduce"));
         assert_eq!(ExternalServiceKind::DataStore.package_id(), Some("giganto"));
         assert_eq!(ExternalServiceKind::TiContainer.package_id(), None);
+        assert_eq!(ExternalServiceKind::Siro.package_id(), Some("siro"));
+        assert_eq!(ExternalServiceKind::Flared.package_id(), Some("flared"));
     }
 
     /// Every package-id the accessor can return, other than the `None` the
@@ -3124,6 +3146,9 @@ mod tests {
             AgentKind::TimeSeriesGenerator.package_id(),
             AgentKind::LogCollector.package_id(),
             ExternalServiceKind::DataStore.package_id(),
+            ExternalServiceKind::TiContainer.package_id(),
+            ExternalServiceKind::Siro.package_id(),
+            ExternalServiceKind::Flared.package_id(),
         ];
         for package_id in from_kinds.into_iter().flatten() {
             assert!(MODULE_PACKAGE_IDS.contains(&package_id), "{package_id}");

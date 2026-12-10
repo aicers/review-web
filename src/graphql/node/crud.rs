@@ -15,10 +15,12 @@ use super::{
         Role, RoleGuard, customer_access, customer_deletion_guard,
         engine_config::lock_engine_config,
     },
-    Node, NodeInput, NodeMutation, NodeQuery, NodeTotalCount, customer_sensor_list,
+    ExternalServiceKind, Node, NodeInput, NodeMutation, NodeQuery, NodeTotalCount,
+    customer_sensor_list,
     customer_sensor_list::{Sensor, SensorTotalCount},
     data_store_endpoint::{self, DataStoreEndpoint},
     engine_write::{self, Slot},
+    external_service_endpoint::{self, ExternalServiceEndpoint},
     gen_agent_lookup_key,
     input::{
         AgentDraftInput, ExternalServiceInput, NodeDraftInput, agent_draft, check_run_as_root_draft,
@@ -115,6 +117,29 @@ impl NodeQuery {
     async fn data_store_endpoints(&self, ctx: &Context<'_>) -> Result<Vec<DataStoreEndpoint>> {
         info_with_caller!(ctx, "Data Store endpoints requested");
         data_store_endpoint::load(ctx).await
+    }
+
+    /// A list of the endpoints of every Siro or every `flared` instance,
+    /// sorted by `serverName`.
+    ///
+    /// `kind` is `SIRO` or `FLARED`; any other kind is refused with an error.
+    /// An instance is listed when its row is of `kind`, it has an instance
+    /// number and its node has an applied profile, whatever its lifecycle.
+    /// `port` is the listen port the host last reported healthy, so a row the
+    /// host has not reported one for is listed with `port` null. The list is
+    /// not filtered by customer, since Siro and `flared` are shared across
+    /// customers.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn external_service_endpoints(
+        &self,
+        ctx: &Context<'_>,
+        kind: ExternalServiceKind,
+    ) -> Result<Vec<ExternalServiceEndpoint>> {
+        info_with_caller!(ctx, "External service endpoints requested");
+        external_service_endpoint::load(ctx, kind).await
     }
 }
 
@@ -234,6 +259,8 @@ impl NodeMutation {
                     lifecycle: review_database::Lifecycle::NotInstalled,
                     bound_addrs: vec![],
                     instance: None,
+                    applied_config_digest: None,
+                    applied_listen_port: None,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -474,12 +501,20 @@ pub(super) fn merge_installation_state(
             service.lifecycle = stored_service.lifecycle;
             service.bound_addrs.clone_from(&stored_service.bound_addrs);
             service.instance = stored_service.instance;
+            // The host reports both; this crate never writes them, so a
+            // rebuilt row keeps what is stored, whatever its draft became.
+            service
+                .applied_config_digest
+                .clone_from(&stored_service.applied_config_digest);
+            service.applied_listen_port = stored_service.applied_listen_port;
         } else {
             service.installed_version = None;
             service.installed_commit = None;
             service.lifecycle = review_database::Lifecycle::NotInstalled;
             service.bound_addrs.clear();
             service.instance = None;
+            service.applied_config_digest = None;
+            service.applied_listen_port = None;
         }
     }
 }

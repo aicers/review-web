@@ -120,6 +120,8 @@ pub(super) fn installed_service(
         },
         bound_addrs: vec![],
         instance,
+        applied_config_digest: None,
+        applied_listen_port: None,
     }
 }
 

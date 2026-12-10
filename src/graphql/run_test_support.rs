@@ -454,6 +454,8 @@ pub(super) fn insert_named_data_store_node(
         lifecycle: Lifecycle::Running,
         bound_addrs: vec![],
         instance: Some(1),
+        applied_config_digest: None,
+        applied_listen_port: None,
     };
     put_named_node(store, customer_id, name, hostname, vec![], vec![service]);
     format!("001.giganto.{hostname}")

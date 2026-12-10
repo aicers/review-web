@@ -666,7 +666,7 @@ fn the_operation_enums_mirror_the_stored_ones() {
     for (header, expected) in [
         (
             "enum OperationAction {",
-            vec!["INSTALL", "UPDATE", "REMOVE", "ONBOARD"],
+            vec!["INSTALL", "UPDATE", "REMOVE", "ONBOARD", "APPLY_CONFIG"],
         ),
         (
             "enum OperationPhase {",
@@ -693,13 +693,26 @@ fn the_operation_enums_mirror_the_stored_ones() {
                 "BUILD_NOT_SERVABLE",
                 "NO_CONFIRMATION",
                 "OTHER",
+                "PORT_IN_USE",
+                "SERVICE_ACCOUNT_CONFLICT",
+                "NAMESPACE_ROOT_UNEXPECTED",
+                "MANAGED_SECRETS_LOST",
             ],
         ),
     ] {
+        // A variant's description is a `"""` block of its own lines, which
+        // names no variant.
+        let mut in_description = false;
         let variants: Vec<&str> = definition(&sdl, header)
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .filter(|line| {
+                if *line == "\"\"\"" {
+                    in_description = !in_description;
+                    return false;
+                }
+                !in_description && !line.is_empty()
+            })
             .collect();
         assert_eq!(variants, expected, "{header}");
     }

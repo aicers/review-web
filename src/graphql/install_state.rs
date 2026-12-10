@@ -632,6 +632,8 @@ mod tests {
                 .map(|(key, addr)| ((*key).to_string(), (*addr).to_string()))
                 .collect(),
             instance,
+            applied_config_digest: None,
+            applied_listen_port: None,
         }
     }
 

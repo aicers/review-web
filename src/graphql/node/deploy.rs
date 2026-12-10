@@ -14,7 +14,8 @@
 //! through that one call.
 
 use async_graphql::{
-    Context, Enum, Guard, InputObject, Object, Result, SimpleObject, StringNumber, Union,
+    Context, Enum, ErrorExtensions, Guard, InputObject, Object, Result, SimpleObject, StringNumber,
+    Union,
 };
 use review_database::{BuildSelector, RequestKeyError};
 use review_protocol::types::capability::ROLLBACK_SUPERVISOR;
@@ -45,6 +46,14 @@ use crate::{
 
 /// The byte length of a `UUIDv4` in canonical hyphenated form.
 const UUID_LEN: usize = 36;
+
+/// The `extensions.code` of an install or update of a managed-config target
+/// refused because this build cannot send a managed config yet.
+const MANAGED_CONFIG_UNSUPPORTED: &str = "MANAGED_CONFIG_UNSUPPORTED";
+
+/// The module package-ids whose configuration is a managed config, which an
+/// install or update has to carry and this build cannot send yet.
+const MANAGED_CONFIG_PACKAGE_IDS: [&str; 2] = ["siro", "flared"];
 
 /// What an apply does with a host it could not finish.
 //
@@ -451,6 +460,27 @@ pub(crate) fn bind_package_class(target: &str, permitted: &[&str]) -> Result<()>
     }
 }
 
+/// Refuses an install or update of a managed-config target, `siro` or
+/// `flared`, with `MANAGED_CONFIG_UNSUPPORTED`.
+///
+/// Installing or updating one sends its managed config, which this build
+/// cannot send yet, so the request is refused before anything reaches review.
+/// A removal sends no config and is not refused.
+///
+/// # Errors
+///
+/// Returns an error if `target` is a managed-config target.
+fn check_managed_config_target(target: &str) -> Result<()> {
+    if MANAGED_CONFIG_PACKAGE_IDS.contains(&target) {
+        Err(async_graphql::Error::new(format!(
+            "managed-config install of {target} is not supported yet"
+        ))
+        .extend_with(|_, extensions| extensions.set("code", MANAGED_CONFIG_UNSUPPORTED)))
+    } else {
+        Ok(())
+    }
+}
+
 /// Refuses both-set and neither-set, as an ordinary GraphQL error.
 ///
 /// This is the only [`BuildSelectorInput`] conversion in the crate, so the
@@ -725,6 +755,10 @@ impl DeployMutation {
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer of the node whose applied hostname is `host` is unfinished,
     /// also while it is stopped.
+    ///
+    /// Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
+    /// review, when `target` is `siro` or `flared`: installing either carries
+    /// a managed config, which this build cannot send yet.
     // The argument list is the mutation's published contract, so it is not a
     // parameter count to reduce: folding the eight into an input object would
     // change the schema. The length is one arm per member of the install
@@ -748,6 +782,7 @@ impl DeployMutation {
         customer_access::check_hostname_access(ctx, &host)?;
         customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
         bind_package_class(&target, &MODULE_PACKAGE_IDS)?;
+        check_managed_config_target(&target)?;
         check_request_key(&request_key)?;
         let selector = self::build_selector(build_selector)?;
         let addrs = self::bind_addrs(bind_addrs)?;
@@ -874,6 +909,9 @@ impl DeployMutation {
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer of the node whose applied hostname is `host` is unfinished,
     /// also while it is stopped.
+    ///
+    /// Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
+    /// review, when `target` is `siro` or `flared`, as `installService` is.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn update_service(
@@ -888,6 +926,7 @@ impl DeployMutation {
         customer_access::check_hostname_access(ctx, &host)?;
         customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
         bind_package_class(&target, &MODULE_PACKAGE_IDS)?;
+        check_managed_config_target(&target)?;
         let selector = self::build_selector(build_selector)?;
         if let Some(refusal) = check_rollback_support(ctx, &host, on_failure).await? {
             return Ok(UpdateServiceResult::RollbackUnsupported(refusal));
@@ -3279,6 +3318,69 @@ mod tests {
                 );
                 assert_eq!(calls.total(), 0, "{query}");
             }
+        }
+    }
+
+    /// `siro` and `flared` are module package-ids, but installing or updating
+    /// one carries a managed config this build cannot send yet: both are
+    /// refused with `MANAGED_CONFIG_UNSUPPORTED` before the deployer is asked,
+    /// while a removal, which sends no config, reaches it.
+    #[tokio::test]
+    async fn a_managed_config_target_is_refused_install_and_update_but_not_removal() {
+        for target in ["siro", "flared"] {
+            assert!(MODULE_PACKAGE_IDS.contains(&target), "{target}");
+            for (query, args) in [
+                (install_mutation(&install_args(target)), "install"),
+                (
+                    install_mutation(&format!("{}, onFailure: HOLD", install_args(target))),
+                    "install on hold",
+                ),
+                (update_mutation(&update_args(target)), "update"),
+            ] {
+                let (deployer, calls) = RecordingDeployer::applying();
+                let schema = TestSchema::new().await;
+
+                let res = schema
+                    .execute_as_system_admin_with_data(&query, deployer as SharedPackageDeployer)
+                    .await;
+
+                assert_eq!(res.errors.len(), 1, "{target} {args}: {:?}", res.errors);
+                assert_eq!(
+                    res.errors[0].message,
+                    format!("managed-config install of {target} is not supported yet"),
+                    "{target} {args}"
+                );
+                assert_eq!(
+                    res.errors[0]
+                        .extensions
+                        .as_ref()
+                        .and_then(|extensions| extensions.get("code")),
+                    Some(&async_graphql::Value::from("MANAGED_CONFIG_UNSUPPORTED")),
+                    "{target} {args}"
+                );
+                assert_eq!(res.data, async_graphql::Value::Null, "{target} {args}");
+                assert_eq!(calls.total(), 0, "{target} {args}");
+            }
+
+            let (deployer, calls) = RecordingDeployer::applying();
+            let schema = TestSchema::new().await;
+            let res = schema
+                .execute_as_system_admin_with_data(
+                    &remove_mutation(&remove_args(target)),
+                    deployer as SharedPackageDeployer,
+                )
+                .await;
+            assert!(res.errors.is_empty(), "{target}: {:?}", res.errors);
+            assert_eq!(calls.total(), 1, "{target}");
+            assert_eq!(
+                calls.removes(),
+                vec![RemoveCall {
+                    host: "host1".to_string(),
+                    target: target.to_string(),
+                    instance: Some(3),
+                }],
+                "{target}"
+            );
         }
     }
 
