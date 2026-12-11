@@ -341,6 +341,18 @@ mod tests {
 
     #[async_trait::async_trait]
     impl PackageDeployer for CountingDeployer {
+        async fn apply_managed_config(
+            &self,
+            _host: &str,
+            _target: &str,
+            _instance: u32,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+            _secrets_only: bool,
+            _request_key: &str,
+        ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+            unimplemented!("managed config is not used by this stub")
+        }
+
         async fn install(
             &self,
             _host: &str,
@@ -351,6 +363,7 @@ mod tests {
             _config_template: Option<String>,
             _request_key: &str,
             _run_as_root: bool,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             unimplemented!("this stub answers recommend_bind_addrs only")
         }
@@ -362,6 +375,7 @@ mod tests {
             _instance: Option<u32>,
             _selector: BuildSelector,
             _on_failure: FailurePolicy,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             unimplemented!("this stub answers recommend_bind_addrs only")
         }
@@ -905,6 +919,8 @@ mod tests {
             | DeployError::PrivilegeProfileNotDeclared { .. }
             | DeployError::ReapplyRolledBack { .. }
             | DeployError::UnderMaintenance
+            | DeployError::ManagedConfigUnsupported { .. }
+            | DeployError::ManagedConfigInvalid { .. }
             | DeployError::Other(_) => None,
         }
     }

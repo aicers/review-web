@@ -552,6 +552,18 @@ fn drop_row(store: &RwLock<Store>, host: &str, target: &str, instance: u32) {
 
 #[async_trait]
 impl PackageDeployer for RecordingDeployer {
+    async fn apply_managed_config(
+        &self,
+        _host: &str,
+        _target: &str,
+        _instance: u32,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+        _secrets_only: bool,
+        _request_key: &str,
+    ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+        unimplemented!("managed config is not used by this stub")
+    }
+
     async fn install(
         &self,
         _host: &str,
@@ -562,6 +574,7 @@ impl PackageDeployer for RecordingDeployer {
         _config_template: Option<String>,
         _request_key: &str,
         _run_as_root: bool,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(crate::backend::DeployOutcome, crate::backend::OperationId), DeployError> {
         unimplemented!("a customer deletion only removes")
     }
@@ -573,6 +586,7 @@ impl PackageDeployer for RecordingDeployer {
         _instance: Option<u32>,
         _selector: review_database::BuildSelector,
         _on_failure: review_protocol::types::node::FailurePolicy,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(crate::backend::DeployOutcome, crate::backend::OperationId), DeployError> {
         unimplemented!("a customer deletion only removes")
     }
@@ -2278,6 +2292,18 @@ struct WithoutGiveUp(Arc<RecordingDeployer>);
 
 #[async_trait]
 impl PackageDeployer for WithoutGiveUp {
+    async fn apply_managed_config(
+        &self,
+        _host: &str,
+        _target: &str,
+        _instance: u32,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+        _secrets_only: bool,
+        _request_key: &str,
+    ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+        unimplemented!("managed config is not used by this stub")
+    }
+
     async fn install(
         &self,
         host: &str,
@@ -2288,6 +2314,7 @@ impl PackageDeployer for WithoutGiveUp {
         config_template: Option<String>,
         request_key: &str,
         run_as_root: bool,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(crate::backend::DeployOutcome, crate::backend::OperationId), DeployError> {
         self.0
             .install(
@@ -2299,6 +2326,7 @@ impl PackageDeployer for WithoutGiveUp {
                 config_template,
                 request_key,
                 run_as_root,
+                secrets,
             )
             .await
     }
@@ -2310,9 +2338,10 @@ impl PackageDeployer for WithoutGiveUp {
         instance: Option<u32>,
         selector: review_database::BuildSelector,
         on_failure: review_protocol::types::node::FailurePolicy,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(crate::backend::DeployOutcome, crate::backend::OperationId), DeployError> {
         self.0
-            .update(host, target, instance, selector, on_failure)
+            .update(host, target, instance, selector, on_failure, secrets)
             .await
     }
 

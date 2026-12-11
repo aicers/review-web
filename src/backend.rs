@@ -1728,16 +1728,99 @@ pub struct SystemLogCollectorState {
     pub latest_attempt: Option<review_database::OperationAttempt>,
 }
 
+/// The closed set of reasons a managed configuration may be refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedConfigRefusal {
+    /// The `no_applied_config` refusal.
+    NoAppliedConfig,
+    /// The `managed_secrets_lost` refusal.
+    ManagedSecretsLost,
+    /// The `managed_config_unsupported` refusal.
+    ManagedConfigUnsupported,
+    /// The `managed_config_invalid` refusal.
+    ManagedConfigInvalid,
+    /// The `port_in_use` refusal.
+    PortInUse,
+    /// The `service_account_conflict` refusal.
+    ServiceAccountConflict,
+    /// The `namespace_root_unexpected` refusal.
+    NamespaceRootUnexpected,
+    /// The `platform_mismatch` refusal.
+    PlatformMismatch,
+    /// The `unsupported_on_platform` refusal.
+    UnsupportedOnPlatform,
+    /// The `not_installed` refusal.
+    NotInstalled,
+    /// The `other` refusal.
+    Other,
+}
+
+impl ManagedConfigRefusal {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::NoAppliedConfig => "no_applied_config",
+            Self::ManagedSecretsLost => "managed_secrets_lost",
+            Self::ManagedConfigUnsupported => "managed_config_unsupported",
+            Self::ManagedConfigInvalid => "managed_config_invalid",
+            Self::PortInUse => "port_in_use",
+            Self::ServiceAccountConflict => "service_account_conflict",
+            Self::NamespaceRootUnexpected => "namespace_root_unexpected",
+            Self::PlatformMismatch => "platform_mismatch",
+            Self::UnsupportedOnPlatform => "unsupported_on_platform",
+            Self::NotInstalled => "not_installed",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The result of applying managed configuration, including the deployer's digest.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ManagedConfigApplyOutcome {
+    /// The service accepted the configuration.
+    Applied {
+        /// The digest reported by the deployer, when available.
+        digest: Option<String>,
+    },
+    /// The recorded digest already matches and no secrets need sending.
+    Unchanged {
+        /// The digest reported by the deployer, when available.
+        digest: Option<String>,
+    },
+    /// The configuration was refused before applying it.
+    Refused {
+        /// The reason the configuration was refused.
+        reason: ManagedConfigRefusal,
+        /// The digest reported by the deployer, when available.
+        digest: Option<String>,
+    },
+    /// The health check failed and the previous configuration was restored.
+    UnhealthyRestored {
+        /// The service's last exit status, when available.
+        last_exit_status: Option<i32>,
+        /// The digest reported by the deployer, when available.
+        digest: Option<String>,
+    },
+    /// The health check failed and the previous configuration was not restored.
+    UnhealthyNotRestored {
+        /// The service's last exit status, when available.
+        last_exit_status: Option<i32>,
+        /// The digest reported by the deployer, when available.
+        digest: Option<String>,
+    },
+    /// The outcome could not be determined.
+    Indeterminate {
+        /// The digest reported by the deployer, when available.
+        digest: Option<String>,
+    },
+}
+
 /// Why a deployment operation could not be carried out.
 ///
-/// The fourteen named variants are exactly the failures a resolver renders as a
-/// state of the form the operator is looking at, so a resolver decides the
-/// result-payload union member by matching on the kind rather than on a
-/// message string — an upstream wording change would otherwise silently
-/// reclassify a failure. Anything else review reports arrives as
-/// [`Other`](DeployError::Other) and is rendered as an ordinary GraphQL error,
-/// which is what keeps this enum from growing into a second copy of review's
-/// internals.
+/// Named variants let a resolver select a result-payload union member or an
+/// ordinary error code by kind rather than by message. An upstream wording
+/// change therefore cannot silently reclassify a failure. Anything else review
+/// reports arrives as [`Other`](DeployError::Other), rendered as an ordinary
+/// GraphQL error, keeping this enum from copying review's internals.
 ///
 /// Every field is `pub` because [`aicers/review`] constructs the named
 /// variants from outside this crate; this crate only matches on them.
@@ -1745,6 +1828,18 @@ pub struct SystemLogCollectorState {
 /// [`aicers/review`]: https://github.com/aicers/review
 #[derive(Debug, thiserror::Error)]
 pub enum DeployError {
+    /// The host does not support managed configuration.
+    #[error("managed configuration is not supported on {host}")]
+    ManagedConfigUnsupported {
+        /// The host that lacks support.
+        host: String,
+    },
+    /// The managed configuration or secret files are invalid.
+    #[error("managed configuration is invalid: {reason}")]
+    ManagedConfigInvalid {
+        /// A diagnostic that must never contain secret content.
+        reason: String,
+    },
     /// Another instance already holds `(host, transport, port)` in the
     /// allocation table.
     ///
@@ -1994,6 +2089,10 @@ pub trait PackageDeployer: Send + Sync {
     /// sends `root` when it is set and `replay` when it is not; for a build
     /// that declares none it refuses it set.
     ///
+    /// For `siro` and `flared`, the implementation reads the row's draft,
+    /// checks it, and sends it with `secrets` as the install's managed config.
+    /// The caller never passes draft text; other targets carry no secrets.
+    ///
     /// # Errors
     ///
     /// Returns [`DeployError::PortAllocationConflict`] or
@@ -2012,6 +2111,8 @@ pub trait PackageDeployer: Send + Sync {
     /// [`DeployError::PrivilegeProfileNotDeclared`] if `run_as_root` is set on
     /// a build that declares no profiles or the build does not declare the
     /// profile this call selects (`root` or `replay`),
+    /// [`DeployError::ManagedConfigUnsupported`] if the host lacks support,
+    /// [`DeployError::ManagedConfigInvalid`] if the draft or secrets are invalid,
     /// [`DeployError::UnderMaintenance`] if `REview`'s maintenance gate is
     /// closed, and [`DeployError::Other`] for any other failure.
     // The public install contract keeps these independent arguments, as the
@@ -2027,6 +2128,7 @@ pub trait PackageDeployer: Send + Sync {
         config_template: Option<String>,
         request_key: &str,
         run_as_root: bool,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError>;
 
     /// Updates the build of an existing placement, and returns how the apply
@@ -2037,6 +2139,10 @@ pub trait PackageDeployer: Send + Sync {
     /// may run two instances of one module at once and `(host, target)` alone
     /// is ambiguous.
     ///
+    /// For `siro` and `flared`, the implementation reads the row's draft,
+    /// checks it, and sends it with `secrets` as the install's managed config.
+    /// The caller never passes draft text; other targets carry no secrets.
+    ///
     /// # Errors
     ///
     /// Returns [`DeployError::CleanupPending`] if a teardown is still owed on
@@ -2046,7 +2152,9 @@ pub trait PackageDeployer: Send + Sync {
     /// format, [`DeployError::SystemInstance`] if `(host, target, instance)`
     /// is the host's system log collector, which is updated through
     /// [`update_system_log_collector`](PackageDeployer::update_system_log_collector)
-    /// instead, [`DeployError::UnderMaintenance`] if `REview`'s maintenance
+    /// instead, [`DeployError::ManagedConfigUnsupported`] if the host lacks support,
+    /// [`DeployError::ManagedConfigInvalid`] if the draft or secrets are invalid,
+    /// [`DeployError::UnderMaintenance`] if `REview`'s maintenance
     /// gate is closed, and [`DeployError::Other`] for any other failure. It
     /// allocates nothing, so it produces no bind-address or request-key
     /// variant.
@@ -2057,7 +2165,29 @@ pub trait PackageDeployer: Send + Sync {
         instance: Option<u32>,
         selector: BuildSelector,
         on_failure: FailurePolicy,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError>;
+
+    /// Applies the saved managed configuration and secret files to an instance.
+    ///
+    /// A repeat with the same `request_key` answers the first call's result.
+    /// `secrets_only` sends no draft text. The implementation answers
+    /// `Unchanged` without sending when the draft digest equals the recorded
+    /// one and no secrets are carried.
+    ///
+    /// # Errors
+    ///
+    /// Returns a deployment error if the request cannot be completed, including
+    /// a reused request key with different arguments or a maintenance gate.
+    async fn apply_managed_config(
+        &self,
+        host: &str,
+        target: &str,
+        instance: u32,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
+        secrets_only: bool,
+        request_key: &str,
+    ) -> Result<ManagedConfigApplyOutcome, DeployError>;
 
     /// Re-applies the build installed at `(host, target, instance)` with the
     /// privilege profile `profile`, as an update to the same build with

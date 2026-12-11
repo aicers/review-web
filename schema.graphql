@@ -477,10 +477,20 @@ type ApplyAgentConfigOutput {
 	"""
 	attempts: [AgentNotifyAttempt!]!
 	"""
-	One entry per agent or Giganto service in the target set that was not notified, with the
+	One entry per agent or external service in the target set that was not notified, with the
 	reason.
 	"""
 	skipped: [SkippedAgent!]!
+}
+
+"""
+The deployer's managed-config answer.
+"""
+type ApplyManagedConfigResult {
+	outcome: ManagedConfigOutcome!
+	digest: String
+	reason: String
+	lastExitStatus: Int
 }
 
 type ArpBody {
@@ -5662,6 +5672,18 @@ type MalformedDnsBody {
 }
 
 """
+How applying a managed configuration ended.
+"""
+enum ManagedConfigOutcome {
+	APPLIED
+	UNCHANGED
+	REFUSED
+	UNHEALTHY_RESTORED
+	UNHEALTHY_NOT_RESTORED
+	INDETERMINATE
+}
+
+"""
 The target host's Host Agent cannot read the package's manifest format, so
 the package was not sent.
 
@@ -6496,7 +6518,8 @@ type Mutation {
 	re-applies a Sensor whose privilege profile changed.
 	
 	Reads the current DB state of the node. The target set is the node's agents followed by its
-	external services of kind `DATA_STORE` (Giganto); `TI_CONTAINER` services are never
+	external services except `TI_CONTAINER`. `SIRO` and `FLARED` services are skipped
+	with `MANAGED_CONFIG`; `TI_CONTAINER` services are never
 	targeted. An agent is notified when its current DB `config` is `Some(non-empty)`. A Giganto
 	service is notified when its `draft` is `Some`, including `Some("")`, and the manager then
 	applies that draft to the instance. Skips with reason otherwise.
@@ -7075,11 +7098,10 @@ type Mutation {
 	the customer of the node whose applied hostname is `host` is unfinished,
 	also while it is stopped.
 	
-	Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
-	review, when `target` is `siro` or `flared`: installing either carries
-	a managed config, which this build cannot send yet.
+	Managed services use the saved draft and optional secret files. A repeated
+	request key bypasses node-state checks and is resolved by the deployer.
 	"""
-	installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false): InstallServiceResult!
+	installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false, secretFiles: SecretFilesInput): InstallServiceResult!
 	"""
 	Updates the build of an existing instance and returns the operation to
 	poll.
@@ -7087,17 +7109,23 @@ type Mutation {
 	The identity already exists, so nothing is allocated or registered
 	here. `instance` is the number the UI read from the row it acted on,
 	never typed by an operator; whether it names an instance that exists is
-	review's answer, and this resolver performs no existence check of its
-	own.
+	review's answer for other targets. Managed services must have a matching
+	saved row and a nonempty draft.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer of the node whose applied hostname is `host` is unfinished,
 	also while it is stopped.
 	
-	Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
-	review, when `target` is `siro` or `flared`, as `installService` is.
+	Managed services require a saved draft for this instance and a host
+	advertising managed-config support, and may carry new secret files.
 	"""
-	updateService(host: String!, target: String!, instance: StringNumber!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK): UpdateServiceResult!
+	updateService(host: String!, target: String!, instance: StringNumber!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, secretFiles: SecretFilesInput): UpdateServiceResult!
+	"""
+	Applies a managed service's saved draft, or rotates only its secret files.
+	Repeated request keys are resolved by the deployer without node-state
+	checks. Customer access and deletion guards still apply to every request.
+	"""
+	applyManagedConfig(host: String!, target: String!, secretFiles: SecretFilesInput, secretsOnly: Boolean = false, requestKey: String!): ApplyManagedConfigResult!
 	"""
 	Removes an existing instance and returns the operation to poll.
 	
@@ -10070,6 +10098,13 @@ input SearchFilterInput {
 }
 
 """
+A list of secret-file objects with exactly two string fields: `name` and
+`contentBase64` (standard base64 with padding). Omitted, null and empty lists
+carry no secrets. Malformed shapes are rejected without displaying values.
+"""
+scalar SecretFilesInput
+
+"""
 A node belonging to a customer that has at least one deployed sensor agent
 (a `SENSOR`-kind agent whose `config` is set).
 """
@@ -11033,6 +11068,10 @@ enum SkipReason {
 	The agent's current DB `config` is `Some("")` (direct-setup magic-string marker).
 	"""
 	DIRECT_SETUP
+	"""
+	managed config: use applyManagedConfig
+	"""
+	MANAGED_CONFIG
 }
 
 type SkippedAgent {
