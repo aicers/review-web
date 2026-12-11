@@ -1,0 +1,144 @@
+use super::*;
+
+#[derive(Default)]
+pub(crate) struct CustomerDataDeletionQuery;
+
+#[Object]
+impl CustomerDataDeletionQuery {
+    /// Returns persisted deletion results; null means no persisted job exists.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn customer_data_deletion_result(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+    ) -> GraphqlResult<Option<DeletionResult>> {
+        let customer_id = customer_id
+            .as_str()
+            .parse::<u32>()
+            .map_err(|_| async_graphql::Error::new("invalid customer ID"))?;
+        let store = ctx.data::<Arc<RwLock<Store>>>()?;
+        let store = read_store(store)?;
+        let job = store
+            .customer_data_deletion_map()
+            .get(customer_id)
+            .with_context(|| format!("retrieving customer data deletion job {customer_id}"))?;
+        job.map(|job| {
+            Ok(DeletionResult {
+                customer_id: job.customer_id.into(),
+                service_results: job
+                    .service_results
+                    .into_iter()
+                    .map(DeletionServiceResult::try_from)
+                    .collect::<anyhow::Result<_>>()?,
+            })
+        })
+        .transpose()
+    }
+}
+
+#[derive(Default)]
+pub struct CustomerDataDeletionMutation;
+
+#[Object]
+impl CustomerDataDeletionMutation {
+    /// Requests the deletion of a customer's data, or a retry of its stopped
+    /// deletion.
+    ///
+    /// Refused before anything is written, with `extensions.code`
+    /// `ENDPOINTS_ACTIVE`, while an entry of the active list, whatever its
+    /// state, is one of the customer's Clumit Endpoint endpoints. The message
+    /// names those endpoints.
+    ///
+    /// Refused the same way, with `DATA_STORE_IN_USE`, while a Data Store on
+    /// one of the customer's nodes is named by an agent on another node, a
+    /// training definition of another customer, or a system log collector,
+    /// or has received data from an endpoint of another customer. The
+    /// message names each such Data Store, its users, and how to free it.
+    ///
+    /// A request that would create a new deletion, because no deletion of the
+    /// customer exists, is refused the same way, with
+    /// `SIRO_OR_FLARED_ON_CUSTOMER_NODES`, while a node whose applied profile
+    /// is the customer's has a `SIRO` or `FLARED` row, with or without an
+    /// instance number. Siro and `flared` are shared by every customer, and
+    /// the deletion would delete the node they run on. The message names each
+    /// such node's hostname; remove Siro or `flared` from those nodes, or move
+    /// the nodes to another customer, then retry. A retry of an existing
+    /// deletion is not refused this way, and a deletion never removes a Siro
+    /// or `flared` row.
+    ///
+    /// Refused the same way, with `CUSTOMER_DATA_ALREADY_DELETED`, when the
+    /// customer's data was already deleted and it holds nodes, time series
+    /// generation policies, models or training definitions created since.
+    /// Once they are removed, the request is answered `ALREADY_COMPLETED`.
+    ///
+    /// `abandonHosts` and `abandonDataStores` give up, on a retry of a
+    /// stopped deletion, hosts and Data Stores that are gone for good. The
+    /// Central Manager never decides on its own that one is gone. Each host
+    /// is a host of the deletion; each Data Store is the server name of a
+    /// `DATA_STORE` result that is `FAILED`. Nothing is sent to them again,
+    /// and their work is recorded `SUCCEEDED` with an error text starting
+    /// "abandoned: " that names what is left on the host. The modules
+    /// installed on a given-up host are given up without reaching it. Left
+    /// out or empty, the lists change nothing, and duplicates are dropped.
+    ///
+    /// A request naming either is refused before anything is written, with
+    /// no `extensions.code`: while the deletion runs, with "the deletion is
+    /// still running; give up hosts or Data Stores only once it has stopped";
+    /// and when there is no stopped deletion to retry, or a host or a Data
+    /// Store is outside it, with "abandonHosts and abandonDataStores apply
+    /// only to retrying a failed deletion, and only to its hosts and failed
+    /// Data Stores".
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn delete_customer_data(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        abandon_hosts: Option<Vec<String>>,
+        abandon_data_stores: Option<Vec<String>>,
+    ) -> GraphqlResult<CustomerDataDeletionRequestStatus> {
+        let customer_id = customer_id
+            .as_str()
+            .parse::<u32>()
+            .map_err(|_| async_graphql::Error::new("invalid customer ID"))?;
+        let task_manager = ctx.data::<Arc<CustomerDataDeletionTaskManager>>()?;
+        let store = ctx.data::<Arc<RwLock<Store>>>()?;
+        let agent_manager = ctx.data::<SharedAgentManager>()?;
+        let endpoint_manager = ctx.data::<SharedEndpointManager>()?;
+        let deployer = ctx.data::<SharedPackageDeployer>()?;
+        let give_up = GiveUp::new(
+            abandon_hosts.unwrap_or_default(),
+            abandon_data_stores.unwrap_or_default(),
+        );
+        let caller = ctx.data_opt::<MtlsIdentity>();
+        request_deletion(
+            customer_id,
+            store,
+            agent_manager,
+            endpoint_manager,
+            deployer,
+            task_manager,
+            give_up,
+            caller,
+        )
+        .await
+        .map_err(|error| {
+            if let Some(DataStoreInUseError(message)) = error.downcast_ref() {
+                async_graphql::Error::new(message)
+                    .extend_with(|_, extensions| extensions.set("code", DATA_STORE_IN_USE))
+            } else if let Some(EndpointsActiveError(message)) = error.downcast_ref() {
+                async_graphql::Error::new(message)
+                    .extend_with(|_, extensions| extensions.set("code", ENDPOINTS_ACTIVE))
+            } else if let Some(SiroOrFlaredOnCustomerNodesError(message)) = error.downcast_ref() {
+                async_graphql::Error::new(message).extend_with(|_, extensions| {
+                    extensions.set("code", SIRO_OR_FLARED_ON_CUSTOMER_NODES);
+                })
+            } else if let Some(CustomerDataAlreadyDeletedError(message)) = error.downcast_ref() {
+                async_graphql::Error::new(message).extend_with(|_, extensions| {
+                    extensions.set("code", CUSTOMER_DATA_ALREADY_DELETED);
+                })
+            } else {
+                async_graphql::Error::new(format!("{error:#}"))
+            }
+        })
+    }
+}
