@@ -1336,6 +1336,19 @@ impl MockPackageDeployer {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl PackageDeployer for MockPackageDeployer {
+    async fn apply_managed_config(
+        &self,
+        _host: &str,
+        _target: &str,
+        _instance: u32,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+        _secrets_only: bool,
+        _request_key: &str,
+    ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+        self.check()?;
+        Ok(crate::backend::ManagedConfigApplyOutcome::Applied { digest: None })
+    }
+
     async fn install(
         &self,
         _host: &str,
@@ -1346,6 +1359,7 @@ impl PackageDeployer for MockPackageDeployer {
         _config_template: Option<String>,
         _request_key: &str,
         _run_as_root: bool,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError> {
         self.check()?;
         Ok((DeployOutcome::Applied, Self::operation_id()))
@@ -1358,6 +1372,7 @@ impl PackageDeployer for MockPackageDeployer {
         _instance: Option<u32>,
         _selector: BuildSelector,
         _on_failure: FailurePolicy,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError> {
         self.check()?;
         Ok((DeployOutcome::Accepted, Self::operation_id()))
@@ -2535,6 +2550,7 @@ mod tests {
                         None,
                         "b0a6f6aa-7f7a-4b7c-9a3f-3f9b1a2c4d5e",
                         false,
+                        Vec::new(),
                     )
                     .await?;
                 Ok(operation_id.into_inner())
@@ -2639,6 +2655,7 @@ mod tests {
                         None,
                         "b0a6f6aa-7f7a-4b7c-9a3f-3f9b1a2c4d5e",
                         false,
+                        Vec::new(),
                     )
                     .await
                     .map(|_| ())
@@ -2650,6 +2667,7 @@ mod tests {
                         Some(1),
                         selector.clone(),
                         FailurePolicy::Hold,
+                        Vec::new(),
                     )
                     .await
                     .map(|_| ())
@@ -2694,7 +2712,9 @@ mod tests {
                         MockDeployFailure::BuildNotServable
                     }
                     DeployError::Other(_) => MockDeployFailure::Arbitrary,
-                    DeployError::ConfigTemplateRequired { .. }
+                    DeployError::ManagedConfigUnsupported { .. }
+                    | DeployError::ManagedConfigInvalid { .. }
+                    | DeployError::ConfigTemplateRequired { .. }
                     | DeployError::ConfigTemplateNotApplicable { .. }
                     | DeployError::UnknownConfigTemplate { .. }
                     | DeployError::ManifestFormatUnsupported { .. }
@@ -2824,6 +2844,7 @@ mod tests {
                 None,
                 "b0a6f6aa-7f7a-4b7c-9a3f-3f9b1a2c4d5e",
                 false,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -2840,6 +2861,7 @@ mod tests {
                 Some(1),
                 BuildSelector::Commit("0123456789abcdef".to_string()),
                 FailurePolicy::Hold,
+                Vec::new(),
             )
             .await
             .unwrap();

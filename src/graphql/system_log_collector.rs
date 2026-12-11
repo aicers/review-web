@@ -477,6 +477,18 @@ mod tests {
 
     #[async_trait::async_trait]
     impl PackageDeployer for CollectorDeployer {
+        async fn apply_managed_config(
+            &self,
+            _host: &str,
+            _target: &str,
+            _instance: u32,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+            _secrets_only: bool,
+            _request_key: &str,
+        ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+            unimplemented!("managed config is not used by this stub")
+        }
+
         async fn install(
             &self,
             _host: &str,
@@ -487,6 +499,7 @@ mod tests {
             _config_template: Option<String>,
             _request_key: &str,
             _run_as_root: bool,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             unimplemented!("this stub answers the system log collector methods only")
         }
@@ -498,6 +511,7 @@ mod tests {
             _instance: Option<u32>,
             _selector: BuildSelector,
             _on_failure: BackendFailurePolicy,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             unimplemented!("this stub answers the system log collector methods only")
         }

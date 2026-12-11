@@ -174,6 +174,18 @@ mod mtls_integration {
 
     #[async_trait]
     impl PackageDeployer for StubPackageDeployer {
+        async fn apply_managed_config(
+            &self,
+            _host: &str,
+            _target: &str,
+            _instance: u32,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+            _secrets_only: bool,
+            _request_key: &str,
+        ) -> Result<review_web::backend::ManagedConfigApplyOutcome, DeployError> {
+            unimplemented!("managed config is not used by this stub")
+        }
+
         async fn install(
             &self,
             _host: &str,
@@ -184,6 +196,7 @@ mod mtls_integration {
             _config_template: Option<String>,
             _request_key: &str,
             _run_as_root: bool,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             Err(DeployError::Other(anyhow::anyhow!(
                 "Not supported in mTLS integration test"
@@ -197,6 +210,7 @@ mod mtls_integration {
             _instance: Option<u32>,
             _selector: BuildSelector,
             _on_failure: FailurePolicy,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             Err(DeployError::Other(anyhow::anyhow!(
                 "Not supported in mTLS integration test"

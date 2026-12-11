@@ -8,17 +8,20 @@
 //! [`HostOnboarder`](crate::backend::HostOnboarder), and renders what comes
 //! back.
 //!
-//! Nothing here reads a store or the attempt ledger. Which instance an install
-//! allocates, whether an instance exists, how single-flight derives its key and
-//! what a repeated request key resolves to are all review's answers, reached
-//! through that one call.
+//! Managed-config requests check the saved rows and capabilities before the
+//! deployer call. Repeated request keys bypass those state checks so review
+//! can answer from its durable attempt ledger.
 
 use async_graphql::{
     Context, Enum, ErrorExtensions, Guard, InputObject, Object, Result, SimpleObject, StringNumber,
     Union,
 };
-use review_database::{BuildSelector, RequestKeyError};
-use review_protocol::types::capability::ROLLBACK_SUPERVISOR;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use review_database::{BuildSelector, ExternalServiceKind, RequestKeyError, event::Direction};
+use review_protocol::types::{
+    capability::{MANAGED_CONFIG, PLATFORM_MACOS_AARCH64, ROLLBACK_SUPERVISOR},
+    node::ManagedSecret,
+};
 use tracing::info;
 
 use super::{
@@ -37,8 +40,8 @@ use crate::{
         self, BindAddrInput as BackendBindAddrInput, BuildId, CORE_PACKAGE_IDS,
         ConfigTemplateCatalog, ConfigTemplateSummary, DeployError,
         HostOnboardingTicket as BackendHostOnboardingTicket, LocalizedText as BackendLocalizedText,
-        MODULE_PACKAGE_IDS, OperationId, RunningRoxydBuild as BackendRunningRoxydBuild,
-        ServableBuild,
+        MODULE_PACKAGE_IDS, ManagedConfigApplyOutcome, ManagedConfigRefusal, OperationId,
+        RunningRoxydBuild as BackendRunningRoxydBuild, ServableBuild,
     },
     info_with_caller,
     maintenance::maintenance_refusal,
@@ -47,13 +50,18 @@ use crate::{
 /// The byte length of a `UUIDv4` in canonical hyphenated form.
 const UUID_LEN: usize = 36;
 
-/// The `extensions.code` of an install or update of a managed-config target
-/// refused because this build cannot send a managed config yet.
+const MANAGED_CONFIG_TARGET: &str = "MANAGED_CONFIG_TARGET";
+const RUN_AS_ROOT_NOT_ALLOWED: &str = "RUN_AS_ROOT_NOT_ALLOWED";
+const MANAGED_CONFIG_DRAFT_MISSING: &str = "MANAGED_CONFIG_DRAFT_MISSING";
+const SIRO_ALREADY_INSTALLED: &str = "SIRO_ALREADY_INSTALLED";
+const FLARED_ALREADY_ON_HOST: &str = "FLARED_ALREADY_ON_HOST";
+const PLATFORM_NOT_SUPPORTED: &str = "PLATFORM_NOT_SUPPORTED";
 const MANAGED_CONFIG_UNSUPPORTED: &str = "MANAGED_CONFIG_UNSUPPORTED";
-
-/// The module package-ids whose configuration is a managed config, which an
-/// install or update has to carry and this build cannot send yet.
-const MANAGED_CONFIG_PACKAGE_IDS: [&str; 2] = ["siro", "flared"];
+const SECRET_FILES_NOT_APPLICABLE: &str = "SECRET_FILES_NOT_APPLICABLE";
+const SECRET_FILES_REQUIRED: &str = "SECRET_FILES_REQUIRED";
+const INVALID_SECRET_FILE: &str = "INVALID_SECRET_FILE";
+const SERVICE_NOT_INSTALLED: &str = "SERVICE_NOT_INSTALLED";
+const MANAGED_CONFIG_INVALID: &str = "MANAGED_CONFIG_INVALID";
 
 /// What an apply does with a host it could not finish.
 //
@@ -460,25 +468,212 @@ pub(crate) fn bind_package_class(target: &str, permitted: &[&str]) -> Result<()>
     }
 }
 
-/// Refuses an install or update of a managed-config target, `siro` or
-/// `flared`, with `MANAGED_CONFIG_UNSUPPORTED`.
-///
-/// Installing or updating one sends its managed config, which this build
-/// cannot send yet, so the request is refused before anything reaches review.
-/// A removal sends no config and is not refused.
-///
-/// # Errors
-///
-/// Returns an error if `target` is a managed-config target.
-fn check_managed_config_target(target: &str) -> Result<()> {
-    if MANAGED_CONFIG_PACKAGE_IDS.contains(&target) {
-        Err(async_graphql::Error::new(format!(
-            "managed-config install of {target} is not supported yet"
-        ))
-        .extend_with(|_, extensions| extensions.set("code", MANAGED_CONFIG_UNSUPPORTED)))
-    } else {
-        Ok(())
+/// A secret file carried only for the duration of this request.
+#[derive(InputObject)]
+pub(crate) struct SecretFileInput {
+    /// The file name, checked by the deployer.
+    name: String,
+    /// Standard base64 with padding. Never logged or included in diagnostics.
+    #[graphql(secret)]
+    content_base64: String,
+}
+
+impl std::fmt::Debug for SecretFileInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretFileInput")
+            .field("name", &self.name)
+            .field("content_base64", &"<redacted>")
+            .finish()
     }
+}
+
+/// How applying a managed configuration ended.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+pub(crate) enum ManagedConfigOutcome {
+    Applied,
+    Unchanged,
+    Refused,
+    UnhealthyRestored,
+    UnhealthyNotRestored,
+    Indeterminate,
+}
+
+/// The deployer's managed-config answer.
+#[derive(SimpleObject)]
+pub(crate) struct ApplyManagedConfigResult {
+    outcome: ManagedConfigOutcome,
+    digest: Option<String>,
+    reason: Option<String>,
+    last_exit_status: Option<i32>,
+}
+
+impl From<ManagedConfigApplyOutcome> for ApplyManagedConfigResult {
+    fn from(answer: ManagedConfigApplyOutcome) -> Self {
+        use ManagedConfigApplyOutcome as Answer;
+        let (outcome, digest, reason, last_exit_status) = match answer {
+            Answer::Applied { digest } => (ManagedConfigOutcome::Applied, digest, None, None),
+            Answer::Unchanged { digest } => (ManagedConfigOutcome::Unchanged, digest, None, None),
+            Answer::Refused { reason, digest } => (
+                ManagedConfigOutcome::Refused,
+                digest,
+                Some(reason.as_str().to_string()),
+                None,
+            ),
+            Answer::UnhealthyRestored {
+                last_exit_status,
+                digest,
+            } => (
+                ManagedConfigOutcome::UnhealthyRestored,
+                digest,
+                None,
+                last_exit_status,
+            ),
+            Answer::UnhealthyNotRestored {
+                last_exit_status,
+                digest,
+            } => (
+                ManagedConfigOutcome::UnhealthyNotRestored,
+                digest,
+                None,
+                last_exit_status,
+            ),
+            Answer::Indeterminate { digest } => {
+                (ManagedConfigOutcome::Indeterminate, digest, None, None)
+            }
+        };
+        Self {
+            outcome,
+            digest,
+            reason,
+            last_exit_status,
+        }
+    }
+}
+
+fn refusal(code: &'static str, message: impl Into<String>) -> async_graphql::Error {
+    async_graphql::Error::new(message).extend_with(|_, extensions| extensions.set("code", code))
+}
+
+fn deploy_error(error: DeployError) -> async_graphql::Error {
+    let code = match &error {
+        DeployError::ManagedConfigUnsupported { .. } => MANAGED_CONFIG_UNSUPPORTED,
+        DeployError::ManagedConfigInvalid { .. } => MANAGED_CONFIG_INVALID,
+        DeployError::UnderMaintenance => return maintenance_refusal(),
+        _ => return error.into(),
+    };
+    refusal(code, error.to_string())
+}
+
+fn managed_kind(target: &str) -> Option<ExternalServiceKind> {
+    match target {
+        "siro" => Some(ExternalServiceKind::Siro),
+        "flared" => Some(ExternalServiceKind::Flared),
+        _ => None,
+    }
+}
+
+fn decode_secrets(
+    target: &str,
+    inputs: Option<Vec<SecretFileInput>>,
+) -> Result<Vec<ManagedSecret>> {
+    let inputs = inputs.unwrap_or_default();
+    if managed_kind(target).is_none() && !inputs.is_empty() {
+        return Err(refusal(
+            SECRET_FILES_NOT_APPLICABLE,
+            "secret files require siro or flared",
+        ));
+    }
+    inputs
+        .into_iter()
+        .map(|input| {
+            let content = STANDARD.decode(&input.content_base64).map_err(|_| {
+                refusal(
+                    INVALID_SECRET_FILE,
+                    format!("invalid base64 for secret file {}", input.name),
+                )
+            })?;
+            Ok(ManagedSecret {
+                name: input.name,
+                content,
+            })
+        })
+        .collect()
+}
+
+fn managed_node(ctx: &Context<'_>, host: &str) -> Result<Option<review_database::Node>> {
+    let store = get_store(ctx)?;
+    for entry in store.node_map().iter(Direction::Forward, None) {
+        let node = entry?;
+        if node.profile.as_ref().is_some_and(|p| p.hostname == host) {
+            return Ok(Some(node));
+        }
+    }
+    Ok(None)
+}
+
+fn check_draft(row: Option<&review_database::ExternalService>) -> Result<()> {
+    if row
+        .and_then(|r| r.draft.as_ref())
+        .is_none_or(|draft| draft.as_ref().is_empty())
+    {
+        return Err(refusal(
+            MANAGED_CONFIG_DRAFT_MISSING,
+            "managed configuration draft is missing",
+        ));
+    }
+    Ok(())
+}
+
+fn check_managed_install(ctx: &Context<'_>, host: &str, kind: ExternalServiceKind) -> Result<()> {
+    let node = managed_node(ctx, host)?;
+    let mut rows = node
+        .as_ref()
+        .into_iter()
+        .flat_map(|n| &n.external_services)
+        .filter(|r| r.kind == kind);
+    let row = rows.next();
+    if rows.next().is_some() {
+        return Err(refusal(
+            MANAGED_CONFIG_DRAFT_MISSING,
+            "managed configuration requires exactly one row",
+        ));
+    }
+    check_draft(row)?;
+    if kind == ExternalServiceKind::Siro {
+        for entry in get_store(ctx)?.node_map().iter(Direction::Forward, None) {
+            if entry?
+                .external_services
+                .iter()
+                .any(|r| r.kind == kind && r.instance.is_some())
+            {
+                return Err(refusal(SIRO_ALREADY_INSTALLED, "Siro is already installed"));
+            }
+        }
+    } else if row.is_some_and(|r| r.instance.is_some()) {
+        return Err(refusal(
+            FLARED_ALREADY_ON_HOST,
+            "flared is already installed on this host",
+        ));
+    }
+    Ok(())
+}
+
+async fn check_managed_support(
+    ctx: &Context<'_>,
+    host: &str,
+    install_kind: Option<ExternalServiceKind>,
+) -> Result<bool> {
+    let caps = ctx.data::<SharedAgentManager>()?.capabilities(host).await?;
+    if let Some(kind) = install_kind {
+        let macos = caps.contains(PLATFORM_MACOS_AARCH64);
+        if (kind == ExternalServiceKind::Flared) != macos {
+            return Err(refusal(
+                PLATFORM_NOT_SUPPORTED,
+                "managed service is not supported on this platform",
+            ));
+        }
+    }
+    Ok(caps.contains(MANAGED_CONFIG))
 }
 
 /// Refuses both-set and neither-set, as an ordinary GraphQL error.
@@ -756,11 +951,10 @@ impl DeployMutation {
     /// the customer of the node whose applied hostname is `host` is unfinished,
     /// also while it is stopped.
     ///
-    /// Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
-    /// review, when `target` is `siro` or `flared`: installing either carries
-    /// a managed config, which this build cannot send yet.
+    /// Managed services use the saved draft and optional secret files. A repeated
+    /// request key bypasses node-state checks and is resolved by the deployer.
     // The argument list is the mutation's published contract, so it is not a
-    // parameter count to reduce: folding the eight into an input object would
+    // parameter count to reduce: folding the arguments into an input object would
     // change the schema. The length is one arm per member of the install
     // union, each mapping a `DeployError` variant to its object; splitting
     // the match would scatter that one-to-one mapping.
@@ -778,15 +972,45 @@ impl DeployMutation {
         config_template: Option<String>,
         request_key: String,
         #[graphql(default)] run_as_root: bool,
+        #[graphql(secret)] secret_files: Option<Vec<SecretFileInput>>,
     ) -> Result<InstallServiceResult> {
         customer_access::check_hostname_access(ctx, &host)?;
         customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
         bind_package_class(&target, &MODULE_PACKAGE_IDS)?;
-        check_managed_config_target(&target)?;
         check_request_key(&request_key)?;
+        let kind = managed_kind(&target);
+        if kind.is_some() {
+            if bind_addrs.is_some() || config_template.is_some() {
+                return Err(refusal(
+                    MANAGED_CONFIG_TARGET,
+                    "managed services take no bindAddrs or configTemplate",
+                ));
+            }
+            if run_as_root {
+                return Err(refusal(
+                    RUN_AS_ROOT_NOT_ALLOWED,
+                    "managed services cannot run as root",
+                ));
+            }
+        }
+        let secrets = decode_secrets(&target, secret_files)?;
+        let repeated = kind.is_some()
+            && get_store(ctx)?
+                .operation_attempt_map()
+                .get(&request_key)?
+                .is_some();
+        if let Some(kind) = kind.filter(|_| !repeated) {
+            check_managed_install(ctx, &host, kind)?;
+            if !check_managed_support(ctx, &host, Some(kind)).await? {
+                return Err(refusal(
+                    MANAGED_CONFIG_UNSUPPORTED,
+                    "host does not support managed configuration",
+                ));
+            }
+        }
         let selector = self::build_selector(build_selector)?;
         let addrs = self::bind_addrs(bind_addrs)?;
-        if let Some(refusal) = check_rollback_support(ctx, &host, on_failure).await? {
+        if !repeated && let Some(refusal) = check_rollback_support(ctx, &host, on_failure).await? {
             return Ok(InstallServiceResult::RollbackUnsupported(refusal));
         }
 
@@ -810,6 +1034,7 @@ impl DeployMutation {
                 config_template,
                 &request_key,
                 run_as_root,
+                secrets,
             )
             .await
         {
@@ -893,7 +1118,7 @@ impl DeployMutation {
                 },
             )),
             Err(DeployError::UnderMaintenance) => Err(maintenance_refusal()),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(deploy_error(e)),
         }
     }
 
@@ -903,15 +1128,18 @@ impl DeployMutation {
     /// The identity already exists, so nothing is allocated or registered
     /// here. `instance` is the number the UI read from the row it acted on,
     /// never typed by an operator; whether it names an instance that exists is
-    /// review's answer, and this resolver performs no existence check of its
-    /// own.
+    /// review's answer for other targets. Managed services must have a matching
+    /// saved row and a nonempty draft.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer of the node whose applied hostname is `host` is unfinished,
     /// also while it is stopped.
     ///
-    /// Refused with `MANAGED_CONFIG_UNSUPPORTED`, before anything is sent to
-    /// review, when `target` is `siro` or `flared`, as `installService` is.
+    /// Managed services require a saved draft for this instance and a host
+    /// advertising managed-config support, and may carry new secret files.
+    // These independent arguments are the published GraphQL contract; grouping
+    // them into an input object would change that contract.
+    #[allow(clippy::too_many_arguments)]
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn update_service(
@@ -922,11 +1150,26 @@ impl DeployMutation {
         instance: StringNumber<u32>,
         build_selector: BuildSelectorInput,
         #[graphql(default_with = "FailurePolicy::Rollback")] on_failure: FailurePolicy,
+        #[graphql(secret)] secret_files: Option<Vec<SecretFileInput>>,
     ) -> Result<UpdateServiceResult> {
         customer_access::check_hostname_access(ctx, &host)?;
         customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
         bind_package_class(&target, &MODULE_PACKAGE_IDS)?;
-        check_managed_config_target(&target)?;
+        let secrets = decode_secrets(&target, secret_files)?;
+        if let Some(kind) = managed_kind(&target) {
+            let node = managed_node(ctx, &host)?;
+            check_draft(node.as_ref().and_then(|n| {
+                n.external_services
+                    .iter()
+                    .find(|r| r.kind == kind && r.instance == Some(instance.0))
+            }))?;
+            if !check_managed_support(ctx, &host, None).await? {
+                return Err(refusal(
+                    MANAGED_CONFIG_UNSUPPORTED,
+                    "host does not support managed configuration",
+                ));
+            }
+        }
         let selector = self::build_selector(build_selector)?;
         if let Some(refusal) = check_rollback_support(ctx, &host, on_failure).await? {
             return Ok(UpdateServiceResult::RollbackUnsupported(refusal));
@@ -942,6 +1185,7 @@ impl DeployMutation {
                 Some(instance.0),
                 selector,
                 on_failure.into(),
+                secrets,
             )
             .await
         {
@@ -982,8 +1226,77 @@ impl DeployMutation {
                 Ok(UpdateServiceResult::SystemInstance(SystemInstance { host }))
             }
             Err(DeployError::UnderMaintenance) => Err(maintenance_refusal()),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(deploy_error(e)),
         }
+    }
+
+    /// Applies a managed service's saved draft, or rotates only its secret files.
+    /// Repeated request keys are resolved by the deployer without node-state
+    /// checks. Customer access and deletion guards still apply to every request.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn apply_managed_config(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+        target: String,
+        #[graphql(secret)] secret_files: Option<Vec<SecretFileInput>>,
+        #[graphql(default_with = "Some(false)")] secrets_only: Option<bool>,
+        request_key: String,
+    ) -> Result<ApplyManagedConfigResult> {
+        let secrets_only = secrets_only.unwrap_or(false);
+        customer_access::check_hostname_access(ctx, &host)?;
+        customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
+        let kind = managed_kind(&target).ok_or("target must be siro or flared")?;
+        check_request_key(&request_key)?;
+        let secrets = decode_secrets(&target, secret_files)?;
+        if secrets_only && secrets.is_empty() {
+            return Err(refusal(
+                SECRET_FILES_REQUIRED,
+                "secrets-only apply requires secret files",
+            ));
+        }
+        let attempt = get_store(ctx)?.operation_attempt_map().get(&request_key)?;
+        let instance = if let Some(attempt) = attempt {
+            attempt.instance.unwrap_or(0)
+        } else {
+            let node = managed_node(ctx, &host)?;
+            let row = node.as_ref().and_then(|n| {
+                n.external_services
+                    .iter()
+                    .find(|r| r.kind == kind && r.instance.is_some())
+            });
+            let instance = row.and_then(|r| r.instance).ok_or_else(|| {
+                refusal(SERVICE_NOT_INSTALLED, "managed service is not installed")
+            })?;
+            if !secrets_only {
+                check_draft(row)?;
+            }
+            if !check_managed_support(ctx, &host, None).await? {
+                return Ok(ManagedConfigApplyOutcome::Refused {
+                    reason: ManagedConfigRefusal::ManagedConfigUnsupported,
+                    digest: None,
+                }
+                .into());
+            }
+            instance
+        };
+        info_with_caller!(
+            ctx,
+            "Managed configuration apply of {target} requested on {host}"
+        );
+        ctx.data::<SharedPackageDeployer>()?
+            .apply_managed_config(
+                &host,
+                &target,
+                instance,
+                secrets,
+                secrets_only,
+                &request_key,
+            )
+            .await
+            .map(Into::into)
+            .map_err(deploy_error)
     }
 
     /// Removes an existing instance and returns the operation to poll.
@@ -1055,7 +1368,14 @@ impl DeployMutation {
         let deployer = ctx.data::<SharedPackageDeployer>()?;
         info_with_caller!(ctx, "Update of {component} requested on {host}");
         match deployer
-            .update(&host, &component, None, selector, on_failure.into())
+            .update(
+                &host,
+                &component,
+                None,
+                selector,
+                on_failure.into(),
+                Vec::new(),
+            )
             .await
         {
             Ok((outcome, operation_id)) => Ok(UpdateCoreComponentResult::Success(

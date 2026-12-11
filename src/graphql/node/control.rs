@@ -103,6 +103,8 @@ pub(super) enum SkipReason {
     NotConfigured,
     /// The agent's current DB `config` is `Some("")` (direct-setup magic-string marker).
     DirectSetup,
+    /// managed config: use applyManagedConfig
+    ManagedConfig,
 }
 
 #[derive(SimpleObject)]
@@ -117,7 +119,7 @@ pub(super) struct SkippedAgent {
 pub(super) struct ApplyAgentConfigOutput {
     /// One entry per agent or Giganto service for which a notify or a re-apply was attempted.
     attempts: Vec<AgentNotifyAttempt>,
-    /// One entry per agent or Giganto service in the target set that was not notified, with the
+    /// One entry per agent or external service in the target set that was not notified, with the
     /// reason.
     skipped: Vec<SkippedAgent>,
 }
@@ -504,7 +506,8 @@ impl NodeControlMutation {
     /// re-applies a Sensor whose privilege profile changed.
     ///
     /// Reads the current DB state of the node. The target set is the node's agents followed by its
-    /// external services of kind `DATA_STORE` (Giganto); `TI_CONTAINER` services are never
+    /// external services except `TI_CONTAINER`. `SIRO` and `FLARED` services are skipped
+    /// with `MANAGED_CONFIG`; `TI_CONTAINER` services are never
     /// targeted. An agent is notified when its current DB `config` is `Some(non-empty)`. A Giganto
     /// service is notified when its `draft` is `Some`, including `Some("")`, and the manager then
     /// applies that draft to the instance. Skips with reason otherwise.
@@ -544,9 +547,9 @@ impl NodeControlMutation {
                 node.external_services
                     .iter()
                     .filter(|service| {
-                        service.kind == review_database::ExternalServiceKind::DataStore
+                        service.kind != review_database::ExternalServiceKind::TiContainer
                     })
-                    .map(ApplyTarget::giganto),
+                    .map(ApplyTarget::external_service),
             )
             .collect();
 
@@ -585,6 +588,13 @@ impl NodeControlMutation {
         let mut skipped = Vec::new();
 
         for target in targets {
+            if target.managed_config {
+                skipped.push(SkippedAgent {
+                    agent_key: target.key.to_string(),
+                    reason: SkipReason::ManagedConfig,
+                });
+                continue;
+            }
             if let Some(attempt) = reapply_if_profile_changed(ctx, hostname, target).await {
                 attempts.push(attempt);
                 continue;
@@ -614,17 +624,19 @@ impl NodeControlMutation {
     }
 }
 
-/// An entry `applyAgentConfig` may notify: an agent, or a Giganto (`DATA_STORE`) external service.
+/// An entry `applyAgentConfig` may notify or skip: an agent or an external service.
 struct ApplyTarget<'a> {
     /// `Agent.key` or `ExternalService.key`.
     key: &'a str,
+    /// Whether only `applyManagedConfig` may apply this entry.
+    managed_config: bool,
     /// `Agent.config`, or `ExternalService.draft` for a Giganto service.
     config: Option<&'a str>,
     /// Whether `Some("")` means the entry is configured outside `REview`. It does for an agent; for
     /// a Giganto service an empty draft is an installed but not yet configured instance, which the
     /// manager adopts the live configuration into.
     empty_is_direct_setup: bool,
-    /// The stored row of an agent, `None` for a Giganto service.
+    /// The stored row of an agent, `None` for an external service.
     agent: Option<&'a review_database::Agent>,
 }
 
@@ -632,15 +644,21 @@ impl<'a> ApplyTarget<'a> {
     fn agent(agent: &'a review_database::Agent) -> Self {
         Self {
             key: &agent.key,
+            managed_config: false,
             config: agent.config.as_ref().map(AsRef::as_ref),
             empty_is_direct_setup: true,
             agent: Some(agent),
         }
     }
 
-    fn giganto(service: &'a review_database::ExternalService) -> Self {
+    fn external_service(service: &'a review_database::ExternalService) -> Self {
         Self {
             key: &service.key,
+            managed_config: matches!(
+                service.kind,
+                review_database::ExternalServiceKind::Siro
+                    | review_database::ExternalServiceKind::Flared
+            ),
             config: service.draft.as_ref().map(AsRef::as_ref),
             empty_is_direct_setup: false,
             agent: None,

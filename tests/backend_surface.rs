@@ -48,6 +48,25 @@ struct OutsideDeployer {
 
 #[async_trait]
 impl PackageDeployer for OutsideDeployer {
+    async fn apply_managed_config(
+        &self,
+        host: &str,
+        target: &str,
+        instance: u32,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
+        secrets_only: bool,
+        request_key: &str,
+    ) -> Result<review_web::backend::ManagedConfigApplyOutcome, DeployError> {
+        assert_eq!(
+            (host, target, instance, secrets_only, request_key),
+            ("host1", "siro", 7, true, REQUEST_KEY)
+        );
+        assert_eq!(secrets.len(), 1);
+        Ok(review_web::backend::ManagedConfigApplyOutcome::Unchanged {
+            digest: Some("backend-digest".to_string()),
+        })
+    }
+
     async fn install(
         &self,
         host: &str,
@@ -58,6 +77,7 @@ impl PackageDeployer for OutsideDeployer {
         config_template: Option<String>,
         request_key: &str,
         _run_as_root: bool,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError> {
         // Reading `BindAddrInput`'s two public fields from another crate is the
         // point of the assertion, not the values themselves.
@@ -126,6 +146,7 @@ impl PackageDeployer for OutsideDeployer {
         instance: Option<u32>,
         _selector: BuildSelector,
         _on_failure: FailurePolicy,
+        _secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError> {
         Err(DeployError::CleanupPending {
             host: host.to_string(),
@@ -344,6 +365,7 @@ async fn configuration_template_types_are_constructed_outside_the_crate() {
                 Some("unknown-id".to_string()),
                 REQUEST_KEY,
                 false,
+                Vec::new(),
             )
             .await
             .unwrap_err();
@@ -499,6 +521,7 @@ async fn every_named_variant_is_constructible_from_another_crate() {
             None,
             REQUEST_KEY,
             false,
+            Vec::new(),
         )
         .await
         .map(|_| ())
@@ -521,6 +544,7 @@ async fn every_named_variant_is_constructible_from_another_crate() {
             None,
             REQUEST_KEY,
             false,
+            Vec::new(),
         )
         .await
         .map(|_| ())
@@ -540,6 +564,7 @@ async fn every_named_variant_is_constructible_from_another_crate() {
             None,
             "reused",
             false,
+            Vec::new(),
         )
         .await
         .map(|_| ())
@@ -556,6 +581,7 @@ async fn every_named_variant_is_constructible_from_another_crate() {
             None,
             REQUEST_KEY,
             false,
+            Vec::new(),
         )
         .await
         .map(|_| ())
@@ -572,6 +598,7 @@ async fn every_named_variant_is_constructible_from_another_crate() {
             Some(1),
             BuildSelector::Version("0.2.0".to_string()),
             FailurePolicy::Rollback,
+            Vec::new(),
         )
         .await
         .map(|_| ())
@@ -747,6 +774,7 @@ async fn an_operation_pairs_its_disposition_with_its_identity() {
             None,
             REQUEST_KEY,
             false,
+            Vec::new(),
         )
         .await
         .expect("the stub accepts the install");
@@ -1150,4 +1178,43 @@ fn indicator_list_carriers_are_built_outside_the_crate() {
         review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
         64 * 1024 * 1024
     );
+}
+
+#[tokio::test]
+async fn managed_config_surface_is_usable_by_an_outside_implementer() {
+    use review_protocol::types::node::ManagedSecret;
+    use review_web::backend::{ManagedConfigApplyOutcome, ManagedConfigRefusal};
+
+    let deployer: Box<dyn PackageDeployer> = Box::new(OutsideDeployer { installed: None });
+    let result = deployer
+        .apply_managed_config(
+            "host1",
+            "siro",
+            7,
+            vec![ManagedSecret {
+                name: "openbao-secret-id".to_string(),
+                content: vec![1, 2, 3],
+            }],
+            true,
+            REQUEST_KEY,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        ManagedConfigApplyOutcome::Unchanged {
+            digest: Some("backend-digest".to_string())
+        }
+    );
+    let refusal = ManagedConfigApplyOutcome::Refused {
+        reason: ManagedConfigRefusal::NoAppliedConfig,
+        digest: None,
+    };
+    assert!(matches!(
+        refusal,
+        ManagedConfigApplyOutcome::Refused {
+            reason: ManagedConfigRefusal::NoAppliedConfig,
+            digest: None
+        }
+    ));
 }

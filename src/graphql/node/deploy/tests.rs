@@ -1,3 +1,5 @@
+mod managed;
+
 use std::{
     io::{self, Write},
     net::SocketAddr,
@@ -101,6 +103,7 @@ struct InstallCall {
     config_template: Option<String>,
     request_key: String,
     run_as_root: bool,
+    secrets: Vec<review_protocol::types::node::ManagedSecret>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +113,7 @@ struct UpdateCall {
     instance: Option<u32>,
     selector: BuildSelector,
     on_failure: BackendFailurePolicy,
+    secrets: Vec<review_protocol::types::node::ManagedSecret>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +129,7 @@ struct Calls {
     installs: Mutex<Vec<InstallCall>>,
     updates: Mutex<Vec<UpdateCall>>,
     removes: Mutex<Vec<RemoveCall>>,
+    applies: Mutex<Vec<managed::ApplyCall>>,
     /// The package-ids `servable_builds` was asked about, in order.
     servable_builds: Mutex<Vec<String>>,
     /// The package-ids `config_templates` was asked about, in order.
@@ -158,6 +163,7 @@ impl Calls {
         self.installs.lock().unwrap().len()
             + self.updates.lock().unwrap().len()
             + self.removes.lock().unwrap().len()
+            + self.applies.lock().unwrap().len()
     }
 
     /// The one install the stub was asked to make.
@@ -195,6 +201,8 @@ enum Failure {
     ManifestFormatUnsupported,
     SystemInstance,
     PrivilegeProfileNotDeclared,
+    ManagedConfigUnsupported,
+    ManagedConfigInvalid,
     UnderMaintenance,
     Other,
 }
@@ -265,6 +273,12 @@ impl Failure {
             Self::SystemInstance => DeployError::SystemInstance {
                 host: SYSTEM_INSTANCE_HOST.to_string(),
             },
+            Self::ManagedConfigUnsupported => DeployError::ManagedConfigUnsupported {
+                host: "backend-host".to_string(),
+            },
+            Self::ManagedConfigInvalid => DeployError::ManagedConfigInvalid {
+                reason: "invalid managed config".to_string(),
+            },
             Self::UnderMaintenance => DeployError::UnderMaintenance,
             Self::Other => {
                 DeployError::Other(anyhow::anyhow!("review answered something unmodelled"))
@@ -284,6 +298,7 @@ enum Answer {
     SucceedWith(&'static str, DeployOutcome),
     /// Fails with the named variant.
     Fail(Failure),
+    Managed(crate::backend::ManagedConfigApplyOutcome),
 }
 
 /// What the stub answers `servable_builds` with.
@@ -361,12 +376,37 @@ impl RecordingDeployer {
             Answer::Succeed(outcome) => Ok((*outcome, OperationId::new(operation_id.to_string()))),
             Answer::SucceedWith(id, outcome) => Ok((*outcome, OperationId::new((*id).to_string()))),
             Answer::Fail(failure) => Err(failure.error()),
+            Answer::Managed(_) => panic!("expected a managed config call"),
         }
     }
 }
 
 #[async_trait::async_trait]
 impl PackageDeployer for RecordingDeployer {
+    async fn apply_managed_config(
+        &self,
+        host: &str,
+        target: &str,
+        instance: u32,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
+        secrets_only: bool,
+        request_key: &str,
+    ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+        self.calls.applies.lock().unwrap().push(managed::ApplyCall {
+            host: host.to_string(),
+            target: target.to_string(),
+            instance,
+            secrets,
+            secrets_only,
+            request_key: request_key.to_string(),
+        });
+        match &self.answer {
+            Answer::Managed(answer) => Ok(answer.clone()),
+            Answer::Fail(failure) => Err(failure.error()),
+            _ => Ok(crate::backend::ManagedConfigApplyOutcome::Applied { digest: None }),
+        }
+    }
+
     async fn install(
         &self,
         host: &str,
@@ -377,6 +417,7 @@ impl PackageDeployer for RecordingDeployer {
         config_template: Option<String>,
         request_key: &str,
         run_as_root: bool,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError> {
         self.calls.installs.lock().unwrap().push(InstallCall {
             host: host.to_string(),
@@ -387,6 +428,7 @@ impl PackageDeployer for RecordingDeployer {
             config_template,
             request_key: request_key.to_string(),
             run_as_root,
+            secrets,
         });
         self.answer_with(request_key)
     }
@@ -398,6 +440,7 @@ impl PackageDeployer for RecordingDeployer {
         instance: Option<u32>,
         selector: BuildSelector,
         on_failure: BackendFailurePolicy,
+        secrets: Vec<review_protocol::types::node::ManagedSecret>,
     ) -> Result<(DeployOutcome, OperationId), DeployError> {
         self.calls.updates.lock().unwrap().push(UpdateCall {
             host: host.to_string(),
@@ -405,6 +448,7 @@ impl PackageDeployer for RecordingDeployer {
             instance,
             selector,
             on_failure,
+            secrets,
         });
         self.answer_with(OPERATION_ID)
     }
@@ -2141,12 +2185,9 @@ async fn a_target_outside_the_module_class_is_rejected_without_a_backend_call() 
     }
 }
 
-/// `siro` and `flared` are module package-ids, but installing or updating
-/// one carries a managed config this build cannot send yet: both are
-/// refused with `MANAGED_CONFIG_UNSUPPORTED` before the deployer is asked,
-/// while a removal, which sends no config, reaches it.
+/// Managed installs and updates require a draft; removals do not.
 #[tokio::test]
-async fn a_managed_config_target_is_refused_install_and_update_but_not_removal() {
+async fn a_managed_config_target_without_a_draft_is_refused_but_removal_is_allowed() {
     for target in ["siro", "flared"] {
         assert!(MODULE_PACKAGE_IDS.contains(&target), "{target}");
         for (query, args) in [
@@ -2166,8 +2207,7 @@ async fn a_managed_config_target_is_refused_install_and_update_but_not_removal()
 
             assert_eq!(res.errors.len(), 1, "{target} {args}: {:?}", res.errors);
             assert_eq!(
-                res.errors[0].message,
-                format!("managed-config install of {target} is not supported yet"),
+                res.errors[0].message, "managed configuration draft is missing",
                 "{target} {args}"
             );
             assert_eq!(
@@ -2175,7 +2215,7 @@ async fn a_managed_config_target_is_refused_install_and_update_but_not_removal()
                     .extensions
                     .as_ref()
                     .and_then(|extensions| extensions.get("code")),
-                Some(&async_graphql::Value::from("MANAGED_CONFIG_UNSUPPORTED")),
+                Some(&async_graphql::Value::from("MANAGED_CONFIG_DRAFT_MISSING")),
                 "{target} {args}"
             );
             assert_eq!(res.data, async_graphql::Value::Null, "{target} {args}");
@@ -2700,6 +2740,7 @@ async fn an_update_reaches_the_trait_with_its_instance_and_returns_the_id() {
             instance: Some(3),
             selector: BuildSelector::Version("0.1.0".to_string()),
             on_failure: BackendFailurePolicy::Rollback,
+            secrets: vec![],
         }]
     );
     assert_json_eq!(
@@ -3625,7 +3666,7 @@ fn the_mutations_keep_their_signatures() {
         install,
         "installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, \
          onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], \
-         configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false): \
+         configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false, secretFiles: [SecretFileInput!]): \
          InstallServiceResult!"
     );
     assert!(!install.contains("instance"), "{install}");
@@ -3633,8 +3674,13 @@ fn the_mutations_keep_their_signatures() {
     assert_eq!(
         sdl_line(&sdl, "updateService("),
         "updateService(host: String!, target: String!, instance: StringNumber!, \
-         buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK): \
+         buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, secretFiles: [SecretFileInput!]): \
          UpdateServiceResult!"
+    );
+    assert_eq!(
+        sdl_line(&sdl, "applyManagedConfig("),
+        "applyManagedConfig(host: String!, target: String!, secretFiles: [SecretFileInput!], \
+         secretsOnly: Boolean = false, requestKey: String!): ApplyManagedConfigResult!"
     );
     assert_eq!(
         sdl_line(&sdl, "removeService("),

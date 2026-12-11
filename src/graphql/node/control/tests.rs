@@ -5570,6 +5570,18 @@ mod privilege_profile {
 
     #[async_trait]
     impl PackageDeployer for ScriptedDeployer {
+        async fn apply_managed_config(
+            &self,
+            _host: &str,
+            _target: &str,
+            _instance: u32,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
+            _secrets_only: bool,
+            _request_key: &str,
+        ) -> Result<crate::backend::ManagedConfigApplyOutcome, DeployError> {
+            unimplemented!("managed config is not used by this stub")
+        }
+
         async fn install(
             &self,
             _host: &str,
@@ -5580,6 +5592,7 @@ mod privilege_profile {
             _config_template: Option<String>,
             _request_key: &str,
             _run_as_root: bool,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             Err(DeployError::Other(unsupported()))
         }
@@ -5591,6 +5604,7 @@ mod privilege_profile {
             _instance: Option<u32>,
             _selector: BuildSelector,
             _on_failure: FailurePolicy,
+            _secrets: Vec<review_protocol::types::node::ManagedSecret>,
         ) -> Result<(DeployOutcome, OperationId), DeployError> {
             Err(DeployError::Other(unsupported()))
         }
@@ -6418,5 +6432,41 @@ mod privilege_profile {
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         let after = stored_node(&harness.schema.store(), id);
         assert_eq!(after.agents.len(), 2, "the draftless Sensor is removed");
+    }
+}
+
+#[tokio::test]
+async fn managed_services_are_skipped_for_all_rows_and_named_keys() {
+    use review_database::ExternalServiceKind::{Flared, Siro, TiContainer};
+
+    for selection in ["", r#", agentKeys: ["001.siro", "001.flared"]"#] {
+        let (manager, calls) = RecordingAgentManager::boxed(vec![]);
+        let schema = TestSchema::new_with_params(manager, None).await;
+        let id = put_node(
+            &schema.store(),
+            "managed-services-node",
+            Some(GIGANTO_HOST),
+            vec![],
+            vec![
+                make_external_service("001.siro", Siro, None),
+                make_external_service("001.flared", Flared, Some("")),
+                make_external_service("ti", TiContainer, Some("")),
+            ],
+        );
+        let response = schema.execute_as_system_admin(&format!(
+            r#"mutation {{ applyAgentConfig(nodeId: "{id}"{selection}) {{ attempts {{ agentKey succeeded }} skipped {{ agentKey reason }} }} }}"#,
+        )).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(
+            response.data.into_json().unwrap()["applyAgentConfig"],
+            json!({
+                "attempts": [],
+                "skipped": [
+                    {"agentKey":"001.siro", "reason":"MANAGED_CONFIG"},
+                    {"agentKey":"001.flared", "reason":"MANAGED_CONFIG"},
+                ],
+            })
+        );
+        assert_eq!(recorded(&calls), Vec::<String>::new());
     }
 }
