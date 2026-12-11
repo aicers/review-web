@@ -4,6 +4,17 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.0](https://github.com/aicers/review-web/compare/0.78.0...0.79.0) - 2026-12-11
+
+### Added
+
+- [**breaking**] add managed-config install and apply APIs ([#1396](https://github.com/aicers/review-web/pull/1396))
+
+### Other
+
+- *(deps)* move review-database to 0.85.1 ([#1400](https://github.com/aicers/review-web/pull/1400))
+- split customer deletion stages and extract node models and tests ([#1379](https://github.com/aicers/review-web/pull/1379))
+
 ## [0.78.0](https://github.com/aicers/review-web/compare/0.77.0...0.78.0) - 2026-12-10
 
 ### Added
