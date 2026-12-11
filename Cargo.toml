@@ -30,7 +30,7 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
 ] }
-review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.85.0" }
+review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.85.1" }
 review-protocol = { git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0" }
 rustls = { version = "0.23.46", default-features = false, features = [
   "aws_lc_rs",
