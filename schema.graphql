@@ -7101,7 +7101,7 @@ type Mutation {
 	Managed services use the saved draft and optional secret files. A repeated
 	request key bypasses node-state checks and is resolved by the deployer.
 	"""
-	installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false, secretFiles: [SecretFileInput!]): InstallServiceResult!
+	installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false, secretFiles: SecretFilesInput): InstallServiceResult!
 	"""
 	Updates the build of an existing instance and returns the operation to
 	poll.
@@ -7119,13 +7119,13 @@ type Mutation {
 	Managed services require a saved draft for this instance and a host
 	advertising managed-config support, and may carry new secret files.
 	"""
-	updateService(host: String!, target: String!, instance: StringNumber!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, secretFiles: [SecretFileInput!]): UpdateServiceResult!
+	updateService(host: String!, target: String!, instance: StringNumber!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, secretFiles: SecretFilesInput): UpdateServiceResult!
 	"""
 	Applies a managed service's saved draft, or rotates only its secret files.
 	Repeated request keys are resolved by the deployer without node-state
 	checks. Customer access and deletion guards still apply to every request.
 	"""
-	applyManagedConfig(host: String!, target: String!, secretFiles: [SecretFileInput!], secretsOnly: Boolean = false, requestKey: String!): ApplyManagedConfigResult!
+	applyManagedConfig(host: String!, target: String!, secretFiles: SecretFilesInput, secretsOnly: Boolean = false, requestKey: String!): ApplyManagedConfigResult!
 	"""
 	Removes an existing instance and returns the operation to poll.
 	
@@ -10098,18 +10098,11 @@ input SearchFilterInput {
 }
 
 """
-A secret file carried only for the duration of this request.
+A list of secret-file objects with exactly two string fields: `name` and
+`contentBase64` (standard base64 with padding). Omitted, null and empty lists
+carry no secrets. Malformed shapes are rejected without displaying values.
 """
-input SecretFileInput {
-	"""
-	The file name, checked by the deployer.
-	"""
-	name: String!
-	"""
-	Standard base64 with padding. Never logged or included in diagnostics.
-	"""
-	contentBase64: String!
-}
+scalar SecretFilesInput
 
 """
 A node belonging to a customer that has at least one deployed sensor agent

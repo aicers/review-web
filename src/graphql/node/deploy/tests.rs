@@ -3666,7 +3666,7 @@ fn the_mutations_keep_their_signatures() {
         install,
         "installService(host: String!, target: String!, buildSelector: BuildSelectorInput!, \
          onFailure: FailurePolicy! = ROLLBACK, bindAddrs: [BindAddrInput!], \
-         configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false, secretFiles: [SecretFileInput!]): \
+         configTemplate: String, requestKey: String!, runAsRoot: Boolean! = false, secretFiles: SecretFilesInput): \
          InstallServiceResult!"
     );
     assert!(!install.contains("instance"), "{install}");
@@ -3674,12 +3674,12 @@ fn the_mutations_keep_their_signatures() {
     assert_eq!(
         sdl_line(&sdl, "updateService("),
         "updateService(host: String!, target: String!, instance: StringNumber!, \
-         buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, secretFiles: [SecretFileInput!]): \
+         buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK, secretFiles: SecretFilesInput): \
          UpdateServiceResult!"
     );
     assert_eq!(
         sdl_line(&sdl, "applyManagedConfig("),
-        "applyManagedConfig(host: String!, target: String!, secretFiles: [SecretFileInput!], \
+        "applyManagedConfig(host: String!, target: String!, secretFiles: SecretFilesInput, \
          secretsOnly: Boolean = false, requestKey: String!): ApplyManagedConfigResult!"
     );
     assert_eq!(

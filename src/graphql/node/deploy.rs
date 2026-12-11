@@ -13,8 +13,8 @@
 //! can answer from its durable attempt ledger.
 
 use async_graphql::{
-    Context, Enum, ErrorExtensions, Guard, InputObject, Object, Result, SimpleObject, StringNumber,
-    Union,
+    Context, Enum, ErrorExtensions, Guard, InputObject, InputValueError, InputValueResult, Object,
+    Result, Scalar, ScalarType, SimpleObject, StringNumber, Union, Value,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use review_database::{BuildSelector, ExternalServiceKind, RequestKeyError, event::Direction};
@@ -469,12 +469,10 @@ pub(crate) fn bind_package_class(target: &str, permitted: &[&str]) -> Result<()>
 }
 
 /// A secret file carried only for the duration of this request.
-#[derive(InputObject)]
 pub(crate) struct SecretFileInput {
     /// The file name, checked by the deployer.
     name: String,
     /// Standard base64 with padding. Never logged or included in diagnostics.
-    #[graphql(secret)]
     content_base64: String,
 }
 
@@ -484,6 +482,64 @@ impl std::fmt::Debug for SecretFileInput {
             .field("name", &self.name)
             .field("content_base64", &"<redacted>")
             .finish()
+    }
+}
+
+/// Holds secret files parsed without echoing malformed input values.
+#[derive(Debug)]
+pub(crate) struct SecretFilesInput(Vec<SecretFileInput>);
+
+/// A list of secret-file objects with exactly two string fields: `name` and
+/// `contentBase64` (standard base64 with padding). Omitted, null and empty lists
+/// carry no secrets. Malformed shapes are rejected without displaying values.
+#[Scalar]
+impl ScalarType for SecretFilesInput {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        // Typed list/input-object conversion can echo the entire secret-bearing
+        // value on failure, even with `#[graphql(secret)]` on the argument.
+        let invalid = || InputValueError::custom("invalid secretFiles shape");
+        let Value::List(values) = value else {
+            return Err(invalid());
+        };
+        let inputs = values
+            .into_iter()
+            .map(|value| {
+                let Value::Object(mut fields) = value else {
+                    return Err(invalid());
+                };
+                if fields.len() != 2 {
+                    return Err(invalid());
+                }
+                let Some(Value::String(name)) = fields.shift_remove("name") else {
+                    return Err(invalid());
+                };
+                let Some(Value::String(content_base64)) = fields.shift_remove("contentBase64")
+                else {
+                    return Err(invalid());
+                };
+                Ok(SecretFileInput {
+                    name,
+                    content_base64,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self(inputs))
+    }
+
+    fn to_value(&self) -> Value {
+        // This scalar is used only for input. Keep generic value rendering
+        // redacted as well as Debug and request logging.
+        Value::List(
+            self.0
+                .iter()
+                .map(|input| {
+                    async_graphql::value!({
+                        "name": input.name,
+                        "contentBase64": "<redacted>",
+                    })
+                })
+                .collect(),
+        )
     }
 }
 
@@ -572,11 +628,8 @@ fn managed_kind(target: &str) -> Option<ExternalServiceKind> {
     }
 }
 
-fn decode_secrets(
-    target: &str,
-    inputs: Option<Vec<SecretFileInput>>,
-) -> Result<Vec<ManagedSecret>> {
-    let inputs = inputs.unwrap_or_default();
+fn decode_secrets(target: &str, inputs: Option<SecretFilesInput>) -> Result<Vec<ManagedSecret>> {
+    let inputs = inputs.map_or_else(Vec::new, |inputs| inputs.0);
     if managed_kind(target).is_none() && !inputs.is_empty() {
         return Err(refusal(
             SECRET_FILES_NOT_APPLICABLE,
@@ -972,7 +1025,7 @@ impl DeployMutation {
         config_template: Option<String>,
         request_key: String,
         #[graphql(default)] run_as_root: bool,
-        #[graphql(secret)] secret_files: Option<Vec<SecretFileInput>>,
+        #[graphql(secret)] secret_files: Option<SecretFilesInput>,
     ) -> Result<InstallServiceResult> {
         customer_access::check_hostname_access(ctx, &host)?;
         customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
@@ -1150,7 +1203,7 @@ impl DeployMutation {
         instance: StringNumber<u32>,
         build_selector: BuildSelectorInput,
         #[graphql(default_with = "FailurePolicy::Rollback")] on_failure: FailurePolicy,
-        #[graphql(secret)] secret_files: Option<Vec<SecretFileInput>>,
+        #[graphql(secret)] secret_files: Option<SecretFilesInput>,
     ) -> Result<UpdateServiceResult> {
         customer_access::check_hostname_access(ctx, &host)?;
         customer_deletion_guard::check_host(&*get_store(ctx)?, &host)?;
@@ -1240,7 +1293,7 @@ impl DeployMutation {
         ctx: &Context<'_>,
         host: String,
         target: String,
-        #[graphql(secret)] secret_files: Option<Vec<SecretFileInput>>,
+        #[graphql(secret)] secret_files: Option<SecretFilesInput>,
         #[graphql(default_with = "Some(false)")] secrets_only: Option<bool>,
         request_key: String,
     ) -> Result<ApplyManagedConfigResult> {

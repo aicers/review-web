@@ -29,6 +29,57 @@ fn secret_args() -> String {
     )
 }
 
+fn malformed_secret_files() -> Vec<serde_json::Value> {
+    let encoded = STANDARD.encode(MARKER);
+    let valid = json!({"name": SECRET_NAME, "contentBase64": encoded});
+    vec![
+        json!([[valid]]),
+        json!(MARKER),
+        json!(encoded),
+        json!(42),
+        json!(true),
+        valid.clone(),
+        json!([MARKER]),
+        json!([encoded]),
+        json!([42, valid]),
+        json!([true, valid]),
+        json!([null, valid]),
+        json!([{"name": 42, "contentBase64": encoded}]),
+        json!([{"name": [MARKER], "contentBase64": encoded}]),
+        json!([{"name": SECRET_NAME, "contentBase64": 42}, valid]),
+        json!([{"name": SECRET_NAME, "contentBase64": [MARKER, encoded]}]),
+        json!([{"name": SECRET_NAME, "contentBase64": encoded, "extra": MARKER}]),
+        json!([{"name": SECRET_NAME, "contentBase64": true}, valid]),
+        json!([{"name": SECRET_NAME, "extra": encoded}]),
+        json!([{"contentBase64": encoded}]),
+        json!([{"name": SECRET_NAME}, valid]),
+        json!([{"name": null, "contentBase64": encoded}]),
+        json!([{"name": SECRET_NAME, "contentBase64": null}, valid]),
+        json!([valid, [MARKER, encoded]]),
+    ]
+}
+
+fn secret_file_mutations() -> [String; 3] {
+    [
+        install_mutation(&format!("{}, secretFiles: $files", install_args("siro"))),
+        update_mutation(&format!("{}, secretFiles: $files", update_args("siro"))),
+        apply_mutation("siro", "secretFiles: $files"),
+    ]
+}
+
+fn secret_requests(query: &str, files: &serde_json::Value) -> [async_graphql::Request; 2] {
+    let literal = async_graphql::Value::from_json(files.clone())
+        .unwrap()
+        .to_string();
+    [
+        async_graphql::Request::new(query.replace("$files", &literal)),
+        async_graphql::Request::new(
+            query.replace("mutation {", "mutation($files: SecretFilesInput) {"),
+        )
+        .variables(async_graphql::Variables::from_json(json!({"files": files}))),
+    ]
+}
+
 fn secrets() -> Vec<ManagedSecret> {
     vec![ManagedSecret {
         name: SECRET_NAME.to_string(),
@@ -820,11 +871,13 @@ async fn secret_contents_are_redacted_in_logs_errors_and_debug() {
             name: SECRET_NAME.to_string(),
             content_base64: STANDARD.encode(MARKER),
         };
+        let inputs = super::super::SecretFilesInput(vec![input]);
         let debug = format!(
-            "{input:?} {:?} {:?} {:?}",
+            "{inputs:?} {:?} {:?} {:?} {}",
             calls.installs(),
             calls.updates(),
-            *calls.applies.lock().unwrap()
+            *calls.applies.lock().unwrap(),
+            async_graphql::ScalarType::to_value(&inputs),
         );
         for text in [logs, debug, format!("{:?}", response.errors)] {
             assert!(!text.contains(MARKER), "{text}");
@@ -847,6 +900,88 @@ async fn secret_contents_are_redacted_in_logs_errors_and_debug() {
         assert_code(&response, "INVALID_SECRET_FILE", &calls);
         assert!(response.errors[0].message.contains(SECRET_NAME));
         assert!(!response.errors[0].message.contains(&encoded));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn malformed_secret_shapes_never_echo_values_or_call_the_deployer() {
+    let (schema, _) =
+        schema_advertising(Advertised::Tags(&[MANAGED_CONFIG, ROLLBACK_SUPERVISOR])).await;
+    insert_node(
+        &schema.store(),
+        "host1",
+        vec![row("siro", Some(DRAFT), Some(3))],
+    );
+    seed_attempt(&schema.store(), "siro", Some(3));
+    for query in secret_file_mutations() {
+        for files in malformed_secret_files() {
+            for request in secret_requests(&query, &files) {
+                let (deployer, calls) = RecordingDeployer::applying();
+                let request = schema
+                    .request_with_context(request, RoleGuard::Role(Role::SystemAdministrator), None)
+                    .data(deployer);
+                let (response, logs) = capturing_logs(schema.schema.execute(request)).await;
+                assert_eq!(response.errors.len(), 1);
+                assert!(
+                    response.errors[0]
+                        .message
+                        .contains("invalid secretFiles shape")
+                );
+                assert_eq!(calls.total(), 0);
+                for text in [serde_json::to_string(&response).unwrap(), logs] {
+                    assert!(!text.contains(MARKER), "{text}");
+                    assert!(!text.contains(&STANDARD.encode(MARKER)), "{text}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn secret_file_variables_keep_absent_null_empty_and_valid_list_behavior() {
+    let (schema, _) =
+        schema_advertising(Advertised::Tags(&[MANAGED_CONFIG, ROLLBACK_SUPERVISOR])).await;
+    insert_node(
+        &schema.store(),
+        "host1",
+        vec![row("siro", Some(DRAFT), Some(3))],
+    );
+    seed_attempt(&schema.store(), "siro", Some(3));
+    for query in secret_file_mutations() {
+        for files in [
+            None,
+            Some(serde_json::Value::Null),
+            Some(json!([])),
+            Some(json!([{"name": SECRET_NAME, "contentBase64": STANDARD.encode(MARKER)}])),
+        ] {
+            let has_secrets = files
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|files| !files.is_empty());
+            let request = if let Some(files) = files {
+                let [_, request] = secret_requests(&query, &files);
+                request
+            } else {
+                async_graphql::Request::new(
+                    query.replace("mutation {", "mutation($files: SecretFilesInput) {"),
+                )
+            };
+            let (deployer, calls) = RecordingDeployer::applying();
+            let request = schema
+                .request_with_context(request, RoleGuard::Role(Role::SystemAdministrator), None)
+                .data(deployer);
+            let response = schema.schema.execute(request).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            assert_eq!(calls.total(), 1);
+            let carried = if query.contains("installService") {
+                calls.only_install().secrets
+            } else if query.contains("updateService") {
+                calls.only_update().secrets
+            } else {
+                calls.applies.lock().unwrap()[0].secrets.clone()
+            };
+            assert_eq!(carried, if has_secrets { secrets() } else { vec![] });
+        }
     }
 }
 
@@ -1168,27 +1303,17 @@ async fn graphql_request_logging_redacts_secret_input_fields() {
     )
     .extension(LogRequest)
     .finish();
-    for query in [
-        install_mutation(&format!("{}, {}", install_args("siro"), secret_args())),
-        update_mutation(&format!("{}, {}", update_args("siro"), secret_args())),
-        apply_mutation("siro", &secret_args()),
-    ] {
-        let variable_query = query
-            .replace("mutation {", "mutation($files: [SecretFileInput!]) {")
-            .replace(&secret_args(), "secretFiles: $files");
-        let literal = async_graphql::Request::new(query);
-        let variables = async_graphql::Request::new(variable_query).variables(
-            async_graphql::Variables::from_json(json!({
-                "files": [{"name": SECRET_NAME, "contentBase64": STANDARD.encode(MARKER)}],
-            })),
-        );
-        for request in [literal, variables] {
-            let (response, logs) = capturing_logs(schema.execute(request)).await;
-            // No authorization is supplied to this logging-only schema.
-            assert_eq!(response.errors.len(), 1);
-            assert!(logs.contains("<secret>"), "{logs}");
-            assert!(!logs.contains(MARKER), "{logs}");
-            assert!(!logs.contains(&STANDARD.encode(MARKER)), "{logs}");
+    for query in secret_file_mutations() {
+        let valid = json!([{"name": SECRET_NAME, "contentBase64": STANDARD.encode(MARKER)}]);
+        for files in std::iter::once(valid).chain(malformed_secret_files()) {
+            for request in secret_requests(&query, &files) {
+                let (response, logs) = capturing_logs(schema.execute(request)).await;
+                // No authorization is supplied to this logging-only schema.
+                assert_eq!(response.errors.len(), 1);
+                assert!(logs.contains("<secret>"), "{logs}");
+                assert!(!logs.contains(MARKER), "{logs}");
+                assert!(!logs.contains(&STANDARD.encode(MARKER)), "{logs}");
+            }
         }
     }
 }
