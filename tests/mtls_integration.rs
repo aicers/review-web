@@ -1363,7 +1363,14 @@ mod mtls_integration {
         let ca_der = CertificateDer::from(server.ca_cert.der().to_vec());
         root_store.add(ca_der).context("add CA to root store")?;
 
-        let tls_config = rustls::ClientConfig::builder()
+        // Same provider and protocol versions that the deprecated
+        // `ClientConfig::builder()` used: the process default installed by
+        // `start_test_server_with_onboarder`.
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .context("default crypto provider is installed")?;
+        let tls_config = rustls::ClientConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .context("select protocol versions")?
             .with_root_certificates(root_store)
             .with_client_auth_cert(vec![client_cert_der], client_key_der)
             .context("build client TLS config")?;
