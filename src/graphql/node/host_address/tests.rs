@@ -190,6 +190,12 @@ fn assert_code(response: &async_graphql::Response, code: &str) {
 
 #[tokio::test]
 async fn update_stores_and_clears_before_distribution_even_when_distribution_fails() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "update_stores_and_clears_before_distribution_even_when_distribution_fails",
+    ) {
+        return;
+    }
     for fail in [false, true] {
         let manager = Manager::new(true, fail);
         let schema = manager.schema().await;
@@ -518,6 +524,12 @@ fn host_address_logs_without_a_tracing_subscriber() {
 
 #[tokio::test]
 async fn view_failure_refuses_update_and_managed_query_but_makes_address_fields_null() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "view_failure_refuses_update_and_managed_query_but_makes_address_fields_null",
+    ) {
+        return;
+    }
     let manager = Manager::new(true, false);
     let schema = manager.schema().await;
     let id = put_node(&schema.store(), "node", Some("host"), vec![], vec![]);
@@ -737,6 +749,12 @@ fn name_to_source(source: HostAddressSource) -> &'static str {
 
 #[tokio::test]
 async fn apply_and_remove_distribute_after_writes_and_before_configuration_notifications() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "apply_and_remove_distribute_after_writes_and_before_configuration_notifications",
+    ) {
+        return;
+    }
     for fail in [false, true] {
         let manager = Manager::new(true, fail);
         let schema = manager.schema().await;

@@ -18,6 +18,12 @@ impl LogQuery {
 
 #[tokio::test(flavor = "current_thread")]
 async fn macros_record_connection_fields_and_preserve_messages() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "macros_record_connection_fields_and_preserve_messages",
+    ) {
+        return;
+    }
     let schema = Schema::build(LogQuery, EmptyMutation, EmptySubscription).finish();
     for authenticated in [true, false] {
         let (events, _guard) = CapturedEvents::start();
@@ -41,6 +47,9 @@ async fn macros_record_connection_fields_and_preserve_messages() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn macros_omit_missing_role() {
+    if CapturedEvents::run_isolated(module_path!(), "macros_omit_missing_role") {
+        return;
+    }
     let schema = Schema::build(LogQuery, EmptyMutation, EmptySubscription).finish();
     let (events, _guard) = CapturedEvents::start();
     let response = schema.execute(Request::new("{ log }")).await;

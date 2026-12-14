@@ -425,6 +425,12 @@ fn move_to_customer(schema: &TestSchema, node_id: u32, customer_id: u32) {
 /// refused, as the policy could not be assigned to it again.
 #[tokio::test]
 async fn a_policy_whose_second_sensor_left_is_withheld() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_policy_whose_second_sensor_left_is_withheld",
+    ) {
+        return;
+    }
     let (schema, _) = recording_schema().await;
     let generator = insert_generator_node(&schema.store(), "g.example.com", 1);
     insert_generator_node(&schema.store(), "s1.example.com", 1);
