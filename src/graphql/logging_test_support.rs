@@ -1,5 +1,8 @@
+//! Captures events in isolated single-test processes so a global subscriber
+//! can cover every thread without changing another test's logging state.
+
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -7,6 +10,10 @@ use tracing_subscriber::layer::{Context as LayerContext, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 
 use crate::auth::MtlsIdentity;
+
+const CHILD: &str = "REVIEW_WEB_CAPTURED_EVENTS_TEST";
+static INSTALL_SUBSCRIBER: Once = Once::new();
+static ACTIVE_CAPTURE: Mutex<Option<CapturedEvents>> = Mutex::new(None);
 
 #[derive(Clone, Default)]
 pub(super) struct CapturedEvents {
@@ -27,19 +34,68 @@ impl Visit for Fields {
     }
 }
 
-impl<S: Subscriber> Layer<S> for CapturedEvents {
+struct CaptureLayer;
+
+impl<S: Subscriber> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: LayerContext<'_, S>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        self.events.lock().unwrap().push(fields.0);
+        if let Some(capture) = ACTIVE_CAPTURE.lock().unwrap().as_ref() {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            capture.events.lock().unwrap().push(fields.0);
+        }
+    }
+}
+
+/// A guard that ends the capture but keeps the subscriber and its interest alive.
+pub(super) struct CaptureGuard;
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        *ACTIVE_CAPTURE.lock().unwrap() = None;
     }
 }
 
 impl CapturedEvents {
-    pub(super) fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+    /// Runs this test alone in a child process, returning true in the parent.
+    pub(super) fn run_isolated(module: &str, name: &str) -> bool {
+        let (_, module) = module.split_once("::").unwrap();
+        let name = format!("{module}::{name}");
+        if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(&name)) {
+            return false;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, &name)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("test result: ok. 1 passed; 0 failed;"),
+            "{name}: {output:?}"
+        );
+        true
+    }
+
+    /// Starts a capture across every thread of an isolated test process.
+    pub(super) fn start() -> (Self, CaptureGuard) {
+        assert!(
+            std::env::var_os(CHILD).is_some(),
+            "call CapturedEvents::run_isolated before starting a capture"
+        );
+        INSTALL_SUBSCRIBER.call_once(|| {
+            // With just one registered dispatcher, tracing computes a new
+            // callsite's cached interest from the current thread's default.
+            // A global default keeps that answer interested on every thread,
+            // including threads that reach the callsite before the test does.
+            tracing::subscriber::set_global_default(Registry::default().with(CaptureLayer))
+                .expect("only this helper installs a subscriber in the isolated test");
+        });
         let events = Self::default();
-        let guard = tracing::subscriber::set_default(Registry::default().with(events.clone()));
-        (events, guard)
+        let mut active = ACTIVE_CAPTURE.lock().unwrap();
+        assert!(active.is_none(), "captures must not overlap");
+        *active = Some(events.clone());
+        (events, CaptureGuard)
     }
 
     /// Returns the message of every captured event, in order.
@@ -82,4 +138,80 @@ pub(super) fn identity(instance: &str) -> MtlsIdentity {
         host: "node-01".to_string(),
         domain: "customer.internal".to_string(),
     }
+}
+
+#[test]
+fn captures_a_callsite_first_used_on_another_thread() {
+    fn emit(source: &str) {
+        tracing::warn!(source, "a shared callsite");
+    }
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "captures_a_callsite_first_used_on_another_thread",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    std::thread::spawn(|| emit("worker")).join().unwrap();
+    emit("test");
+    assert_eq!(
+        events.messages(),
+        ["a shared callsite", "a shared callsite"]
+    );
+    let fields = events.events.lock().unwrap();
+    assert_eq!(fields.first().unwrap().get("source").unwrap(), "worker");
+    assert_eq!(fields.last().unwrap().get("source").unwrap(), "test");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn captures_spawned_and_blocking_tasks() {
+    if CapturedEvents::run_isolated(module_path!(), "captures_spawned_and_blocking_tasks") {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    let test_thread = std::thread::current().id();
+    tokio::spawn(async move {
+        assert_ne!(std::thread::current().id(), test_thread);
+        tracing::info!(
+            caller = "async worker",
+            role = "SystemAdministrator",
+            "spawned"
+        );
+    })
+    .await
+    .unwrap();
+    tokio::task::spawn_blocking(move || {
+        assert_ne!(std::thread::current().id(), test_thread);
+        tracing::warn!(caller = "blocking worker", "blocking");
+    })
+    .await
+    .unwrap();
+    assert_eq!(events.messages(), ["spawned", "blocking"]);
+    events.assert_fields("spawned", "async worker", Some("SystemAdministrator"));
+    events.assert_fields("blocking", "blocking worker", None);
+}
+
+#[test]
+fn capture_scopes_keep_separate_events_and_stop_on_drop() {
+    fn emit() {
+        tracing::warn!("a scoped event");
+    }
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "capture_scopes_keep_separate_events_and_stop_on_drop",
+    ) {
+        return;
+    }
+    let (first, guard) = CapturedEvents::start();
+    emit();
+    drop(guard);
+    std::thread::spawn(emit).join().unwrap();
+    let (second, guard) = CapturedEvents::start();
+    std::thread::spawn(emit).join().unwrap();
+    drop(guard);
+    emit();
+    assert_eq!(first.messages(), ["a scoped event"]);
+    assert_eq!(second.messages(), ["a scoped event"]);
 }

@@ -1282,6 +1282,12 @@ mod tests {
         const STATES_DIRECTORY: &str = "states.db";
         const POLICY_COLUMN_FAMILY: &str = "time series generation policy";
 
+        if CapturedEvents::run_isolated(
+            module_path!(),
+            "a_network_write_is_kept_when_the_policies_cannot_be_read",
+        ) {
+            return;
+        }
         let db_dir = tempfile::tempdir().unwrap();
         {
             // Match review-database's layout and write an undecodable

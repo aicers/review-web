@@ -454,6 +454,12 @@ async fn a_version_reads_by_id_and_bad_ids_are_refused() {
 
 #[tokio::test]
 async fn an_unreadable_summary_is_null_and_logged_without_its_bytes() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_unreadable_summary_is_null_and_logged_without_its_bytes",
+    ) {
+        return;
+    }
     let (schema, _) = fixture(Recorder::default()).await;
     let ids = populate(&schema.store());
     let (events, _guard) = CapturedEvents::start();

@@ -1118,6 +1118,10 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn mutations_log_the_request_with_the_caller() {
+        if CapturedEvents::run_isolated(module_path!(), "mutations_log_the_request_with_the_caller")
+        {
+            return;
+        }
         let schema = TestSchema::new().await;
         let messages = [
             (
