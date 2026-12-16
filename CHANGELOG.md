@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.80.1](https://github.com/aicers/review-web/compare/0.80.0...0.80.1) - 2026-12-16
+
+### Added
+
+- serve the dns_query, conn_shape and http_request clustering model types ([#1411](https://github.com/aicers/review-web/pull/1411))
+
 ## [0.80.0](https://github.com/aicers/review-web/compare/0.79.1...0.80.0) - 2026-12-16
 
 ### Added
