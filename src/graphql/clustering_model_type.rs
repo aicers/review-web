@@ -259,6 +259,8 @@ pub(super) enum ClusteringApproach {
     Prefix,
     /// Groups raw events around centroids of their feature vectors.
     Centroid,
+    /// One DBSCAN pass on a joint distance of prefix-column tokens and numeric columns.
+    Joint,
 }
 
 /// A key of a training definition and its value.
@@ -355,8 +357,8 @@ pub(super) struct TrainingDefinitionKey {
     key: String,
     /// Whether a definition of the method holds the key.
     status: TrainingKeyStatus,
-    /// What an absent key means, or how the engine fills a value shorter than
-    /// it needs, in one English line; null when neither applies.
+    /// What an absent key means, how the engine fills a value shorter than it
+    /// needs, or what a value may hold, in one English line; null when none applies.
     description: Option<String>,
 }
 

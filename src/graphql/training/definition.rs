@@ -4,7 +4,9 @@
 //! The schema is the one review-protocol documents on
 //! `TrainModelRequest::definition`, which is its single statement; the types
 //! here mirror it field for field. Every table refuses unknown keys, so no
-//! path field, nor any other key outside the schema, is accepted.
+//! path field, nor any other key outside the schema, is accepted. The column
+//! `transform` and `[csv] mixed_distance` keys follow review-database's key
+//! table and `REconverge`'s `[csv]` configuration instead.
 //!
 //! The rules of the definition's clustering model type, of its method's key
 //! table and of a custom definition are review-database's
@@ -262,6 +264,23 @@ pub(crate) struct CsvConfig {
     pub(crate) count_columns: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prefix_columns: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mixed_distance: Option<JointDistance>,
+}
+
+/// The joint distance settings of `REconverge`'s `remake::csv` configuration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JointDistance {
+    pub(crate) prefix_distance_cap: usize,
+}
+
+/// The input transform of a CSV column.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColumnTransform {
+    /// `ln(1 + x)` of each value.
+    Log1p,
 }
 
 /// The CSV reader settings, `structured::csv::Config`.
@@ -283,6 +302,8 @@ pub(crate) struct ColumnDescription {
     /// A datetime parse format.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transform: Option<ColumnTransform>,
 }
 
 /// The type of a CSV column, `structured::ColumnType`.

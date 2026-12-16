@@ -2697,6 +2697,10 @@ mod detection_event {
             "Kerberoasting",
             "HostStateChange",
             "EndpointTelemetryGap",
+            "RepeatedOutlier",
+            "SourceConcentratedOutlier",
+            "ClusterNovelty",
+            "ClusterInflowSurge",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -3362,6 +3366,311 @@ mod detection_event {
                     },
                 } }),
             ]
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn raw_event_clustering_details_are_returned_exactly() {
+        use review_protocol::types::{
+            ClusterInflowSurgeDetail, ClusterNoveltyDetail, ClusterShape, RepeatedOutlierDetail,
+            RepresentativeEvent, SourceConcentratedOutlierDetail,
+        };
+
+        const NANOS: i64 = 1_700_000_000_123_456_789;
+        const TIME: &str = "2023-11-14T22:13:20.123456789Z";
+        let representatives = || {
+            vec![RepresentativeEvent {
+                sensor: "sensor1".into(),
+                time: NANOS,
+            }]
+        };
+        let representative_json = json!([{ "sensor": "sensor1", "time": TIME }]);
+        let cluster = || {
+            Some(PrimarySubject::Cluster {
+                clustering_model: 7,
+                cluster_id: u32::MAX,
+            })
+        };
+        let novelty = ClusterNoveltyDetail {
+            created_at: NANOS,
+            age_seconds: u64::MAX,
+            first_seen: Some(NANOS),
+            outlier_rounds: Some(u32::MAX),
+            cumulative: u64::MAX,
+            this_round: u64::MAX,
+            sources: u32::MAX,
+            top_sources: vec!["192.0.2.1".into()],
+            truncated_related_ips: u64::MAX,
+            shape: ClusterShape::Prefix {
+                signature: "GET /admin".into(),
+            },
+            representatives: representatives(),
+        };
+        let novelty_json = json!({
+            "__typename": "ClusterNoveltyDetail", "createdAt": TIME, "ageSeconds": u64::MAX.to_string(),
+            "firstSeen": TIME, "outlierRounds": u32::MAX.to_string(), "cumulative": u64::MAX.to_string(),
+            "thisRound": u64::MAX.to_string(), "sources": u32::MAX.to_string(), "topSources": ["192.0.2.1"],
+            "truncatedRelatedIps": u64::MAX.to_string(), "shape": {"prefix": {"signature": "GET /admin"}, "profile": null},
+            "representatives": representative_json,
+        });
+        let mut empty_novelty_json = novelty_json.clone();
+        empty_novelty_json["firstSeen"] = Value::Null;
+        empty_novelty_json["outlierRounds"] = Value::Null;
+        empty_novelty_json["shape"] = json!({"prefix": null, "profile": {"columns": []}});
+        empty_novelty_json["representatives"] = json!([]);
+        let cases = [
+            (
+                Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                    pattern: "GET /admin".into(),
+                    first_seen: NANOS,
+                    rounds: u32::MAX,
+                    cumulative: u64::MAX,
+                    this_round: u64::MAX,
+                    sources: u32::MAX,
+                    top_sources: vec!["192.0.2.1".into()],
+                    truncated_in_pattern: u64::MAX,
+                }),
+                None,
+                json!({
+                    "__typename": "RepeatedOutlierDetail", "pattern": "GET /admin", "firstSeen": TIME,
+                    "rounds": u32::MAX.to_string(), "cumulative": u64::MAX.to_string(), "thisRound": u64::MAX.to_string(),
+                    "sources": u32::MAX.to_string(), "topSources": ["192.0.2.1"], "truncatedInPattern": u64::MAX.to_string(),
+                }),
+            ),
+            (
+                Detail::SourceConcentratedOutlier(SourceConcentratedOutlierDetail {
+                    outliers: u64::MAX,
+                    events: u64::MAX,
+                    base_rate: 0.25,
+                    distinct_shapes: u32::MAX,
+                    top_shapes: vec!["GET /admin".into(), "7".into()],
+                    top_destinations: vec!["192.0.2.2".into()],
+                    representatives: representatives(),
+                }),
+                Some(PrimarySubject::Host {
+                    ip: addr("192.0.2.1"),
+                    role: ThreatRole::Actor,
+                }),
+                json!({
+                    "__typename": "SourceConcentratedOutlierDetail", "outliers": u64::MAX.to_string(), "events": u64::MAX.to_string(),
+                    "baseRate": 0.25, "distinctShapes": u32::MAX.to_string(), "topShapes": ["GET /admin", "7"],
+                    "topDestinations": ["192.0.2.2"], "representatives": representative_json,
+                }),
+            ),
+            (
+                Detail::ClusterNovelty(novelty.clone()),
+                cluster(),
+                novelty_json,
+            ),
+            (
+                Detail::ClusterNovelty(ClusterNoveltyDetail {
+                    first_seen: None,
+                    outlier_rounds: None,
+                    shape: ClusterShape::Profile { columns: vec![] },
+                    representatives: vec![],
+                    ..novelty
+                }),
+                cluster(),
+                empty_novelty_json,
+            ),
+            (
+                Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                    inflow: u64::MAX,
+                    carried_inflow: u64::MAX,
+                    expected: 2.5,
+                    ratio: 4.0,
+                    top_sources: vec![("192.0.2.1".into(), u64::MAX)],
+                    truncated_related_ips: u64::MAX,
+                    shape: ClusterShape::Profile {
+                        columns: vec![
+                            ("duration".into(), "42".into()),
+                            ("method".into(), "GET".into()),
+                        ],
+                    },
+                    representatives: representatives(),
+                }),
+                cluster(),
+                json!({
+                    "__typename": "ClusterInflowSurgeDetail", "inflow": u64::MAX.to_string(), "carriedInflow": u64::MAX.to_string(),
+                    "expected": 2.5, "ratio": 4.0, "topSources": [{"source": "192.0.2.1", "count": u64::MAX.to_string()}],
+                    "truncatedRelatedIps": u64::MAX.to_string(),
+                    "shape": {"prefix": null, "profile": {"columns": [{"name": "duration", "value": "42"}, {"name": "method", "value": "GET"}]}},
+                    "representatives": representative_json,
+                }),
+            ),
+        ];
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        for (second, (detail, primary, json)) in cases.into_iter().enumerate() {
+            let time = at(i64::try_from(second).unwrap());
+            let mut event = if let Some(primary) = primary {
+                subject_event(time, Some("sensor1"), primary, vec![], detail)
+            } else {
+                raw_event(
+                    time,
+                    "sensor1",
+                    RawEventKind::Http,
+                    RawEventBody::Http(zero_body()),
+                    detail,
+                )
+            };
+            event.raw_event_kind = RawEventKind::Http;
+            event.validate().unwrap();
+            schema.store().events().put_event(&event).unwrap();
+            expected.push(json!({"detail": json}));
+        }
+        assert_eq!(nodes(&schema, "detail {
+            __typename
+            ... on RepeatedOutlierDetail { pattern firstSeen rounds cumulative thisRound sources topSources truncatedInPattern }
+            ... on SourceConcentratedOutlierDetail { outliers events baseRate distinctShapes topShapes topDestinations representatives { sensor time } }
+            ... on ClusterNoveltyDetail { createdAt ageSeconds firstSeen outlierRounds cumulative thisRound sources topSources truncatedRelatedIps shape { prefix { signature } profile { columns { name value } } } representatives { sensor time } }
+            ... on ClusterInflowSurgeDetail { inflow carriedInflow expected ratio topSources { source count } truncatedRelatedIps shape { prefix { signature } profile { columns { name value } } } representatives { sensor time } }
+        }").await, expected);
+    }
+
+    #[tokio::test]
+    async fn far_outlier_centroid_and_joint_forms_are_returned_exactly() {
+        use review_protocol::types::FarOutlierDetail;
+
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        for (index, nearest_cluster_id) in [None, Some(u32::MAX)].into_iter().enumerate() {
+            for joint in [false, true] {
+                let detail = if joint {
+                    FarOutlierDetail::Joint {
+                        nearest_cluster_id,
+                        distance: 0.5,
+                        eps: 0.4,
+                        prefix_share: 0.75,
+                        numeric_share: 0.25,
+                        top_columns: vec![("duration".into(), 0.25)],
+                    }
+                } else {
+                    FarOutlierDetail::Centroid {
+                        nearest_cluster_id,
+                        distance: 0.5,
+                        eps: 0.4,
+                        top_columns: vec![("duration".into(), 0.25)],
+                    }
+                };
+                let event = raw_event(
+                    at(i64::try_from(index * 2 + usize::from(joint)).unwrap()),
+                    "sensor1",
+                    RawEventKind::Http,
+                    RawEventBody::Http(zero_body()),
+                    Detail::FarOutlier(detail),
+                );
+                event.validate().unwrap();
+                schema.store().events().put_event(&event).unwrap();
+                let mut form = json!({"nearestClusterId": nearest_cluster_id.map(|n| n.to_string()),
+                    "distance": 0.5, "eps": 0.4, "topColumns": [{"name": "duration", "share": 0.25}]});
+                let mut detail = json!({"prefix": null, "centroid": null, "joint": null});
+                if joint {
+                    form["prefixShare"] = json!(0.75);
+                    form["numericShare"] = json!(0.25);
+                    detail["joint"] = form;
+                } else {
+                    detail["centroid"] = form;
+                }
+                expected.push(json!({"detail": detail}));
+            }
+        }
+        let prefix = FarOutlierDetail::Prefix {
+            nearest_cluster_id: None,
+            nearest_signature: None,
+            matched_tokens: 0,
+            prefix_len: 0,
+            diverged_token: None,
+            pattern_count: 1,
+            truncated_in_pattern: 0,
+        };
+        let event = raw_event(
+            at(4),
+            "sensor1",
+            RawEventKind::Http,
+            RawEventBody::Http(zero_body()),
+            Detail::FarOutlier(prefix),
+        );
+        event.validate().unwrap();
+        schema.store().events().put_event(&event).unwrap();
+        expected.push(
+            json!({"detail": {"prefix": {"patternCount": "1"}, "centroid": null, "joint": null}}),
+        );
+        assert_eq!(nodes(&schema, "detail { ... on FarOutlierDetail {
+            prefix { patternCount }
+            centroid { nearestClusterId distance eps topColumns { name share } }
+            joint { nearestClusterId distance eps prefixShare numericShare topColumns { name share } }
+        } }").await, expected);
+    }
+
+    #[tokio::test]
+    async fn a_representative_event_finds_its_event_by_raw_event_key() {
+        use review_protocol::types::{
+            RepeatedOutlierDetail, RepresentativeEvent, SourceConcentratedOutlierDetail,
+        };
+
+        let schema = TestSchema::new().await;
+        let time = Timestamp::from_nanosecond(1_700_000_000_123_456_789).unwrap();
+        let repeated = raw_event(
+            time,
+            "sensor1",
+            RawEventKind::Http,
+            RawEventBody::Http(zero_body()),
+            Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                pattern: "GET /".into(),
+                first_seen: i64::try_from(time.as_nanosecond()).unwrap(),
+                rounds: 2,
+                cumulative: 2,
+                this_round: 1,
+                sources: 1,
+                top_sources: vec![],
+                truncated_in_pattern: 0,
+            }),
+        );
+        repeated.validate().unwrap();
+        let id = schema
+            .store()
+            .events()
+            .put_event(&repeated)
+            .unwrap()
+            .to_string();
+        let mut source = subject_event(
+            at(1),
+            Some("sensor1"),
+            PrimarySubject::Host {
+                ip: addr("192.0.2.1"),
+                role: ThreatRole::Actor,
+            },
+            vec![],
+            Detail::SourceConcentratedOutlier(SourceConcentratedOutlierDetail {
+                outliers: 1,
+                events: 10,
+                base_rate: 0.01,
+                distinct_shapes: 1,
+                top_shapes: vec![],
+                top_destinations: vec![],
+                representatives: vec![RepresentativeEvent {
+                    sensor: "sensor1".into(),
+                    time: i64::try_from(time.as_nanosecond()).unwrap(),
+                }],
+            }),
+        );
+        source.raw_event_kind = RawEventKind::Http;
+        source.validate().unwrap();
+        schema.store().events().put_event(&source).unwrap();
+        let rows = nodes(&schema, "rawEventKind detail { ... on SourceConcentratedOutlierDetail { representatives { sensor time } } }").await;
+        let source = rows
+            .iter()
+            .find(|r| r["detail"].get("representatives").is_some())
+            .unwrap();
+        let representative = &source["detail"]["representatives"][0];
+        assert_eq!(representative["time"], time.to_string());
+        let result = data(&schema, &format!("{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: {}, sensor: {}, time: {} }}]) {{ id }} }}",
+            source["rawEventKind"].as_str().unwrap(), representative["sensor"], representative["time"])).await;
+        assert_eq!(
+            result,
+            json!({"detectionEventsByRawEventKeys": [[{"id": id}]]})
         );
     }
 
@@ -5626,6 +5935,10 @@ mod filter_conditions {
                 DetectionModel::LabelDbMatch
                     | DetectionModel::FarOutlier
                     | DetectionModel::WindowOutlier
+                    | DetectionModel::RepeatedOutlier
+                    | DetectionModel::SourceConcentratedOutlier
+                    | DetectionModel::ClusterNovelty
+                    | DetectionModel::ClusterInflowSurge
             ) {
                 review_database::event::LearningMethod::Unsupervised
             } else {

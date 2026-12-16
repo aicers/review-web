@@ -57,12 +57,31 @@ pub(super) enum Detail<'a> {
     Kerberoasting(KerberoastingDetail<'a>),
     HostStateChange(HostStateChangeDetail<'a>),
     EndpointTelemetryGap(EndpointTelemetryGapDetail<'a>),
+    RepeatedOutlier(RepeatedOutlierDetail<'a>),
+    SourceConcentratedOutlier(SourceConcentratedOutlierDetail<'a>),
+    ClusterNovelty(ClusterNoveltyDetail<'a>),
+    ClusterInflowSurge(ClusterInflowSurgeDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
+    // Keep every protocol detail in one exhaustive match.
+    #[allow(clippy::too_many_lines)]
     fn from(detail: &'a protocol::Detail) -> Self {
         // No wildcard arm: a detail added to review-protocol must be mapped.
         match detail {
+            protocol::Detail::RepeatedOutlier(detail) => {
+                Self::RepeatedOutlier(RepeatedOutlierDetail(detail))
+            }
+            protocol::Detail::SourceConcentratedOutlier(detail) => {
+                Self::SourceConcentratedOutlier(SourceConcentratedOutlierDetail(detail))
+            }
+            protocol::Detail::ClusterNovelty(detail) => {
+                Self::ClusterNovelty(ClusterNoveltyDetail(detail))
+            }
+            protocol::Detail::ClusterInflowSurge(detail) => {
+                Self::ClusterInflowSurge(ClusterInflowSurgeDetail(detail))
+            }
+
             protocol::Detail::ArpDhcpMismatch(detail) => {
                 Self::ArpDhcpMismatch(ArpDhcpMismatchDetail(detail))
             }
@@ -508,6 +527,62 @@ impl FarOutlierDetail<'_> {
                 pattern_count: *pattern_count,
                 truncated_in_pattern: *truncated_in_pattern,
             }),
+            protocol::FarOutlierDetail::Centroid { .. }
+            | protocol::FarOutlierDetail::Joint { .. } => None,
+        }
+    }
+
+    /// The centroid form; non-null exactly for that form.
+    async fn centroid(&self) -> Option<FarOutlierCentroidDetail<'_>> {
+        match self.0 {
+            protocol::FarOutlierDetail::Centroid {
+                nearest_cluster_id,
+                distance,
+                eps,
+                top_columns,
+            } => Some(FarOutlierCentroidDetail {
+                nearest_cluster_id: nearest_cluster_id.map(StringNumber),
+                distance: *distance,
+                eps: *eps,
+                top_columns: top_columns
+                    .iter()
+                    .map(|(name, share)| DistanceColumnShare {
+                        name,
+                        share: *share,
+                    })
+                    .collect(),
+            }),
+            protocol::FarOutlierDetail::Prefix { .. }
+            | protocol::FarOutlierDetail::Joint { .. } => None,
+        }
+    }
+
+    /// The joint form; non-null exactly for that form.
+    async fn joint(&self) -> Option<FarOutlierJointDetail<'_>> {
+        match self.0 {
+            protocol::FarOutlierDetail::Joint {
+                nearest_cluster_id,
+                distance,
+                eps,
+                prefix_share,
+                numeric_share,
+                top_columns,
+            } => Some(FarOutlierJointDetail {
+                nearest_cluster_id: nearest_cluster_id.map(StringNumber),
+                distance: *distance,
+                eps: *eps,
+                prefix_share: *prefix_share,
+                numeric_share: *numeric_share,
+                top_columns: top_columns
+                    .iter()
+                    .map(|(name, share)| DistanceColumnShare {
+                        name,
+                        share: *share,
+                    })
+                    .collect(),
+            }),
+            protocol::FarOutlierDetail::Prefix { .. }
+            | protocol::FarOutlierDetail::Centroid { .. } => None,
         }
     }
 }
@@ -1391,4 +1466,368 @@ impl EndpointTelemetryGapDetail<'_> {
     async fn truncated(&self) -> StringNumber<u64> {
         StringNumber(self.0.truncated)
     }
+}
+
+/// The detail of a `RepeatedOutlier` detection.
+pub(super) struct RepeatedOutlierDetail<'a>(&'a protocol::RepeatedOutlierDetail);
+
+/// The detail of a `RepeatedOutlier` detection.
+#[Object]
+impl RepeatedOutlierDetail<'_> {
+    /// The token pattern, its tokens joined by spaces.
+    async fn pattern(&self) -> &str {
+        &self.0.pattern
+    }
+
+    /// The earliest raw event time among the pattern's carried-over
+    /// outliers, in nanoseconds since the Unix epoch, UTC.
+    /// An approximation: only the carried-over outliers `REview` returned
+    /// are seen.
+    async fn first_seen(&self) -> async_graphql::Result<Timestamp> {
+        Ok(jiff::Timestamp::from_nanosecond(i128::from(self.0.first_seen))?.into())
+    }
+
+    /// The number of analysis rounds the pattern has appeared in as an
+    /// outlier, this round included; the event's `score`.
+    async fn rounds(&self) -> StringNumber<u32> {
+        StringNumber(self.0.rounds)
+    }
+
+    /// The number of the pattern's outliers: the carried-over ones and this
+    /// round's.
+    async fn cumulative(&self) -> StringNumber<u64> {
+        StringNumber(self.0.cumulative)
+    }
+
+    /// The number of the pattern's outliers this round.
+    async fn this_round(&self) -> StringNumber<u64> {
+        StringNumber(self.0.this_round)
+    }
+
+    /// The number of distinct sources, this round and among the carried-over
+    /// outliers.
+    async fn sources(&self) -> StringNumber<u32> {
+        StringNumber(self.0.sources)
+    }
+
+    /// The 3 sources with the most raw events, each an IP or an endpoint id
+    /// string, ties going to the lower in string order.
+    async fn top_sources(&self) -> &[String] {
+        &self.0.top_sources
+    }
+
+    /// The number of this pattern's detection events dropped by the
+    /// per-pattern cap, as in `FarOutlierDetail::Prefix`'s
+    /// `truncated_in_pattern`.
+    async fn truncated_in_pattern(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_in_pattern)
+    }
+}
+
+/// The detail of a `SourceConcentratedOutlier` detection.
+pub(super) struct SourceConcentratedOutlierDetail<'a>(
+    &'a protocol::SourceConcentratedOutlierDetail,
+);
+
+/// The detail of a `SourceConcentratedOutlier` detection.
+#[Object]
+impl SourceConcentratedOutlierDetail<'_> {
+    /// The number of the source's new outliers this round.
+    async fn outliers(&self) -> StringNumber<u64> {
+        StringNumber(self.0.outliers)
+    }
+
+    /// The number of the source's new raw events this round.
+    async fn events(&self) -> StringNumber<u64> {
+        StringNumber(self.0.events)
+    }
+
+    /// The round's outlier rate.
+    async fn base_rate(&self) -> f64 {
+        self.0.base_rate
+    }
+
+    /// The number of distinct token patterns among the source's outliers for
+    /// the prefix approach, and of distinct nearest clusters otherwise.
+    async fn distinct_shapes(&self) -> StringNumber<u32> {
+        StringNumber(self.0.distinct_shapes)
+    }
+
+    /// The 3 most frequent token patterns, or nearest cluster ids as strings.
+    async fn top_shapes(&self) -> &[String] {
+        &self.0.top_shapes
+    }
+
+    /// The 3 most frequent `resp_addr` values for network types; empty for
+    /// host-record types.
+    async fn top_destinations(&self) -> &[String] {
+        &self.0.top_destinations
+    }
+
+    /// At most 3 of the source's new outliers this round; never more than
+    /// `MAX_REPRESENTATIVES` (`DetectionEvent::validate` rule 14).
+    async fn representatives(&self) -> Vec<RepresentativeEvent<'_>> {
+        self.0
+            .representatives
+            .iter()
+            .map(RepresentativeEvent)
+            .collect()
+    }
+}
+
+/// The detail of a `ClusterNovelty` detection.
+pub(super) struct ClusterNoveltyDetail<'a>(&'a protocol::ClusterNoveltyDetail);
+
+/// The detail of a `ClusterNovelty` detection.
+#[Object]
+impl ClusterNoveltyDetail<'_> {
+    /// When the cluster was created, in nanoseconds since the Unix epoch,
+    /// UTC.
+    async fn created_at(&self) -> async_graphql::Result<Timestamp> {
+        Ok(jiff::Timestamp::from_nanosecond(i128::from(self.0.created_at))?.into())
+    }
+
+    /// The cluster's age in seconds.
+    async fn age_seconds(&self) -> StringNumber<u64> {
+        StringNumber(self.0.age_seconds)
+    }
+
+    /// The earliest time of the carried-over outliers absorbed into the
+    /// cluster when it was created, in nanoseconds since the Unix epoch, UTC;
+    /// `None` when it absorbed none.
+    async fn first_seen(&self) -> async_graphql::Result<Option<Timestamp>> {
+        Ok(self
+            .0
+            .first_seen
+            .map(|time| jiff::Timestamp::from_nanosecond(i128::from(time)).map(Into::into))
+            .transpose()?)
+    }
+
+    /// The number of earlier rounds the absorbed carried-over outliers were
+    /// outliers in; `None` when the cluster absorbed none.
+    async fn outlier_rounds(&self) -> Option<StringNumber<u32>> {
+        self.0.outlier_rounds.map(StringNumber)
+    }
+
+    /// The number of the cluster's raw events, this round included.
+    async fn cumulative(&self) -> StringNumber<u64> {
+        StringNumber(self.0.cumulative)
+    }
+
+    /// The number of the cluster's raw events this round.
+    async fn this_round(&self) -> StringNumber<u64> {
+        StringNumber(self.0.this_round)
+    }
+
+    /// The number of distinct sources seen; counting stops at 64.
+    async fn sources(&self) -> StringNumber<u32> {
+        StringNumber(self.0.sources)
+    }
+
+    /// The 3 sources with the most raw events this round, ties going to the
+    /// lower in string order.
+    async fn top_sources(&self) -> &[String] {
+        &self.0.top_sources
+    }
+
+    /// The number of related IPs dropped to stay within `MAX_RELATED_IPS`;
+    /// greater than 0 whenever the related IPs were cut.
+    async fn truncated_related_ips(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_related_ips)
+    }
+
+    /// What the cluster is.
+    async fn shape(&self) -> ClusterShape<'_> {
+        ClusterShape(&self.0.shape)
+    }
+
+    /// The raw events the detection rests on, at most
+    /// `MAX_REPRESENTATIVES` (`DetectionEvent::validate` rule 14).
+    async fn representatives(&self) -> Vec<RepresentativeEvent<'_>> {
+        self.0
+            .representatives
+            .iter()
+            .map(RepresentativeEvent)
+            .collect()
+    }
+}
+
+/// The detail of a `ClusterInflowSurge` detection.
+pub(super) struct ClusterInflowSurgeDetail<'a>(&'a protocol::ClusterInflowSurgeDetail);
+
+/// The detail of a `ClusterInflowSurge` detection.
+#[Object]
+impl ClusterInflowSurgeDetail<'_> {
+    /// The inflow scored, k.
+    async fn inflow(&self) -> StringNumber<u64> {
+        StringNumber(self.0.inflow)
+    }
+
+    /// The part of `inflow` carried from rounds that could
+    /// not be scored.
+    async fn carried_inflow(&self) -> StringNumber<u64> {
+        StringNumber(self.0.carried_inflow)
+    }
+
+    /// The inflow expected from the cluster's learned rate.
+    async fn expected(&self) -> f64 {
+        self.0.expected
+    }
+
+    /// The ratio of the inflow to the expected inflow.
+    async fn ratio(&self) -> f64 {
+        self.0.ratio
+    }
+
+    /// The 5 sources with the most raw events, each with its count, ties
+    /// going to the lower in string order.
+    async fn top_sources(&self) -> Vec<SourceEventCount<'_>> {
+        self.0
+            .top_sources
+            .iter()
+            .map(|(source, count)| SourceEventCount {
+                source,
+                count: StringNumber(*count),
+            })
+            .collect()
+    }
+
+    /// The number of related IPs dropped to stay within `MAX_RELATED_IPS`;
+    /// greater than 0 whenever the related IPs were cut.
+    async fn truncated_related_ips(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_related_ips)
+    }
+
+    /// What the cluster is.
+    async fn shape(&self) -> ClusterShape<'_> {
+        ClusterShape(&self.0.shape)
+    }
+
+    /// The raw events the detection rests on, from this round's members and
+    /// the carried inflow, at most `MAX_REPRESENTATIVES`
+    /// (`DetectionEvent::validate` rule 14).
+    async fn representatives(&self) -> Vec<RepresentativeEvent<'_>> {
+        self.0
+            .representatives
+            .iter()
+            .map(RepresentativeEvent)
+            .collect()
+    }
+}
+
+/// The key of a raw event a `Target::Subject` detection rests on.
+///
+/// The raw event's kind is the event's
+/// `raw_event_kind` and is not repeated.
+pub(super) struct RepresentativeEvent<'a>(&'a protocol::RepresentativeEvent);
+
+/// The key of a raw event a `Target::Subject` detection rests on.
+///
+/// The raw event's kind is the event's
+/// `raw_event_kind` and is not repeated.
+#[Object]
+impl RepresentativeEvent<'_> {
+    /// The sensor the raw event came from.
+    async fn sensor(&self) -> &str {
+        &self.0.sensor
+    }
+
+    /// The raw event's time, in nanoseconds since the Unix epoch, UTC.
+    async fn time(&self) -> async_graphql::Result<Timestamp> {
+        Ok(jiff::Timestamp::from_nanosecond(i128::from(self.0.time))?.into())
+    }
+}
+
+/// What a cluster of a clustering model is; exactly one field is non-null.
+pub(super) struct ClusterShape<'a>(&'a protocol::ClusterShape);
+
+/// What a cluster of a clustering model is; exactly one field is non-null.
+#[Object]
+impl ClusterShape<'_> {
+    /// The prefix approach: the cluster's signature.
+    async fn prefix(&self) -> Option<ClusterShapePrefix<'_>> {
+        match self.0 {
+            protocol::ClusterShape::Prefix { signature } => Some(ClusterShapePrefix { signature }),
+            protocol::ClusterShape::Profile { .. } => None,
+        }
+    }
+
+    /// The centroid and joint-distance approaches: a summary of this round's members.
+    async fn profile(&self) -> Option<ClusterShapeProfile<'_>> {
+        match self.0 {
+            protocol::ClusterShape::Prefix { .. } => None,
+            protocol::ClusterShape::Profile { columns } => Some(ClusterShapeProfile {
+                columns: columns
+                    .iter()
+                    .map(|(name, value)| ClusterShapeColumn { name, value })
+                    .collect(),
+            }),
+        }
+    }
+}
+
+/// The prefix approach: the cluster's signature.
+#[derive(SimpleObject)]
+pub(super) struct ClusterShapePrefix<'a> {
+    /// The cluster signature.
+    signature: &'a str,
+}
+
+/// The centroid and joint-distance approaches: a summary of this round's members.
+#[derive(SimpleObject)]
+pub(super) struct ClusterShapeProfile<'a> {
+    /// Feature columns in format order, with a summary of their original values.
+    columns: Vec<ClusterShapeColumn<'a>>,
+}
+
+/// A feature column and a summary of its original values in the cluster.
+#[derive(SimpleObject)]
+pub(super) struct ClusterShapeColumn<'a> {
+    name: &'a str,
+    value: &'a str,
+}
+
+/// A source and its raw event count.
+#[derive(SimpleObject)]
+pub(super) struct SourceEventCount<'a> {
+    source: &'a str,
+    count: StringNumber<u64>,
+}
+
+/// A column and its share of the squared distance.
+#[derive(SimpleObject)]
+pub(super) struct DistanceColumnShare<'a> {
+    name: &'a str,
+    share: f64,
+}
+
+/// The centroid-approach form, measured against the nearest cluster centroid.
+#[derive(SimpleObject)]
+pub(super) struct FarOutlierCentroidDetail<'a> {
+    /// The cluster of the nearest centroid; null when there is no centroid.
+    nearest_cluster_id: Option<StringNumber<u32>>,
+    /// The distance from the outlier to the nearest centroid.
+    distance: f64,
+    /// The clustering type's `eps`.
+    eps: f64,
+    /// At most 3 columns, each with its share of the squared distance.
+    top_columns: Vec<DistanceColumnShare<'a>>,
+}
+
+/// The joint-distance form: prefix token and numeric distances combined into
+/// one distance from 0 to 1, measured against the nearest cluster.
+#[derive(SimpleObject)]
+pub(super) struct FarOutlierJointDetail<'a> {
+    /// The nearest cluster by joint distance; null when there is no core row.
+    nearest_cluster_id: Option<StringNumber<u32>>,
+    /// The joint distance from the outlier to the nearest cluster.
+    distance: f64,
+    /// The clustering type's `eps`.
+    eps: f64,
+    /// The share of the weighted squared distance from prefix columns.
+    prefix_share: f64,
+    /// The share of the weighted squared distance from numeric columns.
+    numeric_share: f64,
+    /// At most 3 columns, each with its share of the weighted squared distance.
+    top_columns: Vec<DistanceColumnShare<'a>>,
 }

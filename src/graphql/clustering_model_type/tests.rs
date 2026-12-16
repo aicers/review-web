@@ -94,14 +94,14 @@ const TYPES: &str = "{
 }";
 
 #[tokio::test]
-async fn http_url_version_1_is_returned_with_every_field() {
+async fn http_url_version_2_is_returned_with_every_field() {
     let data = query(TYPES).await;
     let types = data["clusteringModelTypes"].as_array().unwrap();
     assert_eq!(types.len(), database::clustering_model_types().len());
     let http_url = database::clustering_model_type("http_url").unwrap();
     let entry = types.first().unwrap();
     assert_eq!(entry["id"], "http_url");
-    assert_eq!(entry["version"], "1");
+    assert_eq!(entry["version"], "2");
     assert_eq!(entry["order"], "0");
     assert_eq!(entry["rawEventKind"], "HTTP");
     assert_eq!(entry["method"], "MULTIDIMENSION");
@@ -109,7 +109,14 @@ async fn http_url_version_1_is_returned_with_every_field() {
     assert_eq!(entry["minWindowSeconds"], 604_800);
     assert_eq!(
         entry["detectionModels"],
-        json!(["LABEL_DB_MATCH", "FAR_OUTLIER"])
+        json!([
+            "LABEL_DB_MATCH",
+            "FAR_OUTLIER",
+            "REPEATED_OUTLIER",
+            "SOURCE_CONCENTRATED_OUTLIER",
+            "CLUSTER_NOVELTY",
+            "CLUSTER_INFLOW_SURGE"
+        ])
     );
     assert_eq!(entry["descriptionEn"], http_url.description_en);
     assert_eq!(entry["descriptionKo"], http_url.description_ko);
@@ -190,6 +197,38 @@ async fn http_url_version_1_is_returned_with_every_field() {
 async fn every_catalog_type_equals_the_catalog() {
     let data = query(TYPES).await;
     let types = data["clusteringModelTypes"].as_array().unwrap();
+    assert_eq!(types.len(), database::clustering_model_types().len());
+    assert_eq!(
+        types
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "http_url",
+            "tls_sni",
+            "http_user_agent",
+            "process_command_line_windows",
+            "process_command_line_linux",
+            "http_url_profile"
+        ]
+    );
+    let profile = types
+        .iter()
+        .find(|t| t["id"] == "http_url_profile")
+        .unwrap();
+    assert_eq!(profile["approach"], "JOINT");
+    let csv = profile["fixedValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == "csv")
+        .unwrap()["value"]
+        .as_str()
+        .unwrap();
+    assert!(
+        csv.ends_with("mixed_distance = { prefix_distance_cap = 8 } }"),
+        "{csv}"
+    );
     for (entry, t) in types.iter().zip(database::clustering_model_types()) {
         assert_eq!(entry["id"], t.id);
         assert_eq!(entry["version"], t.version.to_string());
@@ -308,6 +347,26 @@ fn values_are_written_as_toml_that_parses_back() {
         r#"{ "z first" = 'a "quoted" \ text', a_second = [{ w = -0.5 }, {}], list = [] }"#
     );
     assert_eq!(parse(&text), toml_value(&value));
+    let column = database::DefinitionValue::TableList(&[&[
+        database::FixedValue {
+            key: "name",
+            value: database::DefinitionValue::String("duration"),
+        },
+        database::FixedValue {
+            key: "data_type",
+            value: database::DefinitionValue::String("int64"),
+        },
+        database::FixedValue {
+            key: "weight",
+            value: database::DefinitionValue::Float(1.0),
+        },
+        database::FixedValue {
+            key: "transform",
+            value: database::DefinitionValue::String("log1p"),
+        },
+    ]]);
+    assert_eq!(parse(&value_text(&column)), toml_value(&column));
+    assert!(value_text(&column).contains("transform = \"log1p\""));
     assert_eq!(value_text(&database::DefinitionValue::Float(2.0)), "2.0");
     assert_eq!(value_text(&database::DefinitionValue::Integer(-3)), "-3");
 }
@@ -354,13 +413,38 @@ async fn the_key_table_of_each_method_is_returned_in_order() {
         "status": "ABSENT_MEANS",
         "description": "Absent means no limit.",
     })));
-    let data = query("{ trainingDefinitionKeys(method: MULTIDIMENSION) { key status } }").await;
-    assert!(
-        data["trainingDefinitionKeys"]
-            .as_array()
+    let data =
+        query("{ trainingDefinitionKeys(method: MULTIDIMENSION) { key status description } }")
+            .await;
+    let rows = data["trainingDefinitionKeys"].as_array().unwrap();
+    let expected = database::definition_keys(database::ModelMethod::Multidimension);
+    for (key, status) in [
+        ("csv.mixed_distance", "ABSENT_MEANS"),
+        ("csv.format", "REQUIRED"),
+    ] {
+        let row = rows.iter().find(|r| r["key"] == key).unwrap();
+        let note = expected
+            .iter()
+            .find(|r| r.key == key)
             .unwrap()
-            .contains(&json!({ "key": "csv.format", "status": "REQUIRED" }))
+            .note
+            .unwrap();
+        assert_eq!(
+            *row,
+            json!({"key": key, "status": status, "description": note})
+        );
+    }
+    assert!(
+        rows.iter().find(|r| r["key"] == "csv.format").unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .contains("transform")
     );
+    let slot = rows
+        .iter()
+        .position(|r| r["key"] == "csv.slot_sizes")
+        .unwrap();
+    assert_eq!(rows.get(slot + 1).unwrap()["key"], "csv.mixed_distance");
 }
 
 #[tokio::test]
@@ -374,7 +458,12 @@ async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimens
         (database::ModelMethod::Prefix, "PREFIX"),
         (database::ModelMethod::Timeseries, "TIMESERIES"),
     ] {
-        for kind in ["", "(rawEventKind: HTTP)", "(rawEventKind: CONN)"] {
+        for kind in [
+            "",
+            "(rawEventKind: HTTP)",
+            "(rawEventKind: TLS)",
+            "(rawEventKind: CONN)",
+        ] {
             let arguments = if kind.is_empty() {
                 format!("(method: {name})")
             } else {
@@ -386,8 +475,8 @@ async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimens
             .await;
             let entries = data["customTrainingDefaults"].as_array().unwrap();
             let defaults = database::custom_defaults(method);
-            let with_csv =
-                method == database::ModelMethod::Multidimension && kind == "(rawEventKind: HTTP)";
+            let with_csv = method == database::ModelMethod::Multidimension
+                && matches!(kind, "(rawEventKind: HTTP)" | "(rawEventKind: TLS)");
             assert_eq!(
                 entries.len(),
                 defaults.len() + usize::from(with_csv),
@@ -404,7 +493,17 @@ async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimens
             if with_csv {
                 let csv = entries.last().unwrap();
                 assert_eq!(csv["key"], "csv");
-                assert_eq!(parse(csv["value"].as_str().unwrap()), http_url_csv);
+                let expected = if kind == "(rawEventKind: TLS)" {
+                    toml_value(
+                        database::clustering_model_type("tls_sni")
+                            .unwrap()
+                            .fixed_value("csv")
+                            .unwrap(),
+                    )
+                } else {
+                    http_url_csv.clone()
+                };
+                assert_eq!(parse(csv["value"].as_str().unwrap()), expected);
             } else {
                 assert!(
                     entries.iter().all(|entry| entry["key"] != "csv"),

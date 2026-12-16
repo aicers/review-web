@@ -1337,6 +1337,8 @@ fn source_sensors_is_only_for_a_time_series_type_detector() {
 
 /// A model of `http_url` version 1 trained with the `http_url` format.
 const URL_MODEL: &str = "url-model";
+/// A joint-distance model of `http_url_profile` version 1.
+const URL_PROFILE_MODEL: &str = "url-profile-model";
 /// A model stamped `http_url` version 0, an earlier version.
 const URL_V0_MODEL: &str = "url-v0-model";
 /// A custom model.
@@ -1359,6 +1361,14 @@ fn sections_fixture() -> Detectors {
     let store = &f.policies.store;
     for (name, model_type, trained_definition) in [
         (URL_MODEL, http_url(1), HTTP_URL_CSV),
+        (
+            URL_PROFILE_MODEL,
+            ClusteringModelTypeRef::Catalog {
+                id: "http_url_profile".into(),
+                version: 1,
+            },
+            HTTP_URL_CSV,
+        ),
         (URL_V0_MODEL, http_url(0), HTTP_URL_CSV),
         (CUSTOM_MODEL, ClusteringModelTypeRef::Custom, HTTP_URL_CSV),
         (
@@ -1697,6 +1707,47 @@ fn a_section_the_model_type_does_not_allow_is_refused() {
             &text,
             "FIELD_NOT_ALLOWED",
             &format!("{SECTIONS}.{section}"),
+            "",
+        );
+    }
+}
+
+#[test]
+fn an_http_url_detector_accepts_the_raw_event_clustering_sections() {
+    let f = sections_fixture();
+    let sections = [
+        "repeated_outlier",
+        "source_concentrated_outlier",
+        "cluster_novelty",
+        "cluster_inflow_surge",
+    ]
+    .map(|name| format!("[detectors.detection_models.{name}]\nenabled = true\n"))
+    .join("\n");
+    f.check(&f.with_sections(URL_MODEL, &sections)).unwrap();
+}
+
+#[test]
+fn an_http_url_profile_detector_takes_only_its_sections() {
+    let f = sections_fixture();
+    let sections = [
+        "far_outlier",
+        "source_concentrated_outlier",
+        "cluster_inflow_surge",
+    ]
+    .map(|name| format!("[detectors.detection_models.{name}]\nenabled = true\n"))
+    .join("\n");
+    f.check(&f.with_sections(URL_PROFILE_MODEL, &sections))
+        .unwrap();
+    for name in ["cluster_novelty", "repeated_outlier"] {
+        let text = f.with_sections(
+            URL_PROFILE_MODEL,
+            &format!("{sections}\n[detectors.detection_models.{name}]\nenabled = true\n"),
+        );
+        assert_refused(
+            &f,
+            &text,
+            "FIELD_NOT_ALLOWED",
+            &format!("{SECTIONS}.{name}"),
             "",
         );
     }

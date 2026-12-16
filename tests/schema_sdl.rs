@@ -887,6 +887,10 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "KERBEROASTING",
             "HOST_STATE_CHANGE",
             "ENDPOINT_TELEMETRY_GAP",
+            "REPEATED_OUTLIER",
+            "SOURCE_CONCENTRATED_OUTLIER",
+            "CLUSTER_NOVELTY",
+            "CLUSTER_INFLOW_SURGE",
         ],
         "{REGENERATE}"
     );
@@ -1095,7 +1099,7 @@ fn endpoint_members_keep_their_positions_around_arp() {
     );
 
     let values = enum_values(&sdl, "DetectionModelSubjectKind");
-    assert_eq!(values.last().map(String::as_str), Some("ENDPOINT"));
+    assert!(values.ends_with(&["ENDPOINT".to_string(), "SOURCE".to_string()]));
 }
 
 /// The retired inline-triage connection and its dedicated inputs are absent.
@@ -1118,6 +1122,7 @@ fn schema_has_no_inline_triage_connection() {
 /// ARP and DHCP security projections preserve the protocol's field types,
 /// nullability and list shapes, sharing `ArpBody` with the raw-body union.
 #[test]
+#[allow(clippy::too_many_lines)] // Keep the field and union-member contracts together.
 fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
     let sdl = rendered_sdl();
     for (header, expected) in [
@@ -1214,6 +1219,10 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "KerberoastingDetail",
             "HostStateChangeDetail",
             "EndpointTelemetryGapDetail",
+            "RepeatedOutlierDetail",
+            "SourceConcentratedOutlierDetail",
+            "ClusterNoveltyDetail",
+            "ClusterInflowSurgeDetail",
         ]
     );
 }
@@ -1622,5 +1631,137 @@ fn host_record_details_and_truncation_origins_have_the_protocol_shapes() {
         status.get(overflow - 1).map(String::as_str),
         Some("truncated: [SignatureTruncatedCount!]!"),
         "{REGENERATE}"
+    );
+}
+
+/// Raw-event clustering details preserve every protocol field and its nullability.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn raw_event_clustering_details_have_the_protocol_shapes() {
+    let sdl = rendered_sdl();
+    for (name, expected) in [
+        (
+            "RepeatedOutlierDetail",
+            vec![
+                "pattern: String!",
+                "firstSeen: DateTime!",
+                "rounds: StringNumber!",
+                "cumulative: StringNumber!",
+                "thisRound: StringNumber!",
+                "sources: StringNumber!",
+                "topSources: [String!]!",
+                "truncatedInPattern: StringNumber!",
+            ],
+        ),
+        (
+            "SourceConcentratedOutlierDetail",
+            vec![
+                "outliers: StringNumber!",
+                "events: StringNumber!",
+                "baseRate: Float!",
+                "distinctShapes: StringNumber!",
+                "topShapes: [String!]!",
+                "topDestinations: [String!]!",
+                "representatives: [RepresentativeEvent!]!",
+            ],
+        ),
+        (
+            "ClusterNoveltyDetail",
+            vec![
+                "createdAt: DateTime!",
+                "ageSeconds: StringNumber!",
+                "firstSeen: DateTime",
+                "outlierRounds: StringNumber",
+                "cumulative: StringNumber!",
+                "thisRound: StringNumber!",
+                "sources: StringNumber!",
+                "topSources: [String!]!",
+                "truncatedRelatedIps: StringNumber!",
+                "shape: ClusterShape!",
+                "representatives: [RepresentativeEvent!]!",
+            ],
+        ),
+        (
+            "ClusterInflowSurgeDetail",
+            vec![
+                "inflow: StringNumber!",
+                "carriedInflow: StringNumber!",
+                "expected: Float!",
+                "ratio: Float!",
+                "topSources: [SourceEventCount!]!",
+                "truncatedRelatedIps: StringNumber!",
+                "shape: ClusterShape!",
+                "representatives: [RepresentativeEvent!]!",
+            ],
+        ),
+        (
+            "RepresentativeEvent",
+            vec!["sensor: String!", "time: DateTime!"],
+        ),
+        (
+            "ClusterShape",
+            vec!["prefix: ClusterShapePrefix", "profile: ClusterShapeProfile"],
+        ),
+        ("ClusterShapePrefix", vec!["signature: String!"]),
+        (
+            "ClusterShapeProfile",
+            vec!["columns: [ClusterShapeColumn!]!"],
+        ),
+        (
+            "ClusterShapeColumn",
+            vec!["name: String!", "value: String!"],
+        ),
+        (
+            "SourceEventCount",
+            vec!["source: String!", "count: StringNumber!"],
+        ),
+        (
+            "FarOutlierDetail",
+            vec![
+                "prefix: FarOutlierPrefixDetail",
+                "centroid: FarOutlierCentroidDetail",
+                "joint: FarOutlierJointDetail",
+            ],
+        ),
+        (
+            "FarOutlierCentroidDetail",
+            vec![
+                "nearestClusterId: StringNumber",
+                "distance: Float!",
+                "eps: Float!",
+                "topColumns: [DistanceColumnShare!]!",
+            ],
+        ),
+        (
+            "FarOutlierJointDetail",
+            vec![
+                "nearestClusterId: StringNumber",
+                "distance: Float!",
+                "eps: Float!",
+                "prefixShare: Float!",
+                "numericShare: Float!",
+                "topColumns: [DistanceColumnShare!]!",
+            ],
+        ),
+        (
+            "DistanceColumnShare",
+            vec!["name: String!", "share: Float!"],
+        ),
+    ] {
+        let header = format!("type {name} {{");
+        let fields: Vec<_> = definition(&sdl, &header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.split_once(':').is_some_and(|(name, _)| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())
+                })
+            })
+            .collect();
+        assert_eq!(fields, expected, "{name}");
+    }
+    assert_eq!(
+        enum_values(&sdl, "ClusteringApproach"),
+        ["PREFIX", "CENTROID", "JOINT"]
     );
 }
