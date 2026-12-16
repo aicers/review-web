@@ -245,8 +245,9 @@ pub(super) fn customer_endpoint_ids(store: &Store, customer_id: u32) -> anyhow::
 ///
 /// Its endpoints are those the stored job lists and any endpoint row of the
 /// customer. Per endpoint, it deletes the unenroll request, the document
-/// results, the commands, the status report, the endpoint events, the
-/// Giganto losses and Giganto last-received rows, and then the endpoint row.
+/// results, the commands, the shell close statements, the status report, the
+/// endpoint events, the Giganto losses and Giganto last-received rows, and
+/// then the endpoint row.
 /// It then deletes all of the customer's IP history, its enrollment attempts,
 /// keyset documents, current documents and address-document roots, and last its
 /// endpoint-customer row. What is already gone is skipped, so a resumed
@@ -292,6 +293,10 @@ pub(super) fn delete_endpoint_rows(store: &Store, customer_id: u32) -> anyhow::R
             .senta_endpoint_giganto_last_received_map()
             .delete_endpoint(endpoint_id)
             .with_context(|| context("Giganto last-received rows"))?;
+        store
+            .senta_endpoint_shell_close_statement_map()
+            .delete_endpoint(customer_id, endpoint_id)
+            .with_context(|| context("shell close statements"))?;
         endpoints
             .delete(endpoint_id)
             .with_context(|| context("row"))?;

@@ -12,7 +12,10 @@
 //! `endpointTelemetryEntries` mix customers and are for a System
 //! Administrator only.
 
-use std::{collections::BTreeMap, net::IpAddr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+};
 
 use anyhow::Context as _;
 use async_graphql::{
@@ -340,7 +343,7 @@ impl From<database::SentaEndpointCommandState> for SentaEndpointCommandState {
 }
 
 /// A command for an endpoint.
-#[derive(Debug, SimpleObject)]
+#[derive(SimpleObject)]
 struct SentaEndpointCommand {
     /// The command id.
     command_id: ID,
@@ -355,6 +358,17 @@ struct SentaEndpointCommand {
     /// The result the endpoint returned, as standard padded base64; `null`
     /// if there is none.
     result: Option<String>,
+    /// The stored shell close statement; null when no row exists.
+    shell_closed: Option<SentaEndpointShellClosed>,
+}
+
+/// A durably stored shell close statement, passed through without verification.
+#[derive(SimpleObject)]
+struct SentaEndpointShellClosed {
+    /// The stored reason.
+    reason: String,
+    /// The stored statement JWS, byte for byte.
+    statement: String,
 }
 
 /// A `DuplicateKey` event of an endpoint.
@@ -652,11 +666,27 @@ impl SentaEndpointQuery {
         let mut commands = store
             .senta_endpoint_command_map()
             .of_endpoint(endpoint_id)?;
+        let mut statements = HashMap::new();
+        if let Some(endpoint) = store.senta_endpoint_map().get(endpoint_id)? {
+            for row in store
+                .senta_endpoint_shell_close_statement_map()
+                .of_endpoint(endpoint.customer_id, endpoint_id)?
+            {
+                statements.insert(
+                    row.command_id,
+                    SentaEndpointShellClosed {
+                        reason: row.reason,
+                        statement: row.statement,
+                    },
+                );
+            }
+        }
         commands.sort_unstable_by_key(|command| (command.sequence, command.command_id));
         commands
             .into_iter()
             .map(|command| -> Result<_> {
                 Ok(SentaEndpointCommand {
+                    shell_closed: statements.remove(&command.command_id),
                     command_id: uuid_id(command.command_id),
                     sequence: StringNumber(command.sequence),
                     command: command.jws,

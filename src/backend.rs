@@ -2940,6 +2940,15 @@ pub enum EndpointManagerError {
     /// This `REview` does not support Clumit Endpoint.
     #[error("this REview does not support Clumit Endpoint")]
     NotSupported,
+    /// Neither shell call found a session-table entry for the session id.
+    #[error("the shell session is unknown")]
+    ShellSessionUnknown,
+    /// Sending frames failed because the session's endpoint control connection is gone.
+    #[error("the shell endpoint is offline")]
+    ShellEndpointOffline,
+    /// A stream item or send exceeded the relay buffer; the session relay is over.
+    #[error("the shell relay overflowed")]
+    ShellRelayOverflow,
     /// Any other failure, rendered as an ordinary GraphQL error with its
     /// message.
     #[error(transparent)]
@@ -3000,6 +3009,45 @@ pub enum EndpointEnrollmentResolution {
     /// Rejects the attempt, with the reason tag.
     Reject(String),
 }
+
+/// One opaque event of a remote shell session, in relay order.
+#[derive(Clone, Eq, PartialEq)]
+pub enum EndpointShellEvent {
+    /// The `open_shell` command's result.
+    OpenResult {
+        /// The command id.
+        command_id: Uuid,
+        /// The result bytes as stored in the command row.
+        result: Vec<u8>,
+    },
+    /// A batch of `s2c` `shell_data` CBOR bodies, without envelopes or length prefixes.
+    Frames(Vec<Vec<u8>>),
+    /// The session closed.
+    Closed {
+        /// The unauthenticated outer reason.
+        reason: String,
+        /// The close statement JWS, as received.
+        statement: String,
+    },
+}
+
+// Shell payloads must never reach diagnostics through Debug.
+impl fmt::Debug for EndpointShellEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenResult { command_id, .. } => f
+                .debug_struct("OpenResult")
+                .field("command_id", command_id)
+                .finish_non_exhaustive(),
+            Self::Frames(_) => f.write_str("Frames(<redacted>)"),
+            Self::Closed { .. } => f.write_str("Closed(<redacted>)"),
+        }
+    }
+}
+
+/// A session's ordered relay events, ending when `REview` ends the stream.
+pub type EndpointShellEvents =
+    futures::stream::BoxStream<'static, Result<EndpointShellEvent, EndpointManagerError>>;
 
 /// Changes `REview`'s Clumit Endpoint (`senta`) state.
 ///
@@ -3085,6 +3133,38 @@ pub trait EndpointManager: Send + Sync {
     /// Returns an error if `REview` refuses the command, does not support
     /// Clumit Endpoint, or fails to record it.
     async fn submit_command(&self, command: &str) -> Result<Uuid, EndpointManagerError>;
+
+    /// Subscribes to a session's opaque events in delivery order.
+    ///
+    /// The command result is first, followed by frame batches and at most one
+    /// close. A session closed without a stored result yields only its close.
+    /// The stream ends after a close, an error, replacement by a newer
+    /// subscription, or removal of the session entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ShellSessionUnknown` for an absent session, or a support,
+    /// refusal or internal error. A relay overflow is a stream error item.
+    async fn subscribe_shell_session(
+        &self,
+        session_id: Uuid,
+    ) -> Result<EndpointShellEvents, EndpointManagerError>;
+
+    /// Accepts an ordered, non-empty batch of `c2s` `shell_data` CBOR bodies for relay.
+    ///
+    /// Bodies exclude the envelope and length prefix and pass through unparsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ShellSessionUnknown`, `ShellEndpointOffline`, or
+    /// `ShellRelayOverflow` when the session is absent, offline, or cannot
+    /// buffer the frames; also returns support, refusal or internal errors.
+    /// A body that is not `shell_data` is refused with `SCHEMA_ERROR`.
+    async fn send_shell_frames(
+        &self,
+        session_id: Uuid,
+        frames: Vec<Vec<u8>>,
+    ) -> Result<(), EndpointManagerError>;
 
     /// Drops `REview`'s in-memory Clumit Endpoint state of a customer.
     ///

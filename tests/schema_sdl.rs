@@ -1308,7 +1308,7 @@ fn endpoint_depth_bodies_have_the_protocol_shapes() {
 }
 
 #[test]
-fn subscription_surface_is_detection_arrivals_only() {
+fn subscription_surface_is_detection_arrivals_and_endpoint_shell() {
     fn fields(sdl: &str, name: &str) -> Vec<String> {
         let start = format!("type {name} {{\n");
         let body = sdl
@@ -1337,7 +1337,10 @@ fn subscription_surface_is_detection_arrivals_only() {
     assert!(!sdl.contains("rankedOutlierStream"));
     assert_eq!(
         fields(&sdl, "Subscription"),
-        ["detectionEventArrivals: DetectionEventArrivals!"]
+        [
+            "detectionEventArrivals: DetectionEventArrivals!",
+            "endpointShellSession(sessionId: ID!): EndpointShellSessionEvent!",
+        ]
     );
     assert_eq!(
         fields(&sdl, "DetectionEventArrivals"),
@@ -1350,6 +1353,39 @@ fn subscription_surface_is_detection_arrivals_only() {
     assert_eq!(
         fields(&sdl, "CustomerArrivalVersion"),
         ["customerId: ID!", "version: String!"]
+    );
+    assert_eq!(
+        union_members(&sdl, "EndpointShellSessionEvent"),
+        [
+            "EndpointShellOpenResult",
+            "EndpointShellFrames",
+            "EndpointShellClosed"
+        ]
+    );
+    for (name, expected) in [
+        (
+            "EndpointShellOpenResult",
+            vec!["commandId: ID!", "result: String!"],
+        ),
+        ("EndpointShellFrames", vec!["frames: [String!]!"]),
+        (
+            "EndpointShellClosed",
+            vec!["reason: String!", "statement: String!"],
+        ),
+        (
+            "SentaEndpointShellClosed",
+            vec!["reason: String!", "statement: String!"],
+        ),
+    ] {
+        assert_eq!(fields(&sdl, name), expected);
+    }
+    assert!(
+        fields(&sdl, "SentaEndpointCommand")
+            .contains(&"shellClosed: SentaEndpointShellClosed".to_string())
+    );
+    assert!(
+        definition(&sdl, "type Mutation {")
+            .contains("sendEndpointShellFrames(sessionId: ID!, frames: [String!]!): Boolean!")
     );
 }
 

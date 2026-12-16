@@ -907,6 +907,21 @@ impl crate::backend::EndpointManager for RecordingEndpointManager {
         Err(crate::backend::EndpointManagerError::NotSupported)
     }
 
+    async fn subscribe_shell_session(
+        &self,
+        _session_id: uuid::Uuid,
+    ) -> Result<crate::backend::EndpointShellEvents, crate::backend::EndpointManagerError> {
+        Err(crate::backend::EndpointManagerError::NotSupported)
+    }
+
+    async fn send_shell_frames(
+        &self,
+        _session_id: uuid::Uuid,
+        _frames: Vec<Vec<u8>>,
+    ) -> Result<(), crate::backend::EndpointManagerError> {
+        Err(crate::backend::EndpointManagerError::NotSupported)
+    }
+
     async fn customer_endpoint_data_deleted(
         &self,
         customer_id: u32,
@@ -2610,6 +2625,8 @@ fn pending_attempt(
 /// document, a current document naming an address root and a pending
 /// enrollment attempt, and enrolls `endpoint_ids`, each with a command
 /// and the rows [`put_endpoint_observations`] writes on `node`.
+// The fixture populates every endpoint table before a deletion job exists.
+#[allow(clippy::too_many_lines)]
 fn put_endpoint_customer(
     store: &Store,
     customer_id: u32,
@@ -2703,6 +2720,20 @@ fn put_endpoint_customer(
                     expires_at: 1,
                     state: review_database::SentaEndpointCommandState::Pending,
                     result: None,
+                },
+            )
+            .unwrap();
+        store
+            .insert_senta_endpoint_shell_close_statement(
+                &review_database::SentaEndpointShellCloseStatement {
+                    customer_id,
+                    endpoint_id,
+                    command_id: Uuid::from_u128(endpoint_id.as_u128() ^ (0xc0 << 96)),
+                    session_id: Uuid::nil(),
+                    reason: "done".to_string(),
+                    statement: "close.statement.jws".to_string(),
+                    received_at: 1,
+                    expires_at: 1,
                 },
             )
             .unwrap();
@@ -2873,6 +2904,16 @@ fn endpoint_rows(
             }),
         ),
         (
+            "shell close statement",
+            per_endpoint(&|id| {
+                store
+                    .senta_endpoint_shell_close_statement_map()
+                    .of_endpoint(customer_id, id)
+                    .unwrap()
+                    .len()
+            }),
+        ),
+        (
             "status report",
             per_endpoint(&|id| {
                 usize::from(
@@ -2959,6 +3000,7 @@ fn all_endpoint_rows(endpoints: usize) -> BTreeMap<&'static str, usize> {
         ("unenroll request", endpoints),
         ("document result", endpoints),
         ("command", endpoints),
+        ("shell close statement", endpoints),
         ("status report", endpoints),
         ("event", endpoints),
         ("Giganto loss", endpoints),

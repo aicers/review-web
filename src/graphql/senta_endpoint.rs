@@ -1,10 +1,11 @@
-//! The Clumit Endpoint (`senta`) write mutations.
+//! The Clumit Endpoint (`senta`) write mutations and shell subscription.
 //!
 //! Each mutation decodes its arguments, refusing malformed input before the
 //! [`EndpointManager`](crate::backend::EndpointManager) is called, and passes
 //! them to the manager, which verifies the documents, keys and list updates.
-//! Every mutation is for a System Administrator only; a System Administrator
-//! is unscoped, so no customer-scope check follows the role guard.
+//! Every mutation and the shell subscription are for a System Administrator
+//! only; a System Administrator is unscoped, so no customer-scope check follows
+//! the role guard.
 //!
 //! An [`EndpointManagerError`] crosses GraphQL as an error whose
 //! `extensions.code` names the refusal: the active list refusal's reason, with
@@ -12,7 +13,8 @@
 //! or `null`; `CUSTOMER_DELETION_IN_PROGRESS` and
 //! `CUSTOMER_DATA_ALREADY_DELETED` for a customer with a deletion job;
 //! `ENDPOINT_TRUST_UNREADABLE`; `REview`'s own refusal code; and
-//! `ENDPOINT_NOT_SUPPORTED`. Any other failure is an error with no code.
+//! `ENDPOINT_NOT_SUPPORTED`; `SHELL_SESSION_UNKNOWN`, `SHELL_ENDPOINT_OFFLINE`
+//! and `SHELL_RELAY_OVERFLOW`. Any other failure is an error with no code.
 //!
 //! `registerEndpointCustomer`, and `resolveEndpointEnrollment` approving an
 //! attempt, add no endpoint to a customer that has a data deletion job: they
@@ -28,9 +30,11 @@
 mod query;
 
 use async_graphql::{
-    Context, ErrorExtensions, ID, Object, OneofObject, Result, SimpleObject, StringNumber, Value,
+    Context, ErrorExtensions, ID, Object, OneofObject, Result, SimpleObject, StringNumber,
+    Subscription, Union, Value,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures::{Stream, StreamExt};
 use tracing::info;
 use uuid::Uuid;
 
@@ -39,7 +43,7 @@ use super::customer_deletion_guard::{CUSTOMER_DELETION_IN_PROGRESS, unfinished};
 use super::{Role, RoleGuard, get_store};
 use crate::backend::{
     EndpointDocumentOutcome, EndpointEnrollmentAttemptKey, EndpointEnrollmentResolution,
-    EndpointManagerError, EndpointRefusal, SharedEndpointManager,
+    EndpointManagerError, EndpointRefusal, EndpointShellEvent, SharedEndpointManager,
 };
 use crate::customer_data_deletion::CUSTOMER_DATA_ALREADY_DELETED;
 use crate::info_with_caller;
@@ -49,6 +53,9 @@ use crate::info_with_caller;
 const ENDPOINT_TRUST_UNREADABLE: &str = "ENDPOINT_TRUST_UNREADABLE";
 /// The `extensions.code` of a request this `REview` does not support.
 const ENDPOINT_NOT_SUPPORTED: &str = "ENDPOINT_NOT_SUPPORTED";
+const SHELL_SESSION_UNKNOWN: &str = "SHELL_SESSION_UNKNOWN";
+const SHELL_ENDPOINT_OFFLINE: &str = "SHELL_ENDPOINT_OFFLINE";
+const SHELL_RELAY_OVERFLOW: &str = "SHELL_RELAY_OVERFLOW";
 /// The length of a SHA-256 hash, such as an SPKI hash or a certificate
 /// fingerprint, in hexadecimal characters.
 const SPKI_HASH_HEX_LEN: usize = 64;
@@ -269,6 +276,40 @@ impl SentaEndpointMutation {
         Ok(true)
     }
 
+    /// Sends an ordered, non-empty batch of standard padded base64 `shell_data` bodies.
+    ///
+    /// The session emits the open result first, then frame batches, then at most
+    /// one close; if closed without a stored result, it emits only the close.
+    /// review-web neither decodes nor verifies frames, results or statements,
+    /// beyond decoding the base64 transport encoding.
+    /// Errors include `SHELL_SESSION_UNKNOWN`, `SHELL_ENDPOINT_OFFLINE`,
+    /// `SHELL_RELAY_OVERFLOW`, `ENDPOINT_NOT_SUPPORTED` and `REview`'s refusal codes.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn send_endpoint_shell_frames(
+        &self,
+        ctx: &Context<'_>,
+        session_id: ID,
+        frames: Vec<String>,
+    ) -> Result<bool> {
+        let session_id = parse_uuid("sessionId", &session_id)?;
+        if frames.is_empty() {
+            return Err(async_graphql::Error::new("frames must not be empty"));
+        }
+        let frames = frames
+            .into_iter()
+            .map(|frame| {
+                STANDARD
+                    .decode(frame)
+                    .map_err(|_| async_graphql::Error::new("frame is not standard padded base64"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        manager(ctx)?
+            .send_shell_frames(session_id, frames)
+            .await
+            .map_err(graphql_error)?;
+        Ok(true)
+    }
+
     /// Submits a signed command and returns its command id.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn submit_endpoint_command(&self, ctx: &Context<'_>, command: String) -> Result<ID> {
@@ -305,6 +346,96 @@ fn refuse_customer_with_deletion_job(ctx: &Context<'_>, customer_id: u32) -> Res
         EndpointRefusal::CustomerDataAlreadyDeleted { customer_id }
     };
     Err(graphql_error(EndpointManagerError::Refused(refusal)))
+}
+
+#[derive(SimpleObject)]
+struct EndpointShellOpenResult {
+    command_id: ID,
+    /// The opaque result as standard padded base64.
+    result: String,
+}
+
+#[derive(SimpleObject)]
+struct EndpointShellFrames {
+    /// The opaque `shell_data` bodies as standard padded base64, in order.
+    frames: Vec<String>,
+}
+
+#[derive(SimpleObject)]
+struct EndpointShellClosed {
+    /// The unauthenticated outer reason.
+    reason: String,
+    /// The close statement JWS, as received.
+    statement: String,
+}
+
+#[derive(Union)]
+enum EndpointShellSessionEvent {
+    OpenResult(EndpointShellOpenResult),
+    Frames(EndpointShellFrames),
+    Closed(EndpointShellClosed),
+}
+
+impl From<EndpointShellEvent> for EndpointShellSessionEvent {
+    fn from(event: EndpointShellEvent) -> Self {
+        match event {
+            EndpointShellEvent::OpenResult { command_id, result } => {
+                Self::OpenResult(EndpointShellOpenResult {
+                    command_id: ID(command_id.hyphenated().to_string()),
+                    result: STANDARD.encode(result),
+                })
+            }
+            EndpointShellEvent::Frames(frames) => Self::Frames(EndpointShellFrames {
+                frames: frames
+                    .into_iter()
+                    .map(|frame| STANDARD.encode(frame))
+                    .collect(),
+            }),
+            EndpointShellEvent::Closed { reason, statement } => {
+                Self::Closed(EndpointShellClosed { reason, statement })
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SentaEndpointSubscription;
+
+#[Subscription]
+impl SentaEndpointSubscription {
+    /// Relays one session's events in `REview`'s delivery order.
+    ///
+    /// The open command result is first, then zero or more frame batches, then
+    /// at most one close. If closed without a stored result, the close is the
+    /// only event. Ends with the manager's stream or after its first error.
+    /// review-web neither decodes nor verifies frames, results or statements;
+    /// bytes use standard padded base64. Errors include `SHELL_SESSION_UNKNOWN`,
+    /// `SHELL_ENDPOINT_OFFLINE`, `SHELL_RELAY_OVERFLOW`, `ENDPOINT_NOT_SUPPORTED`
+    /// and `REview`'s refusal codes.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn endpoint_shell_session(
+        &self,
+        ctx: &Context<'_>,
+        session_id: ID,
+    ) -> Result<impl Stream<Item = Result<EndpointShellSessionEvent>>> {
+        let session_id = parse_uuid("sessionId", &session_id)?;
+        let events = manager(ctx)?
+            .subscribe_shell_session(session_id)
+            .await
+            .map_err(graphql_error)?;
+        info_with_caller!(
+            ctx,
+            "Received a request to subscribe to Clumit Endpoint shell session {session_id}"
+        );
+        Ok(futures::stream::unfold(Some(events), |events| async move {
+            let mut events = events?;
+            let event = events.next().await?;
+            Some(match event {
+                Ok(event) => (Ok(event.into()), Some(events)),
+                Err(error) => (Err(graphql_error(error)), None),
+            })
+        }))
+    }
 }
 
 fn manager<'a>(ctx: &Context<'a>) -> Result<&'a SharedEndpointManager> {
@@ -389,6 +520,15 @@ fn graphql_error(error: EndpointManagerError) -> async_graphql::Error {
             with_code(error.to_string(), refusal_code(refusal))
         }
         EndpointManagerError::NotSupported => with_code(error.to_string(), ENDPOINT_NOT_SUPPORTED),
+        EndpointManagerError::ShellSessionUnknown => {
+            with_code(error.to_string(), SHELL_SESSION_UNKNOWN)
+        }
+        EndpointManagerError::ShellEndpointOffline => {
+            with_code(error.to_string(), SHELL_ENDPOINT_OFFLINE)
+        }
+        EndpointManagerError::ShellRelayOverflow => {
+            with_code(error.to_string(), SHELL_RELAY_OVERFLOW)
+        }
         EndpointManagerError::Other(error) => async_graphql::Error::new(format!("{error:#}")),
     }
 }
@@ -406,7 +546,7 @@ mod tests {
     use crate::backend::{
         ActiveListRefusalReason, EndpointDocumentOutcome, EndpointEnrollmentAttemptKey,
         EndpointEnrollmentResolution, EndpointManager, EndpointManagerError, EndpointRefusal,
-        EndpointRefusalCode, SharedEndpointManager,
+        EndpointRefusalCode, EndpointShellEvent, EndpointShellEvents, SharedEndpointManager,
     };
     use crate::customer_data_deletion::CUSTOMER_DATA_ALREADY_DELETED;
     use crate::graphql::TestSchema;
@@ -449,6 +589,8 @@ mod tests {
         ResolveEnrollment(EndpointEnrollmentAttemptKey, EndpointEnrollmentResolution),
         SubmitCommand(String),
         CustomerEndpointDataDeleted(u32),
+        SubscribeShell(Uuid),
+        SendShell(Uuid, Vec<Vec<u8>>),
     }
 
     type ErrorFactory = Box<dyn Fn() -> EndpointManagerError + Send + Sync>;
@@ -460,6 +602,7 @@ mod tests {
         calls: Mutex<Vec<Call>>,
         error: Option<ErrorFactory>,
         outcomes: Vec<EndpointDocumentOutcome>,
+        shell_events: Mutex<Vec<Result<EndpointShellEvent, EndpointManagerError>>>,
     }
 
     impl FakeEndpointManager {
@@ -546,6 +689,24 @@ mod tests {
         async fn submit_command(&self, command: &str) -> Result<Uuid, EndpointManagerError> {
             self.record(Call::SubmitCommand(command.to_string()))?;
             Ok(Uuid::parse_str(COMMAND_ID).unwrap())
+        }
+
+        async fn subscribe_shell_session(
+            &self,
+            session_id: Uuid,
+        ) -> Result<EndpointShellEvents, EndpointManagerError> {
+            self.record(Call::SubscribeShell(session_id))?;
+            Ok(Box::pin(futures::stream::iter(std::mem::take(
+                &mut *self.shell_events.lock().unwrap(),
+            ))))
+        }
+
+        async fn send_shell_frames(
+            &self,
+            session_id: Uuid,
+            frames: Vec<Vec<u8>>,
+        ) -> Result<(), EndpointManagerError> {
+            self.record(Call::SendShell(session_id, frames))
         }
 
         async fn customer_endpoint_data_deleted(
@@ -1325,5 +1486,288 @@ mod tests {
                 EndpointEnrollmentResolution::Approve("tag".to_string())
             )]
         );
+    }
+
+    mod shell_tests {
+        use std::sync::Arc;
+
+        use futures::StreamExt as _;
+        use serde_json::json;
+
+        use super::super::{SHELL_ENDPOINT_OFFLINE, SHELL_RELAY_OVERFLOW, SHELL_SESSION_UNKNOWN};
+        use super::*;
+        use crate::graphql::{RoleGuard, TestSchema};
+
+        const SESSION: &str = "00000000-0000-0000-0000-000000000001";
+        const SEND: &str = r#"mutation { sendEndpointShellFrames(sessionId: "00000000-0000-0000-0000-000000000001", frames: ["AP8=", "AQ=="]) }"#;
+        const SUBSCRIBE: &str = r#"subscription { endpointShellSession(sessionId: "00000000-0000-0000-0000-000000000001") { __typename ... on EndpointShellOpenResult { commandId result } ... on EndpointShellFrames { frames } ... on EndpointShellClosed { reason statement } } }"#;
+
+        async fn subscription(
+            schema: &TestSchema,
+            query: &str,
+            manager: Arc<FakeEndpointManager>,
+        ) -> Vec<async_graphql::Response> {
+            let shared: SharedEndpointManager = manager;
+            let request = schema
+                .request_with_context(
+                    query.into(),
+                    RoleGuard::Role(Role::SystemAdministrator),
+                    None,
+                )
+                .data(shared);
+            schema.schema.execute_stream(request).collect().await
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn shell_logging_records_only_subscription_acceptance() {
+            if CapturedEvents::run_isolated(
+                module_path!(),
+                "shell_logging_records_only_subscription_acceptance",
+            ) {
+                return;
+            }
+            let schema = TestSchema::new().await;
+            let manager = Arc::new(FakeEndpointManager::default());
+            let (events, _guard) = CapturedEvents::start();
+            let response = execute_as_system_admin(&schema, SEND, &manager).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            assert!(events.messages().is_empty(), "unexpected audit log");
+            *manager.shell_events.lock().unwrap() = vec![
+                Ok(EndpointShellEvent::OpenResult {
+                    command_id: Uuid::nil(),
+                    result: b"secret-result".to_vec(),
+                }),
+                Ok(EndpointShellEvent::Frames(vec![b"secret-frame".to_vec()])),
+                Ok(EndpointShellEvent::Closed {
+                    reason: "secret-reason".into(),
+                    statement: "secret-statement".into(),
+                }),
+            ];
+            assert_eq!(subscription(&schema, SUBSCRIBE, manager).await.len(), 3);
+            let message = format!(
+                "Received a request to subscribe to Clumit Endpoint shell session {SESSION}"
+            );
+            assert_eq!(events.messages(), [message.as_str()]);
+            events.assert_fields(
+                &message,
+                "an unauthenticated caller",
+                Some("SystemAdministrator"),
+            );
+            assert!(!events.rendered().contains("secret"));
+        }
+
+        #[tokio::test]
+        async fn shell_operations_require_system_administrator() {
+            let schema = TestSchema::new().await;
+            for role in [
+                None,
+                Some(Role::SecurityAdministrator),
+                Some(Role::SecurityManager),
+                Some(Role::SecurityMonitor),
+            ] {
+                for query in [SEND, SUBSCRIBE] {
+                    let manager = Arc::new(FakeEndpointManager::default());
+                    let shared: SharedEndpointManager = manager.clone();
+                    let mut request = async_graphql::Request::new(query).data(shared);
+                    if let Some(role) = role {
+                        request = request.data(RoleGuard::Role(role));
+                    }
+                    let responses: Vec<_> = schema.schema.execute_stream(request).collect().await;
+                    assert_eq!(responses.len(), 1);
+                    assert!(!responses[0].errors.is_empty(), "{responses:?}");
+                    assert!(manager.calls().is_empty(), "unexpected manager call");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn shell_events_preserve_order_batches_and_closed_only_streams() {
+            let schema = TestSchema::new().await;
+            let close = EndpointShellEvent::Closed {
+                reason: "done".into(),
+                statement: "opaque.jws.text".into(),
+            };
+            for closed_only in [false, true] {
+                let manager = Arc::new(FakeEndpointManager::default());
+                let mut events = vec![Ok(close.clone())];
+                if !closed_only {
+                    events = vec![
+                        Ok(EndpointShellEvent::OpenResult {
+                            command_id: Uuid::nil(),
+                            result: vec![0, 255],
+                        }),
+                        Ok(EndpointShellEvent::Frames(vec![vec![1], vec![2, 255]])),
+                        Ok(EndpointShellEvent::Frames(vec![vec![3]])),
+                        Ok(close.clone()),
+                    ];
+                }
+                *manager.shell_events.lock().unwrap() = events;
+                let responses = subscription(&schema, SUBSCRIBE, manager.clone()).await;
+                let mut expected = vec![
+                    json!({"endpointShellSession": {"__typename": "EndpointShellClosed", "reason": "done", "statement": "opaque.jws.text"}}),
+                ];
+                if !closed_only {
+                    expected.splice(0..0, [
+                    json!({"endpointShellSession": {"__typename": "EndpointShellOpenResult", "commandId": Uuid::nil().to_string(), "result": "AP8="}}),
+                    json!({"endpointShellSession": {"__typename": "EndpointShellFrames", "frames": ["AQ==", "Av8="]}}),
+                    json!({"endpointShellSession": {"__typename": "EndpointShellFrames", "frames": ["Aw=="]}}),
+                ]);
+                }
+                assert_eq!(responses.len(), expected.len());
+                for (response, expected) in responses.into_iter().zip(expected) {
+                    assert!(response.errors.is_empty(), "{response:?}");
+                    assert_eq!(response.data.into_json().unwrap(), expected);
+                }
+                assert_eq!(
+                    manager.calls(),
+                    [Call::SubscribeShell(Uuid::parse_str(SESSION).unwrap())]
+                );
+            }
+            assert_eq!(
+                subscription(&schema, SUBSCRIBE, Arc::new(FakeEndpointManager::default()))
+                    .await
+                    .len(),
+                0
+            );
+        }
+
+        #[tokio::test]
+        async fn shell_stream_errors_end_the_subscription() {
+            let schema = TestSchema::new().await;
+            for error in [
+                EndpointManagerError::ShellRelayOverflow,
+                EndpointManagerError::NotSupported,
+                EndpointManagerError::Other(anyhow::anyhow!("internal")),
+            ] {
+                let expected = match error {
+                    EndpointManagerError::ShellRelayOverflow => {
+                        Some(Value::from(SHELL_RELAY_OVERFLOW))
+                    }
+                    EndpointManagerError::NotSupported => Some(Value::from(ENDPOINT_NOT_SUPPORTED)),
+                    _ => None,
+                };
+                let manager = Arc::new(FakeEndpointManager::default());
+                *manager.shell_events.lock().unwrap() = vec![
+                    Ok(EndpointShellEvent::Frames(vec![vec![0]])),
+                    Err(error),
+                    Ok(EndpointShellEvent::Frames(vec![vec![1]])),
+                ];
+                let responses = subscription(&schema, SUBSCRIBE, manager).await;
+                assert_eq!(responses.len(), 2);
+                assert!(responses[0].errors.is_empty(), "{responses:?}");
+                assert_eq!(codes(&responses[1]), [expected]);
+            }
+        }
+
+        #[tokio::test]
+        async fn send_decodes_frames_in_order_and_invalid_arguments_never_call_manager() {
+            let schema = TestSchema::new().await;
+            let manager = Arc::new(FakeEndpointManager::default());
+            let response = execute_as_system_admin(&schema, SEND, &manager).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            assert_eq!(
+                response.data,
+                async_graphql::value!({"sendEndpointShellFrames": true})
+            );
+            assert_eq!(
+                manager.calls(),
+                [Call::SendShell(
+                    Uuid::parse_str(SESSION).unwrap(),
+                    vec![vec![0, 255], vec![1]]
+                )]
+            );
+            for frames in ["[]", r#"["AQ==", "bad!"]"#, r#"["AQ"]"#, r#"["_w=="]"#] {
+                let manager = Arc::new(FakeEndpointManager::default());
+                let query = format!(
+                    r#"mutation {{ sendEndpointShellFrames(sessionId: "{SESSION}", frames: {frames}) }}"#
+                );
+                let response = execute_as_system_admin(&schema, &query, &manager).await;
+                assert!(!response.errors.is_empty(), "{response:?}");
+                assert!(manager.calls().is_empty(), "unexpected manager call");
+            }
+            for query in [SEND, SUBSCRIBE] {
+                let manager = Arc::new(FakeEndpointManager::default());
+                let query = query.replace(SESSION, "not-a-uuid");
+                let shared: SharedEndpointManager = manager.clone();
+                let request = schema
+                    .request_with_context(
+                        query.into(),
+                        RoleGuard::Role(Role::SystemAdministrator),
+                        None,
+                    )
+                    .data(shared);
+                let responses: Vec<_> = schema.schema.execute_stream(request).collect().await;
+                assert_eq!(responses.len(), 1);
+                assert!(!responses[0].errors.is_empty(), "{responses:?}");
+                assert!(manager.calls().is_empty(), "unexpected manager call");
+            }
+        }
+
+        #[tokio::test]
+        async fn shell_call_errors_use_endpoint_error_codes() {
+            let schema = TestSchema::new().await;
+            for (factory, code) in [
+                (
+                    (|| EndpointManagerError::ShellSessionUnknown) as fn() -> EndpointManagerError,
+                    SHELL_SESSION_UNKNOWN,
+                ),
+                (
+                    || EndpointManagerError::ShellEndpointOffline,
+                    SHELL_ENDPOINT_OFFLINE,
+                ),
+                (
+                    || EndpointManagerError::ShellRelayOverflow,
+                    SHELL_RELAY_OVERFLOW,
+                ),
+                (
+                    || EndpointManagerError::NotSupported,
+                    ENDPOINT_NOT_SUPPORTED,
+                ),
+                (
+                    || {
+                        EndpointRefusal::Code(
+                            crate::backend::EndpointRefusalCode::new("SCHEMA_ERROR").unwrap(),
+                        )
+                        .into()
+                    },
+                    "SCHEMA_ERROR",
+                ),
+            ] {
+                for query in [SEND, SUBSCRIBE] {
+                    let manager = Arc::new(FakeEndpointManager::failing(factory));
+                    let shared: SharedEndpointManager = manager;
+                    let request = schema
+                        .request_with_context(
+                            query.into(),
+                            RoleGuard::Role(Role::SystemAdministrator),
+                            None,
+                        )
+                        .data(shared);
+                    let responses: Vec<_> = schema.schema.execute_stream(request).collect().await;
+                    assert_eq!(responses.len(), 1);
+                    assert_eq!(codes(&responses[0]), [Some(Value::from(code))]);
+                }
+            }
+        }
+
+        #[test]
+        fn shell_event_debug_redacts_payloads() {
+            let events = [
+                EndpointShellEvent::OpenResult {
+                    command_id: Uuid::nil(),
+                    result: b"secret-result".to_vec(),
+                },
+                EndpointShellEvent::Frames(vec![b"secret-frame".to_vec()]),
+                EndpointShellEvent::Closed {
+                    reason: "secret-reason".into(),
+                    statement: "secret-statement".into(),
+                },
+            ];
+            for event in events {
+                let debug = format!("{event:?}");
+                assert!(!debug.contains("secret"));
+                assert!(!debug.contains("115, 101"));
+            }
+        }
     }
 }

@@ -447,6 +447,24 @@ mod mtls_integration {
             Err(EndpointManagerError::NotSupported)
         }
 
+        async fn subscribe_shell_session(
+            &self,
+            _session_id: uuid::Uuid,
+        ) -> Result<
+            review_web::backend::EndpointShellEvents,
+            review_web::backend::EndpointManagerError,
+        > {
+            Err(review_web::backend::EndpointManagerError::NotSupported)
+        }
+
+        async fn send_shell_frames(
+            &self,
+            _session_id: uuid::Uuid,
+            _frames: Vec<Vec<u8>>,
+        ) -> Result<(), review_web::backend::EndpointManagerError> {
+            Err(review_web::backend::EndpointManagerError::NotSupported)
+        }
+
         async fn customer_endpoint_data_deleted(
             &self,
             _customer_id: u32,
