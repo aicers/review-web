@@ -105,7 +105,7 @@ fn source_list(sources: &[&str]) -> String {
     serde_json::to_string(sources).expect("a list of strings serializes")
 }
 
-/// Returns a complete `http_url` version 1 definition reading `sources` from
+/// Returns a complete `http_url` version 2 definition reading `sources` from
 /// the Data Store `server_name` at `address`, with the top-level lines of
 /// `extra` in place of those of their keys, or after the window.
 pub(crate) fn http_url_definition(
@@ -116,7 +116,7 @@ pub(crate) fn http_url_definition(
 ) -> String {
     let template = format!(
         r#"type = "http_url"
-type_version = 1
+type_version = 2
 raw_event_kind = "http"
 method = "multidimension"
 sources = {sources}
@@ -351,4 +351,68 @@ pub(crate) fn write_group_policy(
             &[],
         )
         .unwrap();
+}
+
+/// Returns a catalog definition from its fixed values and operator defaults.
+pub(crate) fn catalog_definition(
+    id: &str,
+    sources: &[&str],
+    server_name: &str,
+    address: &str,
+) -> String {
+    let recipe = review_database::clustering_model_type(id).unwrap();
+    let mut table = toml::Table::new();
+    for (key, value) in recipe.fixed.iter().map(|v| (v.key, &v.value)).chain(
+        recipe
+            .operator_values
+            .iter()
+            .filter_map(|v| v.default.as_ref().map(|value| (v.name, value))),
+    ) {
+        let text = crate::graphql::clustering_model_type::value_text(value);
+        let parsed: toml::Table = format!("value = {text}").parse().unwrap();
+        table.insert(key.to_string(), parsed.get("value").unwrap().clone());
+    }
+    table.insert("type".into(), id.into());
+    table.insert("type_version".into(), i64::from(recipe.version).into());
+    table.insert("sources".into(), toml::Value::try_from(sources).unwrap());
+    table.insert("window_start".into(), window_start().into());
+    table.insert("window_end".into(), window_end().into());
+    let store: toml::Table = data_store(server_name, address).parse().unwrap();
+    table.insert(
+        "data_store".into(),
+        store.get("data_store").unwrap().clone(),
+    );
+    toml::to_string(&table).unwrap()
+}
+
+/// Returns a custom HTTP definition using a column transform or joint distance.
+pub(crate) fn custom_csv_definition(text: &str, joint: bool) -> String {
+    let mut table: toml::Table = text.parse().unwrap();
+    table.insert("type".into(), "custom".into());
+    table.remove("type_version");
+    if joint {
+        table.insert("algorithm".into(), "dbscan".into());
+        table.insert("eps".into(), 0.4.into());
+    }
+    let csv = table.get_mut("csv").unwrap().as_table_mut().unwrap();
+    if joint {
+        csv.insert(
+            "mixed_distance".into(),
+            toml::Value::Table(toml::Table::from_iter([(
+                "prefix_distance_cap".into(),
+                8.into(),
+            )])),
+        );
+    } else {
+        csv.get_mut("format")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .get_mut(8)
+            .unwrap()
+            .as_table_mut()
+            .unwrap()
+            .insert("transform".into(), "log1p".into());
+    }
+    toml::to_string(&table).unwrap()
 }

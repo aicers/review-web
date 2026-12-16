@@ -68,6 +68,10 @@ pub(super) enum DetectionModel {
     Kerberoasting,
     HostStateChange,
     EndpointTelemetryGap,
+    RepeatedOutlier,
+    SourceConcentratedOutlier,
+    ClusterNovelty,
+    ClusterInflowSurge,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two

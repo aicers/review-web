@@ -1998,6 +1998,18 @@ columns = []
 
 [far_outlier]
 enabled = true
+
+[repeated_outlier]
+enabled = true
+
+[source_concentrated_outlier]
+enabled = true
+
+[cluster_novelty]
+enabled = true
+
+[cluster_inflow_surge]
+enabled = true
 ";
 
 fn sections(text: &str) -> toml::Table {

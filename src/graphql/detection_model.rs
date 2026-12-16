@@ -160,6 +160,10 @@ pub(super) enum DetectionModelSubjectKind {
     Network,
     /// An endpoint, a host running Clumit Endpoint.
     Endpoint,
+    /// The primary subject follows the source column of the clustering model
+    /// type the model ran on: a host when the source is an IP and an endpoint
+    /// when it is an endpoint.
+    Source,
 }
 
 /// The primary subject a model's detection events are about.
@@ -168,7 +172,7 @@ pub(super) struct DetectionModelSubject {
     /// The kind of the subject.
     kind: DetectionModelSubjectKind,
     /// Where the subject's threat role comes from; non-null exactly for
-    /// `HOST`, `NETWORK` and `ENDPOINT`.
+    /// `HOST`, `NETWORK`, `ENDPOINT` and `SOURCE`.
     role_source: Option<ThreatRoleSource>,
 }
 
@@ -186,6 +190,9 @@ impl From<database::PrimarySubjectKind> for DetectionModelSubject {
             }
             database::PrimarySubjectKind::Endpoint(source) => {
                 (DetectionModelSubjectKind::Endpoint, Some(source.into()))
+            }
+            database::PrimarySubjectKind::Source(source) => {
+                (DetectionModelSubjectKind::Source, Some(source.into()))
             }
         };
         Self { kind, role_source }
@@ -690,6 +697,16 @@ mod tests {
                 DetectionModelSubjectKind::Endpoint,
                 Some(time_series_type),
             ),
+            (
+                Kind::Source(Source::Fixed(protocol::ThreatRole::Actor)),
+                DetectionModelSubjectKind::Source,
+                Some(fixed(ThreatRole::Actor)),
+            ),
+            (
+                Kind::Source(Source::PerEvent),
+                DetectionModelSubjectKind::Source,
+                Some(per_event),
+            ),
         ];
         for (subject, kind, role_source) in cases {
             assert_eq!(
@@ -799,6 +816,7 @@ mod tests {
             database::PrimarySubjectKind::Sensor => ("SENSOR", None),
             database::PrimarySubjectKind::Network(source) => ("NETWORK", Some(source)),
             database::PrimarySubjectKind::Endpoint(source) => ("ENDPOINT", Some(source)),
+            database::PrimarySubjectKind::Source(source) => ("SOURCE", Some(source)),
         };
         let role_source = source.map(|source| match source {
             database::RoleSource::Fixed(role) => serde_json::json!({
@@ -1005,7 +1023,7 @@ mod tests {
         // Look up by model, never by a position or a contiguous protocol number.
         for (model, kinds) in [
             ("LABEL_DB_MATCH", vec!["HTTP"]),
-            ("FAR_OUTLIER", vec!["HTTP", "PROCESS_CREATE"]),
+            ("FAR_OUTLIER", vec!["HTTP", "TLS", "PROCESS_CREATE"]),
             ("WINDOW_OUTLIER", vec!["TLS"]),
             ("ET_SIGNATURE", vec!["HTTP", "DNS", "TLS", "SSH", "CONN"]),
             (
@@ -1110,6 +1128,59 @@ mod tests {
                 serde_json::json!({"kind": "HOST", "roleSource": role_source})
             );
         }
+    }
+
+    #[tokio::test]
+    async fn raw_event_clustering_models_have_their_property_rows() {
+        let res = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        let rows = data["detectionModelProperties"].as_array().unwrap();
+        for (model, name, subject) in [
+            (
+                protocol::DetectionModel::RepeatedOutlier,
+                "REPEATED_OUTLIER",
+                serde_json::json!({"kind": "RAW_EVENT", "roleSource": null}),
+            ),
+            (
+                protocol::DetectionModel::SourceConcentratedOutlier,
+                "SOURCE_CONCENTRATED_OUTLIER",
+                serde_json::json!({"kind": "SOURCE", "roleSource": {"kind": "FIXED", "role": "ACTOR"}}),
+            ),
+            (
+                protocol::DetectionModel::ClusterNovelty,
+                "CLUSTER_NOVELTY",
+                serde_json::json!({"kind": "CLUSTER", "roleSource": null}),
+            ),
+            (
+                protocol::DetectionModel::ClusterInflowSurge,
+                "CLUSTER_INFLOW_SURGE",
+                serde_json::json!({"kind": "CLUSTER", "roleSource": null}),
+            ),
+        ] {
+            let row = rows.iter().find(|r| r["detectionModel"] == name).unwrap();
+            assert_eq!(*row, expected_entry(model), "{name}");
+            assert_eq!(row["primarySubject"], subject, "{name}");
+            assert_eq!(row["family"], "CLUSTERING_ANOMALY", "{name}");
+            assert_eq!(row["categories"], serde_json::json!([]), "{name}");
+            assert_eq!(row["learningMethod"], "UNSUPERVISED", "{name}");
+            assert_eq!(
+                row["rawEventKinds"],
+                serde_json::json!(["HTTP", "TLS", "PROCESS_CREATE"]),
+                "{name}"
+            );
+        }
+        let far = rows
+            .iter()
+            .find(|r| r["detectionModel"] == "FAR_OUTLIER")
+            .unwrap();
+        assert_eq!(*far, expected_entry(protocol::DetectionModel::FarOutlier));
+        assert_eq!(
+            far["scoreMeaning"],
+            database::properties(protocol::DetectionModel::FarOutlier).score_meaning
+        );
     }
 
     #[tokio::test]

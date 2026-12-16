@@ -896,6 +896,148 @@ type ClusterEdge {
 }
 
 """
+The detail of a `ClusterInflowSurge` detection.
+"""
+type ClusterInflowSurgeDetail {
+	"""
+	The inflow scored, k.
+	"""
+	inflow: StringNumber!
+	"""
+	The part of `inflow` carried from rounds that could
+	not be scored.
+	"""
+	carriedInflow: StringNumber!
+	"""
+	The inflow expected from the cluster's learned rate.
+	"""
+	expected: Float!
+	"""
+	The ratio of the inflow to the expected inflow.
+	"""
+	ratio: Float!
+	"""
+	The 5 sources with the most raw events, each with its count, ties
+	going to the lower in string order.
+	"""
+	topSources: [SourceEventCount!]!
+	"""
+	The number of related IPs dropped to stay within `MAX_RELATED_IPS`;
+	greater than 0 whenever the related IPs were cut.
+	"""
+	truncatedRelatedIps: StringNumber!
+	"""
+	What the cluster is.
+	"""
+	shape: ClusterShape!
+	"""
+	The raw events the detection rests on, from this round's members and
+	the carried inflow, at most `MAX_REPRESENTATIVES`
+	(`DetectionEvent::validate` rule 14).
+	"""
+	representatives: [RepresentativeEvent!]!
+}
+
+"""
+The detail of a `ClusterNovelty` detection.
+"""
+type ClusterNoveltyDetail {
+	"""
+	When the cluster was created, in nanoseconds since the Unix epoch,
+	UTC.
+	"""
+	createdAt: DateTime!
+	"""
+	The cluster's age in seconds.
+	"""
+	ageSeconds: StringNumber!
+	"""
+	The earliest time of the carried-over outliers absorbed into the
+	cluster when it was created, in nanoseconds since the Unix epoch, UTC;
+	`None` when it absorbed none.
+	"""
+	firstSeen: DateTime
+	"""
+	The number of earlier rounds the absorbed carried-over outliers were
+	outliers in; `None` when the cluster absorbed none.
+	"""
+	outlierRounds: StringNumber
+	"""
+	The number of the cluster's raw events, this round included.
+	"""
+	cumulative: StringNumber!
+	"""
+	The number of the cluster's raw events this round.
+	"""
+	thisRound: StringNumber!
+	"""
+	The number of distinct sources seen; counting stops at 64.
+	"""
+	sources: StringNumber!
+	"""
+	The 3 sources with the most raw events this round, ties going to the
+	lower in string order.
+	"""
+	topSources: [String!]!
+	"""
+	The number of related IPs dropped to stay within `MAX_RELATED_IPS`;
+	greater than 0 whenever the related IPs were cut.
+	"""
+	truncatedRelatedIps: StringNumber!
+	"""
+	What the cluster is.
+	"""
+	shape: ClusterShape!
+	"""
+	The raw events the detection rests on, at most
+	`MAX_REPRESENTATIVES` (`DetectionEvent::validate` rule 14).
+	"""
+	representatives: [RepresentativeEvent!]!
+}
+
+"""
+What a cluster of a clustering model is; exactly one field is non-null.
+"""
+type ClusterShape {
+	"""
+	The prefix approach: the cluster's signature.
+	"""
+	prefix: ClusterShapePrefix
+	"""
+	The centroid and joint-distance approaches: a summary of this round's members.
+	"""
+	profile: ClusterShapeProfile
+}
+
+"""
+A feature column and a summary of its original values in the cluster.
+"""
+type ClusterShapeColumn {
+	name: String!
+	value: String!
+}
+
+"""
+The prefix approach: the cluster's signature.
+"""
+type ClusterShapePrefix {
+	"""
+	The cluster signature.
+	"""
+	signature: String!
+}
+
+"""
+The centroid and joint-distance approaches: a summary of this round's members.
+"""
+type ClusterShapeProfile {
+	"""
+	Feature columns in format order, with a summary of their original values.
+	"""
+	columns: [ClusterShapeColumn!]!
+}
+
+"""
 A cluster of a clustering model.
 """
 type ClusterSubject {
@@ -957,6 +1099,10 @@ enum ClusteringApproach {
 	Groups raw events around centroids of their feature vectors.
 	"""
 	CENTROID
+	"""
+	One DBSCAN pass on a joint distance of prefix-column tokens and numeric columns.
+	"""
+	JOINT
 }
 
 """
@@ -3106,7 +3252,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail
 
 type DetectionEvent {
 	"""
@@ -3334,6 +3480,10 @@ enum DetectionModel {
 	KERBEROASTING
 	HOST_STATE_CHANGE
 	ENDPOINT_TELEMETRY_GAP
+	REPEATED_OUTLIER
+	SOURCE_CONCENTRATED_OUTLIER
+	CLUSTER_NOVELTY
+	CLUSTER_INFLOW_SURGE
 }
 
 type DetectionModelEventCounter {
@@ -3396,7 +3546,7 @@ type DetectionModelSubject {
 	kind: DetectionModelSubjectKind!
 	"""
 	Where the subject's threat role comes from; non-null exactly for
-	`HOST`, `NETWORK` and `ENDPOINT`.
+	`HOST`, `NETWORK`, `ENDPOINT` and `SOURCE`.
 	"""
 	roleSource: ThreatRoleSource
 }
@@ -3429,6 +3579,12 @@ enum DetectionModelSubjectKind {
 	An endpoint, a host running Clumit Endpoint.
 	"""
 	ENDPOINT
+	"""
+	The primary subject follows the source column of the clustering model
+	type the model ran on: a host when the source is an IP and an endpoint
+	when it is an endpoint.
+	"""
+	SOURCE
 }
 
 """
@@ -3565,6 +3721,14 @@ type DhcpOption {
 	The option payload, byte for byte.
 	"""
 	value: [Int!]!
+}
+
+"""
+A column and its share of the squared distance.
+"""
+type DistanceColumnShare {
+	name: String!
+	share: Float!
 }
 
 type DnsBody {
@@ -4384,6 +4548,28 @@ enum FailurePolicy {
 }
 
 """
+The centroid-approach form, measured against the nearest cluster centroid.
+"""
+type FarOutlierCentroidDetail {
+	"""
+	The cluster of the nearest centroid; null when there is no centroid.
+	"""
+	nearestClusterId: StringNumber
+	"""
+	The distance from the outlier to the nearest centroid.
+	"""
+	distance: Float!
+	"""
+	The clustering type's `eps`.
+	"""
+	eps: Float!
+	"""
+	At most 3 columns, each with its share of the squared distance.
+	"""
+	topColumns: [DistanceColumnShare!]!
+}
+
+"""
 The detail of a `FarOutlier` detection event, one field per form of the
 measure; exactly one is non-null.
 """
@@ -4392,6 +4578,45 @@ type FarOutlierDetail {
 	The prefix-approach form; non-null exactly for that form.
 	"""
 	prefix: FarOutlierPrefixDetail
+	"""
+	The centroid form; non-null exactly for that form.
+	"""
+	centroid: FarOutlierCentroidDetail
+	"""
+	The joint form; non-null exactly for that form.
+	"""
+	joint: FarOutlierJointDetail
+}
+
+"""
+The joint-distance form: prefix token and numeric distances combined into
+one distance from 0 to 1, measured against the nearest cluster.
+"""
+type FarOutlierJointDetail {
+	"""
+	The nearest cluster by joint distance; null when there is no core row.
+	"""
+	nearestClusterId: StringNumber
+	"""
+	The joint distance from the outlier to the nearest cluster.
+	"""
+	distance: Float!
+	"""
+	The clustering type's `eps`.
+	"""
+	eps: Float!
+	"""
+	The share of the weighted squared distance from prefix columns.
+	"""
+	prefixShare: Float!
+	"""
+	The share of the weighted squared distance from numeric columns.
+	"""
+	numericShare: Float!
+	"""
+	At most 3 columns, each with its share of the weighted squared distance.
+	"""
+	topColumns: [DistanceColumnShare!]!
 }
 
 """
@@ -9904,6 +10129,70 @@ type RepeatedHttpSessionsDetail {
 }
 
 """
+The detail of a `RepeatedOutlier` detection.
+"""
+type RepeatedOutlierDetail {
+	"""
+	The token pattern, its tokens joined by spaces.
+	"""
+	pattern: String!
+	"""
+	The earliest raw event time among the pattern's carried-over
+	outliers, in nanoseconds since the Unix epoch, UTC.
+	An approximation: only the carried-over outliers `REview` returned
+	are seen.
+	"""
+	firstSeen: DateTime!
+	"""
+	The number of analysis rounds the pattern has appeared in as an
+	outlier, this round included; the event's `score`.
+	"""
+	rounds: StringNumber!
+	"""
+	The number of the pattern's outliers: the carried-over ones and this
+	round's.
+	"""
+	cumulative: StringNumber!
+	"""
+	The number of the pattern's outliers this round.
+	"""
+	thisRound: StringNumber!
+	"""
+	The number of distinct sources, this round and among the carried-over
+	outliers.
+	"""
+	sources: StringNumber!
+	"""
+	The 3 sources with the most raw events, each an IP or an endpoint id
+	string, ties going to the lower in string order.
+	"""
+	topSources: [String!]!
+	"""
+	The number of this pattern's detection events dropped by the
+	per-pattern cap, as in `FarOutlierDetail::Prefix`'s
+	`truncated_in_pattern`.
+	"""
+	truncatedInPattern: StringNumber!
+}
+
+"""
+The key of a raw event a `Target::Subject` detection rests on.
+
+The raw event's kind is the event's
+`raw_event_kind` and is not repeated.
+"""
+type RepresentativeEvent {
+	"""
+	The sensor the raw event came from.
+	"""
+	sensor: String!
+	"""
+	The raw event's time, in nanoseconds since the Unix epoch, UTC.
+	"""
+	time: DateTime!
+}
+
+"""
 The request key already names an attempt submitted with a different
 request.
 
@@ -11234,6 +11523,43 @@ enum SourceColumnKind {
 }
 
 """
+The detail of a `SourceConcentratedOutlier` detection.
+"""
+type SourceConcentratedOutlierDetail {
+	"""
+	The number of the source's new outliers this round.
+	"""
+	outliers: StringNumber!
+	"""
+	The number of the source's new raw events this round.
+	"""
+	events: StringNumber!
+	"""
+	The round's outlier rate.
+	"""
+	baseRate: Float!
+	"""
+	The number of distinct token patterns among the source's outliers for
+	the prefix approach, and of distinct nearest clusters otherwise.
+	"""
+	distinctShapes: StringNumber!
+	"""
+	The 3 most frequent token patterns, or nearest cluster ids as strings.
+	"""
+	topShapes: [String!]!
+	"""
+	The 3 most frequent `resp_addr` values for network types; empty for
+	host-record types.
+	"""
+	topDestinations: [String!]!
+	"""
+	At most 3 of the source's new outliers this round; never more than
+	`MAX_REPRESENTATIVES` (`DetectionEvent::validate` rule 14).
+	"""
+	representatives: [RepresentativeEvent!]!
+}
+
+"""
 The delivery of one source of a training definition or a detector.
 """
 type SourceDelivery {
@@ -11246,6 +11572,14 @@ type SourceDelivery {
 	null for a source that is not a time series generation policy.
 	"""
 	delivery: TimeSeriesGenerationPolicyDelivery
+}
+
+"""
+A source and its raw event count.
+"""
+type SourceEventCount {
+	source: String!
+	count: StringNumber!
 }
 
 """
@@ -12331,8 +12665,8 @@ type TrainingDefinitionKey {
 	"""
 	status: TrainingKeyStatus!
 	"""
-	What an absent key means, or how the engine fills a value shorter than
-	it needs, in one English line; null when neither applies.
+	What an absent key means, how the engine fills a value shorter than it
+	needs, or what a value may hold, in one English line; null when none applies.
 	"""
 	description: String
 }
