@@ -4,6 +4,17 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.80.0](https://github.com/aicers/review-web/compare/0.79.1...0.80.0) - 2026-12-16
+
+### Added
+
+- [**breaking**] expose raw-event clustering models, their details and the tls_sni, http_user_agent and http_url_profile types ([#1410](https://github.com/aicers/review-web/pull/1410))
+- [**breaking**] relay remote shell sessions and expose stored shell close statements ([#1409](https://github.com/aicers/review-web/pull/1409))
+
+### Other
+
+- make captured log tests deterministic ([#1405](https://github.com/aicers/review-web/pull/1405))
+
 ## [0.79.1](https://github.com/aicers/review-web/compare/0.79.0...0.79.1) - 2026-12-14
 
 ### Other
