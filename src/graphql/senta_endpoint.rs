@@ -1634,28 +1634,60 @@ mod tests {
         #[tokio::test]
         async fn shell_stream_errors_end_the_subscription() {
             let schema = TestSchema::new().await;
-            for error in [
-                EndpointManagerError::ShellRelayOverflow,
-                EndpointManagerError::NotSupported,
-                EndpointManagerError::Other(anyhow::anyhow!("internal")),
+            for (factory, code) in [
+                (
+                    (|| EndpointManagerError::ShellRelayOverflow) as fn() -> EndpointManagerError,
+                    Some(SHELL_RELAY_OVERFLOW),
+                ),
+                (
+                    || EndpointManagerError::NotSupported,
+                    Some(ENDPOINT_NOT_SUPPORTED),
+                ),
+                (
+                    || {
+                        EndpointRefusal::Code(EndpointRefusalCode::new("SCHEMA_ERROR").unwrap())
+                            .into()
+                    },
+                    Some("SCHEMA_ERROR"),
+                ),
+                (
+                    || EndpointManagerError::Other(anyhow::anyhow!("internal")),
+                    None,
+                ),
             ] {
-                let expected = match error {
-                    EndpointManagerError::ShellRelayOverflow => {
-                        Some(Value::from(SHELL_RELAY_OVERFLOW))
+                for first_item_is_error in [false, true] {
+                    let manager = Arc::new(FakeEndpointManager::default());
+                    let mut events = vec![
+                        Err(factory()),
+                        Ok(EndpointShellEvent::Frames(vec![vec![1]])),
+                    ];
+                    if !first_item_is_error {
+                        events.insert(0, Ok(EndpointShellEvent::Frames(vec![vec![0]])));
                     }
-                    EndpointManagerError::NotSupported => Some(Value::from(ENDPOINT_NOT_SUPPORTED)),
-                    _ => None,
-                };
-                let manager = Arc::new(FakeEndpointManager::default());
-                *manager.shell_events.lock().unwrap() = vec![
-                    Ok(EndpointShellEvent::Frames(vec![vec![0]])),
-                    Err(error),
-                    Ok(EndpointShellEvent::Frames(vec![vec![1]])),
-                ];
-                let responses = subscription(&schema, SUBSCRIBE, manager).await;
-                assert_eq!(responses.len(), 2);
-                assert!(responses[0].errors.is_empty(), "{responses:?}");
-                assert_eq!(codes(&responses[1]), [expected]);
+                    *manager.shell_events.lock().unwrap() = events;
+                    let responses = subscription(&schema, SUBSCRIBE, manager).await;
+                    let error_index = usize::from(!first_item_is_error);
+                    assert_eq!(responses.len(), error_index + 1);
+                    if !first_item_is_error {
+                        assert!(responses[0].errors.is_empty(), "{responses:?}");
+                    }
+                    assert_eq!(codes(&responses[error_index]), [code.map(Value::from)]);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn shell_internal_call_failures_have_no_error_code() {
+            let schema = TestSchema::new().await;
+            for query in [SEND, SUBSCRIBE] {
+                let manager = Arc::new(FakeEndpointManager::failing(|| {
+                    EndpointManagerError::Other(anyhow::anyhow!("internal"))
+                }));
+                let responses = subscription(&schema, query, manager.clone()).await;
+                assert_eq!(responses.len(), 1);
+                assert_eq!(codes(&responses[0]), [None]);
+                assert_eq!(responses[0].errors[0].message, "internal");
+                assert_eq!(manager.calls().len(), 1);
             }
         }
 
