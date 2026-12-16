@@ -4010,6 +4010,61 @@ async fn current_training_reports_follow_trained_run_not_previous_or_active_runs
 }
 
 #[tokio::test]
+async fn catalog_definitions_of_dns_query_and_the_centroid_types_are_inserted() {
+    use crate::graphql::training_test_support::catalog_definition;
+
+    let f = fixture().await;
+    for id in ["dns_query", "conn_shape", "http_request"] {
+        let text = catalog_definition(id, &[&f.sensor_a], &f.server_name, OWN_ADDRESS);
+        let res = f.sys(&insert(&f.engine_a, id, &text)).await;
+        assert!(res.errors.is_empty(), "{id}: {res:?}");
+        assert_eq!(stored(&f.store(), id).unwrap().definition, text, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn centroid_transform_refusals_carry_review_databases_code_and_key() {
+    use crate::graphql::training_test_support::catalog_definition;
+
+    let f = fixture().await;
+    for (id, column, index, transform) in [
+        ("conn_shape", "duration", 9, None),
+        ("conn_shape", "orig_l2_bytes", 15, Some("log1p")),
+        ("http_request", "request_len", 19, None),
+    ] {
+        let text = catalog_definition(id, &[&f.sensor_a], &f.server_name, OWN_ADDRESS);
+        let mut table: toml::Table = text.parse().unwrap();
+        let columns = table
+            .get_mut("csv")
+            .unwrap()
+            .get_mut("format")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        let entry = columns.get_mut(index).unwrap().as_table_mut().unwrap();
+        assert_eq!(entry.get("name").unwrap().as_str(), Some(column));
+        if let Some(transform) = transform {
+            assert!(entry.insert("transform".into(), transform.into()).is_none());
+        } else {
+            assert_eq!(entry.remove("transform").unwrap().as_str(), Some("log1p"));
+        }
+        let text = toml::to_string(&table).unwrap();
+        let expected = review_database::check_training_definition(&text).unwrap_err();
+        let res = f.sys(&insert(&f.engine_a, "refused", &text)).await;
+        let (code, key, value) = refused(&res);
+        assert_eq!(code, "FIELD_FIXED", "{id}: {column}");
+        assert_eq!(key, format!("csv.format[{index}]"));
+        assert_eq!(
+            expected.code,
+            review_database::TrainingDefinitionRefusalCode::FieldFixed
+        );
+        assert_eq!(expected.key, key);
+        assert_eq!(expected.value, value);
+        assert!(stored(&f.store(), "refused").is_none());
+    }
+}
+
+#[tokio::test]
 async fn transform_and_mixed_distance_refusals_carry_review_databases_code_and_key() {
     use crate::graphql::training_test_support::custom_csv_definition;
 

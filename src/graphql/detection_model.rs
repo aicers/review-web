@@ -1023,7 +1023,10 @@ mod tests {
         // Look up by model, never by a position or a contiguous protocol number.
         for (model, kinds) in [
             ("LABEL_DB_MATCH", vec!["HTTP"]),
-            ("FAR_OUTLIER", vec!["HTTP", "TLS", "PROCESS_CREATE"]),
+            (
+                "FAR_OUTLIER",
+                vec!["HTTP", "TLS", "CONN", "DNS", "PROCESS_CREATE"],
+            ),
             ("WINDOW_OUTLIER", vec!["TLS"]),
             ("ET_SIGNATURE", vec!["HTTP", "DNS", "TLS", "SSH", "CONN"]),
             (
@@ -1138,26 +1141,30 @@ mod tests {
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         let data = res.data.into_json().unwrap();
         let rows = data["detectionModelProperties"].as_array().unwrap();
-        for (model, name, subject) in [
+        for (model, name, subject, kinds) in [
             (
                 protocol::DetectionModel::RepeatedOutlier,
                 "REPEATED_OUTLIER",
                 serde_json::json!({"kind": "RAW_EVENT", "roleSource": null}),
+                vec!["HTTP", "TLS", "DNS", "PROCESS_CREATE"],
             ),
             (
                 protocol::DetectionModel::SourceConcentratedOutlier,
                 "SOURCE_CONCENTRATED_OUTLIER",
                 serde_json::json!({"kind": "SOURCE", "roleSource": {"kind": "FIXED", "role": "ACTOR"}}),
+                vec!["HTTP", "TLS", "CONN", "DNS", "PROCESS_CREATE"],
             ),
             (
                 protocol::DetectionModel::ClusterNovelty,
                 "CLUSTER_NOVELTY",
                 serde_json::json!({"kind": "CLUSTER", "roleSource": null}),
+                vec!["HTTP", "TLS", "CONN", "DNS", "PROCESS_CREATE"],
             ),
             (
                 protocol::DetectionModel::ClusterInflowSurge,
                 "CLUSTER_INFLOW_SURGE",
                 serde_json::json!({"kind": "CLUSTER", "roleSource": null}),
+                vec!["HTTP", "TLS", "CONN", "DNS", "PROCESS_CREATE"],
             ),
         ] {
             let row = rows.iter().find(|r| r["detectionModel"] == name).unwrap();
@@ -1166,11 +1173,7 @@ mod tests {
             assert_eq!(row["family"], "CLUSTERING_ANOMALY", "{name}");
             assert_eq!(row["categories"], serde_json::json!([]), "{name}");
             assert_eq!(row["learningMethod"], "UNSUPERVISED", "{name}");
-            assert_eq!(
-                row["rawEventKinds"],
-                serde_json::json!(["HTTP", "TLS", "PROCESS_CREATE"]),
-                "{name}"
-            );
+            assert_eq!(row["rawEventKinds"], serde_json::json!(kinds), "{name}");
         }
         let far = rows
             .iter()

@@ -206,6 +206,9 @@ async fn every_catalog_type_equals_the_catalog() {
         [
             "http_url",
             "tls_sni",
+            "conn_shape",
+            "http_request",
+            "dns_query",
             "http_user_agent",
             "process_command_line_windows",
             "process_command_line_linux",
@@ -280,6 +283,94 @@ async fn every_catalog_type_equals_the_catalog() {
                 ),
                 None => assert_eq!(entry["defaultValue"], Value::Null),
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn dns_query_and_the_centroid_types_are_served_as_the_catalog_holds() {
+    let data = query(TYPES).await;
+    let types = data["clusteringModelTypes"].as_array().unwrap();
+    for (id, approach, models) in [
+        (
+            "dns_query",
+            "PREFIX",
+            vec![
+                "FAR_OUTLIER",
+                "REPEATED_OUTLIER",
+                "SOURCE_CONCENTRATED_OUTLIER",
+                "CLUSTER_NOVELTY",
+                "CLUSTER_INFLOW_SURGE",
+            ],
+        ),
+        (
+            "conn_shape",
+            "CENTROID",
+            vec![
+                "FAR_OUTLIER",
+                "SOURCE_CONCENTRATED_OUTLIER",
+                "CLUSTER_NOVELTY",
+                "CLUSTER_INFLOW_SURGE",
+            ],
+        ),
+        (
+            "http_request",
+            "CENTROID",
+            vec![
+                "FAR_OUTLIER",
+                "SOURCE_CONCENTRATED_OUTLIER",
+                "CLUSTER_NOVELTY",
+                "CLUSTER_INFLOW_SURGE",
+            ],
+        ),
+    ] {
+        let entry = types.iter().find(|t| t["id"] == id).unwrap();
+        assert_eq!(entry["approach"], approach, "{id}");
+        assert_eq!(entry["detectionModels"], json!(models), "{id}");
+        if approach == "CENTROID" {
+            let csv = entry["fixedValues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["key"] == "csv")
+                .unwrap()["value"]
+                .as_str()
+                .unwrap();
+            let parsed = parse(csv);
+            assert_eq!(
+                parsed,
+                toml_value(
+                    database::clustering_model_type(id)
+                        .unwrap()
+                        .fixed_value("csv")
+                        .unwrap()
+                ),
+                "{id}"
+            );
+            assert_eq!(
+                top_level_keys(csv),
+                [
+                    "reader",
+                    "format",
+                    "slot_sizes",
+                    "time_column",
+                    "count_columns"
+                ],
+                "{id}"
+            );
+            let columns = parsed["format"].as_array().unwrap();
+            assert!(
+                columns
+                    .iter()
+                    .any(|c| c.get("data_type").and_then(toml::Value::as_str) == Some("enum")),
+                "{id}"
+            );
+            assert!(
+                columns
+                    .iter()
+                    .any(|c| c.get("transform").and_then(toml::Value::as_str) == Some("log1p")),
+                "{id}"
+            );
         }
     }
 }
@@ -449,25 +540,23 @@ async fn the_key_table_of_each_method_is_returned_in_order() {
 
 #[tokio::test]
 async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimension_kind() {
-    let http_url_csv = {
-        let t = database::clustering_model_type("http_url").unwrap();
-        toml_value(t.fixed_value("csv").unwrap())
-    };
     for (method, name) in [
         (database::ModelMethod::Multidimension, "MULTIDIMENSION"),
         (database::ModelMethod::Prefix, "PREFIX"),
         (database::ModelMethod::Timeseries, "TIMESERIES"),
     ] {
-        for kind in [
-            "",
-            "(rawEventKind: HTTP)",
-            "(rawEventKind: TLS)",
-            "(rawEventKind: CONN)",
+        for (kind, catalog_id) in [
+            ("", None),
+            ("HTTP", Some("http_url")),
+            ("TLS", Some("tls_sni")),
+            ("CONN", Some("conn_shape")),
+            ("DNS", Some("dns_query")),
+            ("DNS_QUERY", None),
         ] {
             let arguments = if kind.is_empty() {
                 format!("(method: {name})")
             } else {
-                format!("(method: {name}, {})", &kind[1..kind.len() - 1])
+                format!("(method: {name}, rawEventKind: {kind})")
             };
             let data = query(&format!(
                 "{{ customTrainingDefaults{arguments} {{ key value }} }}"
@@ -475,8 +564,7 @@ async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimens
             .await;
             let entries = data["customTrainingDefaults"].as_array().unwrap();
             let defaults = database::custom_defaults(method);
-            let with_csv = method == database::ModelMethod::Multidimension
-                && matches!(kind, "(rawEventKind: HTTP)" | "(rawEventKind: TLS)");
+            let with_csv = method == database::ModelMethod::Multidimension && catalog_id.is_some();
             assert_eq!(
                 entries.len(),
                 defaults.len() + usize::from(with_csv),
@@ -493,16 +581,12 @@ async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimens
             if with_csv {
                 let csv = entries.last().unwrap();
                 assert_eq!(csv["key"], "csv");
-                let expected = if kind == "(rawEventKind: TLS)" {
-                    toml_value(
-                        database::clustering_model_type("tls_sni")
-                            .unwrap()
-                            .fixed_value("csv")
-                            .unwrap(),
-                    )
-                } else {
-                    http_url_csv.clone()
-                };
+                let expected = toml_value(
+                    database::clustering_model_type(catalog_id.unwrap())
+                        .unwrap()
+                        .fixed_value("csv")
+                        .unwrap(),
+                );
                 assert_eq!(parse(csv["value"].as_str().unwrap()), expected);
             } else {
                 assert!(
