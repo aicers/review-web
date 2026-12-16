@@ -12,7 +12,8 @@ use review_database::{SentaEndpointDeletionState, SentaEndpointError};
 use review_web::backend::{
     ActiveListRefusalReason, EndpointDocumentOutcome, EndpointEnrollmentAttemptKey,
     EndpointEnrollmentResolution, EndpointManager, EndpointManagerError, EndpointRefusal,
-    EndpointRefusalCode, InvalidEndpointRefusalCode, SharedEndpointManager,
+    EndpointRefusalCode, EndpointShellEvent, EndpointShellEvents, InvalidEndpointRefusalCode,
+    SharedEndpointManager,
 };
 use uuid::Uuid;
 
@@ -132,6 +133,21 @@ impl EndpointManager for OutsideEndpointManager {
         Ok(COMMAND_ID)
     }
 
+    async fn subscribe_shell_session(
+        &self,
+        _session_id: Uuid,
+    ) -> Result<EndpointShellEvents, EndpointManagerError> {
+        Err(EndpointManagerError::NotSupported)
+    }
+
+    async fn send_shell_frames(
+        &self,
+        _session_id: Uuid,
+        _frames: Vec<Vec<u8>>,
+    ) -> Result<(), EndpointManagerError> {
+        Err(EndpointManagerError::NotSupported)
+    }
+
     async fn customer_endpoint_data_deleted(
         &self,
         customer_id: u32,
@@ -227,6 +243,9 @@ async fn every_error_case_is_built_from_another_crate() {
         )
         .into(),
         EndpointManagerError::NotSupported,
+        EndpointManagerError::ShellSessionUnknown,
+        EndpointManagerError::ShellEndpointOffline,
+        EndpointManagerError::ShellRelayOverflow,
         anyhow::anyhow!("internal").into(),
     ];
     let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
@@ -240,6 +259,9 @@ async fn every_error_case_is_built_from_another_crate() {
             "the endpoint trust state of customer 7 cannot be read",
             "refused by REview: EPOCH_MISMATCH",
             "this REview does not support Clumit Endpoint",
+            "the shell session is unknown",
+            "the shell endpoint is offline",
+            "the shell relay overflowed",
             "internal",
         ]
     );
@@ -271,9 +293,32 @@ async fn every_error_case_is_built_from_another_crate() {
     assert!(manager.register_install("install", "{}", 1).await.is_ok());
 }
 
+// All required trait methods are exercised together from outside the crate.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn every_method_is_called_through_the_shared_trait_object() {
     let (outside, manager) = shared();
+    assert!(matches!(
+        manager.subscribe_shell_session(Uuid::nil()).await,
+        Err(EndpointManagerError::NotSupported)
+    ));
+    assert!(matches!(
+        manager.send_shell_frames(Uuid::nil(), vec![vec![1]]).await,
+        Err(EndpointManagerError::NotSupported)
+    ));
+    let events: EndpointShellEvents = Box::pin(futures::stream::iter([
+        Ok(EndpointShellEvent::OpenResult {
+            command_id: COMMAND_ID,
+            result: vec![1],
+        }),
+        Ok(EndpointShellEvent::Frames(vec![vec![2]])),
+        Ok(EndpointShellEvent::Closed {
+            reason: "done".into(),
+            statement: "j.w.s".into(),
+        }),
+    ]));
+    assert_eq!(futures::StreamExt::count(events).await, 3);
+
     assert_eq!(
         manager.set_active_list(vec![1, 2]).await.ok(),
         Some(APPLIED_VERSION)

@@ -3750,6 +3750,34 @@ enum EndpointRole {
 	DESTINATION
 }
 
+type EndpointShellClosed {
+	"""
+	The unauthenticated outer reason.
+	"""
+	reason: String!
+	"""
+	The close statement JWS, as received.
+	"""
+	statement: String!
+}
+
+type EndpointShellFrames {
+	"""
+	The opaque `shell_data` bodies as standard padded base64, in order.
+	"""
+	frames: [String!]!
+}
+
+type EndpointShellOpenResult {
+	commandId: ID!
+	"""
+	The opaque result as standard padded base64.
+	"""
+	result: String!
+}
+
+union EndpointShellSessionEvent = EndpointShellOpenResult | EndpointShellFrames | EndpointShellClosed
+
 """
 The detail of an `EndpointTelemetryGap` detection event: an endpoint whose
 host records stopped arriving while its address still made network
@@ -6240,6 +6268,17 @@ type Mutation {
 	`CUSTOMER_DATA_ALREADY_DELETED`.
 	"""
 	resolveEndpointEnrollment(spkiHash: String!, attemptId: ID!, resolution: SentaEndpointEnrollmentResolution!): Boolean!
+	"""
+	Sends an ordered, non-empty batch of standard padded base64 `shell_data` bodies.
+	
+	The session emits the open result first, then frame batches, then at most
+	one close; if closed without a stored result, it emits only the close.
+	review-web neither decodes nor verifies frames, results or statements,
+	beyond decoding the base64 transport encoding.
+	Errors include `SHELL_SESSION_UNKNOWN`, `SHELL_ENDPOINT_OFFLINE`,
+	`SHELL_RELAY_OVERFLOW`, `ENDPOINT_NOT_SUPPORTED` and `REview`'s refusal codes.
+	"""
+	sendEndpointShellFrames(sessionId: ID!, frames: [String!]!): Boolean!
 	"""
 	Submits a signed command and returns its command id.
 	"""
@@ -10368,6 +10407,10 @@ type SentaEndpointCommand {
 	if there is none.
 	"""
 	result: String
+	"""
+	The stored shell close statement; null when no row exists.
+	"""
+	shellClosed: SentaEndpointShellClosed
 }
 
 """
@@ -10791,6 +10834,20 @@ type SentaEndpointReportedDocumentResult {
 	When the result was reported.
 	"""
 	at: DateTime!
+}
+
+"""
+A durably stored shell close statement, passed through without verification.
+"""
+type SentaEndpointShellClosed {
+	"""
+	The stored reason.
+	"""
+	reason: String!
+	"""
+	The stored statement JWS, byte for byte.
+	"""
+	statement: String!
 }
 
 """
@@ -11362,6 +11419,18 @@ type Subscription {
 	Notifies the caller to re-read detection events by arrival for changed customers.
 	"""
 	detectionEventArrivals: DetectionEventArrivals!
+	"""
+	Relays one session's events in `REview`'s delivery order.
+	
+	The open command result is first, then zero or more frame batches, then
+	at most one close. If closed without a stored result, the close is the
+	only event. Ends with the manager's stream or after its first error.
+	review-web neither decodes nor verifies frames, results or statements;
+	bytes use standard padded base64. Errors include `SHELL_SESSION_UNKNOWN`,
+	`SHELL_ENDPOINT_OFFLINE`, `SHELL_RELAY_OVERFLOW`, `ENDPOINT_NOT_SUPPORTED`
+	and `REview`'s refusal codes.
+	"""
+	endpointShellSession(sessionId: ID!): EndpointShellSessionEvent!
 }
 
 type SuspiciousTlsTrafficDetail {

@@ -375,7 +375,10 @@ struct SubMutationTwoB(
 
 /// A set of subscription defined in the schema.
 #[derive(MergedSubscription, Default)]
-pub struct Subscription(detection_arrivals::DetectionArrivalSubscription);
+pub struct Subscription(
+    detection_arrivals::DetectionArrivalSubscription,
+    senta_endpoint::SentaEndpointSubscription,
+);
 
 #[derive(Debug)]
 pub struct ParseEnumError;
@@ -1558,6 +1561,21 @@ impl crate::backend::EndpointManager for MockEndpointManager {
         &self,
         _command: &str,
     ) -> Result<uuid::Uuid, crate::backend::EndpointManagerError> {
+        Err(crate::backend::EndpointManagerError::NotSupported)
+    }
+
+    async fn subscribe_shell_session(
+        &self,
+        _session_id: uuid::Uuid,
+    ) -> Result<crate::backend::EndpointShellEvents, crate::backend::EndpointManagerError> {
+        Err(crate::backend::EndpointManagerError::NotSupported)
+    }
+
+    async fn send_shell_frames(
+        &self,
+        _session_id: uuid::Uuid,
+        _frames: Vec<Vec<u8>>,
+    ) -> Result<(), crate::backend::EndpointManagerError> {
         Err(crate::backend::EndpointManagerError::NotSupported)
     }
 

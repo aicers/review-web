@@ -551,3 +551,25 @@ async fn the_review_stage_keeps_a_node_with_unnumbered_siro_or_flared() {
         ]
     );
 }
+
+#[test]
+fn resumed_endpoint_deletion_removes_statements_after_endpoint_rows_are_gone() {
+    let test_store = TestStore::new();
+    let store = read_store(&test_store.store).unwrap();
+    let own = [Uuid::from_u128(0x11), Uuid::from_u128(0x12)];
+    let other = Uuid::from_u128(0x21);
+    put_endpoint_install(&store);
+    let node = endpoint_node("ds.example", 1);
+    put_endpoint_customer(&store, 7, &own, &node);
+    put_endpoint_customer(&store, 8, &[other], &node);
+    let mut job = CustomerDataDeletionJob::new(
+        7,
+        vec![pending_result(CustomerDataDeletionService::Review, &[])],
+    );
+    job.endpoint_ids = own.to_vec();
+    store.customer_data_deletion_map().put(&job).unwrap();
+    store.senta_endpoint_map().delete(own[0]).unwrap();
+    super::super::review::delete_endpoint_rows(&store, 7).unwrap();
+    assert_eq!(endpoint_rows(&store, 7, &own), no_endpoint_rows());
+    assert_eq!(endpoint_rows(&store, 8, &[other]), all_endpoint_rows(1));
+}

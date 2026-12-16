@@ -1529,3 +1529,142 @@ async fn malformed_arguments_are_refused() {
         assert_eq!(response.errors.len(), 1, "{query}");
     }
 }
+
+fn shell_command(store: &Store, customer: u32, endpoint: u128, command: u128, sequence: u64) {
+    store
+        .insert_senta_endpoint_command(
+            customer,
+            &SentaEndpointCommand {
+                command_id: uuid(command),
+                endpoint_id: uuid(endpoint),
+                sequence,
+                jws: "opaque.command.jws".into(),
+                expires_at: at(80),
+                state: SentaEndpointCommandState::Pending,
+                result: None,
+            },
+        )
+        .unwrap();
+}
+
+fn shell_statement(store: &Store, customer: u32, endpoint: u128, command: u128, statement: &str) {
+    store
+        .insert_senta_endpoint_shell_close_statement(
+            &review_database::SentaEndpointShellCloseStatement {
+                customer_id: customer,
+                endpoint_id: uuid(endpoint),
+                command_id: uuid(command),
+                session_id: uuid(0x9000 + command),
+                reason: "outer reason".into(),
+                statement: statement.into(),
+                received_at: at(90),
+                expires_at: at(80),
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn commands_expose_only_the_current_customers_stored_shell_closes() {
+    let schema = filled_schema().await;
+    {
+        let store = schema.store();
+        shell_command(&store, CUSTOMER_A, A1, 0xd1, 1);
+        shell_command(&store, CUSTOMER_A, A1, 0xd2, 2);
+        shell_statement(&store, CUSTOMER_A, A1, 0xd1, " unchanged.JWS.text ");
+        shell_command(&store, CUSTOMER_A, A2, 0xd3, 1);
+        shell_statement(&store, CUSTOMER_A, A2, 0xd3, "other.endpoint.statement");
+        // Write under B while B owns the endpoint, then transfer it to A.
+        enroll(&store, UNKNOWN, CUSTOMER_B, "active", false);
+        shell_command(&store, CUSTOMER_B, UNKNOWN, 0xd4, 1);
+        shell_statement(
+            &store,
+            CUSTOMER_B,
+            UNKNOWN,
+            0xd4,
+            "other.customer.statement",
+        );
+        let mut endpoint = store
+            .senta_endpoint_map()
+            .get(uuid(UNKNOWN))
+            .unwrap()
+            .unwrap();
+        store.senta_endpoint_map().delete(uuid(UNKNOWN)).unwrap();
+        endpoint.customer_id = CUSTOMER_A;
+        endpoint.customer_endpoint_id = uuid(0x1000 + u128::from(CUSTOMER_A));
+        let attempt_id = 0x8000 + UNKNOWN;
+        store
+            .senta_endpoint_enrollment_attempt_map()
+            .insert(&attempt(
+                spki(UNKNOWN),
+                attempt_id,
+                CUSTOMER_A,
+                pending("awaiting_approval"),
+            ))
+            .unwrap();
+        store
+            .approve_senta_endpoint_enrollment(
+                &spki(UNKNOWN),
+                uuid(attempt_id),
+                "new.result.jws",
+                &endpoint,
+            )
+            .unwrap();
+    }
+    let query = |endpoint| {
+        format!(
+            r#"{{ endpointCommands(endpointId: "{}") {{ commandId shellClosed {{ reason statement }} }} }}"#,
+            id(endpoint)
+        )
+    };
+    let expected = json!({"endpointCommands": [
+        {"commandId": id(0xd1), "shellClosed": {"reason": "outer reason", "statement": " unchanged.JWS.text "}},
+        {"commandId": id(0xd2), "shellClosed": null},
+    ]});
+    assert_eq!(as_admin(&schema, &query(A1)).await, expected);
+    for role in SCOPED_ROLES {
+        assert_eq!(
+            as_scoped(&schema, &query(A1), role, &[CUSTOMER_A]).await,
+            expected
+        );
+    }
+    let isolated = json!({"endpointCommands": [{"commandId": id(0xd4), "shellClosed": null}]});
+    assert_eq!(as_admin(&schema, &query(UNKNOWN)).await, isolated);
+    schema
+        .store()
+        .senta_endpoint_map()
+        .delete(uuid(A1))
+        .unwrap();
+    assert_eq!(
+        as_admin(&schema, &query(A1)).await,
+        json!({"endpointCommands": [
+            {"commandId": id(0xd1), "shellClosed": null}, {"commandId": id(0xd2), "shellClosed": null}
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn shell_close_statements_are_read_after_the_store_is_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    {
+        let store = Store::new(dir.path(), backup.path(), None).unwrap();
+        store
+            .senta_endpoint_install_map()
+            .register(INSTALL_ID, "{}", 1)
+            .unwrap();
+        register_customer(&store, CUSTOMER_A);
+        enroll(&store, A1, CUSTOMER_A, "active", false);
+        shell_command(&store, CUSTOMER_A, A1, 0xd1, 1);
+        shell_statement(&store, CUSTOMER_A, A1, 0xd1, "persisted.JWS.text");
+    }
+    let schema = TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), dir).await;
+    let query = format!(
+        r#"{{ endpointCommands(endpointId: "{}") {{ shellClosed {{ reason statement }} }} }}"#,
+        id(A1)
+    );
+    assert_eq!(
+        as_admin(&schema, &query).await,
+        json!({"endpointCommands": [{"shellClosed": {"reason": "outer reason", "statement": "persisted.JWS.text"}}]})
+    );
+}
