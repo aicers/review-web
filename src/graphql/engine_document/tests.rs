@@ -1339,6 +1339,12 @@ fn source_sensors_is_only_for_a_time_series_type_detector() {
 const URL_MODEL: &str = "url-model";
 /// A joint-distance model of `http_url_profile` version 1.
 const URL_PROFILE_MODEL: &str = "url-profile-model";
+/// A model of `dns_query` version 1, using `HTTP_URL_CSV` for section checks.
+const DNS_QUERY_MODEL: &str = "dns-query-model";
+/// A model of `conn_shape` version 1, using `HTTP_URL_CSV` for section checks.
+const CONN_SHAPE_MODEL: &str = "conn-shape-model";
+/// A model of `http_request` version 1, using `HTTP_URL_CSV` for section checks.
+const HTTP_REQUEST_MODEL: &str = "http-request-model";
 /// A model stamped `http_url` version 0, an earlier version.
 const URL_V0_MODEL: &str = "url-v0-model";
 /// A custom model.
@@ -1365,6 +1371,30 @@ fn sections_fixture() -> Detectors {
             URL_PROFILE_MODEL,
             ClusteringModelTypeRef::Catalog {
                 id: "http_url_profile".into(),
+                version: 1,
+            },
+            HTTP_URL_CSV,
+        ),
+        (
+            DNS_QUERY_MODEL,
+            ClusteringModelTypeRef::Catalog {
+                id: "dns_query".into(),
+                version: 1,
+            },
+            HTTP_URL_CSV,
+        ),
+        (
+            CONN_SHAPE_MODEL,
+            ClusteringModelTypeRef::Catalog {
+                id: "conn_shape".into(),
+                version: 1,
+            },
+            HTTP_URL_CSV,
+        ),
+        (
+            HTTP_REQUEST_MODEL,
+            ClusteringModelTypeRef::Catalog {
+                id: "http_request".into(),
                 version: 1,
             },
             HTTP_URL_CSV,
@@ -1750,6 +1780,48 @@ fn an_http_url_profile_detector_takes_only_its_sections() {
             &format!("{SECTIONS}.{name}"),
             "",
         );
+    }
+}
+
+#[test]
+fn a_dns_query_detector_accepts_every_clustering_section() {
+    let f = sections_fixture();
+    let sections = [
+        "far_outlier",
+        "repeated_outlier",
+        "source_concentrated_outlier",
+        "cluster_novelty",
+        "cluster_inflow_surge",
+    ]
+    .map(|name| format!("[detectors.detection_models.{name}]\nenabled = true\n"))
+    .join("\n");
+    f.check(&f.with_sections(DNS_QUERY_MODEL, &sections))
+        .unwrap();
+}
+
+#[test]
+fn a_centroid_detector_refuses_repeated_outlier() {
+    let f = sections_fixture();
+    let sections = [
+        "far_outlier",
+        "source_concentrated_outlier",
+        "cluster_novelty",
+        "cluster_inflow_surge",
+    ]
+    .map(|name| format!("[detectors.detection_models.{name}]\nenabled = true\n"))
+    .join("\n");
+    let repeated = "[detectors.detection_models.repeated_outlier]\nenabled = true\n";
+    for model in [CONN_SHAPE_MODEL, HTTP_REQUEST_MODEL] {
+        f.check(&f.with_sections(model, &sections)).unwrap();
+        for refused_sections in [repeated.to_string(), format!("{sections}\n{repeated}")] {
+            assert_refused(
+                &f,
+                &f.with_sections(model, &refused_sections),
+                "FIELD_NOT_ALLOWED",
+                &format!("{SECTIONS}.repeated_outlier"),
+                "",
+            );
+        }
     }
 }
 

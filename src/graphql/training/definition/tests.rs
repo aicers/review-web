@@ -456,9 +456,18 @@ fn timeseries_refuses_each_field_its_method_rejects() {
 
 #[test]
 fn multidimension_takes_the_raw_event_kinds_of_the_catalog() {
-    for text in [&*VALID, &*CUSTOM] {
+    for (text, refused_kinds) in [
+        (
+            &*VALID,
+            vec!["conn", "log", "periodic_time_series", "dns_event", ""],
+        ),
+        (
+            &*CUSTOM,
+            vec!["log", "periodic_time_series", "dns_event", ""],
+        ),
+    ] {
         TrainingDocument::check(text).expect("http is the kind of http_url");
-        for kind in ["conn", "log", "periodic_time_series", "dns_event", ""] {
+        for kind in refused_kinds {
             let text = with(
                 text,
                 "raw_event_kind",
@@ -1662,7 +1671,14 @@ fn host_definition_contract_preserves_structured_refusals() {
 fn catalog_definitions_of_the_new_types_are_checked_and_kept() {
     use crate::graphql::training_test_support::catalog_definition;
 
-    for id in ["tls_sni", "http_user_agent", "http_url_profile"] {
+    for id in [
+        "tls_sni",
+        "http_user_agent",
+        "http_url_profile",
+        "dns_query",
+        "conn_shape",
+        "http_request",
+    ] {
         let text = catalog_definition(id, &["piglet.a.example.com"], SERVER_NAME, OWN_ADDRESS);
         let (document, model_type) = TrainingDocument::check(&text).expect(id);
         assert_eq!(
@@ -1722,4 +1738,22 @@ fn a_custom_tls_definition_takes_the_tls_sni_csv() {
     assert_eq!(document.raw_event_kind, "tls");
     let rewritten: toml::Table = document.to_text().unwrap().parse().unwrap();
     assert_eq!(rewritten["csv"], custom["csv"]);
+}
+
+#[test]
+fn custom_dns_and_conn_definitions_take_their_default_csv() {
+    use crate::graphql::training_test_support::catalog_definition;
+
+    for (id, kind) in [("dns_query", "dns"), ("conn_shape", "conn")] {
+        let text = catalog_definition(id, &["piglet.a.example.com"], SERVER_NAME, OWN_ADDRESS);
+        let mut custom: toml::Table = text.parse().unwrap();
+        custom.insert("type".into(), "custom".into());
+        custom.remove("type_version");
+        let (document, model_type) =
+            TrainingDocument::check(&toml::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(model_type, ClusteringModelTypeRef::Custom, "{id}");
+        assert_eq!(document.raw_event_kind, kind);
+        let rewritten: toml::Table = document.to_text().unwrap().parse().unwrap();
+        assert_eq!(rewritten["csv"], custom["csv"], "{id}");
+    }
 }
