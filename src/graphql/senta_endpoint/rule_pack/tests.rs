@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_graphql::Value;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use review_database::{
@@ -118,6 +120,41 @@ fn stage(store: &Store, source: Source, number: u8, endpoint_target: Option<&Sto
         )
         .unwrap();
     id
+}
+
+/// The review-database table names the raw edits below write to.
+const NODES_TABLE: &str = "nodes";
+const PACKS_TABLE: &str = "endpoint packs";
+const PACK_BYTES_TABLE: &str = "endpoint pack bytes";
+const PACK_MARKERS_TABLE: &str = "endpoint pack markers";
+
+type RawDb = rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>;
+
+/// Builds a schema on a store that `fill` populates and whose rows `edit`
+/// then rewrites straight through the raw database, so the store holds what
+/// review-database's own writes never leave behind.
+async fn schema_with_raw_edits(fill: impl FnOnce(&Store), edit: impl FnOnce(&RawDb)) -> TestSchema {
+    const STATES_DIRECTORY: &str = "states.db";
+
+    let dir = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    fill(&Store::new(dir.path(), backup.path(), None).unwrap());
+    {
+        // Every column family of an existing database has to be opened with
+        // it.
+        let path = dir.path().join(STATES_DIRECTORY);
+        let options = rocksdb::Options::default();
+        let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+        edit(&RawDb::open_cf(&options, &path, families).unwrap());
+    }
+    TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), dir).await
+}
+
+/// The key review-database stores a customer's pack and marker rows under.
+fn customer_key(customer: u32, suffix: &[u8]) -> Vec<u8> {
+    let mut key = customer.to_be_bytes().to_vec();
+    key.extend_from_slice(suffix);
+    key
 }
 
 fn sources(response: &async_graphql::Response) -> serde_json::Value {
@@ -365,6 +402,39 @@ async fn applied_revisions_list_the_engines_of_the_customers_nodes() {
     }
 }
 
+fn messages(response: &async_graphql::Response) -> Vec<&str> {
+    response
+        .errors
+        .iter()
+        .map(|error| error.message.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn applied_revisions_fail_naming_a_node_that_cannot_be_read() {
+    const HOST: &str = "a.example.com";
+
+    let mut broken = None;
+    let schema = schema_with_raw_edits(
+        |store| broken = Some(engine(store, HOST, 1, true, Some(3))),
+        |db| {
+            db.put_cf(db.cf_handle(NODES_TABLE).unwrap(), HOST, [0xff])
+                .unwrap();
+        },
+    )
+    .await;
+    let response = schema
+        .execute_as_system_admin(
+            r#"{ endpointSignatureAppliedRevisions(customerId: "1") { nodeId } }"#,
+        )
+        .await;
+    assert_eq!(
+        messages(&response),
+        [format!("reading node {}", broken.unwrap().node_id)]
+    );
+    assert_eq!(response.data, Value::Null);
+}
+
 fn pack_query(customer: &str, hash: &str) -> String {
     format!(r#"{{ endpointRulePack(customerId: "{customer}", packSha256: "{hash}") }}"#)
 }
@@ -437,6 +507,60 @@ async fn a_pack_is_served_whole_up_to_eight_mib() {
         assert_eq!(response.errors.len(), 1, "{role:?}");
         assert_eq!(response.errors[0].message, "Forbidden", "{role:?}");
     }
+}
+
+#[tokio::test]
+async fn a_pack_whose_stored_records_disagree_is_not_served() {
+    let undecodable = [5_u8; 32];
+    let (missing_bytes, grown) = (sha256(b"pruned"), sha256(b"grown"));
+    let schema = schema_with_raw_edits(
+        |store| {
+            assert_eq!(put_pack(store, 1, b"pruned"), missing_bytes);
+            assert_eq!(put_pack(store, 1, b"grown"), grown);
+        },
+        |db| {
+            let bytes = db.cf_handle(PACK_BYTES_TABLE).unwrap();
+            // Metadata without bytes, as a prune racing the read leaves it.
+            db.delete_cf(bytes, customer_key(1, &missing_bytes))
+                .unwrap();
+            // Bytes past the limit under metadata that records a small pack.
+            db.put_cf(bytes, customer_key(1, &grown), vec![7_u8; EIGHT_MIB + 1])
+                .unwrap();
+            db.put_cf(
+                db.cf_handle(PACKS_TABLE).unwrap(),
+                customer_key(1, &undecodable),
+                [0xff],
+            )
+            .unwrap();
+        },
+    )
+    .await;
+
+    let response = schema
+        .execute_as_system_admin(&pack_query("1", &hex(&missing_bytes)))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"endpointRulePack": null})
+    );
+
+    let response = schema
+        .execute_as_system_admin(&pack_query("1", &hex(&grown)))
+        .await;
+    assert_eq!(
+        code(&response),
+        Some(Value::from("ENDPOINT_RULE_PACK_TOO_LARGE"))
+    );
+
+    let response = schema
+        .execute_as_system_admin(&pack_query("1", &hex(&undecodable)))
+        .await;
+    assert_eq!(
+        messages(&response),
+        ["reading an endpoint rule pack of customer 1"]
+    );
+    assert_eq!(code(&response), None);
 }
 
 fn record(customer: &str, epoch: &str, version: &str, hash: Option<&str>) -> String {
@@ -548,4 +672,31 @@ async fn a_signed_pack_record_of_a_customer_with_a_deletion_job_is_refused() {
                 .is_none()
         );
     }
+}
+
+#[tokio::test]
+async fn a_signed_pack_record_over_an_unreadable_marker_fails_without_a_code() {
+    let schema = schema_with_raw_edits(
+        |_| {},
+        |db| {
+            db.put_cf(
+                db.cf_handle(PACK_MARKERS_TABLE).unwrap(),
+                customer_key(1, b"group-a"),
+                [0xff],
+            )
+            .unwrap();
+        },
+    )
+    .await;
+    let response = schema
+        .execute_as_system_admin(&record("1", "9", "9", None))
+        .await;
+    assert_eq!(response.errors.len(), 1, "{response:?}");
+    assert_eq!(code(&response), None, "{response:?}");
+    assert_eq!(response.data, Value::Null);
+    // A marker of another group is still written.
+    let response = schema
+        .execute_as_system_admin(&record("1", "9", "9", None).replace("group-a", "group-b"))
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
 }
