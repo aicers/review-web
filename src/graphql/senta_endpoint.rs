@@ -14,7 +14,8 @@
 //! `CUSTOMER_DATA_ALREADY_DELETED` for a customer with a deletion job;
 //! `ENDPOINT_TRUST_UNREADABLE`; `REview`'s own refusal code; and
 //! `ENDPOINT_NOT_SUPPORTED`; `SHELL_SESSION_UNKNOWN`, `SHELL_ENDPOINT_OFFLINE`
-//! and `SHELL_RELAY_OVERFLOW`. Any other failure is an error with no code.
+//! and `SHELL_RELAY_OVERFLOW`; and `ENDPOINT_RULE_PACK_TOO_LARGE`. Any other
+//! failure is an error with no code.
 //!
 //! `registerEndpointCustomer`, and `resolveEndpointEnrollment` approving an
 //! attempt, add no endpoint to a customer that has a data deletion job: they
@@ -25,9 +26,11 @@
 //! read is not one transaction with `REview`'s write; the store's own
 //! transaction refuses a job created in between.
 //!
-//! The read queries are in [`query`].
+//! The read queries are in [`query`], and the endpoint rules, rule packs and
+//! signed-pack records in [`rule_pack`].
 
 mod query;
+mod rule_pack;
 
 use async_graphql::{
     Context, ErrorExtensions, ID, Object, OneofObject, Result, SimpleObject, StringNumber,
@@ -39,6 +42,7 @@ use tracing::info;
 use uuid::Uuid;
 
 pub(super) use self::query::SentaEndpointQuery;
+pub(super) use self::rule_pack::{EndpointRulePackMutation, EndpointRulePackQuery};
 use super::customer_deletion_guard::{CUSTOMER_DELETION_IN_PROGRESS, unfinished};
 use super::{Role, RoleGuard, get_store};
 use crate::backend::{
@@ -529,6 +533,9 @@ fn graphql_error(error: EndpointManagerError) -> async_graphql::Error {
         EndpointManagerError::ShellRelayOverflow => {
             with_code(error.to_string(), SHELL_RELAY_OVERFLOW)
         }
+        EndpointManagerError::RulePackTooLarge => {
+            with_code(error.to_string(), rule_pack::ENDPOINT_RULE_PACK_TOO_LARGE)
+        }
         EndpointManagerError::Other(error) => async_graphql::Error::new(format!("{error:#}")),
     }
 }
@@ -546,7 +553,8 @@ mod tests {
     use crate::backend::{
         ActiveListRefusalReason, EndpointDocumentOutcome, EndpointEnrollmentAttemptKey,
         EndpointEnrollmentResolution, EndpointManager, EndpointManagerError, EndpointRefusal,
-        EndpointRefusalCode, EndpointShellEvent, EndpointShellEvents, SharedEndpointManager,
+        EndpointRefusalCode, EndpointRuleKey, EndpointRulePack, EndpointRuleSelection,
+        EndpointRuleSeverity, EndpointShellEvent, EndpointShellEvents, SharedEndpointManager,
     };
     use crate::customer_data_deletion::CUSTOMER_DATA_ALREADY_DELETED;
     use crate::graphql::TestSchema;
@@ -591,6 +599,7 @@ mod tests {
         CustomerEndpointDataDeleted(u32),
         SubscribeShell(Uuid),
         SendShell(Uuid, Vec<Vec<u8>>),
+        BuildEndpointRulePack(u32, EndpointRuleSelection),
     }
 
     type ErrorFactory = Box<dyn Fn() -> EndpointManagerError + Send + Sync>;
@@ -709,6 +718,15 @@ mod tests {
             self.record(Call::SendShell(session_id, frames))
         }
 
+        async fn build_endpoint_rule_pack(
+            &self,
+            customer_id: u32,
+            selection: EndpointRuleSelection,
+        ) -> Result<EndpointRulePack, EndpointManagerError> {
+            self.record(Call::BuildEndpointRulePack(customer_id, selection))?;
+            Ok(built_pack())
+        }
+
         async fn customer_endpoint_data_deleted(
             &self,
             customer_id: u32,
@@ -716,6 +734,57 @@ mod tests {
             self.record(Call::CustomerEndpointDataDeleted(customer_id))
         }
     }
+
+    /// The pack the fake manager builds.
+    fn built_pack() -> EndpointRulePack {
+        EndpointRulePack {
+            pack_sha256: spki_hash(),
+            size: u64::MAX,
+            rule_count: 4_000,
+            sources: vec![
+                review_database::EndpointPackSource {
+                    source: review_protocol::types::SignatureSource::SigmaHq,
+                    source_version: "r2026-12-01".to_string(),
+                    converter_version: "1.2.3".to_string(),
+                    applied_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+                },
+                review_database::EndpointPackSource {
+                    source: review_protocol::types::SignatureSource::SigmaHqEmerging,
+                    source_version: "e2026-12-02".to_string(),
+                    converter_version: "1.2.4".to_string(),
+                    applied_at: jiff::Timestamp::from_second(1_700_000_001).unwrap(),
+                },
+            ],
+            signature_revision: u64::MAX - 1,
+            endpoint_revision: 12,
+        }
+    }
+
+    /// The selection [`BUILD_RULE_PACK`] decodes to.
+    fn selection() -> EndpointRuleSelection {
+        use review_protocol::types::SignatureSource::{SigmaHq, SigmaHqEmerging};
+
+        EndpointRuleSelection {
+            sources: vec![SigmaHqEmerging, SigmaHq],
+            severity_threshold: EndpointRuleSeverity::Medium,
+            included_rules: vec![
+                EndpointRuleKey {
+                    source: SigmaHq,
+                    rule_id: "inc-1".to_string(),
+                },
+                EndpointRuleKey {
+                    source: SigmaHqEmerging,
+                    rule_id: "inc-2".to_string(),
+                },
+            ],
+            excluded_rules: vec![EndpointRuleKey {
+                source: SigmaHq,
+                rule_id: "exc-1".to_string(),
+            }],
+        }
+    }
+
+    const BUILD_RULE_PACK: &str = r#"mutation { buildEndpointRulePack(customerId: "7", selection: { sources: [SIGMA_HQ_EMERGING, SIGMA_HQ], severityThreshold: MEDIUM, includedRules: [{ source: SIGMA_HQ, ruleId: "inc-1" }, { source: SIGMA_HQ_EMERGING, ruleId: "inc-2" }], excludedRules: [{ source: SIGMA_HQ, ruleId: "exc-1" }] }) { packSha256 size ruleCount sources { source sourceVersion converterVersion appliedAt } signatureRevision endpointRevision } }"#;
 
     fn spki_hash() -> [u8; 32] {
         let mut hash = [0_u8; 32];
@@ -777,6 +846,11 @@ mod tests {
                 query: r#"mutation { submitEndpointCommand(command: "c.m.d") }"#,
                 field: "submitEndpointCommand",
                 call: Call::SubmitCommand("c.m.d".to_string()),
+            },
+            Case {
+                query: BUILD_RULE_PACK,
+                field: "buildEndpointRulePack",
+                call: Call::BuildEndpointRulePack(7, selection()),
             },
         ]
     }
@@ -989,6 +1063,10 @@ mod tests {
                 Some("ENDPOINT_NOT_SUPPORTED"),
             ),
             (
+                Box::new(|| EndpointManagerError::RulePackTooLarge),
+                Some("ENDPOINT_RULE_PACK_TOO_LARGE"),
+            ),
+            (
                 Box::new(|| SentaEndpointError::CustomerExists { customer_id: 7 }.into()),
                 None,
             ),
@@ -1198,7 +1276,31 @@ mod tests {
             )
         };
         let approve = r#"{ approve: "r.e.s" }"#;
+        let build = |customer_id: &str, selection: &str| {
+            format!(
+                r#"mutation {{ buildEndpointRulePack(customerId: "{customer_id}", selection: {selection}) {{ size }} }}"#
+            )
+        };
+        let selection = |sources: &str, included: &str, excluded: &str| {
+            format!(
+                "{{ sources: [{sources}], severityThreshold: HIGH, includedRules: [{included}], excludedRules: [{excluded}] }}"
+            )
+        };
+        let rule =
+            |source: &str, rule_id: &str| format!(r#"{{ source: {source}, ruleId: "{rule_id}" }}"#);
+        let valid = selection("SIGMA_HQ", "", "");
         let queries = [
+            build("x", &valid),
+            build("-1", &valid),
+            build("4294967296", &valid),
+            build("", &valid),
+            build("7", &selection("ET_OPEN", "", "")),
+            build("7", &selection("SIGMA_HQ, AGENTIC_ATTACK_DETECTIONS", "", "")),
+            build("7", &selection("SIGMA_HQ", &rule("ET_OPEN", "r"), "")),
+            build("7", &selection("SIGMA_HQ", "", &rule("AGENTIC_ATTACK_DETECTIONS", "r"))),
+            build("7", &selection("SIGMA_HQ", &rule("SIGMA_HQ", ""), "")),
+            build("7", &selection("SIGMA_HQ", "", &rule("SIGMA_HQ_EMERGING", ""))),
+            build("7", &selection("SIGMA_HQ", "", "").replace("HIGH", "SEVERE")),
             customer("x", CUSTOMER_ENDPOINT_ID),
             customer("-1", CUSTOMER_ENDPOINT_ID),
             customer("4294967296", CUSTOMER_ENDPOINT_ID),
@@ -1229,6 +1331,17 @@ mod tests {
             assert!(!response.errors.is_empty(), "{query}");
             assert!(manager.calls().is_empty(), "{query}");
         }
+
+        // A non-Sigma source is named as the GraphQL value the caller sent.
+        let manager = Arc::new(FakeEndpointManager::default());
+        let response = execute_as_system_admin(
+            &schema,
+            &build("7", &selection("ET_OPEN", "", "")),
+            &manager,
+        )
+        .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(response.errors[0].message, "ET_OPEN is not a Sigma source");
     }
 
     #[test]
@@ -1309,6 +1422,10 @@ mod tests {
                 "submitEndpointCommand",
                 "Received a request to submit a Clumit Endpoint command",
             ),
+            (
+                "buildEndpointRulePack",
+                "Received a request to build an endpoint rule pack for customer 7",
+            ),
         ];
         for case in cases() {
             let (_, message) = messages
@@ -1351,6 +1468,74 @@ mod tests {
             matches!(error, EndpointManagerError::NotSupported),
             "{error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_built_rule_pack_is_returned_whole() {
+        let schema = TestSchema::new().await;
+        let manager = Arc::new(FakeEndpointManager::default());
+        let response = execute_as_system_admin(&schema, BUILD_RULE_PACK, &manager).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(
+            manager.calls(),
+            [Call::BuildEndpointRulePack(7, selection())]
+        );
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            serde_json::json!({ "buildEndpointRulePack": {
+                "packSha256": SPKI_HASH,
+                "size": u64::MAX.to_string(),
+                "ruleCount": "4000",
+                "sources": [
+                    {
+                        "source": "SIGMA_HQ",
+                        "sourceVersion": "r2026-12-01",
+                        "converterVersion": "1.2.3",
+                        "appliedAt": "2023-11-14T22:13:20Z",
+                    },
+                    {
+                        "source": "SIGMA_HQ_EMERGING",
+                        "sourceVersion": "e2026-12-02",
+                        "converterVersion": "1.2.4",
+                        "appliedAt": "2023-11-14T22:13:21Z",
+                    },
+                ],
+                "signatureRevision": (u64::MAX - 1).to_string(),
+                "endpointRevision": "12",
+            }})
+        );
+    }
+
+    #[tokio::test]
+    async fn every_severity_threshold_decodes() {
+        let schema = TestSchema::new().await;
+        for (name, severity) in [
+            ("INFORMATIONAL", EndpointRuleSeverity::Informational),
+            ("LOW", EndpointRuleSeverity::Low),
+            ("MEDIUM", EndpointRuleSeverity::Medium),
+            ("HIGH", EndpointRuleSeverity::High),
+            ("CRITICAL", EndpointRuleSeverity::Critical),
+        ] {
+            let manager = Arc::new(FakeEndpointManager::default());
+            let query = format!(
+                r#"mutation {{ buildEndpointRulePack(customerId: "0", selection: {{ sources: [], severityThreshold: {name}, includedRules: [], excludedRules: [] }}) {{ size }} }}"#
+            );
+            let response = execute_as_system_admin(&schema, &query, &manager).await;
+            assert!(response.errors.is_empty(), "{name}: {response:?}");
+            assert_eq!(
+                manager.calls(),
+                [Call::BuildEndpointRulePack(
+                    0,
+                    EndpointRuleSelection {
+                        sources: Vec::new(),
+                        severity_threshold: severity,
+                        included_rules: Vec::new(),
+                        excluded_rules: Vec::new(),
+                    }
+                )],
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1411,11 +1596,16 @@ mod tests {
         let writes: Vec<String> = cases()
             .into_iter()
             .filter(|case| {
-                ["registerEndpointCustomer", "resolveEndpointEnrollment"].contains(&case.field)
+                [
+                    "registerEndpointCustomer",
+                    "resolveEndpointEnrollment",
+                    "buildEndpointRulePack",
+                ]
+                .contains(&case.field)
             })
             .map(|case| case.query.to_string())
             .collect();
-        assert_eq!(writes.len(), 2);
+        assert_eq!(writes.len(), 3);
         for (job, put_job, code, message) in jobs {
             let schema = TestSchema::new().await;
             put_job(&schema.store(), 7, &["a.example.com"]);
@@ -1462,7 +1652,12 @@ mod tests {
         put_running_job(&schema.store(), 8, &["a.example.com"]);
         put_attempt(&schema.store(), 7);
         for case in cases().into_iter().filter(|case| {
-            ["registerEndpointCustomer", "resolveEndpointEnrollment"].contains(&case.field)
+            [
+                "registerEndpointCustomer",
+                "resolveEndpointEnrollment",
+                "buildEndpointRulePack",
+            ]
+            .contains(&case.field)
         }) {
             let manager = Arc::new(FakeEndpointManager::default());
             let response = execute_as_system_admin(&schema, case.query, &manager).await;

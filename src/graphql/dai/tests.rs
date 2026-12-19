@@ -22,8 +22,8 @@ mod sites;
 use std::{collections::BTreeMap, net::IpAddr};
 
 use review_database::{
-    DAI_APPLY_DEFAULT_MAX_COUNT, DaiResolveError, DaiSettingsUpdate, DaiStoreOutcome, Store,
-    dai_network_digest,
+    DAI_APPLY_DEFAULT_MAX_COUNT, DaiResolveError, DaiSettings, DaiSettingsUpdate, DaiStoreOutcome,
+    Store, dai_network_digest,
 };
 use review_protocol::types::{
     DaiDhcpMsg, DaiObservation, DaiObservationBatch, DaiObservationBody,
@@ -103,6 +103,15 @@ impl Seen {
             DaiObservationBody::SoftwareString { .. } => Kind::SoftwareString,
             DaiObservationBody::DnsName { .. } => Kind::DnsName,
             DaiObservationBody::IpActivity { .. } => Kind::IpActivity,
+            DaiObservationBody::DhcpFingerprint { .. } => Kind::DhcpFingerprint,
+            DaiObservationBody::AccountString { .. } => Kind::AccountString,
+            DaiObservationBody::MdnsAdvert { .. } => Kind::MdnsAdvert,
+            DaiObservationBody::ArpPair { .. } => Kind::ArpPair,
+            DaiObservationBody::SynFingerprint { .. } => Kind::SynFingerprint,
+            DaiObservationBody::RadiusSession { .. } => Kind::RadiusSession,
+            DaiObservationBody::NbnsLlmnrName { .. } => Kind::NbnsLlmnrName,
+            DaiObservationBody::SsdpAdvert { .. } => Kind::SsdpAdvert,
+            DaiObservationBody::Dhcpv6Lease { .. } => Kind::Dhcpv6Lease,
         }
     }
 }
@@ -155,6 +164,7 @@ pub(super) fn kerberos(time: i64, addr: &str, cname: &str, realm: &str) -> Seen 
             accepted: true,
             preauth: 2,
             error_code: None,
+            server_ip: ip(SERVER),
         },
     }
 }
@@ -171,6 +181,7 @@ pub(super) fn ntlm(time: i64, addr: &str, user: &str, domain: &str, workstation:
             user: user.to_string(),
             domain: domain.to_string(),
             success: true,
+            server_ip: ip(SERVER),
         },
     }
 }
@@ -211,6 +222,7 @@ pub(super) fn enable(store: &Store, customer: u32) {
             customer,
             revision,
             &DaiSettingsUpdate {
+                observation_kinds: DaiSettings::default().enabled_observation_kinds(),
                 device_account_identification: true,
                 inactivity_multiplier: 2,
                 no_lease_inactivity_secs: 3600,

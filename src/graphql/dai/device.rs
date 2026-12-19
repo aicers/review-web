@@ -600,8 +600,12 @@ pub(super) enum DaiIdentifierKind {
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiNameSource")]
 enum DaiNameSource {
-    /// A DNS name resolved to the device's address.
-    Dns,
+    DnsQuery,
+    DnsCanonical,
+    DnsPtr,
+    Nbns,
+    Llmnr,
+    Mdns,
     /// A DHCP hostname.
     Dhcp,
     /// A name an operator set.

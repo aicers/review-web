@@ -72,11 +72,17 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
                 { "kind": "DHCP_LEASE", "time": null, "sensor": sensor },
                 { "kind": "KERBEROS", "time": null, "sensor": null },
                 { "kind": "NTLM", "time": null, "sensor": null },
+                { "kind": "ARP_PAIR", "time": null, "sensor": null },
+                { "kind": "RADIUS_SESSION", "time": null, "sensor": null },
+                { "kind": "DHCPV6_LEASE", "time": null, "sensor": null },
             ],
             "quietSensors": [],
             "unsentPairs": [
                 { "sensor": sensor, "kind": "KERBEROS" },
                 { "sensor": sensor, "kind": "NTLM" },
+                { "sensor": sensor, "kind": "ARP_PAIR" },
+                { "sensor": sensor, "kind": "RADIUS_SESSION" },
+                { "sensor": sensor, "kind": "DHCPV6_LEASE" },
             ],
         }])
     );
@@ -86,7 +92,7 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
     assert_eq!(sensors[0]["site"], json!(site));
     assert_eq!(sensors[0]["lastRecordTime"], json!(rfc3339(t(60))));
     let cursors = sensors[0]["cursors"].as_array().unwrap();
-    assert_eq!(cursors.len(), 8);
+    assert_eq!(cursors.len(), 16);
     assert_eq!(
         cursors[0],
         json!({ "kind": "DHCP_LEASE", "cursor": rfc3339(t(60)), "lagSecs": "60" })

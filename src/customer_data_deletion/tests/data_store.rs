@@ -925,6 +925,7 @@ async fn an_endpoint_only_customer_is_deleted_in_every_data_store_and_the_review
             customer_id: 7,
             endpoints_left: 0,
             registration_left: false,
+            packs_left: 0,
             review: Some(CustomerDataDeletionStatus::InProgress),
         }]
     );

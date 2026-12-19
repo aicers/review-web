@@ -266,6 +266,9 @@ struct SignatureEngineStatus {
     /// report, in report order.
     truncated: Vec<SignatureTruncatedCount>,
     truncated_overflow: StringNumber<u64>,
+    /// The signature rule revision whose snapshot the engine has published
+    /// and uses; null before it publishes its first one.
+    applied_revision: Option<StringNumber<u64>>,
 }
 
 /// The number of detection events of one model and one rule or indicator,
@@ -579,6 +582,7 @@ impl SignatureQuery {
                     .map(Into::into)
                     .collect(),
                 truncated_overflow: StringNumber(status.report.truncated_overflow),
+                applied_revision: status.report.applied_revision.map(StringNumber),
             });
         }
         Ok(SignatureStatusOverview { reports })

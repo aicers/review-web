@@ -232,6 +232,16 @@ enum DaiEvidenceSource {
     SoftwareString,
     DnsName,
     IpActivity,
+    DhcpFingerprint,
+    AccountString,
+    MdnsAdvert,
+    ArpPair,
+    SynFingerprint,
+    RadiusSession,
+    NbnsLlmnrName,
+    SsdpAdvert,
+    #[graphql(name = "DHCPV6_LEASE")]
+    Dhcpv6Lease,
     /// The device an operator fixed at the address.
     OperatorFixedIp,
 }
@@ -251,6 +261,15 @@ impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
                 Kind::SoftwareString => Self::SoftwareString,
                 Kind::DnsName => Self::DnsName,
                 Kind::IpActivity => Self::IpActivity,
+                Kind::DhcpFingerprint => Self::DhcpFingerprint,
+                Kind::AccountString => Self::AccountString,
+                Kind::MdnsAdvert => Self::MdnsAdvert,
+                Kind::ArpPair => Self::ArpPair,
+                Kind::SynFingerprint => Self::SynFingerprint,
+                Kind::RadiusSession => Self::RadiusSession,
+                Kind::NbnsLlmnrName => Self::NbnsLlmnrName,
+                Kind::SsdpAdvert => Self::SsdpAdvert,
+                Kind::Dhcpv6Lease => Self::Dhcpv6Lease,
             },
         }
     }

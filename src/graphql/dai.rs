@@ -86,6 +86,16 @@ enum DaiObservationKind {
     SoftwareString,
     DnsName,
     IpActivity,
+    DhcpFingerprint,
+    AccountString,
+    MdnsAdvert,
+    ArpPair,
+    SynFingerprint,
+    RadiusSession,
+    NbnsLlmnrName,
+    SsdpAdvert,
+    #[graphql(name = "DHCPV6_LEASE")]
+    Dhcpv6Lease,
 }
 
 /// The operator's verdict on a device.

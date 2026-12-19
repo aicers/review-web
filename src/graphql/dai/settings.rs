@@ -71,7 +71,15 @@ impl DaiSettingsMutation {
     ) -> Result<DaiCustomerSettings> {
         let (customer_id, _lock, _send, store) =
             super::writable_customer_gated(ctx, &customer_id).await?;
+        // The store turns off every settable kind the list leaves out, and
+        // this API does not set the kinds yet, so pass the stored ones
+        // through. The writes lock taken above keeps them current.
+        let observation_kinds = store
+            .dai_settings(customer_id)
+            .map_err(dai_refusal)?
+            .enabled_observation_kinds();
         let update = DaiSettingsUpdate {
+            observation_kinds,
             device_account_identification: input.device_account_identification,
             inactivity_multiplier: input.inactivity_multiplier,
             no_lease_inactivity_secs: input.no_lease_inactivity_secs.0,

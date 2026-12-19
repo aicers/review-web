@@ -2949,6 +2949,11 @@ pub enum EndpointManagerError {
     /// A stream item or send exceeded the relay buffer; the session relay is over.
     #[error("the shell relay overflowed")]
     ShellRelayOverflow,
+    /// The endpoint rule pack a selection gives exceeds
+    /// [`MAX_ENDPOINT_RULE_PACK_RULES`] rules or
+    /// [`MAX_ENDPOINT_RULE_PACK_BYTES`] bytes.
+    #[error("the endpoint rule pack exceeds its rule count or size limit")]
+    RulePackTooLarge,
     /// Any other failure, rendered as an ordinary GraphQL error with its
     /// message.
     #[error(transparent)]
@@ -3048,6 +3053,82 @@ impl fmt::Debug for EndpointShellEvent {
 /// A session's ordered relay events, ending when `REview` ends the stream.
 pub type EndpointShellEvents =
     futures::stream::BoxStream<'static, Result<EndpointShellEvent, EndpointManagerError>>;
+
+/// The most rules an endpoint rule pack may hold.
+pub const MAX_ENDPOINT_RULE_PACK_RULES: u64 = 4_000;
+
+/// The most bytes an endpoint rule pack may take: 8 MiB.
+pub const MAX_ENDPOINT_RULE_PACK_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The severity of an endpoint rule, in ascending order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum EndpointRuleSeverity {
+    Informational,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl EndpointRuleSeverity {
+    /// Returns the severity a rule's stored severity text names, or `None`
+    /// for a text outside `informational`, `low`, `medium`, `high` and
+    /// `critical`, which is below every threshold.
+    #[must_use]
+    pub fn from_rule_severity(severity: &str) -> Option<Self> {
+        match severity {
+            "informational" => Some(Self::Informational),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "critical" => Some(Self::Critical),
+            _ => None,
+        }
+    }
+}
+
+/// An endpoint rule, by its Sigma source and its rule id in that source.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct EndpointRuleKey {
+    /// The rule's source.
+    pub source: review_protocol::types::SignatureSource,
+    /// The rule's id; never empty.
+    pub rule_id: String,
+}
+
+/// A customer's selection of the endpoint rules its pack holds.
+///
+/// Every source in it is `SigmaHq` or `SigmaHqEmerging`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndpointRuleSelection {
+    /// The sources whose rules at or above `severity_threshold` are kept.
+    pub sources: Vec<review_protocol::types::SignatureSource>,
+    /// The lowest severity a rule of `sources` is kept at.
+    pub severity_threshold: EndpointRuleSeverity,
+    /// Rules kept whatever their source and severity.
+    pub included_rules: Vec<EndpointRuleKey>,
+    /// Rules never kept; an exclusion wins over an inclusion.
+    pub excluded_rules: Vec<EndpointRuleKey>,
+}
+
+/// An endpoint rule pack `REview` built and stored for a customer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndpointRulePack {
+    /// The SHA-256 of the pack bytes.
+    pub pack_sha256: [u8; 32],
+    /// The length of the pack bytes.
+    pub size: u64,
+    /// The number of rules in the pack.
+    pub rule_count: u64,
+    /// The applied source versions the pack was built from.
+    pub sources: Vec<review_database::EndpointPackSource>,
+    /// The signature push revision of the snapshot the pack was built from,
+    /// the document's `hog_revision`.
+    pub signature_revision: u64,
+    /// The endpoint target revision of the snapshot the pack was built
+    /// from.
+    pub endpoint_revision: u64,
+}
 
 /// Changes `REview`'s Clumit Endpoint (`senta`) state.
 ///
@@ -3165,6 +3246,38 @@ pub trait EndpointManager: Send + Sync {
         session_id: Uuid,
         frames: Vec<Vec<u8>>,
     ) -> Result<(), EndpointManagerError>;
+
+    /// Builds and stores a customer's endpoint rule pack from `selection`,
+    /// and returns what it built.
+    ///
+    /// From one [`Store::endpoint_view`](review_database::Store::endpoint_view)
+    /// snapshot, the pack holds every kept endpoint rule, all of its kinds,
+    /// whose (`source`, `rule_id`) is not in `excluded_rules`, not disabled
+    /// by the installation-wide overrides, and either is in
+    /// `included_rules` or has its source in `sources` and a severity at or
+    /// above `severity_threshold`, in the order of
+    /// [`EndpointRuleSeverity`]. An exclusion wins over an inclusion; an
+    /// entry naming no kept rule is ignored; a severity outside the five
+    /// values is below every threshold (see
+    /// [`EndpointRuleSeverity::from_rule_severity`]). Rules are ordered by
+    /// (source, rule id, senta kind), so the same snapshot and selection
+    /// give the same bytes.
+    ///
+    /// The pack is stored for the customer before this returns. aice-web-next
+    /// reproduces this to check a pack before signing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EndpointManagerError::RulePackTooLarge`] for a pack over
+    /// [`MAX_ENDPOINT_RULE_PACK_RULES`] rules or
+    /// [`MAX_ENDPOINT_RULE_PACK_BYTES`] bytes, the deletion refusals for a
+    /// customer with a data deletion job, and another error if `REview` does
+    /// not support Clumit Endpoint or fails to build or store the pack.
+    async fn build_endpoint_rule_pack(
+        &self,
+        customer_id: u32,
+        selection: EndpointRuleSelection,
+    ) -> Result<EndpointRulePack, EndpointManagerError>;
 
     /// Drops `REview`'s in-memory Clumit Endpoint state of a customer.
     ///

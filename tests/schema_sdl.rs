@@ -891,6 +891,8 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "SOURCE_CONCENTRATED_OUTLIER",
             "CLUSTER_NOVELTY",
             "CLUSTER_INFLOW_SURGE",
+            "ENDPOINT_VERDICT",
+            "CUSTOMER_FIRST_SEEN_BINARY",
         ],
         "{REGENERATE}"
     );
@@ -1052,7 +1054,7 @@ fn endpoint_members_keep_their_positions_around_arp() {
     );
 
     let members = union_members(&sdl, "RawEventBody");
-    assert_eq!(members.len(), 50);
+    assert_eq!(members.len(), 51);
     assert_eq!(members[..2], ["ConnBody", "DnsBody"]);
     assert_eq!(
         members[34..],
@@ -1073,6 +1075,7 @@ fn endpoint_members_keep_their_positions_around_arp() {
             "SysmonErrorBody",
             "AmsiBody",
             "EtwBody",
+            "EndpointVerdictBody",
         ]
     );
 
@@ -1095,6 +1098,7 @@ fn endpoint_members_keep_their_positions_around_arp() {
             "AMSI",
             "ETW",
             "HOST_STATE",
+            "ENDPOINT_VERDICT",
         ]
     );
 
@@ -1223,6 +1227,8 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "SourceConcentratedOutlierDetail",
             "ClusterNoveltyDetail",
             "ClusterInflowSurgeDetail",
+            "EndpointVerdictDetail",
+            "CustomerFirstSeenBinaryDetail",
         ]
     );
 }
@@ -1438,7 +1444,7 @@ fn truncation_daily_sums_carry_a_rule_or_indicator_key() {
     );
     assert_eq!(
         enum_values(&sdl, "IndicatorKind"),
-        ["IP_NETWORK", "DOMAIN", "URL", "JA3", "USER_AGENT"]
+        ["IP_NETWORK", "DOMAIN", "URL", "JA3", "USER_AGENT", "SHA256"]
     );
     assert_eq!(
         enum_values(&sdl, "SignatureSource"),
