@@ -17,7 +17,8 @@ use std::collections::HashSet;
 
 use anyhow::Context as _;
 use async_graphql::{
-    Context, Enum, ErrorExtensions, ID, InputObject, Object, Result, SimpleObject, StringNumber,
+    Context, Enum, ErrorExtensions, ID, InputObject, InputType as _, Object, Result, SimpleObject,
+    StringNumber,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use review_database::{self as database, Store};
@@ -258,7 +259,7 @@ fn sigma_source(source: SignatureSource) -> Result<protocol::SignatureSource> {
     match source {
         SignatureSource::SigmaHq | SignatureSource::SigmaHqEmerging => Ok(source.into()),
         SignatureSource::EtOpen | SignatureSource::AgenticAttackDetections => Err(
-            async_graphql::Error::new(format!("{source:?} is not a Sigma source")),
+            async_graphql::Error::new(format!("{} is not a Sigma source", source.to_value())),
         ),
     }
 }
@@ -360,8 +361,8 @@ impl EndpointRulePackQuery {
         ctx: &Context<'_>,
         customer_id: ID,
     ) -> Result<Vec<EndpointSignatureAppliedRevision>> {
+        let customer = parse_customer_id(&customer_id)?;
         check_customer_membership(ctx, &customer_id)?;
-        let customer_id = parse_customer_id(&customer_id)?;
         let store = get_store(ctx)?;
         let nodes = store.node_map();
         let mut revisions = Vec::new();
@@ -373,7 +374,7 @@ impl EndpointRulePackQuery {
                 .get_by_id(instance.node_id)
                 .with_context(|| format!("reading node {}", instance.node_id))?
                 .and_then(|(node, _, _)| node.profile.map(|profile| profile.customer_id));
-            if customer_of_node != Some(customer_id) {
+            if customer_of_node != Some(customer) {
                 continue;
             }
             revisions.push(EndpointSignatureAppliedRevision {

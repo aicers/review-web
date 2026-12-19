@@ -1331,6 +1331,17 @@ mod tests {
             assert!(!response.errors.is_empty(), "{query}");
             assert!(manager.calls().is_empty(), "{query}");
         }
+
+        // A non-Sigma source is named as the GraphQL value the caller sent.
+        let manager = Arc::new(FakeEndpointManager::default());
+        let response = execute_as_system_admin(
+            &schema,
+            &build("7", &selection("ET_OPEN", "", "")),
+            &manager,
+        )
+        .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(response.errors[0].message, "ET_OPEN is not a Sigma source");
     }
 
     #[test]
