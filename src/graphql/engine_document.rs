@@ -32,7 +32,7 @@ use super::{
     model::TIMESERIES_KIND,
     refusal::{RefusalCode, refusal},
     time_series_generation::{
-        check_policy_sources, policy_id, policy_sensors, time_series_type_of, trained_shape,
+        check_policy_sources, policy_id, stored_policies, time_series_type_of, trained_shape,
     },
     toml_refusal::parse_refusal,
     training::is_customer_indicator,
@@ -462,13 +462,13 @@ impl EngineDocument {
             }
         }
         let model_type = |name: &str| types.get(name).cloned();
-        let sensors = policy_sensors(store)?;
-        let policy_sensors = |id: u32| sensors.get(&id).cloned();
+        let policies = stored_policies(store)?;
+        let policy = |id: u32| policies.get(&id).cloned();
         Ok(complete_engine_document(
             AgentKind::Unsupervised,
             text,
             &model_type,
-            &policy_sensors,
+            &policy,
             CompletionMode::Apply,
         )
         .err()
@@ -664,8 +664,8 @@ pub(crate) fn completion_parts(
     }
 }
 
-/// Returns the refusal code of a completion error of an Unsupervised Engine
-/// document, by what it rejects.
+/// Returns the refusal code of a completion error of an engine document, by
+/// what it rejects.
 fn section_code(error: &DetectionModelsSectionError) -> RefusalCode {
     // No wildcard arm: an error added to review-database must be mapped.
     match error {
@@ -675,7 +675,10 @@ fn section_code(error: &DetectionModelsSectionError) -> RefusalCode {
         | DetectionModelsSectionError::NotATable
         | DetectionModelsSectionError::SectionNotATable { .. }
         | DetectionModelsSectionError::EntryNotATable { .. }
-        | DetectionModelsSectionError::TypeMismatch { .. } => RefusalCode::InvalidDocument,
+        | DetectionModelsSectionError::TypeMismatch { .. }
+        | DetectionModelsSectionError::TimeSeriesSourcesNotAnArray
+        | DetectionModelsSectionError::TimeSeriesSourceNotAString { .. }
+        | DetectionModelsSectionError::TimeSeriesPoliciesNotATable => RefusalCode::InvalidDocument,
         DetectionModelsSectionError::UnknownModel { .. }
         | DetectionModelsSectionError::ModelOfAnotherEngine { .. }
         | DetectionModelsSectionError::UnknownKey { .. } => RefusalCode::UnknownField,

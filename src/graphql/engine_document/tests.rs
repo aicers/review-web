@@ -7,7 +7,7 @@ use crate::graphql::{
     time_series_generation_test_support::{
         OWN_ADDRESS, POLICY_CUSTOMER, PolicyFixture, PolicyShape, generator_config,
         insert_assigned_policy_of, insert_generator_node_with, insert_internal_network,
-        sensor_name, type_ref,
+        policy_value, sensor_name, type_ref,
     },
     training_test_support::HTTP_URL_CSV,
 };
@@ -616,8 +616,8 @@ fn completed_time_series_documents_parse_and_keep_their_pairs() {
             })
         },
         &|id| match id {
-            42 => Some(vec!["s1".to_string()]),
-            43 => Some(vec!["s2".to_string(), "s1".to_string()]),
+            42 => Some(policy_value(42, &["s1"])),
+            43 => Some(policy_value(43, &["s2", "s1"])),
             _ => None,
         },
         CompletionMode::Apply,

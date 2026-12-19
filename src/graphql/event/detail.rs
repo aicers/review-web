@@ -63,6 +63,10 @@ pub(super) enum Detail<'a> {
     ClusterInflowSurge(ClusterInflowSurgeDetail<'a>),
     EndpointVerdict(EndpointVerdictDetail<'a>),
     CustomerFirstSeenBinary(CustomerFirstSeenBinaryDetail<'a>),
+    WindowClusterNovelty(WindowClusterNoveltyDetail<'a>),
+    WindowClusterShift(WindowClusterShiftDetail<'a>),
+    TimeOfWeekDeviation(TimeOfWeekDeviationDetail<'a>),
+    TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
@@ -149,6 +153,18 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::FarOutlier(detail) => Self::FarOutlier(FarOutlierDetail(detail)),
             protocol::Detail::WindowOutlier(detail) => {
                 Self::WindowOutlier(WindowOutlierDetail(detail))
+            }
+            protocol::Detail::WindowClusterNovelty(detail) => {
+                Self::WindowClusterNovelty(WindowClusterNoveltyDetail(detail))
+            }
+            protocol::Detail::WindowClusterShift(detail) => {
+                Self::WindowClusterShift(WindowClusterShiftDetail(detail))
+            }
+            protocol::Detail::TimeOfWeekDeviation(detail) => {
+                Self::TimeOfWeekDeviation(TimeOfWeekDeviationDetail(detail))
+            }
+            protocol::Detail::TimeSeriesFirstSeen(detail) => {
+                Self::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail(detail))
             }
             protocol::Detail::ThreatFeedMatch(detail) => {
                 Self::ThreatFeedMatch(ThreatFeedMatchDetail(detail))
@@ -708,12 +724,24 @@ impl WindowOutlierDetail<'_> {
     }
 }
 
-/// One slot of a `WindowOutlier` window and how far it lies from the nearest
-/// centroid.
+/// One slot of a time-series window or cluster centroid and how far it lies
+/// from the centroid it is compared with.
+///
+/// For `WindowOutlier` the slot is the window's and the compared centroid is
+/// the nearest cluster's; for `WindowClusterNovelty` the slot is the new
+/// cluster centroid's and the compared centroid is the nearest existing
+/// cluster's; for `WindowClusterShift` the slot is the window's and the
+/// compared centroid is the host's usual cluster's.
 pub(super) struct SlotDeviation<'a>(&'a protocol::SlotDeviation);
 
-/// One slot of a `WindowOutlier` window and how far it lies from the nearest
-/// centroid.
+/// One slot of a time-series window or cluster centroid and how far it lies
+/// from the centroid it is compared with.
+///
+/// For `WindowOutlier` the slot is the window's and the compared centroid is
+/// the nearest cluster's; for `WindowClusterNovelty` the slot is the new
+/// cluster centroid's and the compared centroid is the nearest existing
+/// cluster's; for `WindowClusterShift` the slot is the window's and the
+/// compared centroid is the host's usual cluster's.
 #[Object]
 impl SlotDeviation<'_> {
     /// The start of the slot.
@@ -721,15 +749,388 @@ impl SlotDeviation<'_> {
         self.0.slot_start.into()
     }
 
-    /// The slot's value, before the time-series type's input transform.
+    /// The slot's value: a window's before the time-series type's input
+    /// transform, a centroid's with the input transform reversed.
     async fn value(&self) -> f64 {
         self.0.value
     }
 
-    /// The nearest centroid's value for this slot, with the input transform
-    /// reversed.
+    /// The compared centroid's value for this slot, with the input transform
+    /// reversed: the nearest cluster's for `WindowOutlier`, the nearest
+    /// existing cluster's for `WindowClusterNovelty`, and the usual
+    /// cluster's for `WindowClusterShift`.
     async fn centroid_value(&self) -> f64 {
         self.0.centroid_value
+    }
+}
+
+/// The detail of a `WindowClusterNovelty` detection event: a cluster of a
+/// time-series clustering model created in a round.
+pub(super) struct WindowClusterNoveltyDetail<'a>(&'a protocol::WindowClusterNoveltyDetail);
+
+/// The detail of a `WindowClusterNovelty` detection event: a cluster of a
+/// time-series clustering model created in a round.
+#[Object]
+impl WindowClusterNoveltyDetail<'_> {
+    /// The representative window's time series, `<policy id>/<IP>`.
+    async fn time_series_id(&self) -> &str {
+        &self.0.time_series_id
+    }
+
+    /// The representative window's start.
+    async fn window_start(&self) -> Timestamp {
+        self.0.window_start.into()
+    }
+
+    /// The existing cluster whose centroid is nearest to the new cluster's.
+    async fn nearest_cluster_id(&self) -> StringNumber<u32> {
+        StringNumber(self.0.nearest_cluster_id)
+    }
+
+    /// The distance between the new cluster's centroid and the nearest
+    /// existing cluster's.
+    async fn distance(&self) -> f64 {
+        self.0.distance
+    }
+
+    /// The clustering's `eps`.
+    async fn eps(&self) -> f64 {
+        self.0.eps
+    }
+
+    /// The number of member windows, absorbed carried outliers included.
+    async fn windows(&self) -> StringNumber<u64> {
+        StringNumber(self.0.windows)
+    }
+
+    /// The number of distinct member hosts.
+    async fn hosts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.hosts)
+    }
+
+    /// At most 3 slots where the new cluster's centroid differs most from
+    /// the nearest existing cluster's.
+    async fn top_slots(&self) -> Vec<SlotDeviation<'_>> {
+        self.0.top_slots.iter().map(SlotDeviation).collect()
+    }
+
+    /// The number of related IPs dropped to stay within the related IP cap.
+    async fn truncated_related_ips(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_related_ips)
+    }
+
+    /// The number of `WindowClusterNovelty` detections of this round that
+    /// the per-round output cap cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; null when the
+    /// engine could not look the sessions up.
+    async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
+        self.0.pcap_truncated.map(StringNumber)
+    }
+}
+
+/// The detail of a `WindowClusterShift` detection event: a window of a
+/// per-IP time series whose cluster membership left the host's usual
+/// cluster.
+pub(super) struct WindowClusterShiftDetail<'a>(&'a protocol::WindowClusterShiftDetail);
+
+/// The detail of a `WindowClusterShift` detection event: a window of a
+/// per-IP time series whose cluster membership left the host's usual
+/// cluster.
+#[Object]
+impl WindowClusterShiftDetail<'_> {
+    /// The time series the window belongs to, `<policy id>/<IP>`.
+    async fn time_series_id(&self) -> &str {
+        &self.0.time_series_id
+    }
+
+    /// The start of the window that left the usual cluster.
+    async fn window_start(&self) -> Timestamp {
+        self.0.window_start.into()
+    }
+
+    /// The host's usual cluster.
+    async fn usual_cluster_id(&self) -> StringNumber<u32> {
+        StringNumber(self.0.usual_cluster_id)
+    }
+
+    /// The number of history windows in the usual cluster.
+    async fn usual_windows(&self) -> StringNumber<u32> {
+        StringNumber(self.0.usual_windows)
+    }
+
+    /// The number of history windows in total.
+    async fn history_windows(&self) -> StringNumber<u32> {
+        StringNumber(self.0.history_windows)
+    }
+
+    /// The cluster the window is in; null when the window is an outlier.
+    async fn current_cluster_id(&self) -> Option<StringNumber<u32>> {
+        self.0.current_cluster_id.map(StringNumber)
+    }
+
+    /// The distance from the window, after the time-series type's input
+    /// transform, to the usual cluster's centroid.
+    async fn distance(&self) -> f64 {
+        self.0.distance
+    }
+
+    /// At most 3 slots of the window that differ most from the usual
+    /// cluster's centroid.
+    async fn top_slots(&self) -> Vec<SlotDeviation<'_>> {
+        self.0.top_slots.iter().map(SlotDeviation).collect()
+    }
+
+    /// The number of `WindowClusterShift` detections of this round and this
+    /// policy that the per-round, per-policy output cap cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; null when the
+    /// engine could not look the sessions up.
+    async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
+        self.0.pcap_truncated.map(StringNumber)
+    }
+}
+
+/// The judgement that decided a `TimeOfWeekDeviation` detection's score.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::DeviationBasis")]
+pub(super) enum DeviationBasis {
+    /// The highest-scoring slot.
+    Slot,
+    /// The window's day total.
+    DayTotal,
+}
+
+/// The earlier windows a `TimeOfWeekDeviation` detection's usual values come
+/// from.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::DeviationHistory")]
+pub(super) enum DeviationHistory {
+    /// Windows on the same day of the week.
+    SameWeekday,
+    /// Weekday windows for a weekday, weekend windows for a weekend day.
+    WeekdayOrWeekend,
+}
+
+/// The detail of a `TimeOfWeekDeviation` detection event: a host whose
+/// per-IP time series deviates from its usual values for the time of the
+/// week.
+pub(super) struct TimeOfWeekDeviationDetail<'a>(&'a protocol::TimeOfWeekDeviationDetail);
+
+/// The detail of a `TimeOfWeekDeviation` detection event: a host whose
+/// per-IP time series deviates from its usual values for the time of the
+/// week.
+#[Object]
+impl TimeOfWeekDeviationDetail<'_> {
+    /// The time series the window belongs to, `<policy id>/<IP>`.
+    async fn time_series_id(&self) -> &str {
+        &self.0.time_series_id
+    }
+
+    /// The start of the window that deviates.
+    async fn window_start(&self) -> Timestamp {
+        self.0.window_start.into()
+    }
+
+    /// Which judgement decided the score; `value` and the `usual*` fields
+    /// are that judgement's.
+    async fn basis(&self) -> DeviationBasis {
+        self.0.basis.into()
+    }
+
+    /// Which earlier windows the usual values come from.
+    async fn history(&self) -> DeviationHistory {
+        self.0.history.into()
+    }
+
+    /// The number of windows the usual values were computed from.
+    async fn history_windows(&self) -> StringNumber<u32> {
+        StringNumber(self.0.history_windows)
+    }
+
+    /// The value of `basis`: the top slot's value or the day total.
+    async fn value(&self) -> f64 {
+        self.0.value
+    }
+
+    /// The usual maximum of `basis`.
+    async fn usual_max(&self) -> f64 {
+        self.0.usual_max
+    }
+
+    /// The usual mean of `basis`.
+    async fn usual_mean(&self) -> f64 {
+        self.0.usual_mean
+    }
+
+    /// The usual standard deviation of `basis`.
+    async fn usual_std_dev(&self) -> f64 {
+        self.0.usual_std_dev
+    }
+
+    /// At most 12 deviating slots of the window, highest score first.
+    async fn slots(&self) -> Vec<DeviatingSlot<'_>> {
+        self.0.slots.iter().map(DeviatingSlot).collect()
+    }
+
+    /// The number of all deviating slots of the window.
+    async fn slot_count(&self) -> StringNumber<u32> {
+        StringNumber(self.0.slot_count)
+    }
+
+    /// The window's day total; present only for `sum_orig_bytes` and
+    /// `sum_resp_bytes` series.
+    async fn day_total(&self) -> Option<DayTotal<'_>> {
+        self.0.day_total.as_ref().map(DayTotal)
+    }
+
+    /// The number of other hosts that qualified in the same slot (basis
+    /// `SLOT`) or on the same day total (basis `DAY_TOTAL`), counted before
+    /// the output cap.
+    async fn co_deviating_hosts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.co_deviating_hosts)
+    }
+
+    /// The number of `TimeOfWeekDeviation` detections of this window and
+    /// this policy that the per-window, per-policy output cap cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; null when the
+    /// engine could not look the sessions up.
+    async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
+        self.0.pcap_truncated.map(StringNumber)
+    }
+}
+
+/// A slot of a `TimeOfWeekDeviation` window that deviates from its usual
+/// values.
+pub(super) struct DeviatingSlot<'a>(&'a protocol::DeviatingSlot);
+
+/// A slot of a `TimeOfWeekDeviation` window that deviates from its usual
+/// values.
+#[Object]
+impl DeviatingSlot<'_> {
+    /// The slot's start.
+    async fn slot_start(&self) -> Timestamp {
+        self.0.slot_start.into()
+    }
+
+    /// The slot's value.
+    async fn value(&self) -> f64 {
+        self.0.value
+    }
+
+    /// The slot's usual maximum.
+    async fn usual_max(&self) -> f64 {
+        self.0.usual_max
+    }
+
+    /// The slot's score.
+    async fn score(&self) -> f64 {
+        self.0.score
+    }
+}
+
+/// The day total of a `TimeOfWeekDeviation` window.
+pub(super) struct DayTotal<'a>(&'a protocol::DayTotal);
+
+/// The day total of a `TimeOfWeekDeviation` window.
+#[Object]
+impl DayTotal<'_> {
+    /// The window's total.
+    async fn value(&self) -> f64 {
+        self.0.value
+    }
+
+    /// The usual maximum of the total.
+    async fn usual_max(&self) -> f64 {
+        self.0.usual_max
+    }
+
+    /// The usual mean of the total.
+    async fn usual_mean(&self) -> f64 {
+        self.0.usual_mean
+    }
+
+    /// The total's score; null when the day total did not qualify.
+    async fn score(&self) -> Option<f64> {
+        self.0.score
+    }
+}
+
+/// The detail of a `TimeSeriesFirstSeen` detection event: a host active in
+/// a window of its per-IP time series after 14 idle completed windows.
+pub(super) struct TimeSeriesFirstSeenDetail<'a>(&'a protocol::TimeSeriesFirstSeenDetail);
+
+/// The detail of a `TimeSeriesFirstSeen` detection event: a host active in
+/// a window of its per-IP time series after 14 idle completed windows.
+#[Object]
+impl TimeSeriesFirstSeenDetail<'_> {
+    /// The time series the window belongs to, `<policy id>/<IP>`.
+    async fn time_series_id(&self) -> &str {
+        &self.0.time_series_id
+    }
+
+    /// The start of the window the host is active in.
+    async fn window_start(&self) -> Timestamp {
+        self.0.window_start.into()
+    }
+
+    /// The start of the last earlier window with a row for the host; null
+    /// when there is none in the last 35 days.
+    async fn last_seen(&self) -> Option<Timestamp> {
+        self.0.last_seen.map(Into::into)
+    }
+
+    /// The number of days the host was idle: 14 to 34, or 14 when
+    /// `lastSeen` is null.
+    async fn idle_days(&self) -> StringNumber<u32> {
+        StringNumber(self.0.idle_days)
+    }
+
+    /// The start of the first slot with a value greater than 0.
+    async fn first_slot(&self) -> Timestamp {
+        self.0.first_slot.into()
+    }
+
+    /// The number of slots with a value greater than 0.
+    async fn active_slots(&self) -> StringNumber<u32> {
+        StringNumber(self.0.active_slots)
+    }
+
+    /// The window's total.
+    async fn value(&self) -> f64 {
+        self.0.value
+    }
+
+    /// The number of qualifying hosts of this policy in the window, this one
+    /// included, counted before the output cap.
+    async fn new_hosts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.new_hosts)
+    }
+
+    /// The number of `TimeSeriesFirstSeen` detections of this window and
+    /// this policy that the per-window, per-policy output cap cut.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; null when the
+    /// engine could not look the sessions up.
+    async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
+        self.0.pcap_truncated.map(StringNumber)
     }
 }
 

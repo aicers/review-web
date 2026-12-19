@@ -1794,6 +1794,10 @@ enum DaiChangeSource {
 	Retention.
 	"""
 	EXPIRY
+	"""
+	The applied classification pack changed.
+	"""
+	RULE_RECOMPUTE
 }
 
 type DaiCollectionStatus {
@@ -3201,6 +3205,28 @@ type DayFilterCounts {
 	otherOs: StringNumber!
 }
 
+"""
+The day total of a `TimeOfWeekDeviation` window.
+"""
+type DayTotal {
+	"""
+	The window's total.
+	"""
+	value: Float!
+	"""
+	The usual maximum of the total.
+	"""
+	usualMax: Float!
+	"""
+	The usual mean of the total.
+	"""
+	usualMean: Float!
+	"""
+	The total's score; null when the day total did not qualify.
+	"""
+	score: Float
+}
+
 type DceRpcBody {
 	origAddr: String!
 	origPort: Int!
@@ -3316,7 +3342,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail
 
 type DetectionEvent {
 	"""
@@ -3550,6 +3576,10 @@ enum DetectionModel {
 	CLUSTER_INFLOW_SURGE
 	ENDPOINT_VERDICT
 	CUSTOMER_FIRST_SEEN_BINARY
+	WINDOW_CLUSTER_NOVELTY
+	WINDOW_CLUSTER_SHIFT
+	TIME_OF_WEEK_DEVIATION
+	TIME_SERIES_FIRST_SEEN
 }
 
 type DetectionModelEventCounter {
@@ -3740,6 +3770,58 @@ type DetectorStatus {
 	other source's `delivery` is null.
 	"""
 	sourceDelivery: [SourceDelivery!]!
+}
+
+"""
+A slot of a `TimeOfWeekDeviation` window that deviates from its usual
+values.
+"""
+type DeviatingSlot {
+	"""
+	The slot's start.
+	"""
+	slotStart: DateTime!
+	"""
+	The slot's value.
+	"""
+	value: Float!
+	"""
+	The slot's usual maximum.
+	"""
+	usualMax: Float!
+	"""
+	The slot's score.
+	"""
+	score: Float!
+}
+
+"""
+The judgement that decided a `TimeOfWeekDeviation` detection's score.
+"""
+enum DeviationBasis {
+	"""
+	The highest-scoring slot.
+	"""
+	SLOT
+	"""
+	The window's day total.
+	"""
+	DAY_TOTAL
+}
+
+"""
+The earlier windows a `TimeOfWeekDeviation` detection's usual values come
+from.
+"""
+enum DeviationHistory {
+	"""
+	Windows on the same day of the week.
+	"""
+	SAME_WEEKDAY
+	"""
+	Weekday windows for a weekday, weekend windows for a weekend day.
+	"""
+	WEEKDAY_OR_WEEKEND
 }
 
 type DhcpBody {
@@ -7220,6 +7302,24 @@ type Mutation {
 	A Semi-supervised Engine agent whose draft is empty is notified when the apply changes its
 	stored completed config, since completion gives it a populated document.
 	
+	The time series generation policies each Semi-supervised Engine agent's document being
+	applied selects in its `time_series_sources` are checked when the document differs from its
+	stored config, for the node's applied customer. Each refusal carries `agentKey`, and they
+	come in this order: a `time_series_sources` that is not an array or has an entry that is not
+	a string, or a `time_series_policies` that is not a table, with `INVALID_DOCUMENT` at that
+	key or entry; then, entry by entry, one that is not the decimal id of an assigned policy of
+	the customer with `SOURCE_NOT_ALLOWED` (any entry of a node with no applied profile), one
+	repeating an earlier entry with `DUPLICATE_ENTRY`, and one of a policy whose time-series
+	type has no detection model of the Semi-supervised Engine, a custom policy included, with
+	`SOURCES_INCOMPATIBLE`, each at `time_series_sources[<j>]`; then, with any entry, a policy
+	whose Time Series Generator has no applied `giganto_name` with `DATA_STORE_NOT_INSTALLED`,
+	and one not kept in the document's `giganto_name` with `SOURCES_INCOMPATIBLE`, both at
+	`giganto_name`; and last a `time_series_policies` other than the one Apply fills in with
+	`SOURCES_INCOMPATIBLE` at `time_series_policies`. A customer change is refused with
+	`CUSTOMER_CHANGE_REFUSED` at `customer_id` while, after the write, a Semi-supervised Engine
+	agent's config or draft selects a stored policy. A document whose `detection_models` Apply
+	refuses and whose selection is malformed is refused as Apply refuses it, for the section.
+	
 	A change of a Time Series Generator's applied `giganto_name` is refused while a time
 	series generation policy assigned to it is in use, naming the policies and their uses. It
 	is also refused before anything is committed while a policy assigned to it, even an unused
@@ -7296,6 +7396,24 @@ type Mutation {
 	offending part, empty for a document that does not parse; its `value` is the offending
 	value as TOML, or the parser's message, or empty; and `agentKey` names the refused agent.
 	
+	The time series generation policies each Semi-supervised Engine agent's document being
+	applied selects in its `time_series_sources` are checked when the document differs from its
+	stored config, for the node's applied customer. Each refusal carries `agentKey`, and they
+	come in this order: a `time_series_sources` that is not an array or has an entry that is not
+	a string, or a `time_series_policies` that is not a table, with `INVALID_DOCUMENT` at that
+	key or entry; then, entry by entry, one that is not the decimal id of an assigned policy of
+	the customer with `SOURCE_NOT_ALLOWED` (any entry of a node with no applied profile), one
+	repeating an earlier entry with `DUPLICATE_ENTRY`, and one of a policy whose time-series
+	type has no detection model of the Semi-supervised Engine, a custom policy included, with
+	`SOURCES_INCOMPATIBLE`, each at `time_series_sources[<j>]`; then, with any entry, a policy
+	whose Time Series Generator has no applied `giganto_name` with `DATA_STORE_NOT_INSTALLED`,
+	and one not kept in the document's `giganto_name` with `SOURCES_INCOMPATIBLE`, both at
+	`giganto_name`; and last a `time_series_policies` other than the one Apply fills in with
+	`SOURCES_INCOMPATIBLE` at `time_series_policies`. A customer change is refused with
+	`CUSTOMER_CHANGE_REFUSED` at `customer_id` while, after the write, a Semi-supervised Engine
+	agent's config or draft selects a stored policy. A document whose `detection_models` Apply
+	refuses and whose selection is malformed is refused as Apply refuses it, for the section.
+	
 	A change of a Time Series Generator's applied `giganto_name` is refused while a time
 	series generation policy assigned to it is in use, naming the policies and their uses. It
 	is also refused before anything is committed while a policy assigned to it, even an unused
@@ -7359,6 +7477,14 @@ type Mutation {
 	customer lists (RFC 0006 §5.11), which names that detector or definition only to a System
 	Administrator. An Unsupervised Engine agent key listed more than once is refused.
 	
+	A Semi-supervised Engine agent's draft that selects time series generation policies in its
+	`time_series_sources` is refused, since a new node has no applied profile: any entry with
+	`SOURCE_NOT_ALLOWED` at `time_series_sources[0]`, carrying `agentKey`. A
+	`time_series_sources` that is not an array or has an entry that is not a string, or a
+	`time_series_policies` that is not a table, is refused with `INVALID_DOCUMENT` at that key
+	or entry, and a `time_series_policies` that is not empty with `SOURCES_INCOMPATIBLE` at
+	`time_series_policies`.
+	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of `customerId` is
 	unfinished, also while it is stopped, and while any unfinished deletion saved `hostname`.
 	"""
@@ -7412,6 +7538,24 @@ type Mutation {
 	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and list
 	that policy's sensors in their order, or it is refused with `SOURCES_INCOMPATIBLE` at
 	`source_sensors`; a source with no entry gets one on Apply.
+	
+	The time series generation policies a Semi-supervised Engine agent's draft selects in its
+	`time_series_sources` are checked when the draft differs from its stored draft, for the
+	node's applied customer. Each refusal carries `agentKey`, and they come in this order: a
+	`time_series_sources` that is not an array or has an entry that is not a string, or a
+	`time_series_policies` that is not a table, with `INVALID_DOCUMENT` at that key or entry;
+	then, entry by entry, one that is not the decimal id of an assigned policy of the customer
+	with `SOURCE_NOT_ALLOWED` (any entry of a node with no applied profile), one repeating an
+	earlier entry with `DUPLICATE_ENTRY`, and one of a policy whose time-series type has no
+	detection model of the Semi-supervised Engine, a custom policy included, with
+	`SOURCES_INCOMPATIBLE`, each at `time_series_sources[<j>]`; then, with any entry, a policy
+	whose Time Series Generator has no applied `giganto_name` with `DATA_STORE_NOT_INSTALLED`,
+	and one not kept in the document's `giganto_name` with `SOURCES_INCOMPATIBLE`, both at
+	`giganto_name`; and last a `time_series_policies` other than the one Apply fills in with
+	`SOURCES_INCOMPATIBLE` at `time_series_policies`. A customer change is refused with
+	`CUSTOMER_CHANGE_REFUSED` at `customer_id` while, after the write, a Semi-supervised Engine
+	agent's config or draft selects a stored policy. A document whose `detection_models` Apply
+	refuses and whose selection is malformed is refused as Apply refuses it, for the section.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
@@ -12001,8 +12145,14 @@ type SkippedAgent {
 }
 
 """
-One slot of a `WindowOutlier` window and how far it lies from the nearest
-centroid.
+One slot of a time-series window or cluster centroid and how far it lies
+from the centroid it is compared with.
+
+For `WindowOutlier` the slot is the window's and the compared centroid is
+the nearest cluster's; for `WindowClusterNovelty` the slot is the new
+cluster centroid's and the compared centroid is the nearest existing
+cluster's; for `WindowClusterShift` the slot is the window's and the
+compared centroid is the host's usual cluster's.
 """
 type SlotDeviation {
 	"""
@@ -12010,12 +12160,15 @@ type SlotDeviation {
 	"""
 	slotStart: DateTime!
 	"""
-	The slot's value, before the time-series type's input transform.
+	The slot's value: a window's before the time-series type's input
+	transform, a centroid's with the input transform reversed.
 	"""
 	value: Float!
 	"""
-	The nearest centroid's value for this slot, with the input transform
-	reversed.
+	The compared centroid's value for this slot, with the input transform
+	reversed: the nearest cluster's for `WindowOutlier`, the nearest
+	existing cluster's for `WindowClusterNovelty`, and the usual
+	cluster's for `WindowClusterShift`.
 	"""
 	centroidValue: Float!
 }
@@ -12596,9 +12749,137 @@ type TimeCount {
 	count: Int!
 }
 
+"""
+The detail of a `TimeOfWeekDeviation` detection event: a host whose
+per-IP time series deviates from its usual values for the time of the
+week.
+"""
+type TimeOfWeekDeviationDetail {
+	"""
+	The time series the window belongs to, `<policy id>/<IP>`.
+	"""
+	timeSeriesId: String!
+	"""
+	The start of the window that deviates.
+	"""
+	windowStart: DateTime!
+	"""
+	Which judgement decided the score; `value` and the `usual*` fields
+	are that judgement's.
+	"""
+	basis: DeviationBasis!
+	"""
+	Which earlier windows the usual values come from.
+	"""
+	history: DeviationHistory!
+	"""
+	The number of windows the usual values were computed from.
+	"""
+	historyWindows: StringNumber!
+	"""
+	The value of `basis`: the top slot's value or the day total.
+	"""
+	value: Float!
+	"""
+	The usual maximum of `basis`.
+	"""
+	usualMax: Float!
+	"""
+	The usual mean of `basis`.
+	"""
+	usualMean: Float!
+	"""
+	The usual standard deviation of `basis`.
+	"""
+	usualStdDev: Float!
+	"""
+	At most 12 deviating slots of the window, highest score first.
+	"""
+	slots: [DeviatingSlot!]!
+	"""
+	The number of all deviating slots of the window.
+	"""
+	slotCount: StringNumber!
+	"""
+	The window's day total; present only for `sum_orig_bytes` and
+	`sum_resp_bytes` series.
+	"""
+	dayTotal: DayTotal
+	"""
+	The number of other hosts that qualified in the same slot (basis
+	`SLOT`) or on the same day total (basis `DAY_TOTAL`), counted before
+	the output cap.
+	"""
+	coDeviatingHosts: StringNumber!
+	"""
+	The number of `TimeOfWeekDeviation` detections of this window and
+	this policy that the per-window, per-policy output cap cut.
+	"""
+	truncated: StringNumber!
+	"""
+	The number of sessions in the detection's time window that were not
+	requested as PCAP because of the PCAP request cap; null when the
+	engine could not look the sessions up.
+	"""
+	pcapTruncated: StringNumber
+}
+
 type TimeRange {
 	lower: DateTime
 	upper: DateTime
+}
+
+"""
+The detail of a `TimeSeriesFirstSeen` detection event: a host active in
+a window of its per-IP time series after 14 idle completed windows.
+"""
+type TimeSeriesFirstSeenDetail {
+	"""
+	The time series the window belongs to, `<policy id>/<IP>`.
+	"""
+	timeSeriesId: String!
+	"""
+	The start of the window the host is active in.
+	"""
+	windowStart: DateTime!
+	"""
+	The start of the last earlier window with a row for the host; null
+	when there is none in the last 35 days.
+	"""
+	lastSeen: DateTime
+	"""
+	The number of days the host was idle: 14 to 34, or 14 when
+	`lastSeen` is null.
+	"""
+	idleDays: StringNumber!
+	"""
+	The start of the first slot with a value greater than 0.
+	"""
+	firstSlot: DateTime!
+	"""
+	The number of slots with a value greater than 0.
+	"""
+	activeSlots: StringNumber!
+	"""
+	The window's total.
+	"""
+	value: Float!
+	"""
+	The number of qualifying hosts of this policy in the window, this one
+	included, counted before the output cap.
+	"""
+	newHosts: StringNumber!
+	"""
+	The number of `TimeSeriesFirstSeen` detections of this window and
+	this policy that the per-window, per-policy output cap cut.
+	"""
+	truncated: StringNumber!
+	"""
+	The number of sessions in the detection's time window that were not
+	requested as PCAP because of the PCAP request cap; null when the
+	engine could not look the sessions up.
+	"""
+	pcapTruncated: StringNumber
 }
 
 """
@@ -12687,10 +12968,13 @@ type TimeSeriesGenerationPolicy {
 	dataStore: String
 	"""
 	What uses the policy by naming its ID as a source: timeseries
-	training definitions, in name order; detectors of timeseries models
-	in an applied or pending engine document, by node, agent and detector;
-	and timeseries models trained on it, in name order. A policy in use
-	cannot be unassigned or removed.
+	training definitions (`DEFINITION`), in name order; detectors of
+	timeseries models in an applied or pending engine document
+	(`DETECTOR`), by node, agent and detector; Semi-supervised Engine
+	(Hog) agents whose `config` or `draft` selects it in
+	`time_series_sources` (`HOG_INSTANCE`), by node, then agent key; and
+	timeseries models trained on it (`MODEL`), in name order. A policy in
+	use cannot be unassigned or removed.
 	"""
 	usedBy: [TimeSeriesGenerationPolicyUse!]!
 	"""
@@ -12827,30 +13111,34 @@ A use of a time series generation policy.
 type TimeSeriesGenerationPolicyUse {
 	kind: TimeSeriesGenerationPolicyUseKind!
 	"""
-	The name of the definition or the model; null for a detector.
+	The name of a `DEFINITION` or a `MODEL`; null for a `DETECTOR` and a
+	`HOG_INSTANCE`.
 	"""
 	name: String
 	"""
-	The node of a detector's engine instance; null for anything else.
+	The node of a `DETECTOR`'s engine instance or of a `HOG_INSTANCE`;
+	null for a `DEFINITION` and a `MODEL`.
 	"""
 	nodeId: ID
 	"""
-	The key of a detector's engine instance agent on the node; null for
-	anything else.
+	The key, on the node, of a `DETECTOR`'s engine instance agent or of
+	a `HOG_INSTANCE`'s agent; null for a `DEFINITION` and a `MODEL`.
 	"""
 	agentKey: String
 	"""
-	The id of a detector; null for anything else.
+	The id of a `DETECTOR`; null for anything else.
 	"""
 	detectorId: ID
 	"""
-	Whether the applied document's detector names the policy; null for
-	anything but a detector.
+	For a `DETECTOR`, whether the applied document's detector names the
+	policy; for a `HOG_INSTANCE`, whether the agent's `config` selects
+	it. Null for a `DEFINITION` and a `MODEL`.
 	"""
 	applied: Boolean
 	"""
-	Whether the pending document's detector names the policy; null for
-	anything but a detector.
+	For a `DETECTOR`, whether the pending document's detector names the
+	policy; for a `HOG_INSTANCE`, whether the agent's `draft` selects
+	it. Null for a `DEFINITION` and a `MODEL`.
 	"""
 	pending: Boolean
 }
@@ -12867,6 +13155,11 @@ enum TimeSeriesGenerationPolicyUseKind {
 	A detector of a timeseries model.
 	"""
 	DETECTOR
+	"""
+	A Semi-supervised Engine (Hog) agent whose applied or pending
+	document selects the policy in its `time_series_sources`.
+	"""
+	HOG_INSTANCE
 	"""
 	A timeseries model trained on the policy.
 	"""
@@ -13725,6 +14018,115 @@ type WatchlistMatchDetail {
 	rawEventCount: StringNumber!
 	truncatedRelatedIps: StringNumber!
 	closedEarly: Boolean!
+}
+
+"""
+The detail of a `WindowClusterNovelty` detection event: a cluster of a
+time-series clustering model created in a round.
+"""
+type WindowClusterNoveltyDetail {
+	"""
+	The representative window's time series, `<policy id>/<IP>`.
+	"""
+	timeSeriesId: String!
+	"""
+	The representative window's start.
+	"""
+	windowStart: DateTime!
+	"""
+	The existing cluster whose centroid is nearest to the new cluster's.
+	"""
+	nearestClusterId: StringNumber!
+	"""
+	The distance between the new cluster's centroid and the nearest
+	existing cluster's.
+	"""
+	distance: Float!
+	"""
+	The clustering's `eps`.
+	"""
+	eps: Float!
+	"""
+	The number of member windows, absorbed carried outliers included.
+	"""
+	windows: StringNumber!
+	"""
+	The number of distinct member hosts.
+	"""
+	hosts: StringNumber!
+	"""
+	At most 3 slots where the new cluster's centroid differs most from
+	the nearest existing cluster's.
+	"""
+	topSlots: [SlotDeviation!]!
+	"""
+	The number of related IPs dropped to stay within the related IP cap.
+	"""
+	truncatedRelatedIps: StringNumber!
+	"""
+	The number of `WindowClusterNovelty` detections of this round that
+	the per-round output cap cut.
+	"""
+	truncated: StringNumber!
+	"""
+	The number of sessions in the detection's time window that were not
+	requested as PCAP because of the PCAP request cap; null when the
+	engine could not look the sessions up.
+	"""
+	pcapTruncated: StringNumber
+}
+
+"""
+The detail of a `WindowClusterShift` detection event: a window of a
+per-IP time series whose cluster membership left the host's usual
+cluster.
+"""
+type WindowClusterShiftDetail {
+	"""
+	The time series the window belongs to, `<policy id>/<IP>`.
+	"""
+	timeSeriesId: String!
+	"""
+	The start of the window that left the usual cluster.
+	"""
+	windowStart: DateTime!
+	"""
+	The host's usual cluster.
+	"""
+	usualClusterId: StringNumber!
+	"""
+	The number of history windows in the usual cluster.
+	"""
+	usualWindows: StringNumber!
+	"""
+	The number of history windows in total.
+	"""
+	historyWindows: StringNumber!
+	"""
+	The cluster the window is in; null when the window is an outlier.
+	"""
+	currentClusterId: StringNumber
+	"""
+	The distance from the window, after the time-series type's input
+	transform, to the usual cluster's centroid.
+	"""
+	distance: Float!
+	"""
+	At most 3 slots of the window that differ most from the usual
+	cluster's centroid.
+	"""
+	topSlots: [SlotDeviation!]!
+	"""
+	The number of `WindowClusterShift` detections of this round and this
+	policy that the per-round, per-policy output cap cut.
+	"""
+	truncated: StringNumber!
+	"""
+	The number of sessions in the detection's time window that were not
+	requested as PCAP because of the PCAP request cap; null when the
+	engine could not look the sessions up.
+	"""
+	pcapTruncated: StringNumber
 }
 
 """

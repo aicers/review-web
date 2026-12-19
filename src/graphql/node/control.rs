@@ -253,6 +253,24 @@ impl NodeControlMutation {
     /// A Semi-supervised Engine agent whose draft is empty is notified when the apply changes its
     /// stored completed config, since completion gives it a populated document.
     ///
+    /// The time series generation policies each Semi-supervised Engine agent's document being
+    /// applied selects in its `time_series_sources` are checked when the document differs from its
+    /// stored config, for the node's applied customer. Each refusal carries `agentKey`, and they
+    /// come in this order: a `time_series_sources` that is not an array or has an entry that is not
+    /// a string, or a `time_series_policies` that is not a table, with `INVALID_DOCUMENT` at that
+    /// key or entry; then, entry by entry, one that is not the decimal id of an assigned policy of
+    /// the customer with `SOURCE_NOT_ALLOWED` (any entry of a node with no applied profile), one
+    /// repeating an earlier entry with `DUPLICATE_ENTRY`, and one of a policy whose time-series
+    /// type has no detection model of the Semi-supervised Engine, a custom policy included, with
+    /// `SOURCES_INCOMPATIBLE`, each at `time_series_sources[<j>]`; then, with any entry, a policy
+    /// whose Time Series Generator has no applied `giganto_name` with `DATA_STORE_NOT_INSTALLED`,
+    /// and one not kept in the document's `giganto_name` with `SOURCES_INCOMPATIBLE`, both at
+    /// `giganto_name`; and last a `time_series_policies` other than the one Apply fills in with
+    /// `SOURCES_INCOMPATIBLE` at `time_series_policies`. A customer change is refused with
+    /// `CUSTOMER_CHANGE_REFUSED` at `customer_id` while, after the write, a Semi-supervised Engine
+    /// agent's config or draft selects a stored policy. A document whose `detection_models` Apply
+    /// refuses and whose selection is malformed is refused as Apply refuses it, for the section.
+    ///
     /// A change of a Time Series Generator's applied `giganto_name` is refused while a time
     /// series generation policy assigned to it is in use, naming the policies and their uses. It
     /// is also refused before anything is committed while a policy assigned to it, even an unused
@@ -433,6 +451,24 @@ impl NodeControlMutation {
     /// `BOUND_VIOLATED` for a value outside its range. Its `field` is the dotted path of the
     /// offending part, empty for a document that does not parse; its `value` is the offending
     /// value as TOML, or the parser's message, or empty; and `agentKey` names the refused agent.
+    ///
+    /// The time series generation policies each Semi-supervised Engine agent's document being
+    /// applied selects in its `time_series_sources` are checked when the document differs from its
+    /// stored config, for the node's applied customer. Each refusal carries `agentKey`, and they
+    /// come in this order: a `time_series_sources` that is not an array or has an entry that is not
+    /// a string, or a `time_series_policies` that is not a table, with `INVALID_DOCUMENT` at that
+    /// key or entry; then, entry by entry, one that is not the decimal id of an assigned policy of
+    /// the customer with `SOURCE_NOT_ALLOWED` (any entry of a node with no applied profile), one
+    /// repeating an earlier entry with `DUPLICATE_ENTRY`, and one of a policy whose time-series
+    /// type has no detection model of the Semi-supervised Engine, a custom policy included, with
+    /// `SOURCES_INCOMPATIBLE`, each at `time_series_sources[<j>]`; then, with any entry, a policy
+    /// whose Time Series Generator has no applied `giganto_name` with `DATA_STORE_NOT_INSTALLED`,
+    /// and one not kept in the document's `giganto_name` with `SOURCES_INCOMPATIBLE`, both at
+    /// `giganto_name`; and last a `time_series_policies` other than the one Apply fills in with
+    /// `SOURCES_INCOMPATIBLE` at `time_series_policies`. A customer change is refused with
+    /// `CUSTOMER_CHANGE_REFUSED` at `customer_id` while, after the write, a Semi-supervised Engine
+    /// agent's config or draft selects a stored policy. A document whose `detection_models` Apply
+    /// refuses and whose selection is malformed is refused as Apply refuses it, for the section.
     ///
     /// A change of a Time Series Generator's applied `giganto_name` is refused while a time
     /// series generation policy assigned to it is in use, naming the policies and their uses. It
@@ -1003,10 +1039,16 @@ async fn update_db(
         &addrs,
         system_admin,
     )?;
+    engine_write::validate_hog_documents(
+        &store,
+        stored.profile.as_ref().map(|profile| profile.customer_id),
+        engine_write::changed_hogs(&stored, &new, Slot::Config),
+        Slot::Config,
+    )?;
     engine_write::check_node_guards(
         &store,
         Some(i),
-        &engine_write::engine_keys(&new),
+        &new.agents,
         stored.profile.as_ref(),
         new.profile.as_ref(),
         system_admin,

@@ -893,6 +893,10 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "CLUSTER_INFLOW_SURGE",
             "ENDPOINT_VERDICT",
             "CUSTOMER_FIRST_SEEN_BINARY",
+            "WINDOW_CLUSTER_NOVELTY",
+            "WINDOW_CLUSTER_SHIFT",
+            "TIME_OF_WEEK_DEVIATION",
+            "TIME_SERIES_FIRST_SEEN",
         ],
         "{REGENERATE}"
     );
@@ -1229,8 +1233,87 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "ClusterInflowSurgeDetail",
             "EndpointVerdictDetail",
             "CustomerFirstSeenBinaryDetail",
+            "WindowClusterNoveltyDetail",
+            "WindowClusterShiftDetail",
+            "TimeOfWeekDeviationDetail",
+            "TimeSeriesFirstSeenDetail",
         ]
     );
+}
+
+/// A Semi-supervised Engine agent that selects a time series generation
+/// policy is a use of it, and the details of the time-series detection
+/// models type their counts as `StringNumber` and their optional values as
+/// nullable.
+#[test]
+fn hog_uses_and_time_series_details_have_their_shapes() {
+    let sdl = rendered_sdl();
+    let lines = |header: &str| -> Vec<String> {
+        definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.split_once(':').is_some_and(|(name, _)| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())
+                })
+            })
+            .map(ToString::to_string)
+            .collect()
+    };
+    let values: Vec<_> = definition(&sdl, "enum TimeSeriesGenerationPolicyUseKind {")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        values,
+        ["DEFINITION", "DETECTOR", "HOG_INSTANCE", "MODEL"],
+        "{REGENERATE}"
+    );
+    for (header, expected) in [
+        (
+            "type WindowClusterShiftDetail {",
+            vec![
+                "timeSeriesId: String!",
+                "windowStart: DateTime!",
+                "usualClusterId: StringNumber!",
+                "usualWindows: StringNumber!",
+                "historyWindows: StringNumber!",
+                "currentClusterId: StringNumber",
+                "distance: Float!",
+                "topSlots: [SlotDeviation!]!",
+                "truncated: StringNumber!",
+                "pcapTruncated: StringNumber",
+            ],
+        ),
+        (
+            "type TimeSeriesFirstSeenDetail {",
+            vec![
+                "timeSeriesId: String!",
+                "windowStart: DateTime!",
+                "lastSeen: DateTime",
+                "idleDays: StringNumber!",
+                "firstSlot: DateTime!",
+                "activeSlots: StringNumber!",
+                "value: Float!",
+                "newHosts: StringNumber!",
+                "truncated: StringNumber!",
+                "pcapTruncated: StringNumber",
+            ],
+        ),
+        (
+            "type DayTotal {",
+            vec![
+                "value: Float!",
+                "usualMax: Float!",
+                "usualMean: Float!",
+                "score: Float",
+            ],
+        ),
+    ] {
+        assert_eq!(lines(header), expected, "{header}: {REGENERATE}");
+    }
 }
 
 /// Endpoint depth bodies expose every protocol field with its full range

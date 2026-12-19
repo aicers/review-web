@@ -173,6 +173,14 @@ impl NodeMutation {
     /// customer lists (RFC 0006 §5.11), which names that detector or definition only to a System
     /// Administrator. An Unsupervised Engine agent key listed more than once is refused.
     ///
+    /// A Semi-supervised Engine agent's draft that selects time series generation policies in its
+    /// `time_series_sources` is refused, since a new node has no applied profile: any entry with
+    /// `SOURCE_NOT_ALLOWED` at `time_series_sources[0]`, carrying `agentKey`. A
+    /// `time_series_sources` that is not an array or has an entry that is not a string, or a
+    /// `time_series_policies` that is not a table, is refused with `INVALID_DOCUMENT` at that key
+    /// or entry, and a `time_series_policies` that is not empty with `SOURCES_INCOMPATIBLE` at
+    /// `time_series_policies`.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of `customerId` is
     /// unfinished, also while it is stopped, and while any unfinished deletion saved `hostname`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -285,10 +293,19 @@ impl NodeMutation {
             creation_time: jiff::Timestamp::now(),
         };
         engine_write::validate_new_node_documents(&store, &value.agents)?;
+        engine_write::validate_hog_documents(
+            &store,
+            None,
+            value
+                .agents
+                .iter()
+                .filter(|agent| agent.kind == review_database::AgentKind::SemiSupervised),
+            Slot::Draft,
+        )?;
         engine_write::check_node_guards(
             &store,
             None,
-            &[],
+            &value.agents,
             None,
             value.profile_draft.as_ref(),
             system_admin,
@@ -402,6 +419,24 @@ impl NodeMutation {
     /// that policy's sensors in their order, or it is refused with `SOURCES_INCOMPATIBLE` at
     /// `source_sensors`; a source with no entry gets one on Apply.
     ///
+    /// The time series generation policies a Semi-supervised Engine agent's draft selects in its
+    /// `time_series_sources` are checked when the draft differs from its stored draft, for the
+    /// node's applied customer. Each refusal carries `agentKey`, and they come in this order: a
+    /// `time_series_sources` that is not an array or has an entry that is not a string, or a
+    /// `time_series_policies` that is not a table, with `INVALID_DOCUMENT` at that key or entry;
+    /// then, entry by entry, one that is not the decimal id of an assigned policy of the customer
+    /// with `SOURCE_NOT_ALLOWED` (any entry of a node with no applied profile), one repeating an
+    /// earlier entry with `DUPLICATE_ENTRY`, and one of a policy whose time-series type has no
+    /// detection model of the Semi-supervised Engine, a custom policy included, with
+    /// `SOURCES_INCOMPATIBLE`, each at `time_series_sources[<j>]`; then, with any entry, a policy
+    /// whose Time Series Generator has no applied `giganto_name` with `DATA_STORE_NOT_INSTALLED`,
+    /// and one not kept in the document's `giganto_name` with `SOURCES_INCOMPATIBLE`, both at
+    /// `giganto_name`; and last a `time_series_policies` other than the one Apply fills in with
+    /// `SOURCES_INCOMPATIBLE` at `time_series_policies`. A customer change is refused with
+    /// `CUSTOMER_CHANGE_REFUSED` at `customer_id` while, after the write, a Semi-supervised Engine
+    /// agent's config or draft selects a stored policy. A document whose `detection_models` Apply
+    /// refuses and whose selection is malformed is refused as Apply refuses it, for the section.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -446,10 +481,16 @@ impl NodeMutation {
             &addrs,
             system_admin,
         )?;
+        engine_write::validate_hog_documents(
+            &store,
+            stored.profile.as_ref().map(|profile| profile.customer_id),
+            engine_write::changed_hogs(&stored, &new, Slot::Draft),
+            Slot::Draft,
+        )?;
         engine_write::check_node_guards(
             &store,
             Some(i),
-            &engine_write::engine_keys(&new),
+            &new.agents,
             stored.profile.as_ref(),
             new.profile_draft.as_ref(),
             system_admin,

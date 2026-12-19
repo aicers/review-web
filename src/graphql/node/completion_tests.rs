@@ -1227,3 +1227,73 @@ async fn the_refused_unsupervised_agent_is_found_with_the_stored_model_types() {
         )
     );
 }
+
+/// A malformed `time_series_sources` or `time_series_policies` is refused
+/// with the same code, `field`, `value` and `agentKey` whether the resolver's
+/// own check or the database write's completion reports it.
+#[tokio::test]
+async fn a_malformed_selection_is_refused_alike_by_either_layer() {
+    let f = Fixture::new(&[(FIRST, Some(APPLIED))]).await;
+    let applied = f.config(FIRST);
+    for (document, field, value) in [
+        (
+            "time_series_sources = \"1\"\n",
+            "time_series_sources",
+            "\"1\"",
+        ),
+        (
+            "time_series_sources = [\"1\", 2]\n",
+            "time_series_sources[1]",
+            "2",
+        ),
+        ("time_series_policies = []\n", "time_series_policies", "[]"),
+    ] {
+        let refused = complete_engine_document(
+            AgentKind::SemiSupervised,
+            document,
+            &|_| None,
+            &|_| None,
+            CompletionMode::Apply,
+        )
+        .expect_err("a malformed selection");
+        let expected = refusal(
+            &refused.to_string(),
+            "INVALID_DOCUMENT",
+            field,
+            value,
+            FIRST,
+        );
+
+        // The database write's refusal, attributed to the agent.
+        let stored = f.node();
+        let mut new = NodeUpdate::from(stored.clone());
+        for agent in &mut new.agents {
+            if agent.key == FIRST {
+                agent.config = Some(document.to_string().try_into().expect("valid TOML"));
+            }
+        }
+        let error = anyhow::Error::new(refused.clone());
+        let mapped = completion_refusal(&error, &f.schema.store(), &stored, &new)
+            .expect("the agent is found");
+        assert_eq!(refusal_of_error(&mapped), expected, "{document}");
+
+        // The resolver's own check, on a draft save and on each apply.
+        let mut draft = stored.clone();
+        set_drafts(&mut draft, &[(FIRST, document)]);
+        let res = f
+            .schema
+            .execute_as_system_admin(&format!(
+                "mutation {{ updateNodeDraft(id: \"{}\", old: {}, new: {}) }}",
+                f.node_id,
+                node_input(&stored),
+                node_draft_input(&draft, true, true)
+            ))
+            .await;
+        assert_eq!(refusal_of(&res), expected, "{document}");
+        for mutation in MUTATIONS {
+            let res = f.apply(mutation, &draft).await;
+            assert_eq!(refusal_of(&res), expected, "{mutation}: {document}");
+            assert_eq!(f.config(FIRST), applied, "{mutation}");
+        }
+    }
+}
