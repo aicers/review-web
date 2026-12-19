@@ -22,7 +22,7 @@ http = "1"
 humantime = "2"
 ip2location = "0.6.0"
 ipnet = { version = "2", features = ["serde"] }
-itertools = "0.15"
+itertools = "0.16"
 jiff = { version = "1", features = ["serde"] }
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 num-traits = "0.2"
