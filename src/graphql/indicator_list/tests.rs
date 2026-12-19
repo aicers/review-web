@@ -867,6 +867,65 @@ async fn valid_registrations_convert_one_to_one() {
     }
 }
 
+/// A general list holds file SHA-256 hashes, fixed or mapped.
+#[tokio::test]
+async fn sha256_registrations_convert_one_to_one() {
+    let (schema, recorder) = fixture(Recorder::default()).await;
+    for (fields, score, expected_score, definition) in [
+        (
+            "compression:NONE,format:LINES,kind:SHA256",
+            "0.5",
+            0.5,
+            IndicatorListDefinition {
+                compression: Compression::None,
+                format: Format::Lines,
+                kind: IndicatorKindSelection::Fixed(Kind::Sha256),
+                row_filter: None,
+            },
+        ),
+        (
+            "compression:NONE,format:CSV,csvDelimiter:\",\",csvHeader:FIRST_ROW,valueColumn:{name:\"ioc\"},kindMapping:{column:{name:\"type\"},values:[{sourceType:\"sha256\",kind:SHA256},{sourceType:\"ip\",kind:IP_NETWORK}]}",
+            "0.5",
+            0.5,
+            IndicatorListDefinition {
+                compression: Compression::None,
+                format: Format::Csv {
+                    delimiter: b',',
+                    header: Header::FirstRow,
+                    value: IndicatorColumn::Name("ioc".into()),
+                },
+                kind: IndicatorKindSelection::Mapping {
+                    column: IndicatorColumn::Name("type".into()),
+                    values: BTreeMap::from([
+                        ("sha256".into(), Kind::Sha256),
+                        ("ip".into(), Kind::IpNetwork),
+                    ]),
+                },
+                row_filter: None,
+            },
+        ),
+    ] {
+        data(
+            &schema,
+            &format!(
+                "mutation {{upsertIndicatorList(definition:{{listId:\"new\",name:\"n\",score:{score},definition:{{{fields}}}}})}}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            recorder.commands.lock().unwrap().last(),
+            Some(&IndicatorListCommand::Upsert {
+                definition: IndicatorListUpsert {
+                    list_id: "new".into(),
+                    name: "n".into(),
+                    score: expected_score,
+                    definition: Some(definition),
+                }
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn only_a_system_administrator_runs_commands() {
     for role in [

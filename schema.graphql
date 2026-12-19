@@ -1512,6 +1512,50 @@ enum CustomerDataDeletionStatus {
 	FAILED
 }
 
+type CustomerFirstSeenBinaryDetail {
+	"""
+	The SHA-256 of the binary, as 64 lowercase hexadecimal characters.
+	"""
+	sha256: String!
+	"""
+	The kind of the record that carried the hash: `PROCESS_CREATE` or
+	`DRIVER_LOAD`.
+	"""
+	kind: RawEventKind!
+	"""
+	The `image` of a `ProcessCreate` record, or the `imageLoaded` of a
+	`DriverLoad` record.
+	"""
+	image: String!
+	"""
+	When the hash was first observed, possibly rounded down to the start
+	of the UTC day.
+	"""
+	firstSeen: DateTime!
+	"""
+	The endpoints that sent the hash, as lowercase hyphenated UUIDs, at
+	most eight.
+	"""
+	endpointsSeen: [String!]!
+	"""
+	Whether more endpoints sent the hash than are listed.
+	"""
+	endpointsSeenOverflow: Boolean!
+	"""
+	Whether a `DriverLoad` binary is signed; null for `ProcessCreate`.
+	"""
+	signed: Boolean
+	"""
+	The signature of a `DriverLoad` binary; null for `ProcessCreate`.
+	"""
+	signature: String
+	"""
+	The number of detections of this model the output cap cut since the
+	previous detection.
+	"""
+	truncated: StringNumber!
+}
+
 type DaiActiveAnswer {
 	kind: DaiActiveQueryKind!
 	firstSeen: DateTime!
@@ -2201,6 +2245,15 @@ enum DaiEvidenceSource {
 	SOFTWARE_STRING
 	DNS_NAME
 	IP_ACTIVITY
+	DHCP_FINGERPRINT
+	ACCOUNT_STRING
+	MDNS_ADVERT
+	ARP_PAIR
+	SYN_FINGERPRINT
+	RADIUS_SESSION
+	NBNS_LLMNR_NAME
+	SSDP_ADVERT
+	DHCPV6_LEASE
 	"""
 	The device an operator fixed at the address.
 	"""
@@ -2514,10 +2567,12 @@ type DaiKindReceipt {
 The source of a name of a device.
 """
 enum DaiNameSource {
-	"""
-	A DNS name resolved to the device's address.
-	"""
-	DNS
+	DNS_QUERY
+	DNS_CANONICAL
+	DNS_PTR
+	NBNS
+	LLMNR
+	MDNS
 	"""
 	A DHCP hostname.
 	"""
@@ -2540,6 +2595,15 @@ enum DaiObservationKind {
 	SOFTWARE_STRING
 	DNS_NAME
 	IP_ACTIVITY
+	DHCP_FINGERPRINT
+	ACCOUNT_STRING
+	MDNS_ADVERT
+	ARP_PAIR
+	SYN_FINGERPRINT
+	RADIUS_SESSION
+	NBNS_LLMNR_NAME
+	SSDP_ADVERT
+	DHCPV6_LEASE
 }
 
 """
@@ -3252,7 +3316,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail
 
 type DetectionEvent {
 	"""
@@ -3484,6 +3548,8 @@ enum DetectionModel {
 	SOURCE_CONCENTRATED_OUTLIER
 	CLUSTER_NOVELTY
 	CLUSTER_INFLOW_SURGE
+	ENDPOINT_VERDICT
+	CUSTOMER_FIRST_SEEN_BINARY
 }
 
 type DetectionModelEventCounter {
@@ -3896,6 +3962,29 @@ type EndpointCountry {
 }
 
 """
+A rule the endpoint converter dropped.
+"""
+type EndpointDroppedRule {
+	"""
+	The Sigma `id` of the rule.
+	"""
+	ruleId: String!
+	"""
+	The Giganto kind name the rule applies to, as stored.
+	"""
+	kind: String!
+	"""
+	Why the converter dropped the rule, verbatim.
+	"""
+	reason: String!
+	title: String!
+	"""
+	The severity, as stored; null when the rule has none.
+	"""
+	severity: String
+}
+
+"""
 An endpoint of a network flow. One of `predefined`, `side`, and `custom` is
 required. Set `negate` to `true` to negate the endpoint. By default, the
 endpoint is not negated.
@@ -3912,6 +4001,167 @@ The side of the traffic an address was observed on.
 enum EndpointRole {
 	SOURCE
 	DESTINATION
+}
+
+"""
+An endpoint rule a converter produced.
+"""
+type EndpointRule {
+	"""
+	The Sigma `id` of the rule.
+	"""
+	ruleId: String!
+	"""
+	The Giganto kind name the rule applies to, as stored.
+	"""
+	kind: String!
+	"""
+	The senta kind number the rule applies to.
+	"""
+	sentaKind: Int!
+	title: String!
+	"""
+	The severity, as stored.
+	"""
+	severity: String!
+	"""
+	Whether the installation-wide rule overrides disable the rule.
+	"""
+	disabled: Boolean!
+}
+
+"""
+An endpoint rule, by its Sigma source and rule id.
+"""
+input EndpointRuleKeyInput {
+	"""
+	`SIGMA_HQ` or `SIGMA_HQ_EMERGING`.
+	"""
+	source: SignatureSource!
+	"""
+	The Sigma `id` of the rule; not empty.
+	"""
+	ruleId: String!
+}
+
+"""
+An endpoint rule pack `REview` built and stored for a customer.
+"""
+type EndpointRulePack {
+	"""
+	The SHA-256 of the pack, as 64 lowercase hexadecimal characters.
+	"""
+	packSha256: String!
+	"""
+	The length of the pack, in bytes.
+	"""
+	size: StringNumber!
+	"""
+	The number of rules in the pack.
+	"""
+	ruleCount: StringNumber!
+	"""
+	The applied source versions the pack was built from.
+	"""
+	sources: [EndpointRulePackSource!]!
+	"""
+	The signature push revision of the snapshot the pack was built from,
+	the document's `hog_revision`.
+	"""
+	signatureRevision: StringNumber!
+	"""
+	The endpoint target revision of the snapshot the pack was built
+	from.
+	"""
+	endpointRevision: StringNumber!
+}
+
+"""
+An applied source version an endpoint rule pack was built from.
+"""
+type EndpointRulePackSource {
+	source: SignatureSource!
+	sourceVersion: String!
+	converterVersion: String!
+	"""
+	When the version was last applied.
+	"""
+	appliedAt: DateTime!
+}
+
+"""
+A customer's selection of the endpoint rules its pack holds.
+"""
+input EndpointRuleSelectionInput {
+	"""
+	The sources whose rules at or above `severityThreshold` are kept:
+	`SIGMA_HQ` or `SIGMA_HQ_EMERGING`.
+	"""
+	sources: [SignatureSource!]!
+	"""
+	The lowest severity a rule of `sources` is kept at.
+	"""
+	severityThreshold: EndpointRuleSeverity!
+	"""
+	Rules kept whatever their source and severity.
+	"""
+	includedRules: [EndpointRuleKeyInput!]!
+	"""
+	Rules never kept; an exclusion wins over an inclusion.
+	"""
+	excludedRules: [EndpointRuleKeyInput!]!
+}
+
+"""
+The severity of an endpoint rule, in ascending order.
+"""
+enum EndpointRuleSeverity {
+	INFORMATIONAL
+	LOW
+	MEDIUM
+	HIGH
+	CRITICAL
+}
+
+"""
+The applied version of an enabled Sigma source and its endpoint rules.
+"""
+type EndpointRuleSource {
+	source: SignatureSource!
+	"""
+	The id of the applied source version.
+	"""
+	versionId: ID!
+	sourceVersion: String!
+	converterVersion: String!
+	"""
+	When the version was last applied.
+	"""
+	appliedAt: DateTime!
+	"""
+	The endpoint rules of the version; null when it has none.
+	"""
+	result: EndpointTargetResult
+}
+
+"""
+The endpoint rules of every enabled Sigma source with an applied
+version, read from one snapshot.
+"""
+type EndpointRules {
+	"""
+	The endpoint target revision of the snapshot.
+	"""
+	endpointRevision: StringNumber!
+	"""
+	The signature push revision of the snapshot.
+	"""
+	signatureRevision: StringNumber!
+	"""
+	One entry per enabled Sigma source with an applied version, in
+	source order.
+	"""
+	sources: [EndpointRuleSource!]!
 }
 
 type EndpointShellClosed {
@@ -3941,6 +4191,36 @@ type EndpointShellOpenResult {
 }
 
 union EndpointShellSessionEvent = EndpointShellOpenResult | EndpointShellFrames | EndpointShellClosed
+
+"""
+The signature rule revision a Semi-supervised Engine reported it has
+applied.
+"""
+type EndpointSignatureAppliedRevision {
+	nodeId: ID!
+	agentKey: String!
+	"""
+	The revision whose snapshot the engine has published; null before it
+	publishes its first one.
+	"""
+	appliedRevision: StringNumber
+	"""
+	When the engine's status report was received.
+	"""
+	receivedAt: DateTime!
+}
+
+"""
+What the endpoint converter produced from a source version.
+"""
+type EndpointTargetResult {
+	rules: [EndpointRule!]!
+	dropped: [EndpointDroppedRule!]!
+	"""
+	The converter's summary, verbatim.
+	"""
+	summary: String!
+}
 
 """
 The detail of an `EndpointTelemetryGap` detection event: an endpoint whose
@@ -3995,6 +4275,226 @@ type EndpointTruncationOrigin {
 	The endpoint id, a hyphenated UUID.
 	"""
 	endpointId: String!
+}
+
+type EndpointVerdictBody {
+	"""
+	The id of the verdict, a lowercase hyphenated UUID.
+	"""
+	verdictId: String!
+	"""
+	Why the verdict was sent: `not_sent`, `fields_excluded`,
+	`fields_changed`, `summary`, or another value as received.
+	"""
+	reason: String!
+	"""
+	The SHA-256 of the rule pack, as 64 lowercase hexadecimal characters.
+	"""
+	packSha256: String!
+	"""
+	The version of the signed document pointing at the pack.
+	"""
+	packVersion: StringNumber!
+	"""
+	The signature rule revision the pack was built from.
+	"""
+	hogRevision: StringNumber!
+	"""
+	The matching rule; null only in a summary.
+	"""
+	rule: EndpointVerdictRule
+	"""
+	The senta kind number of the evidence record; null only in a summary.
+	"""
+	matchedKind: Int
+	"""
+	The names of the matching fields, without their values.
+	"""
+	matchedFields: [String!]!
+	"""
+	Whether a matched value hit the endpoint's length limit; null only in
+	a summary.
+	"""
+	valueTruncated: Boolean
+	"""
+	The endpoint's repetition key, as lowercase hexadecimal characters;
+	null only in a summary.
+	"""
+	dedupKey: String
+	"""
+	The process GUID of the evidence, when available.
+	"""
+	processGuid: String
+	"""
+	The parent process GUID of the evidence, when available.
+	"""
+	parentProcessGuid: String
+	"""
+	The image of the evidence, when available.
+	"""
+	image: String
+	"""
+	The target file name of the evidence, when available.
+	"""
+	targetFilename: String
+	"""
+	The SHA-256 of the evidence, as 64 lowercase hexadecimal characters,
+	when available.
+	"""
+	sha256: String
+	"""
+	The event log record id of the evidence, when available.
+	"""
+	eventRecordId: StringNumber
+	"""
+	The evidence record, as the body of a raw event of its kind; present
+	only for a `not_sent` verdict whose endpoint supplied it.
+	"""
+	record: EndpointVerdictRecord
+	"""
+	Whether the evidence record was truncated; present exactly when
+	`record` is.
+	"""
+	recordTruncated: Boolean
+	"""
+	The action the endpoint took: `none`, or another value as received;
+	null only in a summary.
+	"""
+	action: String
+	"""
+	The start of the summarized minute; present only in a summary.
+	"""
+	minute: DateTime
+	"""
+	The number of dropped verdicts per rule; non-empty only in a summary.
+	"""
+	dropped: [EndpointVerdictDroppedCount!]!
+	endpoint: SentaEndpointHeader!
+}
+
+type EndpointVerdictDetail {
+	"""
+	The matching rule.
+	"""
+	rule: EndpointVerdictRuleDetail!
+	"""
+	The version of the signed document delivering the rule pack.
+	"""
+	packVersion: StringNumber!
+	"""
+	The senta kind number of the evidence record.
+	"""
+	matchedKind: Int!
+	"""
+	The names of the matching fields, never their values.
+	"""
+	matchedFields: [String!]!
+	"""
+	Why the verdict was sent: `not_sent`, `fields_excluded`,
+	`fields_changed`, or another value as received.
+	"""
+	reason: String!
+	"""
+	The action the endpoint took: `none`, or another value as received.
+	"""
+	action: String!
+	"""
+	The process GUID of the evidence.
+	"""
+	processGuid: String
+	"""
+	The parent process GUID of the evidence.
+	"""
+	parentProcessGuid: String
+	"""
+	The image of the evidence.
+	"""
+	image: String
+	"""
+	The target file name of the evidence.
+	"""
+	targetFilename: String
+	"""
+	The SHA-256 of the evidence.
+	"""
+	sha256: String
+	"""
+	The event log record id of the evidence.
+	"""
+	eventRecordId: StringNumber
+}
+
+type EndpointVerdictDroppedCount {
+	"""
+	The rule's source, as received.
+	"""
+	source: String!
+	"""
+	The rule's id within its source.
+	"""
+	sourceRuleId: String!
+	count: StringNumber!
+}
+
+"""
+The evidence record an endpoint verdict carries, as the body of a raw
+event of the record's kind.
+"""
+union EndpointVerdictRecord = ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | DriverLoadBody | ImageLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | FileCreateBody | RegistryObjectAddDelBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | WindowsEventLogBody | JournaldBody | AuditdBody | AmsiBody
+
+type EndpointVerdictRule {
+	"""
+	The rule's source, such as `sigma_hq` or `sigma_hq_emerging`.
+	"""
+	source: String!
+	"""
+	The rule's id within its source.
+	"""
+	sourceRuleId: String!
+	"""
+	The version of the source rule.
+	"""
+	sourceVersion: String!
+	title: String!
+	"""
+	The severity, such as `informational`, `low`, `medium`, `high` or
+	`critical`.
+	"""
+	severity: String!
+	author: String
+	license: String
+	techniques: [String!]!
+	tactics: [String!]!
+}
+
+type EndpointVerdictRuleDetail {
+	"""
+	The Sigma source of the rule.
+	"""
+	source: SignatureSource!
+	"""
+	The Sigma `id` of the rule.
+	"""
+	ruleId: String!
+	"""
+	The version of the source rule.
+	"""
+	sourceVersion: String!
+	title: String!
+	"""
+	The severity, as received.
+	"""
+	severity: String!
+	author: String
+	license: String
+	"""
+	The MITRE technique ids.
+	"""
+	techniques: [String!]!
+	"""
+	The MITRE tactic ids, in rule order.
+	"""
+	tactics: [String!]!
 }
 
 """
@@ -5192,6 +5692,10 @@ enum IndicatorKind {
 	"""
 	JA3
 	USER_AGENT
+	"""
+	A file SHA-256, 64 lowercase hexadecimal characters.
+	"""
+	SHA256
 }
 
 type IndicatorKindCount {
@@ -5285,8 +5789,8 @@ type IndicatorList {
 The parsing definition of a general indicator list.
 
 Exactly one of `kind` and `kindMapping` is given. General lists hold IP
-networks, domains, URLs and JA3 fingerprints; `USER_AGENT` is refused,
-fixed or mapped.
+networks, domains, URLs, JA3 fingerprints and file SHA-256 hashes;
+`USER_AGENT` is refused, fixed or mapped.
 """
 input IndicatorListDefinitionInput {
 	compression: IndicatorCompression!
@@ -6508,6 +7012,42 @@ type Mutation {
 	Submits a signed command and returns its command id.
 	"""
 	submitEndpointCommand(command: String!): ID!
+	"""
+	Builds and stores the customer's endpoint rule pack from `selection`,
+	and returns what was built.
+	
+	From one snapshot of the endpoint rules, the pack holds every kept
+	rule, all of its kinds, that `excludedRules` does not name, the
+	installation-wide overrides do not disable, and that either
+	`includedRules` names or has its source in `sources` and a severity at
+	or above `severityThreshold`, in the order `informational` < `low` <
+	`medium` < `high` < `critical`. An exclusion wins over an inclusion,
+	an entry naming no kept rule is ignored, and a severity outside the
+	five values is below every threshold. Rules are ordered by source,
+	rule id and senta kind, so the same snapshot and selection give the
+	same bytes.
+	
+	A source other than `SIGMA_HQ` and `SIGMA_HQ_EMERGING`, or an empty
+	`ruleId`, is refused. A pack over 4,000 rules or 8 MiB is refused with
+	`ENDPOINT_RULE_PACK_TOO_LARGE`, a customer with a data deletion job
+	with `CUSTOMER_DELETION_IN_PROGRESS` or `CUSTOMER_DATA_ALREADY_DELETED`,
+	and a `REview` without Clumit Endpoint support with
+	`ENDPOINT_NOT_SUPPORTED`.
+	"""
+	buildEndpointRulePack(customerId: ID!, selection: EndpointRuleSelectionInput!): EndpointRulePack!
+	"""
+	Records that the customer's latest signed document of `target`, at
+	`recoveryEpoch` and `version`, names the endpoint rule pack
+	`packSha256`, or no pack when it is null, and returns whether the
+	record was written: only a (`recoveryEpoch`, `version`) above the
+	stored one is.
+	
+	`target` is the target of the document, as in the current documents.
+	A pack the customer does not have is refused with
+	`UNKNOWN_ENDPOINT_RULE_PACK`, and a customer with a data deletion job
+	with `CUSTOMER_DELETION_IN_PROGRESS` or `CUSTOMER_DATA_ALREADY_DELETED`.
+	"""
+	recordSignedEndpointRulePack(customerId: ID!, target: String!, recoveryEpoch: StringNumber!, version: StringNumber!, packSha256: String): Boolean!
 	"""
 	Replaces the networks the customer owns with `networks`, returning the
 	stored revision.
@@ -9211,6 +9751,31 @@ type Query {
 	"""
 	endpointUnenrollRequests: [SentaEndpointUnenrollRequest!]!
 	"""
+	The endpoint rules of every enabled Sigma source with an applied
+	version, and the revisions of the snapshot they were read from. The
+	rule bytes are not exposed.
+	"""
+	endpointRules: EndpointRules!
+	"""
+	The endpoint target revision, raised by every change of the endpoint
+	rules a pack is built from.
+	"""
+	endpointRulePackRevision: StringNumber!
+	"""
+	Lists the signature rule revision every Semi-supervised Engine with a
+	stored signature status reported it has applied, for the engines of
+	the nodes whose applied profile has `customerId`, ordered by node id
+	and agent key.
+	"""
+	endpointSignatureAppliedRevisions(customerId: ID!): [EndpointSignatureAppliedRevision!]!
+	"""
+	The stored bytes of the customer's endpoint rule pack `packSha256`, as
+	standard padded base64; null when the customer has no such pack.
+	
+	A pack over 8 MiB is refused with `ENDPOINT_RULE_PACK_TOO_LARGE`.
+	"""
+	endpointRulePack(customerId: ID!, packSha256: String!): String
+	"""
 	The networks the customer owns, or null if none were stored for it.
 	"""
 	customerNetworks(customerId: ID!): OwnedNetworkSet
@@ -9933,7 +10498,7 @@ type RawAccessReadBody {
 """
 The body of the raw event a detection event is about.
 """
-union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | AmsiBody | EtwBody
+union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | AmsiBody | EtwBody | EndpointVerdictBody
 
 """
 A raw event, named by its kind, the name of its sensor and its time.
@@ -10008,6 +10573,7 @@ enum RawEventKind {
 	AMSI
 	ETW
 	HOST_STATE
+	ENDPOINT_VERDICT
 }
 
 type RawEventTarget {
@@ -11276,6 +11842,11 @@ type SignatureEngineStatus {
 	"""
 	truncated: [SignatureTruncatedCount!]!
 	truncatedOverflow: StringNumber!
+	"""
+	The signature rule revision whose snapshot the engine has published
+	and uses; null before it publishes its first one.
+	"""
+	appliedRevision: StringNumber
 }
 
 type SignatureReconversion {

@@ -159,3 +159,46 @@ async fn a_value_out_of_range_is_refused_naming_it() {
     assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 0);
     assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
 }
+
+#[tokio::test]
+async fn a_settings_write_keeps_the_enabled_observation_kinds() {
+    use review_database::{DaiSettings, DaiSettingsUpdate};
+    use review_protocol::types::DaiObservationKind as Kind;
+
+    // A customer on the default settings keeps the default kinds.
+    let schema = TestSchema::new().await;
+    let defaults = DaiSettings::default().enabled_observation_kinds();
+    data(&schema, &update(0, true, "[]")).await;
+    assert_eq!(
+        schema
+            .store()
+            .dai_settings(CUSTOMER)
+            .unwrap()
+            .enabled_observation_kinds(),
+        defaults
+    );
+
+    // A customer whose kinds were set directly in the store keeps them.
+    let schema = TestSchema::new().await;
+    let kinds = vec![Kind::ArpPair, Kind::SynFingerprint];
+    assert_ne!(kinds, defaults);
+    schema
+        .store()
+        .set_dai_settings(
+            CUSTOMER,
+            0,
+            &DaiSettingsUpdate {
+                device_account_identification: false,
+                observation_kinds: kinds.clone(),
+                inactivity_multiplier: 2,
+                no_lease_inactivity_secs: 3600,
+                evidence_aging_secs: 86_400,
+                kerberos_preauth_realms: Vec::new(),
+            },
+        )
+        .unwrap();
+    data(&schema, &update(1, true, "[]")).await;
+    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
+    assert_eq!(stored.revision, 2);
+    assert_eq!(stored.enabled_observation_kinds(), kinds);
+}

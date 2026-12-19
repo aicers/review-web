@@ -14,7 +14,7 @@ use super::{
     detection::EndpointRole,
 };
 use crate::graphql::{
-    filter::{DetectionModel, IndicatorKind},
+    filter::{DetectionModel, IndicatorKind, RawEventKind},
     hex,
     timestamp::Timestamp,
 };
@@ -61,6 +61,8 @@ pub(super) enum Detail<'a> {
     SourceConcentratedOutlier(SourceConcentratedOutlierDetail<'a>),
     ClusterNovelty(ClusterNoveltyDetail<'a>),
     ClusterInflowSurge(ClusterInflowSurgeDetail<'a>),
+    EndpointVerdict(EndpointVerdictDetail<'a>),
+    CustomerFirstSeenBinary(CustomerFirstSeenBinaryDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
@@ -80,6 +82,12 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
             }
             protocol::Detail::ClusterInflowSurge(detail) => {
                 Self::ClusterInflowSurge(ClusterInflowSurgeDetail(detail))
+            }
+            protocol::Detail::EndpointVerdict(detail) => {
+                Self::EndpointVerdict(EndpointVerdictDetail(detail))
+            }
+            protocol::Detail::CustomerFirstSeenBinary(detail) => {
+                Self::CustomerFirstSeenBinary(CustomerFirstSeenBinaryDetail(detail))
             }
 
             protocol::Detail::ArpDhcpMismatch(detail) => {
@@ -1830,4 +1838,181 @@ pub(super) struct FarOutlierJointDetail<'a> {
     numeric_share: f64,
     /// At most 3 columns, each with its share of the weighted squared distance.
     top_columns: Vec<DistanceColumnShare<'a>>,
+}
+
+/// The detail of an `EndpointVerdict` detection: a rule verdict Clumit
+/// Endpoint evaluated.
+pub(super) struct EndpointVerdictDetail<'a>(&'a protocol::EndpointVerdictDetail);
+
+#[Object]
+impl EndpointVerdictDetail<'_> {
+    /// The matching rule.
+    async fn rule(&self) -> EndpointVerdictRuleDetail<'_> {
+        EndpointVerdictRuleDetail(&self.0.rule)
+    }
+
+    /// The version of the signed document delivering the rule pack.
+    async fn pack_version(&self) -> StringNumber<u64> {
+        StringNumber(self.0.pack_version)
+    }
+
+    /// The senta kind number of the evidence record.
+    async fn matched_kind(&self) -> u16 {
+        self.0.matched_kind
+    }
+
+    /// The names of the matching fields, never their values.
+    async fn matched_fields(&self) -> &[String] {
+        &self.0.matched_fields
+    }
+
+    /// Why the verdict was sent: `not_sent`, `fields_excluded`,
+    /// `fields_changed`, or another value as received.
+    async fn reason(&self) -> String {
+        self.0.reason.to_string()
+    }
+
+    /// The action the endpoint took: `none`, or another value as received.
+    async fn action(&self) -> String {
+        self.0.action.to_string()
+    }
+
+    /// The process GUID of the evidence.
+    async fn process_guid(&self) -> Option<&str> {
+        self.0.process_guid.as_deref()
+    }
+
+    /// The parent process GUID of the evidence.
+    async fn parent_process_guid(&self) -> Option<&str> {
+        self.0.parent_process_guid.as_deref()
+    }
+
+    /// The image of the evidence.
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    /// The target file name of the evidence.
+    async fn target_filename(&self) -> Option<&str> {
+        self.0.target_filename.as_deref()
+    }
+
+    /// The SHA-256 of the evidence.
+    async fn sha256(&self) -> Option<&str> {
+        self.0.sha256.as_deref()
+    }
+
+    /// The event log record id of the evidence.
+    async fn event_record_id(&self) -> Option<StringNumber<u64>> {
+        self.0.event_record_id.map(StringNumber)
+    }
+}
+
+/// The rule of an `EndpointVerdict` detection.
+pub(super) struct EndpointVerdictRuleDetail<'a>(&'a protocol::EndpointVerdictRuleDetail);
+
+#[Object]
+impl EndpointVerdictRuleDetail<'_> {
+    /// The Sigma source of the rule.
+    async fn source(&self) -> crate::graphql::signature::SignatureSource {
+        self.0.source.into()
+    }
+
+    /// The Sigma `id` of the rule.
+    async fn rule_id(&self) -> &str {
+        &self.0.rule_id
+    }
+
+    /// The version of the source rule.
+    async fn source_version(&self) -> &str {
+        &self.0.source_version
+    }
+
+    async fn title(&self) -> &str {
+        &self.0.title
+    }
+
+    /// The severity, as received.
+    async fn severity(&self) -> &str {
+        &self.0.severity
+    }
+
+    async fn author(&self) -> Option<&str> {
+        self.0.author.as_deref()
+    }
+
+    async fn license(&self) -> Option<&str> {
+        self.0.license.as_deref()
+    }
+
+    /// The MITRE technique ids.
+    async fn techniques(&self) -> &[String] {
+        &self.0.techniques
+    }
+
+    /// The MITRE tactic ids, in rule order.
+    async fn tactics(&self) -> &[String] {
+        &self.0.tactics
+    }
+}
+
+/// The detail of a `CustomerFirstSeenBinary` detection: a binary SHA-256
+/// absent from the customer's baseline.
+pub(super) struct CustomerFirstSeenBinaryDetail<'a>(&'a protocol::CustomerFirstSeenBinaryDetail);
+
+#[Object]
+impl CustomerFirstSeenBinaryDetail<'_> {
+    /// The SHA-256 of the binary, as 64 lowercase hexadecimal characters.
+    async fn sha256(&self) -> &str {
+        &self.0.sha256
+    }
+
+    /// The kind of the record that carried the hash: `PROCESS_CREATE` or
+    /// `DRIVER_LOAD`.
+    async fn kind(&self) -> RawEventKind {
+        self.0.kind.into()
+    }
+
+    /// The `image` of a `ProcessCreate` record, or the `imageLoaded` of a
+    /// `DriverLoad` record.
+    async fn image(&self) -> &str {
+        &self.0.image
+    }
+
+    /// When the hash was first observed, possibly rounded down to the start
+    /// of the UTC day.
+    async fn first_seen(&self) -> async_graphql::Result<Timestamp> {
+        Ok(jiff::Timestamp::from_nanosecond(i128::from(self.0.first_seen))?.into())
+    }
+
+    /// The endpoints that sent the hash, as lowercase hyphenated UUIDs, at
+    /// most eight.
+    async fn endpoints_seen(&self) -> Vec<String> {
+        self.0
+            .endpoints_seen
+            .iter()
+            .map(|id| id.hyphenated().to_string())
+            .collect()
+    }
+
+    /// Whether more endpoints sent the hash than are listed.
+    async fn endpoints_seen_overflow(&self) -> bool {
+        self.0.endpoints_seen_overflow
+    }
+
+    /// Whether a `DriverLoad` binary is signed; null for `ProcessCreate`.
+    async fn signed(&self) -> Option<bool> {
+        self.0.signed
+    }
+
+    /// The signature of a `DriverLoad` binary; null for `ProcessCreate`.
+    async fn signature(&self) -> Option<&str> {
+        self.0.signature.as_deref()
+    }
+
+    /// The number of detections of this model the output cap cut since the
+    /// previous detection.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
 }

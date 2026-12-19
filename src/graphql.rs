@@ -268,6 +268,7 @@ struct SubQueryOneA(
     event::EventQuery,
     event::EventGroupQuery,
     senta_endpoint::SentaEndpointQuery,
+    senta_endpoint::EndpointRulePackQuery,
 );
 
 #[derive(MergedObject, Default)]
@@ -333,6 +334,7 @@ struct SubMutationOneA(
     db_management::DbManagementMutation,
     engine_instance::EngineInstanceMutation,
     senta_endpoint::SentaEndpointMutation,
+    senta_endpoint::EndpointRulePackMutation,
 );
 
 #[derive(MergedObject, Default)]
@@ -1576,6 +1578,14 @@ impl crate::backend::EndpointManager for MockEndpointManager {
         _session_id: uuid::Uuid,
         _frames: Vec<Vec<u8>>,
     ) -> Result<(), crate::backend::EndpointManagerError> {
+        Err(crate::backend::EndpointManagerError::NotSupported)
+    }
+
+    async fn build_endpoint_rule_pack(
+        &self,
+        _customer_id: u32,
+        _selection: crate::backend::EndpointRuleSelection,
+    ) -> Result<crate::backend::EndpointRulePack, crate::backend::EndpointManagerError> {
         Err(crate::backend::EndpointManagerError::NotSupported)
     }
 

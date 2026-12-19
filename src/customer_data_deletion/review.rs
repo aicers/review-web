@@ -249,9 +249,10 @@ pub(super) fn customer_endpoint_ids(store: &Store, customer_id: u32) -> anyhow::
 /// endpoint events, the Giganto losses and Giganto last-received rows, and
 /// then the endpoint row.
 /// It then deletes all of the customer's IP history, its enrollment attempts,
-/// keyset documents, current documents and address-document roots, and last its
-/// endpoint-customer row. What is already gone is skipped, so a resumed
-/// Review stage deletes whatever is left.
+/// keyset documents, current documents, address-document roots, rule packs
+/// and signed-pack markers, and last its endpoint-customer row. What is
+/// already gone is skipped, so a resumed Review stage deletes whatever is
+/// left.
 ///
 /// The install rows, the recovery-key documents, the active list and the
 /// Giganto entry rows are not the customer's alone, and are left.
@@ -326,6 +327,9 @@ pub(super) fn delete_endpoint_rows(store: &Store, customer_id: u32) -> anyhow::R
         .senta_endpoint_address_root_map()
         .delete_customer(customer_id)
         .context("deleting the address-document roots")?;
+    store
+        .remove_customer_endpoint_packs(customer_id)
+        .context("deleting the endpoint rule packs and signed-pack markers")?;
     store
         .senta_endpoint_customer_map()
         .delete(customer_id)

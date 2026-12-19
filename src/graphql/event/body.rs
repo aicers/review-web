@@ -11,7 +11,7 @@
 use async_graphql::{Object, SimpleObject, StringNumber, Union};
 use review_protocol::types::{self as protocol, raw_event};
 
-use crate::graphql::hex;
+use crate::graphql::{hex, timestamp::Timestamp};
 
 /// The body of the raw event a detection event is about.
 #[derive(Union)]
@@ -66,6 +66,7 @@ pub(super) enum RawEventBody<'a> {
     SysmonError(SysmonErrorBody<'a>),
     Amsi(AmsiBody<'a>),
     Etw(EtwBody<'a>),
+    EndpointVerdict(EndpointVerdictBody<'a>),
 }
 
 impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
@@ -156,7 +157,296 @@ impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
             protocol::RawEventBody::SysmonError(body) => Self::SysmonError(SysmonErrorBody(body)),
             protocol::RawEventBody::Amsi(body) => Self::Amsi(AmsiBody(body)),
             protocol::RawEventBody::Etw(body) => Self::Etw(EtwBody(body)),
+            protocol::RawEventBody::EndpointVerdict(body) => {
+                Self::EndpointVerdict(EndpointVerdictBody(body))
+            }
         }
+    }
+}
+
+/// The evidence record an endpoint verdict carries, as the body of a raw
+/// event of the record's kind.
+#[derive(Union)]
+pub(super) enum EndpointVerdictRecord<'a> {
+    ProcessCreate(ProcessCreateBody<'a>),
+    FileCreateTime(FileCreateTimeBody<'a>),
+    NetworkConnect(NetworkConnectBody<'a>),
+    ProcessTerminate(ProcessTerminateBody<'a>),
+    DriverLoad(DriverLoadBody<'a>),
+    ImageLoad(ImageLoadBody<'a>),
+    CreateRemoteThread(CreateRemoteThreadBody<'a>),
+    RawAccessRead(RawAccessReadBody<'a>),
+    ProcessAccess(ProcessAccessBody<'a>),
+    FileCreate(FileCreateBody<'a>),
+    RegistryObjectAddDel(RegistryObjectAddDelBody<'a>),
+    RegistryValueSet(RegistryValueSetBody<'a>),
+    RegistryKeyRename(RegistryKeyRenameBody<'a>),
+    FileCreateStreamHash(FileCreateStreamHashBody<'a>),
+    PipeEvent(PipeEventBody<'a>),
+    DnsQuery(DnsQueryBody<'a>),
+    FileDelete(FileDeleteBody<'a>),
+    ProcessTamper(ProcessTamperBody<'a>),
+    FileDeleteDetected(FileDeleteDetectedBody<'a>),
+    SysmonServiceStateChange(SysmonServiceStateChangeBody<'a>),
+    SysmonConfigChange(SysmonConfigChangeBody<'a>),
+    SysmonError(SysmonErrorBody<'a>),
+    WindowsEventLog(WindowsEventLogBody<'a>),
+    Journald(JournaldBody<'a>),
+    Auditd(AuditdBody<'a>),
+    Amsi(AmsiBody<'a>),
+}
+
+impl<'a> From<&'a raw_event::EndpointVerdictRecord> for EndpointVerdictRecord<'a> {
+    fn from(record: &'a raw_event::EndpointVerdictRecord) -> Self {
+        use raw_event::EndpointVerdictRecord as Record;
+
+        // No wildcard arm: a record kind added to review-protocol must be
+        // mapped.
+        match record {
+            Record::ProcessCreate(body) => Self::ProcessCreate(ProcessCreateBody(body)),
+            Record::FileCreateTime(body) => Self::FileCreateTime(FileCreateTimeBody(body)),
+            Record::NetworkConnect(body) => Self::NetworkConnect(NetworkConnectBody(body)),
+            Record::ProcessTerminate(body) => Self::ProcessTerminate(ProcessTerminateBody(body)),
+            Record::DriverLoad(body) => Self::DriverLoad(DriverLoadBody(body)),
+            Record::ImageLoad(body) => Self::ImageLoad(ImageLoadBody(body)),
+            Record::CreateRemoteThread(body) => {
+                Self::CreateRemoteThread(CreateRemoteThreadBody(body))
+            }
+            Record::RawAccessRead(body) => Self::RawAccessRead(RawAccessReadBody(body)),
+            Record::ProcessAccess(body) => Self::ProcessAccess(ProcessAccessBody(body)),
+            Record::FileCreate(body) => Self::FileCreate(FileCreateBody(body)),
+            Record::RegistryObjectAddDel(body) => {
+                Self::RegistryObjectAddDel(RegistryObjectAddDelBody(body))
+            }
+            Record::RegistryValueSet(body) => Self::RegistryValueSet(RegistryValueSetBody(body)),
+            Record::RegistryKeyRename(body) => Self::RegistryKeyRename(RegistryKeyRenameBody(body)),
+            Record::FileCreateStreamHash(body) => {
+                Self::FileCreateStreamHash(FileCreateStreamHashBody(body))
+            }
+            Record::PipeEvent(body) => Self::PipeEvent(PipeEventBody(body)),
+            Record::DnsQuery(body) => Self::DnsQuery(DnsQueryBody(body)),
+            Record::FileDelete(body) => Self::FileDelete(FileDeleteBody(body)),
+            Record::ProcessTamper(body) => Self::ProcessTamper(ProcessTamperBody(body)),
+            Record::FileDeleteDetected(body) => {
+                Self::FileDeleteDetected(FileDeleteDetectedBody(body))
+            }
+            Record::SysmonServiceStateChange(body) => {
+                Self::SysmonServiceStateChange(SysmonServiceStateChangeBody(body))
+            }
+            Record::SysmonConfigChange(body) => {
+                Self::SysmonConfigChange(SysmonConfigChangeBody(body))
+            }
+            Record::SysmonError(body) => Self::SysmonError(SysmonErrorBody(body)),
+            Record::WindowsEventLog(body) => Self::WindowsEventLog(WindowsEventLogBody(body)),
+            Record::Journald(body) => Self::Journald(JournaldBody(body)),
+            Record::Auditd(body) => Self::Auditd(AuditdBody(body)),
+            Record::Amsi(body) => Self::Amsi(AmsiBody(body)),
+        }
+    }
+}
+
+/// The `EndpointVerdict` raw event body: a rule verdict Clumit Endpoint
+/// evaluated, or a per-minute summary of the verdicts it dropped.
+///
+/// A summary has no `rule`, `matchedKind`, `valueTruncated`, `dedupKey` or
+/// `action`, and is the only form with a `minute` and `dropped` counts.
+pub(super) struct EndpointVerdictBody<'a>(&'a raw_event::EndpointVerdict);
+
+#[Object]
+impl EndpointVerdictBody<'_> {
+    /// The id of the verdict, a lowercase hyphenated UUID.
+    async fn verdict_id(&self) -> String {
+        self.0.verdict_id.hyphenated().to_string()
+    }
+
+    /// Why the verdict was sent: `not_sent`, `fields_excluded`,
+    /// `fields_changed`, `summary`, or another value as received.
+    async fn reason(&self) -> String {
+        self.0.reason.to_string()
+    }
+
+    /// The SHA-256 of the rule pack, as 64 lowercase hexadecimal characters.
+    async fn pack_sha256(&self) -> &str {
+        &self.0.pack_sha256
+    }
+
+    /// The version of the signed document pointing at the pack.
+    async fn pack_version(&self) -> StringNumber<u64> {
+        StringNumber(self.0.pack_version)
+    }
+
+    /// The signature rule revision the pack was built from.
+    async fn hog_revision(&self) -> StringNumber<u64> {
+        StringNumber(self.0.hog_revision)
+    }
+
+    /// The matching rule; null only in a summary.
+    async fn rule(&self) -> Option<EndpointVerdictRule<'_>> {
+        self.0.rule.as_ref().map(EndpointVerdictRule)
+    }
+
+    /// The senta kind number of the evidence record; null only in a summary.
+    async fn matched_kind(&self) -> Option<u16> {
+        self.0.matched_kind
+    }
+
+    /// The names of the matching fields, without their values.
+    async fn matched_fields(&self) -> &[String] {
+        &self.0.matched_fields
+    }
+
+    /// Whether a matched value hit the endpoint's length limit; null only in
+    /// a summary.
+    async fn value_truncated(&self) -> Option<bool> {
+        self.0.value_truncated
+    }
+
+    /// The endpoint's repetition key, as lowercase hexadecimal characters;
+    /// null only in a summary.
+    async fn dedup_key(&self) -> Option<String> {
+        self.0.dedup_key.as_deref().map(hex)
+    }
+
+    /// The process GUID of the evidence, when available.
+    async fn process_guid(&self) -> Option<&str> {
+        self.0.process_guid.as_deref()
+    }
+
+    /// The parent process GUID of the evidence, when available.
+    async fn parent_process_guid(&self) -> Option<&str> {
+        self.0.parent_process_guid.as_deref()
+    }
+
+    /// The image of the evidence, when available.
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    /// The target file name of the evidence, when available.
+    async fn target_filename(&self) -> Option<&str> {
+        self.0.target_filename.as_deref()
+    }
+
+    /// The SHA-256 of the evidence, as 64 lowercase hexadecimal characters,
+    /// when available.
+    async fn sha256(&self) -> Option<&str> {
+        self.0.sha256.as_deref()
+    }
+
+    /// The event log record id of the evidence, when available.
+    async fn event_record_id(&self) -> Option<StringNumber<u64>> {
+        self.0.event_record_id.map(StringNumber)
+    }
+
+    /// The evidence record, as the body of a raw event of its kind; present
+    /// only for a `not_sent` verdict whose endpoint supplied it.
+    async fn record(&self) -> Option<EndpointVerdictRecord<'_>> {
+        self.0.record.as_ref().map(EndpointVerdictRecord::from)
+    }
+
+    /// Whether the evidence record was truncated; present exactly when
+    /// `record` is.
+    async fn record_truncated(&self) -> Option<bool> {
+        self.0.record_truncated
+    }
+
+    /// The action the endpoint took: `none`, or another value as received;
+    /// null only in a summary.
+    async fn action(&self) -> Option<String> {
+        self.0.action.as_ref().map(ToString::to_string)
+    }
+
+    /// The start of the summarized minute; present only in a summary.
+    async fn minute(&self) -> async_graphql::Result<Option<Timestamp>> {
+        self.0
+            .minute
+            .map(|minute| {
+                jiff::Timestamp::from_nanosecond(i128::from(minute))
+                    .map(Timestamp::from)
+                    .map_err(Into::into)
+            })
+            .transpose()
+    }
+
+    /// The number of dropped verdicts per rule; non-empty only in a summary.
+    async fn dropped(&self) -> Vec<EndpointVerdictDroppedCount<'_>> {
+        self.0
+            .dropped
+            .iter()
+            .map(EndpointVerdictDroppedCount)
+            .collect()
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// The rule an endpoint verdict matched, its strings as received.
+pub(super) struct EndpointVerdictRule<'a>(&'a raw_event::EndpointVerdictRule);
+
+#[Object]
+impl EndpointVerdictRule<'_> {
+    /// The rule's source, such as `sigma_hq` or `sigma_hq_emerging`.
+    async fn source(&self) -> &str {
+        &self.0.source
+    }
+
+    /// The rule's id within its source.
+    async fn source_rule_id(&self) -> &str {
+        &self.0.source_rule_id
+    }
+
+    /// The version of the source rule.
+    async fn source_version(&self) -> &str {
+        &self.0.source_version
+    }
+
+    async fn title(&self) -> &str {
+        &self.0.title
+    }
+
+    /// The severity, such as `informational`, `low`, `medium`, `high` or
+    /// `critical`.
+    async fn severity(&self) -> &str {
+        &self.0.severity
+    }
+
+    async fn author(&self) -> Option<&str> {
+        self.0.author.as_deref()
+    }
+
+    async fn license(&self) -> Option<&str> {
+        self.0.license.as_deref()
+    }
+
+    async fn techniques(&self) -> &[String] {
+        &self.0.techniques
+    }
+
+    async fn tactics(&self) -> &[String] {
+        &self.0.tactics
+    }
+}
+
+/// The number of verdicts of one rule an endpoint dropped in a summarized
+/// minute.
+pub(super) struct EndpointVerdictDroppedCount<'a>(&'a raw_event::DroppedVerdicts);
+
+#[Object]
+impl EndpointVerdictDroppedCount<'_> {
+    /// The rule's source, as received.
+    async fn source(&self) -> &str {
+        &self.0.source
+    }
+
+    /// The rule's id within its source.
+    async fn source_rule_id(&self) -> &str {
+        &self.0.source_rule_id
+    }
+
+    async fn count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.count)
     }
 }
 

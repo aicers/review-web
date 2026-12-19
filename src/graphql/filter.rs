@@ -72,6 +72,8 @@ pub(super) enum DetectionModel {
     SourceConcentratedOutlier,
     ClusterNovelty,
     ClusterInflowSurge,
+    EndpointVerdict,
+    CustomerFirstSeenBinary,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
@@ -88,6 +90,9 @@ pub(super) enum IndicatorKind {
     #[graphql(name = "JA3")]
     Ja3,
     UserAgent,
+    /// A file SHA-256, 64 lowercase hexadecimal characters.
+    #[graphql(name = "SHA256")]
+    Sha256,
 }
 
 /// The kind of the raw event a detection event is about.
@@ -148,6 +153,7 @@ pub(super) enum RawEventKind {
     Amsi,
     Etw,
     HostState,
+    EndpointVerdict,
 }
 
 #[cfg(test)]
@@ -167,6 +173,7 @@ mod tests {
             (protocol::IndicatorKind::Url, "URL"),
             (protocol::IndicatorKind::Ja3, "JA3"),
             (protocol::IndicatorKind::UserAgent, "USER_AGENT"),
+            (protocol::IndicatorKind::Sha256, "SHA256"),
         ] {
             let graphql = IndicatorKind::from(kind);
             assert_eq!(
@@ -179,7 +186,7 @@ mod tests {
             );
             assert_eq!(protocol::IndicatorKind::from(graphql), kind);
         }
-        assert_eq!(IndicatorKind::items().len(), 5);
+        assert_eq!(IndicatorKind::items().len(), 6);
     }
 
     #[test]
@@ -357,5 +364,48 @@ mod tests {
             mapped += 1;
         }
         assert_eq!(mapped, RawEventKind::items().len());
+    }
+
+    #[test]
+    fn endpoint_verdict_values_keep_their_names_and_wire_numbers() {
+        use async_graphql::InputType;
+
+        for (model, number, name) in [
+            (
+                protocol::DetectionModel::EndpointVerdict,
+                39,
+                "ENDPOINT_VERDICT",
+            ),
+            (
+                protocol::DetectionModel::CustomerFirstSeenBinary,
+                40,
+                "CUSTOMER_FIRST_SEEN_BINARY",
+            ),
+        ] {
+            assert_eq!(u32::from(model), number);
+            let graphql = DetectionModel::from(model);
+            assert_eq!(
+                graphql.to_value(),
+                async_graphql::Value::Enum(async_graphql::Name::new(name))
+            );
+            assert_eq!(
+                DetectionModel::parse(Some(graphql.to_value())).unwrap(),
+                graphql
+            );
+            assert_eq!(protocol::DetectionModel::from(graphql), model);
+        }
+
+        let kind = protocol::RawEventKind::EndpointVerdict;
+        assert_eq!(u32::from(kind), 86);
+        let graphql = RawEventKind::from(kind);
+        assert_eq!(
+            graphql.to_value(),
+            async_graphql::Value::Enum(async_graphql::Name::new("ENDPOINT_VERDICT"))
+        );
+        assert_eq!(
+            RawEventKind::parse(Some(graphql.to_value())).unwrap(),
+            graphql
+        );
+        assert_eq!(protocol::RawEventKind::from(graphql), kind);
     }
 }

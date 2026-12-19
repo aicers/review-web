@@ -465,6 +465,14 @@ mod mtls_integration {
             Err(review_web::backend::EndpointManagerError::NotSupported)
         }
 
+        async fn build_endpoint_rule_pack(
+            &self,
+            _customer_id: u32,
+            _selection: review_web::backend::EndpointRuleSelection,
+        ) -> Result<review_web::backend::EndpointRulePack, EndpointManagerError> {
+            Err(EndpointManagerError::NotSupported)
+        }
+
         async fn customer_endpoint_data_deleted(
             &self,
             _customer_id: u32,

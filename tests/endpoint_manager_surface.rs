@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use review_database::{SentaEndpointDeletionState, SentaEndpointError};
+use review_protocol::types::SignatureSource;
 use review_web::backend::{
     ActiveListRefusalReason, EndpointDocumentOutcome, EndpointEnrollmentAttemptKey,
     EndpointEnrollmentResolution, EndpointManager, EndpointManagerError, EndpointRefusal,
-    EndpointRefusalCode, EndpointShellEvent, EndpointShellEvents, InvalidEndpointRefusalCode,
-    SharedEndpointManager,
+    EndpointRefusalCode, EndpointRuleKey, EndpointRulePack, EndpointRuleSelection,
+    EndpointRuleSeverity, EndpointShellEvent, EndpointShellEvents, InvalidEndpointRefusalCode,
+    MAX_ENDPOINT_RULE_PACK_BYTES, MAX_ENDPOINT_RULE_PACK_RULES, SharedEndpointManager,
 };
 use uuid::Uuid;
 
@@ -148,6 +150,31 @@ impl EndpointManager for OutsideEndpointManager {
         Err(EndpointManagerError::NotSupported)
     }
 
+    async fn build_endpoint_rule_pack(
+        &self,
+        customer_id: u32,
+        selection: EndpointRuleSelection,
+    ) -> Result<EndpointRulePack, EndpointManagerError> {
+        write_for(customer_id)?;
+        // Stands in for a pack over the limits: every severity is kept.
+        if selection.severity_threshold == EndpointRuleSeverity::Informational {
+            return Err(EndpointManagerError::RulePackTooLarge);
+        }
+        Ok(EndpointRulePack {
+            pack_sha256: [7; 32],
+            size: MAX_ENDPOINT_RULE_PACK_BYTES,
+            rule_count: MAX_ENDPOINT_RULE_PACK_RULES,
+            sources: vec![review_database::EndpointPackSource {
+                source: SignatureSource::SigmaHq,
+                source_version: "r2026-12-01".to_string(),
+                converter_version: "1.0.0".to_string(),
+                applied_at: jiff::Timestamp::UNIX_EPOCH,
+            }],
+            signature_revision: 3,
+            endpoint_revision: 4,
+        })
+    }
+
     async fn customer_endpoint_data_deleted(
         &self,
         customer_id: u32,
@@ -246,6 +273,7 @@ async fn every_error_case_is_built_from_another_crate() {
         EndpointManagerError::ShellSessionUnknown,
         EndpointManagerError::ShellEndpointOffline,
         EndpointManagerError::ShellRelayOverflow,
+        EndpointManagerError::RulePackTooLarge,
         anyhow::anyhow!("internal").into(),
     ];
     let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
@@ -262,6 +290,7 @@ async fn every_error_case_is_built_from_another_crate() {
             "the shell session is unknown",
             "the shell endpoint is offline",
             "the shell relay overflowed",
+            "the endpoint rule pack exceeds its rule count or size limit",
             "internal",
         ]
     );
@@ -405,6 +434,70 @@ async fn every_method_is_called_through_the_shared_trait_object() {
     ));
 
     assert_eq!(manager.submit_command("c.m.d").await.ok(), Some(COMMAND_ID));
+
+    let selection = |severity_threshold| EndpointRuleSelection {
+        sources: vec![SignatureSource::SigmaHq, SignatureSource::SigmaHqEmerging],
+        severity_threshold,
+        included_rules: vec![EndpointRuleKey {
+            source: SignatureSource::SigmaHq,
+            rule_id: "included".to_string(),
+        }],
+        excluded_rules: vec![EndpointRuleKey {
+            source: SignatureSource::SigmaHqEmerging,
+            rule_id: "excluded".to_string(),
+        }],
+    };
+    let pack = manager
+        .build_endpoint_rule_pack(CUSTOMER_ID, selection(EndpointRuleSeverity::High))
+        .await
+        .expect("the pack is built");
+    assert_eq!(
+        (
+            pack.rule_count,
+            pack.signature_revision,
+            pack.endpoint_revision
+        ),
+        (MAX_ENDPOINT_RULE_PACK_RULES, 3, 4)
+    );
+    assert!(matches!(
+        manager
+            .build_endpoint_rule_pack(CUSTOMER_ID, selection(EndpointRuleSeverity::Informational))
+            .await,
+        Err(EndpointManagerError::RulePackTooLarge)
+    ));
+    assert!(matches!(
+        manager
+            .build_endpoint_rule_pack(1, selection(EndpointRuleSeverity::Critical))
+            .await,
+        Err(EndpointManagerError::Refused(
+            EndpointRefusal::CustomerDeletionInProgress { customer_id: 1 }
+        ))
+    ));
+    assert!(
+        EndpointRuleSeverity::Informational < EndpointRuleSeverity::Low
+            && EndpointRuleSeverity::Low < EndpointRuleSeverity::Medium
+            && EndpointRuleSeverity::Medium < EndpointRuleSeverity::High
+            && EndpointRuleSeverity::High < EndpointRuleSeverity::Critical
+    );
+    assert_eq!(
+        [
+            "informational",
+            "low",
+            "medium",
+            "high",
+            "critical",
+            "urgent"
+        ]
+        .map(EndpointRuleSeverity::from_rule_severity),
+        [
+            Some(EndpointRuleSeverity::Informational),
+            Some(EndpointRuleSeverity::Low),
+            Some(EndpointRuleSeverity::Medium),
+            Some(EndpointRuleSeverity::High),
+            Some(EndpointRuleSeverity::Critical),
+            None,
+        ]
+    );
 
     manager
         .customer_endpoint_data_deleted(CUSTOMER_ID)

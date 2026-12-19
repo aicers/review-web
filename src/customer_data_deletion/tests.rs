@@ -827,6 +827,9 @@ struct EndpointDataDeleted {
     endpoints_left: usize,
     /// Whether the customer's endpoint-customer row was left.
     registration_left: bool,
+    /// How many endpoint rule packs and signed-pack markers of the customer
+    /// were left.
+    packs_left: usize,
     /// The status of the customer's Review result.
     review: Option<CustomerDataDeletionStatus>,
 }
@@ -922,11 +925,19 @@ impl crate::backend::EndpointManager for RecordingEndpointManager {
         Err(crate::backend::EndpointManagerError::NotSupported)
     }
 
+    async fn build_endpoint_rule_pack(
+        &self,
+        _customer_id: u32,
+        _selection: crate::backend::EndpointRuleSelection,
+    ) -> Result<crate::backend::EndpointRulePack, crate::backend::EndpointManagerError> {
+        Err(crate::backend::EndpointManagerError::NotSupported)
+    }
+
     async fn customer_endpoint_data_deleted(
         &self,
         customer_id: u32,
     ) -> Result<(), crate::backend::EndpointManagerError> {
-        let (endpoints_left, registration_left, review) = match &self.store {
+        let (endpoints_left, registration_left, packs_left, review) = match &self.store {
             Some(store) => {
                 let store = read_store(store).unwrap();
                 let review = store
@@ -950,15 +961,17 @@ impl crate::backend::EndpointManager for RecordingEndpointManager {
                         .get(customer_id)
                         .unwrap()
                         .is_some(),
+                    endpoint_pack_rows(&store, customer_id),
                     review,
                 )
             }
-            None => (0, false, None),
+            None => (0, false, 0, None),
         };
         self.deleted.lock().unwrap().push(EndpointDataDeleted {
             customer_id,
             endpoints_left,
             registration_left,
+            packs_left,
             review,
         });
         match self.error {
@@ -1120,6 +1133,8 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
             customer_id,
             settings.revision,
             &review_database::DaiSettingsUpdate {
+                observation_kinds: review_database::DaiSettings::default()
+                    .enabled_observation_kinds(),
                 device_account_identification: true,
                 inactivity_multiplier: 2,
                 no_lease_inactivity_secs: 3600,
@@ -2739,6 +2754,47 @@ fn put_endpoint_customer(
             .unwrap();
         put_endpoint_observations(store, endpoint_id, node);
     }
+    put_endpoint_pack(store, customer_id);
+}
+
+/// Stores an endpoint rule pack of customer `customer_id` and a signed-pack
+/// marker naming it.
+fn put_endpoint_pack(store: &Store, customer_id: u32) {
+    let bytes = format!("pack of {customer_id}").into_bytes();
+    let pack_sha256: [u8; 32] = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    store
+        .write_endpoint_pack(
+            customer_id,
+            pack_sha256,
+            &bytes,
+            1,
+            &[],
+            jiff::Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+    assert!(
+        store
+            .write_endpoint_pack_marker(
+                customer_id,
+                "all",
+                &review_database::EndpointPackMarker {
+                    recovery_epoch: 0,
+                    version: 1,
+                    pack_sha256: Some(pack_sha256),
+                },
+            )
+            .unwrap()
+    );
+}
+
+/// Returns how many endpoint rule packs and signed-pack markers customer
+/// `customer_id` has.
+fn endpoint_pack_rows(store: &Store, customer_id: u32) -> usize {
+    store.endpoint_packs(customer_id).unwrap().len()
+        + store.endpoint_pack_markers(customer_id).unwrap().len()
 }
 
 /// Writes an unenroll request, a document result, a status report, an
@@ -2989,6 +3045,14 @@ fn endpoint_rows(
                     .is_some(),
             ),
         ),
+        (
+            "rule pack",
+            store.endpoint_packs(customer_id).unwrap().len(),
+        ),
+        (
+            "signed-pack marker",
+            store.endpoint_pack_markers(customer_id).unwrap().len(),
+        ),
     ])
 }
 
@@ -3010,6 +3074,8 @@ fn all_endpoint_rows(endpoints: usize) -> BTreeMap<&'static str, usize> {
         ("current document", 1),
         ("address root", 1),
         ("customer", 1),
+        ("rule pack", 1),
+        ("signed-pack marker", 1),
     ])
 }
 

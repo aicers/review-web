@@ -484,8 +484,8 @@ struct IndicatorRowFilterInput {
 /// The parsing definition of a general indicator list.
 ///
 /// Exactly one of `kind` and `kindMapping` is given. General lists hold IP
-/// networks, domains, URLs and JA3 fingerprints; `USER_AGENT` is refused,
-/// fixed or mapped.
+/// networks, domains, URLs, JA3 fingerprints and file SHA-256 hashes;
+/// `USER_AGENT` is refused, fixed or mapped.
 #[derive(Debug, InputObject)]
 struct IndicatorListDefinitionInput {
     compression: IndicatorCompression,

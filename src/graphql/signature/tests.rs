@@ -31,7 +31,7 @@ impl_test_agent_manager! { Manager {
         }
         let revision = match mutation {
             SignatureSnapshotMutation::ApplySourceVersion { version_id } => {
-                Some(store.apply_signature_version(version_id)?)
+                Some(store.apply_signature_version(version_id, jiff::Timestamp::UNIX_EPOCH)?)
             }
             SignatureSnapshotMutation::SetSourceEnabled { source, enabled } => {
                 store.set_signature_source_enabled(source, enabled)?
@@ -169,7 +169,7 @@ fn ingest(store: &Store, number: u8) -> u64 {
 fn stage(store: &Store, number: u8) -> u64 {
     let id = ingest(store, number);
     store
-        .complete_signature_conversion(id, "converter", b"opaque rule set", "stored summary")
+        .complete_signature_conversion(id, "converter", b"opaque rule set", "stored summary", None)
         .unwrap();
     id
 }
@@ -426,9 +426,13 @@ async fn source_references_to_missing_versions_are_errors() {
         let missing_id = {
             let store = Store::new(dir.path(), backup.path(), None).unwrap();
             let kept = stage(&store, 1);
-            store.apply_signature_version(kept).unwrap();
+            store
+                .apply_signature_version(kept, jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
             let applied = stage(&store, 2);
-            store.apply_signature_version(applied).unwrap();
+            store
+                .apply_signature_version(applied, jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
             let staged = stage(&store, 3);
             match missing {
                 "applied" => applied,
@@ -485,6 +489,7 @@ async fn reconversion_success_and_failure() {
                 previous_rule_count: Some(u64::MAX),
                 rule_count: 42,
                 time,
+                endpoint_target: None,
             },
         )
         .unwrap();
@@ -504,6 +509,7 @@ async fn reconversion_success_and_failure() {
                 previous_rule_count: None,
                 rule_count: 42,
                 time,
+                endpoint_target: None,
             },
         )
         .unwrap();
@@ -739,7 +745,11 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
     let (schema, _) = fixture(false).await;
     let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     let mut instances = Vec::new();
-    for (host, customer) in [("a.example.com", 1), ("b.example.com", 2)] {
+    let applied_revisions = [None, Some(7)];
+    for ((host, customer), applied_revision) in [("a.example.com", 1), ("b.example.com", 2)]
+        .into_iter()
+        .zip(applied_revisions)
+    {
         let store = schema.store();
         let instance = insert_generator_node(&store, host, customer);
         let mut map = store.node_map();
@@ -804,13 +814,15 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
                             load_error: Some("unreadable bundle".into()),
                         },
                     ],
+                    applied_revision,
+                    first_seen_binary: None,
                 },
                 time,
             )
             .unwrap();
         instances.push(instance);
     }
-    let query = "{signatureStatus {reports {nodeId agentKey receivedAt loaded {source sourceVersion converterVersion rules failedCompile loadError} indicatorLists {listId versionId indicators loadError} osGatedSkipped {rawEventKind count} homeNetFallback truncatedOverflow} truncationDailySums(date:\"2023-11-14\"){detectionModel count key {__typename ... on RuleTruncationKey {source ruleId} ... on IndicatorTruncationKey {listId indicatorKind indicator}}}}}";
+    let query = "{signatureStatus {reports {nodeId agentKey receivedAt loaded {source sourceVersion converterVersion rules failedCompile loadError} indicatorLists {listId versionId indicators loadError} osGatedSkipped {rawEventKind count} homeNetFallback truncatedOverflow appliedRevision} truncationDailySums(date:\"2023-11-14\"){detectionModel count key {__typename ... on RuleTruncationKey {source ruleId} ... on IndicatorTruncationKey {listId indicatorKind indicator}}}}}";
     for (role, customers, expected) in [
         (Role::SystemAdministrator, None, 2),
         (Role::SecurityAdministrator, None, 2),
@@ -822,9 +834,17 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
         let result = response.data.into_json().unwrap();
         let reports = result["signatureStatus"]["reports"].as_array().unwrap();
         assert_eq!(reports.len(), expected);
-        for (row, instance) in reports.iter().zip(&instances) {
+        for ((row, instance), applied_revision) in
+            reports.iter().zip(&instances).zip(applied_revisions)
+        {
             assert_eq!(
-                *row,
+                row["appliedRevision"],
+                json!(applied_revision.map(|revision: u64| revision.to_string()))
+            );
+            let mut row = row.clone();
+            row.as_object_mut().unwrap().remove("appliedRevision");
+            assert_eq!(
+                row,
                 json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"}],"indicatorLists":[{"listId":"feed","versionId":u64::MAX.to_string(),"indicators":u64::MAX.to_string(),"loadError":null},{"listId":"broken","versionId":"9","indicators":"0","loadError":"unreadable bundle"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
             );
         }
@@ -937,6 +957,8 @@ async fn status_reports_list_truncated_counts_with_their_origins_in_report_order
                     os_gated_skipped: Vec::new(),
                     home_net_fallback: false,
                     indicator_lists: Vec::new(),
+                    applied_revision: None,
+                    first_seen_binary: None,
                 },
                 time,
             )
@@ -1187,7 +1209,7 @@ async fn the_agentic_source_takes_the_other_signature_operations() {
         .unwrap();
     schema
         .store()
-        .complete_signature_conversion(id, "converter", b"rules", "summary")
+        .complete_signature_conversion(id, "converter", b"rules", "summary", None)
         .unwrap();
     assert_eq!(
         data(

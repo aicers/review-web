@@ -575,6 +575,8 @@ fn set_enabled(store: &Store, enabled: bool) {
             CUSTOMER,
             stored.revision,
             &review_database::DaiSettingsUpdate {
+                observation_kinds: review_database::DaiSettings::default()
+                    .enabled_observation_kinds(),
                 device_account_identification: enabled,
                 inactivity_multiplier: stored.inactivity_multiplier,
                 no_lease_inactivity_secs: stored.no_lease_inactivity_secs,

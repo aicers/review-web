@@ -2652,6 +2652,7 @@ mod detection_event {
             "SysmonError",
             "Amsi",
             "Etw",
+            "EndpointVerdict",
         ]
         .iter()
         .map(|kind| format!("{kind}Body"))
@@ -2701,6 +2702,8 @@ mod detection_event {
             "SourceConcentratedOutlier",
             "ClusterNovelty",
             "ClusterInflowSurge",
+            "EndpointVerdict",
+            "CustomerFirstSeenBinary",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -4459,6 +4462,12 @@ mod detection_event {
                     endpoint: header(1, 1),
                 }),
             ),
+            (
+                RawEventKind::EndpointVerdict,
+                "ENDPOINT_VERDICT",
+                "EndpointVerdictBody",
+                RawEventBody::EndpointVerdict(endpoint_verdict::verdict(None)),
+            ),
         ]);
         let schema = TestSchema::new().await;
         let expected: Vec<Value> = {
@@ -4483,7 +4492,7 @@ mod detection_event {
                 })
                 .collect()
         };
-        assert_eq!(expected.len(), 50);
+        assert_eq!(expected.len(), 51);
 
         // The union has one member per raw event kind, and each body is
         // returned as the member of its own kind.
@@ -5759,6 +5768,8 @@ mod detection_event {
             ]
         );
     }
+
+    mod endpoint_verdict;
 }
 
 /// The conditions of `EventListFilterInput`.
