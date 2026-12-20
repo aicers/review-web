@@ -106,6 +106,49 @@ pub enum SignatureIngestError {
     Unavailable,
 }
 
+/// The origin of an uploaded classification pack.
+pub use review_database::ClassificationPackOrigin as DaiPackOrigin;
+
+/// A refusal to ingest a classification pack.
+#[derive(Debug, thiserror::Error)]
+pub enum DaiClassificationPackIngestError {
+    /// A failure while reading the upload stream; maps to `TRANSPORT` (400).
+    #[error("reading the classification pack failed")]
+    Transport,
+    /// A signature, unpacking, format, hash, vocabulary or regex refusal.
+    /// Maps to `UNREADABLE` (400), with reason in the response only.
+    #[error("the classification pack is unreadable")]
+    Unreadable {
+        /// The refusal detail returned to the caller; never logged.
+        reason: String,
+    },
+    /// A version already stored in the installation.
+    /// Maps to `ALREADY_PRESENT` (409), with the existing version.
+    #[error("the classification pack is already present")]
+    AlreadyPresent {
+        /// The version already present.
+        version: review_database::PackVersion,
+    },
+    /// A version that is not newer than the applied or staged version.
+    /// Maps to `NOT_NEWER` (409), with `appliedVersion` and `stagedVersion`; each
+    /// is null when that version does not exist.
+    #[error("the classification pack is not newer")]
+    NotNewer {
+        /// The applied version, or None when none exists.
+        applied_version: Option<review_database::PackVersion>,
+        /// The staged version, or None when none exists.
+        staged_version: Option<review_database::PackVersion>,
+    },
+    /// A stream exceeding the configured inclusive byte limit.
+    /// Maps to `TOO_LARGE` (413).
+    #[error("the classification pack exceeded the configured maximum size")]
+    TooLarge,
+    /// An unavailable receiver, including the default manager implementation.
+    /// Maps to `UNAVAILABLE` (503).
+    #[error("the classification pack receiver is unavailable")]
+    Unavailable,
+}
+
 /// An edit that may change the signature snapshot delivered to engines.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SignatureSnapshotMutation<'a> {
@@ -675,6 +718,47 @@ pub trait AgentManager: Send + Sync {
         _body: IngressStream,
     ) -> Result<u64, SignatureIngestError> {
         Err(SignatureIngestError::Unavailable)
+    }
+
+    /// Ingests a pack, returning once its version is stored as `Staged`.
+    ///
+    /// Stores nothing on refusal or when the stream ends in an error item.
+    /// Maps stream errors to `TooLarge` or `Transport`, respectively.
+    ///
+    /// # Errors
+    /// Returns the ingestion refusal, or `Unavailable` by default.
+    async fn ingest_dai_classification_pack(
+        &self,
+        _origin: DaiPackOrigin,
+        _fetched_url: Option<String>,
+        _signature: String,
+        _body: IngressStream,
+    ) -> Result<review_database::PackVersion, DaiClassificationPackIngestError> {
+        Err(DaiClassificationPackIngestError::Unavailable)
+    }
+
+    /// Applies a `Staged` or `Kept` pack; applying `Kept` is a rollback.
+    ///
+    /// # Errors
+    /// Preserves `review_database::ClassificationPackError` inside the error
+    /// on a store refusal. Returns an error by default.
+    async fn apply_dai_classification_pack(
+        &self,
+        _version: review_database::PackVersion,
+    ) -> Result<(), anyhow::Error> {
+        Err(anyhow!("classification pack apply is unavailable"))
+    }
+
+    /// Discards a `Staged` or `Kept` pack.
+    ///
+    /// # Errors
+    /// Preserves `review_database::ClassificationPackError` inside the error
+    /// on a store refusal. Returns an error by default.
+    async fn discard_dai_classification_pack(
+        &self,
+        _version: review_database::PackVersion,
+    ) -> Result<(), anyhow::Error> {
+        Err(anyhow!("classification pack discard is unavailable"))
     }
 
     /// Returns rules of applied source versions, including disabled sources.

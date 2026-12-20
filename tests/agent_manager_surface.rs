@@ -66,6 +66,36 @@ fn sent_to(pairs: &[NetworkListItemsTargetAgentLookupKeysPair]) -> Vec<String> {
 
 #[async_trait]
 impl AgentManager for OutsideAgentManager {
+    async fn ingest_dai_classification_pack(
+        &self,
+        origin: review_web::backend::DaiPackOrigin,
+        fetched_url: Option<String>,
+        signature: String,
+        _body: review_web::backend::IngressStream,
+    ) -> Result<review_database::PackVersion, review_web::backend::DaiClassificationPackIngestError>
+    {
+        assert_eq!(origin, review_web::backend::DaiPackOrigin::Upload);
+        assert!(fetched_url.is_none());
+        assert_eq!(signature, "signature");
+        Ok("20261218.1".parse().unwrap())
+    }
+
+    async fn apply_dai_classification_pack(
+        &self,
+        version: review_database::PackVersion,
+    ) -> anyhow::Result<()> {
+        assert_eq!(version.to_string(), "20261218.1");
+        Ok(())
+    }
+
+    async fn discard_dai_classification_pack(
+        &self,
+        version: review_database::PackVersion,
+    ) -> anyhow::Result<()> {
+        assert_eq!(version.to_string(), "20261218.1");
+        Ok(())
+    }
+
     async fn send_signature_rules(
         &self,
         agent_lookup_keys: &[String],
@@ -424,5 +454,44 @@ async fn an_outside_manager_implements_the_signature_surface() {
             | SignatureIngestError::Transport
             | SignatureIngestError::Unavailable => {}
         }
+    }
+}
+
+#[tokio::test]
+async fn classification_pack_surface() {
+    use review_web::backend::{DaiClassificationPackIngestError as E, DaiPackOrigin};
+    let manager = OutsideAgentManager::default();
+    let version = manager
+        .ingest_dai_classification_pack(
+            DaiPackOrigin::Upload,
+            None,
+            "signature".into(),
+            Box::pin(futures::stream::empty()),
+        )
+        .await
+        .unwrap();
+    manager
+        .apply_dai_classification_pack(version)
+        .await
+        .unwrap();
+    manager
+        .discard_dai_classification_pack(version)
+        .await
+        .unwrap();
+    let errors = [
+        E::Transport,
+        E::Unreadable {
+            reason: "unreadable".into(),
+        },
+        E::AlreadyPresent { version },
+        E::NotNewer {
+            applied_version: None,
+            staged_version: Some(version),
+        },
+        E::TooLarge,
+        E::Unavailable,
+    ];
+    for error in errors {
+        assert_ne!(error.to_string(), "");
     }
 }

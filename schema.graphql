@@ -1800,6 +1800,198 @@ enum DaiChangeSource {
 	RULE_RECOMPUTE
 }
 
+"""
+A recorded classification pack version and its preview.
+"""
+type DaiClassificationPack {
+	"""
+	Returns the pack version in `YYYYMMDD.N` form.
+	"""
+	version: String!
+	"""
+	Returns the lifecycle state of this version.
+	"""
+	state: DaiClassificationPackState!
+	"""
+	Returns how this version entered the installation.
+	"""
+	origin: DaiClassificationPackOrigin!
+	"""
+	Returns the fetched address, or null when no fetched URL was recorded.
+	"""
+	fetchedUrl: String
+	"""
+	Returns when this version was received.
+	"""
+	receivedAt: DateTime!
+	"""
+	Returns the latest apply time, or null if never applied.
+	"""
+	appliedAt: DateTime
+	"""
+	Returns the upstream sources declared in the pack manifest.
+	"""
+	sources: [DaiClassificationPackSource!]!
+	"""
+	Returns the declared rule and source changes, or null for DISCARDED.
+	"""
+	changes: DaiClassificationPackChanges
+	"""
+	Returns the pack notice, or null for DISCARDED.
+	"""
+	notice: String
+	"""
+	Returns device-change counts in customer ID order, limited to the caller's customers.
+	"""
+	preview: [DaiClassificationPackPreview!]!
+	"""
+	Returns whether preview counting has finished, even if few entries are visible.
+	"""
+	previewFinished: Boolean!
+}
+
+"""
+Rule and source changes declared by a classification pack.
+"""
+type DaiClassificationPackChanges {
+	"""
+	The comparison pack version in `YYYYMMDD.N` form, or null if absent.
+	"""
+	previousVersion: String
+	"""
+	Identifiers of added rules.
+	"""
+	addedRules: [String!]!
+	"""
+	Identifiers of changed rules.
+	"""
+	changedRules: [String!]!
+	"""
+	Identifiers of removed rules.
+	"""
+	removedRules: [String!]!
+	"""
+	Changes to upstream source versions.
+	"""
+	sources: [DaiClassificationPackSourceChange!]!
+}
+
+"""
+How a classification pack entered the installation.
+"""
+enum DaiClassificationPackOrigin {
+	"""
+	Fetched from an external address.
+	"""
+	FETCH
+	"""
+	Uploaded directly by an administrator.
+	"""
+	UPLOAD
+	"""
+	Bundled with the application.
+	"""
+	BUNDLED
+}
+
+"""
+A customer's device-change count for a classification pack preview.
+"""
+type DaiClassificationPackPreview {
+	"""
+	The customer identifier.
+	"""
+	customerId: ID!
+	"""
+	The number of devices whose classification would change.
+	"""
+	changedDevices: StringNumber!
+}
+
+"""
+An upstream rule source declared by a classification pack.
+"""
+type DaiClassificationPackSource {
+	"""
+	The source name.
+	"""
+	name: String!
+	"""
+	The upstream source version.
+	"""
+	version: String!
+	"""
+	The source license.
+	"""
+	license: String!
+	"""
+	The source URL declared in the manifest.
+	"""
+	url: String!
+}
+
+"""
+A change to an upstream source between classification pack versions.
+"""
+type DaiClassificationPackSourceChange {
+	"""
+	The source name.
+	"""
+	name: String!
+	"""
+	The previous source version, or null for an added source.
+	"""
+	from: String
+	"""
+	The new source version, or null for a removed source.
+	"""
+	to: String
+}
+
+"""
+The lifecycle state of a classification pack version.
+"""
+enum DaiClassificationPackState {
+	"""
+	Stored for preview and available to apply or discard.
+	"""
+	STAGED
+	"""
+	Currently applied to device classification.
+	"""
+	APPLIED
+	"""
+	Previously applied and retained for rollback or discard.
+	"""
+	KEPT
+	"""
+	Discarded and no longer available to apply.
+	"""
+	DISCARDED
+}
+
+"""
+Installation-wide progress of the recompute following a pack apply.
+"""
+type DaiClassificationRecompute {
+	"""
+	The applied target pack version in `YYYYMMDD.N` form.
+	"""
+	targetVersion: String!
+	"""
+	When the recompute started.
+	"""
+	startedAt: DateTime!
+	"""
+	The installation-wide number of customers already recomputed.
+	"""
+	finishedCustomers: StringNumber!
+	"""
+	The installation-wide number of customers to recompute.
+	"""
+	totalCustomers: StringNumber!
+}
+
 type DaiCollectionStatus {
 	"""
 	Each stored site, in token order.
@@ -2077,6 +2269,8 @@ type DaiDeviceChange {
 	What made the change.
 	"""
 	source: DaiChangeSource!
+	fromPackVersion: String
+	toPackVersion: String
 	"""
 	The observation kind of a change an observation made.
 	"""
@@ -8352,6 +8546,24 @@ type Mutation {
 	"""
 	updateSystemLogCollector(host: String!, buildSelector: BuildSelectorInput!, onFailure: FailurePolicy! = ROLLBACK): UpdateSystemLogCollectorResult!
 	"""
+	Applies a STAGED or KEPT version and returns its version in `YYYYMMDD.N` form.
+	
+	System Administrator only. A malformed version is refused before the
+	manager is called. Store refusals carry `UNKNOWN_DAI_CLASSIFICATION_PACK`
+	with version, or `INVALID_DAI_CLASSIFICATION_PACK_STATE` with version and
+	state, in the error extensions.
+	"""
+	applyDaiClassificationPack(version: String!): String!
+	"""
+	Discards a STAGED or KEPT version and returns its version in `YYYYMMDD.N` form.
+	
+	System Administrator only. A malformed version is refused before the
+	manager is called. Store refusals carry `UNKNOWN_DAI_CLASSIFICATION_PACK`
+	with version, or `INVALID_DAI_CLASSIFICATION_PACK_STATE` with version and
+	state, in the error extensions.
+	"""
+	discardDaiClassificationPack(version: String!): String!
+	"""
 	Replaces the customer's active query settings at the given revision.
 	Refused during customer deletion. Waits for packets checked against
 	earlier settings before storing and responding.
@@ -10588,6 +10800,20 @@ type Query {
 	Returns an error if review could not list the collectors.
 	"""
 	systemLogCollectorList: [SystemLogCollector!]!
+	"""
+	Returns every recorded pack version, newest first.
+	
+	Available to System Administrators and Security Administrators.
+	Selecting neither changes nor notice reads no pack archive.
+	"""
+	daiClassificationPacks: [DaiClassificationPack!]!
+	"""
+	Returns installation-wide recompute progress, or null before the first apply.
+	
+	Available to System Administrators and Security Administrators. Customer
+	scope does not restrict the recompute counts.
+	"""
+	daiClassificationRecompute: DaiClassificationRecompute
 	"""
 	The active query settings of each customer, in the requested order.
 	One inaccessible customer refuses the whole call.

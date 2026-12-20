@@ -183,6 +183,46 @@ async fn uploads_and_fetches_without_a_time_are_accepted_for_pending_and_on_list
 }
 
 #[tokio::test]
+async fn protocol_relative_authority_credentials_never_read_or_call() {
+    let manager = Arc::new(Manager::default());
+    let body = Body::from_stream(futures::stream::poll_fn(
+        |_| -> std::task::Poll<Option<Result<Bytes, io::Error>>> { panic!("body was read") },
+    ));
+    let sent = send_list(
+        &admin(),
+        "list=on_list&origin=fetch&fetched_url=%2F%2Fuser%40host%2Fpath",
+        body,
+        manager.clone(),
+        CAP,
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{}", sent.raw);
+    assert_eq!(sent.field("code"), "INVALID_PARAMETER");
+    assert_eq!(manager.observed.lock().unwrap().uploads.len(), 0);
+}
+
+#[tokio::test]
+async fn protocol_relative_path_credentials_are_accepted() {
+    let manager = Arc::new(Manager::default());
+    let sent = send_list(
+        &admin(),
+        "list=on_list&origin=fetch&fetched_url=%2F%2Fhost%2Fpath%3A%2F%2Fuser%40else",
+        Body::empty(),
+        manager.clone(),
+        CAP,
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::ACCEPTED, "{}", sent.raw);
+    let seen = manager.observed.lock().unwrap();
+    assert_eq!(seen.uploads.len(), 1);
+    assert_eq!(
+        seen.uploads[0].fetched_url.as_deref(),
+        Some("//host/path://user@else")
+    );
+    assert_eq!(seen.committed, [VERSION_ID]);
+}
+
+#[tokio::test]
 async fn authentication_and_role_refusals_never_read_or_call() {
     for (caller, status, code) in [
         (Caller::Anonymous, StatusCode::UNAUTHORIZED, ""),

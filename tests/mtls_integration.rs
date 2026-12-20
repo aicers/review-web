@@ -36,7 +36,9 @@ mod mtls_integration {
             PackageIngestError, PackageStoreReceiver, RunningRoxydBuild, ServableBuild,
             TrustActivation, TrustIngestError, TrustManager,
         },
-        ingress::{PACKAGE_UPLOAD_PATH, SIGNATURE_SOURCE_UPLOAD_PATH},
+        ingress::{
+            DAI_CLASSIFICATION_PACK_UPLOAD_PATH, PACKAGE_UPLOAD_PATH, SIGNATURE_SOURCE_UPLOAD_PATH,
+        },
         maintenance::{MAINTENANCE_ERROR_CODE, MaintenanceGate},
     };
     use serde::Serialize;
@@ -56,6 +58,7 @@ mod mtls_integration {
     // test can post one byte past it without moving a megabyte to do it.
     const PACKAGE_UPLOAD_MAX_BYTES: u64 = 1024;
     const TRUST_GENERATION_MAX_BYTES: u64 = 1024;
+    const DAI_CLASSIFICATION_PACK_MAX_BYTES: u64 = 4;
     const ERR_MISSING_SAN: &str = "Missing SAN";
     const ERR_NO_DNS_SAN: &str = "No DNS SAN";
     const ERR_MISSING_INSTANCE: &str = "Missing instance";
@@ -96,6 +99,32 @@ mod mtls_integration {
 
     #[async_trait]
     impl AgentManager for StubAgentManager {
+        async fn ingest_dai_classification_pack(
+            &self,
+            origin: review_web::backend::DaiPackOrigin,
+            fetched_url: Option<String>,
+            signature: String,
+            mut body: IngressStream,
+        ) -> Result<
+            review_database::PackVersion,
+            review_web::backend::DaiClassificationPackIngestError,
+        > {
+            use review_web::backend::{DaiClassificationPackIngestError as E, DaiPackOrigin};
+
+            assert_eq!(origin, DaiPackOrigin::Upload);
+            assert_eq!(fetched_url, None);
+            assert_eq!(signature, "pack-signature");
+            let mut bytes = Vec::new();
+            while let Some(item) = body.next().await {
+                bytes.extend_from_slice(&item.map_err(|error| match error {
+                    IngressStreamError::TooLarge { .. } => E::TooLarge,
+                    IngressStreamError::Transport(_) => E::Transport,
+                })?);
+            }
+            assert_eq!(bytes, b"pack");
+            Ok("20261218.1".parse().unwrap())
+        }
+
         async fn request_customer_data_deletion(
             &self,
             _targets: &[review_web::customer_data_deletion::CustomerDataDeletionTarget],
@@ -731,6 +760,7 @@ mod mtls_integration {
         let maintenance_gate = MaintenanceGate::new();
 
         let config = ServerConfig {
+            dai_classification_pack_max_bytes: DAI_CLASSIFICATION_PACK_MAX_BYTES,
             signature_source_max_bytes: review_web::DEFAULT_SIGNATURE_SOURCE_MAX_BYTES,
             indicator_list_max_bytes: review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
             addr: SocketAddr::new(addr_ip, port),
@@ -1929,6 +1959,58 @@ mod mtls_integration {
         let body: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
         assert_eq!(body["code"], "UNAVAILABLE");
         let response = send_package_upload(&client, &url, None, b"archive".to_vec()).await?;
+        assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+        server.shutdown.notify_one();
+        server.shutdown.notified().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mtls_classification_pack_upload_uses_the_manager_and_configured_cap()
+    -> anyhow::Result<()> {
+        let server = start_test_server()?;
+        let (client, client_key) =
+            build_client_with_identity(&server.issuer, &server.ca_cert, SERVICE_DNS)?;
+        let token = sign_context_jwt(client_key.serialize_der().as_slice())?;
+        let url = format!(
+            "{}?origin=upload",
+            server
+                .upload_url
+                .replace(PACKAGE_UPLOAD_PATH, DAI_CLASSIFICATION_PACK_UPLOAD_PATH)
+        );
+        let response = send_package_upload(&client, &url, Some(&token), vec![]).await?;
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
+        assert_eq!(body["code"], "SIGNATURE_MISSING");
+
+        for (bytes, status, expected) in [
+            (
+                b"pack".to_vec(),
+                reqwest::StatusCode::ACCEPTED,
+                json!({"version":"20261218.1"}),
+            ),
+            (
+                b"packs".to_vec(),
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"code":"TOO_LARGE"}),
+            ),
+        ] {
+            let response = client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("X-Dai-Pack-Signature", "pack-signature")
+                .body(bytes)
+                .send()
+                .await?;
+            assert_eq!(response.status(), status);
+            let body: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
+            if status == reqwest::StatusCode::ACCEPTED {
+                assert_eq!(body, expected);
+            } else {
+                assert_eq!(body["code"], expected["code"]);
+            }
+        }
+        let response = send_package_upload(&client, &url, None, vec![]).await?;
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         server.shutdown.notify_one();
         server.shutdown.notified().await;

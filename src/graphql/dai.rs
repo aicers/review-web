@@ -20,6 +20,7 @@ mod active_query;
 mod collection;
 mod device;
 mod operator;
+mod pack;
 mod resolve;
 mod settings;
 mod site;
@@ -56,6 +57,7 @@ const ACTIVE_QUERY_RANGES_OVERLAP: &str = "ACTIVE_QUERY_RANGES_OVERLAP";
 /// The device identification queries.
 #[derive(MergedObject, Default)]
 pub(super) struct DaiQuery(
+    pack::DaiPackQuery,
     active_query::DaiActiveQueryQuery,
     settings::DaiSettingsQuery,
     site::DaiSiteQuery,
@@ -67,6 +69,7 @@ pub(super) struct DaiQuery(
 /// The device identification mutations.
 #[derive(MergedObject, Default)]
 pub(super) struct DaiMutation(
+    pack::DaiPackMutation,
     active_query::DaiActiveQueryMutation,
     settings::DaiSettingsMutation,
     site::DaiSiteMutation,

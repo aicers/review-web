@@ -26,7 +26,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{Extension, Query, RawQuery, rejection::QueryRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -72,6 +72,9 @@ pub const PACKAGE_UPLOAD_PATH: &str = "/api/package/upload";
 /// a coordinated change, as with [`PACKAGE_UPLOAD_PATH`].
 pub const SIGNATURE_SOURCE_UPLOAD_PATH: &str = "/api/signature-source/upload";
 
+/// The published path for classification pack uploads.
+pub const DAI_CLASSIFICATION_PACK_UPLOAD_PATH: &str = "/api/dai-classification-pack/upload";
+
 /// The published path for streamed indicator list file uploads.
 ///
 /// Embedding applications and the BFF use this contract; renaming it requires
@@ -79,6 +82,7 @@ pub const SIGNATURE_SOURCE_UPLOAD_PATH: &str = "/api/signature-source/upload";
 pub const INDICATOR_LIST_UPLOAD_PATH: &str = "/api/indicator-list/upload";
 
 const MAX_INDICATOR_FETCHED_URL_BYTES: usize = 2_048;
+const MAX_DAI_PACK_FETCHED_URL_BYTES: usize = 2_048;
 
 const ERR_INDICATOR_ROLE: &str = "uploading an indicator list is not permitted for this role";
 const ERR_INDICATOR_PARAMETER: &str = "the indicator list parameters are invalid";
@@ -308,6 +312,10 @@ impl From<AcceptedPackage> for AcceptedBuild {
 /// Builds the router carrying the ingress routes.
 pub(crate) fn router() -> Router {
     Router::new()
+        .route(
+            DAI_CLASSIFICATION_PACK_UPLOAD_PATH,
+            post(upload_dai_classification_pack),
+        )
         .route(PACKAGE_UPLOAD_PATH, post(upload_package))
         .route(SIGNATURE_SOURCE_UPLOAD_PATH, post(upload_signature_source))
         .route(INDICATOR_LIST_UPLOAD_PATH, post(upload_indicator_list))
@@ -976,7 +984,9 @@ fn map_indicator_list_ingest_error(
 /// review-database refuses to store such an address, so the route refuses it
 /// before any byte is read.
 fn has_user_info(address: &str) -> bool {
-    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let rest = address
+        .strip_prefix("//")
+        .unwrap_or_else(|| address.split_once("://").map_or(address, |(_, rest)| rest));
     rest.split(['/', '?', '#'])
         .next()
         .is_some_and(|authority| authority.contains('@'))
@@ -1165,8 +1175,197 @@ async fn upload_indicator_list(
     ))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DaiClassificationPackLimit(pub(crate) u64);
+
+#[derive(Serialize)]
+#[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
+enum DaiPackRefusal {
+    RoleNotPermitted,
+    InvalidParameter,
+    SignatureMissing,
+    Transport,
+    Unreadable {
+        reason: String,
+    },
+    AlreadyPresent {
+        version: String,
+    },
+    NotNewer {
+        #[serde(rename = "appliedVersion")]
+        applied_version: Option<String>,
+        #[serde(rename = "stagedVersion")]
+        staged_version: Option<String>,
+    },
+    TooLarge,
+    Unavailable,
+}
+
+impl RefusalCode for DaiPackRefusal {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::RoleNotPermitted => StatusCode::FORBIDDEN,
+            Self::AlreadyPresent { .. } | Self::NotNewer { .. } => StatusCode::CONFLICT,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::BAD_REQUEST,
+        }
+    }
+}
+
+impl DaiPackRefusal {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::RoleNotPermitted => "ROLE_NOT_PERMITTED",
+            Self::InvalidParameter => "INVALID_PARAMETER",
+            Self::SignatureMissing => "SIGNATURE_MISSING",
+            Self::Transport => "TRANSPORT",
+            Self::Unreadable { .. } => "UNREADABLE",
+            Self::AlreadyPresent { .. } => "ALREADY_PRESENT",
+            Self::NotNewer { .. } => "NOT_NEWER",
+            Self::TooLarge => "TOO_LARGE",
+            Self::Unavailable => "UNAVAILABLE",
+        }
+    }
+
+    fn refuse(self, actor: &str) -> Refusal<Self> {
+        warn!(
+            actor,
+            route = DAI_CLASSIFICATION_PACK_UPLOAD_PATH,
+            code = self.name(),
+            "a classification pack upload was refused"
+        );
+        let text = match self {
+            Self::RoleNotPermitted => {
+                "uploading a classification pack is not permitted for this role"
+            }
+            Self::InvalidParameter => "the classification pack parameters are invalid",
+            Self::SignatureMissing => {
+                "the classification pack signature header is missing or invalid"
+            }
+            Self::Transport => ERR_TRANSPORT,
+            Self::Unreadable { .. } => "the classification pack is unreadable",
+            Self::AlreadyPresent { .. } => "the classification pack is already present",
+            Self::NotNewer { .. } => "the classification pack is not newer",
+            Self::TooLarge => ERR_TOO_LARGE,
+            Self::Unavailable => "the classification pack receiver is unavailable",
+        };
+        Refusal::new(self, text)
+    }
+}
+
+fn dai_pack_parameters(
+    query: Option<&str>,
+) -> Option<(crate::backend::DaiPackOrigin, Option<String>)> {
+    use crate::backend::DaiPackOrigin;
+    let query = query?;
+    if query.split('&').any(str::is_empty) {
+        return None;
+    }
+    let mut origin = None;
+    let mut fetched_url = None;
+    for (name, value) in strict_query_pairs(query)? {
+        if value.is_empty() {
+            return None;
+        }
+        match name.as_str() {
+            "origin" if origin.is_none() => {
+                origin = Some(match value.as_str() {
+                    "fetch" => DaiPackOrigin::Fetch,
+                    "upload" => DaiPackOrigin::Upload,
+                    _ => return None,
+                });
+            }
+            "fetched_url"
+                if fetched_url.is_none()
+                    && value.len() <= MAX_DAI_PACK_FETCHED_URL_BYTES
+                    && !has_user_info(&value) =>
+            {
+                fetched_url = Some(value);
+            }
+            _ => return None,
+        }
+    }
+    let origin = origin?;
+    if (origin == DaiPackOrigin::Fetch) != fetched_url.is_some() {
+        return None;
+    }
+    Some((origin, fetched_url))
+}
+
+#[derive(Serialize)]
+struct AcceptedDaiPack {
+    version: String,
+}
+
+async fn upload_dai_classification_pack(
+    Extension(authenticator): Extension<Arc<dyn MtlsAuthenticator>>,
+    (Extension(manager), Extension(DaiClassificationPackLimit(limit))): (
+        Extension<SharedAgentManager>,
+        Extension<DaiClassificationPackLimit>,
+    ),
+    peer: Option<Extension<Arc<TlsPeerInfo>>>,
+    auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<AcceptedDaiPack>), IngressError<DaiPackRefusal>> {
+    use crate::backend::DaiClassificationPackIngestError as E;
+    let actor =
+        authenticate(authenticator.as_ref(), peer, auth).map_err(IngressError::Unauthenticated)?;
+    if actor.role != Role::SystemAdministrator {
+        return Err(DaiPackRefusal::RoleNotPermitted.refuse(&actor.name).into());
+    }
+    let (origin, fetched_url) = dai_pack_parameters(query.as_deref())
+        .ok_or_else(|| DaiPackRefusal::InvalidParameter.refuse(&actor.name))?;
+    let mut values = headers.get_all("X-Dai-Pack-Signature").iter();
+    let signature = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty());
+    let signature = signature
+        .filter(|_| values.next().is_none())
+        .ok_or_else(|| DaiPackRefusal::SignatureMissing.refuse(&actor.name))?;
+    let version = manager
+        .ingest_dai_classification_pack(
+            origin,
+            fetched_url,
+            signature.to_owned(),
+            capped_stream(body.into_data_stream(), limit),
+        )
+        .await
+        .map_err(|error| {
+            match error {
+                E::Transport => DaiPackRefusal::Transport,
+                E::Unreadable { reason } => DaiPackRefusal::Unreadable { reason },
+                E::AlreadyPresent { version } => DaiPackRefusal::AlreadyPresent {
+                    version: version.to_string(),
+                },
+                E::NotNewer {
+                    applied_version,
+                    staged_version,
+                } => DaiPackRefusal::NotNewer {
+                    applied_version: applied_version.map(|v| v.to_string()),
+                    staged_version: staged_version.map(|v| v.to_string()),
+                },
+                E::TooLarge => DaiPackRefusal::TooLarge,
+                E::Unavailable => DaiPackRefusal::Unavailable,
+            }
+            .refuse(&actor.name)
+        })?;
+    info!(actor = actor.name, route = DAI_CLASSIFICATION_PACK_UPLOAD_PATH, version = %version,
+        "a classification pack upload was accepted");
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(AcceptedDaiPack {
+            version: version.to_string(),
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    mod dai_pack_tests;
     mod indicator_list_tests;
     mod signature_tests;
     use std::{
@@ -1719,6 +1918,17 @@ mod tests {
         body: Body,
         configure: impl FnOnce(Router) -> Router,
     ) -> Sent {
+        send_authenticated_headers(caller, path, body, configure, axum::http::HeaderMap::new())
+            .await
+    }
+
+    async fn send_authenticated_headers(
+        caller: &Caller,
+        path: &str,
+        body: Body,
+        configure: impl FnOnce(Router) -> Router,
+        headers: axum::http::HeaderMap,
+    ) -> Sent {
         use jiff::SignedDuration;
         use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
         use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
@@ -1774,6 +1984,7 @@ mod tests {
         if let Some(token) = token {
             builder = builder.header("authorization", format!("Bearer {token}"));
         }
+        builder.headers_mut().unwrap().extend(headers);
         let mut request = builder.body(body).expect("a well-formed request");
         if !matches!(caller, Caller::NoCertificate(_)) {
             request.extensions_mut().insert(Arc::new(TlsPeerInfo {
