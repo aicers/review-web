@@ -15,7 +15,9 @@ const OTHER_DEVICE: &str = "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
 /// Every DAI query, for `customer`.
 fn queries(customer: u32) -> Vec<String> {
     vec![
-        format!(r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ revision }} }}"#),
+        format!(
+            r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ revision observationKinds {{ kind enabled enabledAt }} }} }}"#
+        ),
         format!(r#"{{ daiSites(customerId: "{customer}") {{ token name }} }}"#),
         format!(r#"{{ daiRelaySites(customerId: "{customer}") {{ revision }} }}"#),
         format!(
@@ -41,9 +43,9 @@ fn mutations(customer: u32) -> Vec<String> {
     vec![
         format!(
             r#"mutation {{ updateDaiCustomerSettings(customerId: "{customer}", revision: "0", input: {{
-                deviceAccountIdentification: true, inactivityMultiplier: 2,
+                observationKinds: [], deviceAccountIdentification: true, inactivityMultiplier: 2,
                 noLeaseInactivitySecs: "3600", evidenceAgingSecs: "86400", kerberosPreauthRealms: []
-            }}) {{ revision }} }}"#
+            }}) {{ revision observationKinds {{ kind enabled enabledAt }} }} }}"#
         ),
         format!(
             r#"mutation {{ createDaiSite(customerId: "{customer}", name: "North", sensors: []) {{ token }} }}"#

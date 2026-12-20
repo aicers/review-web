@@ -1854,3 +1854,20 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
         ["PREFIX", "CENTROID", "JOINT"]
     );
 }
+
+#[test]
+fn dai_name_sources_have_exactly_the_ranked_values() {
+    assert_eq!(
+        enum_values(&rendered_sdl(), "DaiNameSource"),
+        [
+            "DNS_QUERY",
+            "DNS_CANONICAL",
+            "DNS_PTR",
+            "NBNS",
+            "LLMNR",
+            "MDNS",
+            "DHCP",
+            "OPERATOR"
+        ]
+    );
+}

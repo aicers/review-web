@@ -357,6 +357,11 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Err(error) => error,
     };
     let error = match error.downcast::<DaiConfigError>() {
+        Ok(DaiConfigError::InvalidSettings {
+            field: "observation_kinds",
+        }) => {
+            return "invalid observationKinds".into();
+        }
         Ok(DaiConfigError::StaleRevision { stored }) => return stale_revision(stored),
         Ok(refusal) => {
             return if let DaiConfigError::PolicyWouldSpanSites { policies } = &refusal {

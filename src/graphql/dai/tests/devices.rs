@@ -701,3 +701,215 @@ async fn search_finds_by_each_kind_and_truncates_beyond_100() {
     assert_eq!(found(&value).as_array().unwrap().len(), 100);
     assert_eq!(value["daiSearch"]["truncated"], json!(true));
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn detail_exposes_fingerprints_attributes_and_each_name_source() {
+    use review_protocol::types::{
+        DaiDhcpClientMsg, DaiDnsNameSource, DaiLocalNameSource, DaiObservationBody as Body,
+    };
+
+    use super::{Seen, ip, rfc3339};
+
+    let schema = TestSchema::new().await;
+    let (initial_agent, site) = collecting(&schema);
+    let (agent, t, device) = {
+        let store = schema.store();
+        let settings = store.dai_settings(CUSTOMER).unwrap();
+        store
+            .set_dai_settings(
+                CUSTOMER,
+                settings.revision,
+                &review_database::DaiSettingsUpdate {
+                    device_account_identification: true,
+                    observation_kinds: vec![
+                        Kind::DhcpFingerprint,
+                        Kind::MdnsAdvert,
+                        Kind::SynFingerprint,
+                        Kind::SsdpAdvert,
+                        Kind::NbnsLlmnrName,
+                    ],
+                    inactivity_multiplier: 2,
+                    no_lease_inactivity_secs: 3600,
+                    evidence_aging_secs: 86_400,
+                    kerberos_preauth_realms: vec![],
+                },
+            )
+            .unwrap();
+        // Start a slot after the new kind was enabled.
+        let mut agent = super::Agent::start(&store, &initial_agent.sensor, CUSTOMER);
+        let t = agent.at(2);
+        let addr = ip("10.0.0.1");
+        let mut observations = vec![named_ack(agent.at(1), "10.0.0.1", 1, "dhcp-host")];
+        let bodies = vec![
+            Body::DhcpFingerprint {
+                mac: [2, 0, 0, 0, 0, 1],
+                msg: DaiDhcpClientMsg::Request,
+                param_req_list: vec![55, 1, 255],
+                class_id: vec![0, 171, 255],
+                client_id_type: Some(1),
+                client_arch: vec![9, 0, 65535],
+                lease_secs: Some(300),
+                htype: 1,
+                hops: 2,
+                flags: 32768,
+                sname: "boot-server".into(),
+                file: "boot.img".into(),
+                ip_ttl: Some(64),
+                renewing: true,
+            },
+            Body::MdnsAdvert {
+                ip: addr,
+                host: "mdns-host".into(),
+                services: vec!["_http._tcp".into()],
+                txt: vec!["model=printer".into()],
+            },
+            Body::SynFingerprint {
+                ip: addr,
+                mac: Some([2, 0, 0, 0, 0, 1]),
+                ip_ttl: 64,
+                df: true,
+                tcp_flags: 2,
+                window: 65535,
+                window_scale: Some(7),
+                mss: Some(1460),
+                options: vec![2, 4, 1, 3],
+            },
+            Body::SsdpAdvert {
+                ip: addr,
+                kind: "upnp:rootdevice".into(),
+                usn: "uuid:printer".into(),
+                server: "printer/1".into(),
+            },
+            Body::DnsName {
+                ip: addr,
+                name: "query-host".into(),
+                source: DaiDnsNameSource::Query,
+            },
+            Body::DnsName {
+                ip: addr,
+                name: "canonical-host".into(),
+                source: DaiDnsNameSource::Canonical,
+            },
+            Body::DnsName {
+                ip: addr,
+                name: "ptr-host".into(),
+                source: DaiDnsNameSource::Ptr,
+            },
+            Body::NbnsLlmnrName {
+                ip: addr,
+                name: "nbns-host".into(),
+                source: DaiLocalNameSource::Nbns,
+                suffix: Some(0),
+                unit_id: None,
+            },
+            Body::NbnsLlmnrName {
+                ip: addr,
+                name: "llmnr-host".into(),
+                source: DaiLocalNameSource::Llmnr,
+                suffix: None,
+                unit_id: None,
+            },
+        ];
+        observations.extend(bodies.into_iter().map(|body| Seen {
+            first: t,
+            last: t,
+            body,
+        }));
+        agent.send(&store, observations);
+        agent.reach(
+            &store,
+            &[
+                Kind::DhcpLease,
+                Kind::DhcpFingerprint,
+                Kind::MdnsAdvert,
+                Kind::SynFingerprint,
+                Kind::SsdpAdvert,
+                Kind::DnsName,
+                Kind::NbnsLlmnrName,
+            ],
+            agent.at(60),
+        );
+        apply_all(&store);
+        let device = device_of_mac(&store, 1);
+        store
+            .import_dai_devices(
+                CUSTOMER,
+                &[DaiImportRow {
+                    asset_id: "printer".into(),
+                    macs: vec![mac(1)],
+                    name: Some("operator-host".into()),
+                    ..DaiImportRow::default()
+                }],
+            )
+            .unwrap();
+        (agent, t, device)
+    };
+    let value = data_at(&schema, &format!(r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{device}") {{
+        names {{ value source }}
+        dhcpFingerprints {{ mac msg paramReqList classId clientIdType clientArch leaseSecs htype hops flags sname file ipTtl renewing firstSeen lastSeen }}
+        observedAttributes {{ __typename
+            ... on DaiMdnsAttribute {{ site ip firstSeen lastSeen host services txt }}
+            ... on DaiSynFingerprintAttribute {{ site ip firstSeen lastSeen mac ipTtl df tcpFlags window windowScale mss options }}
+            ... on DaiSsdpAttribute {{ site ip firstSeen lastSeen kind usn server }}
+        }}
+    }} }}"#), agent.at(55)).await;
+    let detail = &value["daiDevice"];
+    assert_eq!(
+        detail["dhcpFingerprints"],
+        json!([{
+            "mac": mac_text(1), "msg": "REQUEST", "paramReqList": [55,1,255], "classId": "00abff", "clientIdType": 1,
+            "clientArch": [9,0,65535], "leaseSecs": 300, "htype": 1, "hops": 2, "flags": 32768, "sname": "boot-server", "file": "boot.img", "ipTtl": 64, "renewing": true,
+            "firstSeen": rfc3339(t), "lastSeen": rfc3339(t)
+        }])
+    );
+    let attributes = detail["observedAttributes"].as_array().unwrap();
+    assert_eq!(attributes.len(), 3);
+    for row in attributes {
+        assert_eq!(row["site"], site);
+        assert_eq!(row["ip"], "10.0.0.1");
+        assert_eq!(row["firstSeen"], rfc3339(t));
+        assert_eq!(row["lastSeen"], rfc3339(t));
+        match row["__typename"].as_str().unwrap() {
+            "DaiMdnsAttribute" => {
+                assert_eq!(row["host"], "mdns-host");
+                assert_eq!(row["services"], json!(["_http._tcp"]));
+                assert_eq!(row["txt"], json!(["model=printer"]));
+            }
+            "DaiSynFingerprintAttribute" => {
+                assert_eq!(row["mac"], mac_text(1));
+                assert_eq!(row["ipTtl"], 64);
+                assert_eq!(row["df"], true);
+                assert_eq!(row["tcpFlags"], 2);
+                assert_eq!(row["window"], 65535);
+                assert_eq!(row["windowScale"], 7);
+                assert_eq!(row["mss"], 1460);
+                assert_eq!(row["options"], json!([2, 4, 1, 3]));
+            }
+            "DaiSsdpAttribute" => {
+                assert_eq!(row["kind"], "upnp:rootdevice");
+                assert_eq!(row["usn"], "uuid:printer");
+                assert_eq!(row["server"], "printer/1");
+            }
+            other => panic!("unexpected attribute {other}"),
+        }
+    }
+    for (value, source) in [
+        ("query-host", "DNS_QUERY"),
+        ("canonical-host", "DNS_CANONICAL"),
+        ("ptr-host", "DNS_PTR"),
+        ("nbns-host", "NBNS"),
+        ("llmnr-host", "LLMNR"),
+        ("mdns-host", "MDNS"),
+        ("dhcp-host", "DHCP"),
+        ("operator-host", "OPERATOR"),
+    ] {
+        assert!(
+            detail["names"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"value": value, "source": source})),
+            "{detail}"
+        );
+    }
+}

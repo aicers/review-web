@@ -7,12 +7,12 @@ use crate::graphql::TestSchema;
 
 const FIELDS: &str = "customerId deviceAccountIdentification lastEnabledTime \
     inactivityMultiplier noLeaseInactivitySecs evidenceAgingSecs kerberosPreauthRealms \
-    revision relayRevision";
+    revision relayRevision observationKinds { kind enabled enabledAt }";
 
 fn update(revision: u64, enabled: bool, realms: &str) -> String {
     format!(
         r#"mutation {{ updateDaiCustomerSettings(customerId: "{CUSTOMER}", revision: "{revision}", input: {{
-            deviceAccountIdentification: {enabled}, inactivityMultiplier: 3,
+            observationKinds: [], deviceAccountIdentification: {enabled}, inactivityMultiplier: 3,
             noLeaseInactivitySecs: "7200", evidenceAgingSecs: "86400",
             kerberosPreauthRealms: {realms}
         }}) {{ {FIELDS} }} }}"#
@@ -42,6 +42,17 @@ async fn settings_never_written_read_as_the_defaults_in_order() {
             "kerberosPreauthRealms": [],
             "revision": "0",
             "relayRevision": "0",
+            "observationKinds": [
+                {"kind": "DHCP_FINGERPRINT", "enabled": true, "enabledAt": null},
+                {"kind": "ACCOUNT_STRING", "enabled": true, "enabledAt": null},
+                {"kind": "MDNS_ADVERT", "enabled": true, "enabledAt": null},
+                {"kind": "ARP_PAIR", "enabled": true, "enabledAt": null},
+                {"kind": "SYN_FINGERPRINT", "enabled": false, "enabledAt": null},
+                {"kind": "RADIUS_SESSION", "enabled": true, "enabledAt": null},
+                {"kind": "NBNS_LLMNR_NAME", "enabled": true, "enabledAt": null},
+                {"kind": "SSDP_ADVERT", "enabled": true, "enabledAt": null},
+                {"kind": "DHCPV6_LEASE", "enabled": true, "enabledAt": null}
+            ],
         })
     };
     assert_eq!(
@@ -142,7 +153,7 @@ async fn a_value_out_of_range_is_refused_naming_it() {
     ] {
         let mutation = format!(
             r#"mutation {{ updateDaiCustomerSettings(customerId: "{CUSTOMER}", revision: "0",
-                input: {{ deviceAccountIdentification: true, {input} }}) {{ revision }} }}"#
+                input: {{ observationKinds: [], deviceAccountIdentification: true, {input} }}) {{ revision }} }}"#
         );
         let error = refused(&schema, &mutation).await;
         assert!(error.message.contains(named), "{}", error.message);
@@ -150,7 +161,7 @@ async fn a_value_out_of_range_is_refused_naming_it() {
     // A negative value does not parse.
     let mutation = format!(
         r#"mutation {{ updateDaiCustomerSettings(customerId: "{CUSTOMER}", revision: "0",
-            input: {{ deviceAccountIdentification: true, inactivityMultiplier: -1,
+            input: {{ observationKinds: [], deviceAccountIdentification: true, inactivityMultiplier: -1,
             noLeaseInactivitySecs: "1", evidenceAgingSecs: "1", kerberosPreauthRealms: [] }}) {{ revision }} }}"#
     );
     refused(&schema, &mutation).await;
@@ -160,45 +171,67 @@ async fn a_value_out_of_range_is_refused_naming_it() {
     assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
 }
 
+fn with_kinds(revision: u64, kinds: &str) -> String {
+    update(revision, true, "[]").replace(
+        "observationKinds: []",
+        &format!("observationKinds: [{kinds}]"),
+    )
+}
+
+fn kinds(value: &serde_json::Value) -> &serde_json::Value {
+    &value["updateDaiCustomerSettings"]["observationKinds"]
+}
+
 #[tokio::test]
-async fn a_settings_write_keeps_the_enabled_observation_kinds() {
-    use review_database::{DaiSettings, DaiSettingsUpdate};
-    use review_protocol::types::DaiObservationKind as Kind;
-
-    // A customer on the default settings keeps the default kinds.
+async fn kind_settings_track_enable_disable_and_reenable_times() {
     let schema = TestSchema::new().await;
-    let defaults = DaiSettings::default().enabled_observation_kinds();
-    data(&schema, &update(0, true, "[]")).await;
+    let value = data(&schema, &with_kinds(0, "DHCP_FINGERPRINT SYN_FINGERPRINT")).await;
+    let rows = kinds(&value).as_array().unwrap();
+    assert_eq!(rows.len(), 9);
     assert_eq!(
-        schema
-            .store()
-            .dai_settings(CUSTOMER)
-            .unwrap()
-            .enabled_observation_kinds(),
-        defaults
+        rows[0],
+        json!({"kind": "DHCP_FINGERPRINT", "enabled": true, "enabledAt": null})
     );
-
-    // A customer whose kinds were set directly in the store keeps them.
-    let schema = TestSchema::new().await;
-    let kinds = vec![Kind::ArpPair, Kind::SynFingerprint];
-    assert_ne!(kinds, defaults);
-    schema
-        .store()
-        .set_dai_settings(
-            CUSTOMER,
-            0,
-            &DaiSettingsUpdate {
-                device_account_identification: false,
-                observation_kinds: kinds.clone(),
-                inactivity_multiplier: 2,
-                no_lease_inactivity_secs: 3600,
-                evidence_aging_secs: 86_400,
-                kerberos_preauth_realms: Vec::new(),
-            },
-        )
+    let first = rows[4]["enabledAt"].clone();
+    assert_eq!(first, value["updateDaiCustomerSettings"]["lastEnabledTime"]);
+    assert!(!first.is_null());
+    for (i, row) in rows.iter().enumerate() {
+        if i != 0 && i != 4 {
+            assert_eq!(row["enabled"], false);
+            assert!(row["enabledAt"].is_null());
+        }
+    }
+    let value = data(&schema, &with_kinds(1, "DHCP_FINGERPRINT SYN_FINGERPRINT")).await;
+    assert_eq!(kinds(&value)[4]["enabledAt"], first);
+    assert!(kinds(&value)[0]["enabledAt"].is_null());
+    let value = data(&schema, &with_kinds(2, "")).await;
+    assert!(
+        kinds(&value)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["enabled"] == false && row["enabledAt"].is_null())
+    );
+    let before = wall_clock();
+    let value = data(&schema, &with_kinds(3, "SYN_FINGERPRINT")).await;
+    let after = wall_clock();
+    let later: jiff::Timestamp = kinds(&value)[4]["enabledAt"]
+        .as_str()
+        .unwrap()
+        .parse()
         .unwrap();
-    data(&schema, &update(1, true, "[]")).await;
+    assert!((before..=after).contains(&i64::try_from(later.as_nanosecond()).unwrap()));
+    assert_ne!(kinds(&value)[4]["enabledAt"], first);
+}
+
+#[tokio::test]
+async fn invalid_kind_lists_do_not_write_settings_or_revision() {
+    let schema = TestSchema::new().await;
+    data(&schema, &with_kinds(0, "ARP_PAIR")).await;
     let stored = schema.store().dai_settings(CUSTOMER).unwrap();
-    assert_eq!(stored.revision, 2);
-    assert_eq!(stored.enabled_observation_kinds(), kinds);
+    for list in ["DHCP_LEASE", "ARP_PAIR ARP_PAIR"] {
+        let error = refused(&schema, &with_kinds(1, list)).await;
+        assert!(error.message.contains("observationKinds"));
+        assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
+    }
 }

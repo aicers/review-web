@@ -1,9 +1,9 @@
 //! The device identification settings of each customer.
 
-use async_graphql::{Context, InputObject, Object, Result, StringNumber, types::ID};
+use async_graphql::{Context, InputObject, Object, Result, SimpleObject, StringNumber, types::ID};
 use review_database::{DaiSettings, DaiSettingsUpdate};
 
-use super::{accessible_customer, dai_refusal, timestamp};
+use super::{DaiObservationKind, accessible_customer, dai_refusal, timestamp};
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
 #[derive(Default)]
@@ -16,8 +16,10 @@ impl DaiSettingsQuery {
     ///
     /// A customer whose settings were never written reads as disabled, never
     /// enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
-    /// days of evidence aging, no realm and both revisions 0. One id the
-    /// caller is not a member of refuses the whole call with `Forbidden`.
+    /// days of evidence aging, no realm and both revisions 0. The nine
+    /// settable observation kinds are enabled except `SYN_FINGERPRINT`, all
+    /// with null `enabledAt`. One id the caller is not a member of refuses
+    /// the whole call with `Forbidden`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -58,6 +60,12 @@ impl DaiSettingsMutation {
     /// stored one is refused with the error code `STALE_REVISION`, whose
     /// `storedRevision` extension holds the stored revision.
     ///
+    /// Only the nine new observation kinds are settable. Always-on kinds and
+    /// duplicates in `observationKinds` are refused without writing anything.
+    /// Turning a kind on starts collection at the time of the write; the time
+    /// it was off is never filled in. A kind left on keeps its `enabledAt`,
+    /// including null; turning it off clears `enabledAt`.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -71,15 +79,12 @@ impl DaiSettingsMutation {
     ) -> Result<DaiCustomerSettings> {
         let (customer_id, _lock, _send, store) =
             super::writable_customer_gated(ctx, &customer_id).await?;
-        // The store turns off every settable kind the list leaves out, and
-        // this API does not set the kinds yet, so pass the stored ones
-        // through. The writes lock taken above keeps them current.
-        let observation_kinds = store
-            .dai_settings(customer_id)
-            .map_err(dai_refusal)?
-            .enabled_observation_kinds();
         let update = DaiSettingsUpdate {
-            observation_kinds,
+            observation_kinds: input
+                .observation_kinds
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             device_account_identification: input.device_account_identification,
             inactivity_multiplier: input.inactivity_multiplier,
             no_lease_inactivity_secs: input.no_lease_inactivity_secs.0,
@@ -140,6 +145,19 @@ impl DaiCustomerSettings {
         &self.inner.kerberos_preauth_realms
     }
 
+    /// The nine settable observation kinds, in kind number order.
+    async fn observation_kinds(&self) -> Vec<DaiObservationKindSetting> {
+        self.inner
+            .observation_kinds
+            .iter()
+            .map(|setting| DaiObservationKindSetting {
+                kind: setting.kind.into(),
+                enabled: setting.enabled,
+                enabled_at: setting.enabled_at.map(timestamp),
+            })
+            .collect()
+    }
+
     /// The settings revision, incremented by every settings write.
     async fn revision(&self) -> StringNumber<u64> {
         StringNumber(self.inner.revision)
@@ -155,6 +173,9 @@ impl DaiCustomerSettings {
 /// The settable device identification settings of a customer.
 #[derive(InputObject)]
 struct DaiCustomerSettingsInput {
+    /// The new observation kinds to enable; omitted new kinds are disabled.
+    /// Always-on kinds and duplicates are refused.
+    observation_kinds: Vec<DaiObservationKind>,
     /// Whether device account identification is enabled.
     device_account_identification: bool,
     /// The multiple of a lease time after which a device with a lease is
@@ -168,4 +189,13 @@ struct DaiCustomerSettingsInput {
     /// The Kerberos realms confirmed to enforce pre-authentication; each
     /// non-empty.
     kerberos_preauth_realms: Vec<String>,
+}
+
+/// The collection setting of one new observation kind.
+#[derive(SimpleObject)]
+struct DaiObservationKindSetting {
+    kind: DaiObservationKind,
+    enabled: bool,
+    /// When collection was enabled; null while off or without a stored time.
+    enabled_at: Option<Timestamp>,
 }

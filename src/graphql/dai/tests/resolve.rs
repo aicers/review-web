@@ -783,3 +783,45 @@ async fn no_answer_carries_an_account_of_an_observation() {
     }
     assert_clean(&value);
 }
+
+#[tokio::test]
+async fn arp_pair_is_reported_as_binding_evidence() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let time = agent.at(1);
+    let now = agent.at(55);
+    {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![super::Seen {
+                first: time,
+                last: time,
+                body: review_protocol::types::DaiObservationBody::ArpPair {
+                    mac: [2, 0, 0, 0, 0, 1],
+                    ip: ip("10.0.0.1"),
+                    vlan: None,
+                    gratuitous: false,
+                },
+            }],
+        );
+        agent.reach(&store, &[Kind::ArpPair], agent.at(60));
+        apply_all(&store);
+    }
+    let value = data_at(
+        &schema,
+        &resolve(CUSTOMER, &[at_site(&site, "10.0.0.1", time)], true),
+        now,
+    )
+    .await;
+    let answer = &value["daiResolve"][0];
+    assert_eq!(answer["evidenceSources"], json!(["ARP_PAIR"]));
+    assert_eq!(
+        answer["explanation"]["bindings"][0]["evidenceKind"],
+        "ARP_PAIR"
+    );
+    assert_eq!(
+        answer["explanation"]["bindings"][0]["evidence"][0]["kind"],
+        "ARP_PAIR"
+    );
+}
