@@ -310,6 +310,14 @@ pub(super) fn validate_group(
     Ok(group)
 }
 
+/// Returns a stale device version refusal with the stored decimal version.
+pub(super) fn stale_version(stored: u64) -> async_graphql::Error {
+    async_graphql::Error::new("stale version").extend_with(|_, extensions| {
+        extensions.set("code", "STALE_VERSION");
+        extensions.set("storedVersion", stored.to_string());
+    })
+}
+
 pub(super) fn stale_revision(stored: u64) -> async_graphql::Error {
     async_graphql::Error::new("stale revision").extend_with(|_, extensions| {
         extensions.set("code", "STALE_REVISION");

@@ -19,6 +19,10 @@ use review_database::{
     DaiTimeRange,
 };
 
+use super::classification::{
+    DaiClassificationMarks, DaiClassificationVocabulary, DaiDeviceClassification, DaiDeviceRole,
+    DaiDeviceType, DaiOperatorClassification, DaiOsFamily, DaiSoftwareProduct,
+};
 use super::{
     DaiActivity, DaiObservationKind, DaiVerdict, accessible_customer, dai_refusal, nanos,
     parse_device_id, request_time, timestamp,
@@ -132,6 +136,22 @@ pub(super) struct DaiDeviceQuery;
 
 #[Object]
 impl DaiDeviceQuery {
+    /// Returns the applied classification pack's choices for the whole installation.
+    /// OS names and vendors are sorted by text; versions retain pack order.
+    /// Without an applied pack both lists are empty. Available to System Administrator,
+    /// Security Administrator, Security Manager and Security Monitor, without customer scope.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_classification_vocabulary(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<DaiClassificationVocabulary> {
+        let store = crate::graphql::get_store(ctx)?;
+        Ok(store.classification_tables().as_ref().into())
+    }
+
     /// Returns one lookup per asked device id, in input order, including
     /// duplicates. Old ids follow aliases to the current device's list row
     /// as of the request time. Unknown or malformed ids have a null device.
@@ -376,6 +396,16 @@ fn parse_network(text: &str, field: &str) -> Result<IpNet, String> {
 /// The filter of the device list; each field absent matches every device.
 #[derive(InputObject)]
 struct DaiDeviceFilterInput {
+    /// Stored types of any grade or origin; conflicting fields never match.
+    device_types: Option<Vec<DaiDeviceType>>,
+    /// Stored families of any grade or origin; conflicting fields never match.
+    os_families: Option<Vec<DaiOsFamily>>,
+    /// Matches at least one of these roles.
+    roles: Option<Vec<DaiDeviceRole>>,
+    /// Case-insensitive part of the stored vendor; conflicting fields never match.
+    vendor: Option<String>,
+    /// True selects an empty or conflicting type, false selects the others; absent selects all.
+    classification_unknown: Option<bool>,
     /// The site tokens.
     sites: Option<Vec<String>>,
     verdicts: Option<Vec<DaiVerdict>>,
@@ -403,11 +433,17 @@ impl DaiDeviceFilterInput {
                 .map(|network| parse_network(network, "network"))
                 .transpose()?,
             seen: self.seen.map(DaiTimeRangeInput::parse).transpose()?,
-            roles: None,
-            device_types: None,
-            os_families: None,
-            vendor: None,
-            type_unknown: None,
+            roles: self
+                .roles
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            device_types: self
+                .device_types
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            os_families: self
+                .os_families
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            vendor: self.vendor,
+            type_unknown: self.classification_unknown,
         })
     }
 }
@@ -453,6 +489,49 @@ struct DaiDeviceLookup {
 
 #[Object]
 impl DaiDevice {
+    /// Stored type at any grade or origin; null when empty or in conflict.
+    async fn device_type(&self) -> Option<DaiDeviceType> {
+        self.inner
+            .classification
+            .device_type
+            .value()
+            .copied()
+            .map(Into::into)
+    }
+    /// Stored family at any grade or origin; null when empty or in conflict.
+    async fn os_family(&self) -> Option<DaiOsFamily> {
+        self.inner
+            .classification
+            .os_family
+            .value()
+            .copied()
+            .map(Into::into)
+    }
+    /// Stored OS name at any grade or origin; null when empty or in conflict.
+    async fn os_name(&self) -> Option<&str> {
+        self.inner
+            .classification
+            .os_name
+            .value()
+            .map(String::as_str)
+    }
+    /// Stored vendor at any grade or origin; null when empty or in conflict.
+    async fn vendor(&self) -> Option<&str> {
+        self.inner.classification.vendor.value().map(String::as_str)
+    }
+    /// Stored roles in store order, at any grade or origin.
+    async fn roles(&self) -> Vec<DaiDeviceRole> {
+        self.inner
+            .classification
+            .roles
+            .iter()
+            .map(|r| r.value.into())
+            .collect()
+    }
+    async fn classification_marks(&self) -> DaiClassificationMarks {
+        (&self.inner.classification).into()
+    }
+
     async fn device_id(&self) -> ID {
         ID(self.inner.device.to_string())
     }
@@ -707,6 +786,24 @@ struct DaiDeviceDetails {
 
 #[Object(name = "DaiDeviceDetail")]
 impl DaiDeviceDetails {
+    async fn classification(&self) -> DaiDeviceClassification {
+        (&self.inner.classification).into()
+    }
+    /// Null when the stored override is empty. A set OS name includes its recorded family.
+    async fn operator_classification(&self) -> Option<DaiOperatorClassification> {
+        (self.inner.operator_classification
+            != review_database::DaiOperatorClassification::default())
+        .then(|| (&self.inner.operator_classification).into())
+    }
+    /// Canonical products and versions, in store order.
+    async fn software_products(&self) -> Vec<DaiSoftwareProduct> {
+        self.inner
+            .software_products
+            .iter()
+            .map(Into::into)
+            .collect()
+    }
+
     /// The id asked for.
     async fn requested_id(&self) -> ID {
         ID(self.inner.requested.to_string())

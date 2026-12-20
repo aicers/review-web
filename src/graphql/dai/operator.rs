@@ -3,12 +3,13 @@
 
 use std::net::Ipv4Addr;
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, types::ID};
+use async_graphql::{Context, Enum, InputObject, Object, Result, StringNumber, types::ID};
 use review_database::{
     DaiActivityChange, DaiIdentifier, DaiImportOutcome, DaiImportRow, DaiImportRowError,
     DaiResolveItem, DaiResolveItemError, DaiResolveWhen, Store,
 };
 
+use super::classification::DaiOperatorClassificationInput;
 use super::device::DaiIdentifierKind;
 use super::{
     DaiActivity, DaiVerdict, dai_refusal, parse_device_id, parse_ip, request_time,
@@ -21,6 +22,30 @@ pub(super) struct DaiOperatorMutation;
 
 #[Object]
 impl DaiOperatorMutation {
+    /// Replaces the entire device override, or removes it with an empty input.
+    /// Values are passed unchanged; duplicate roles count once. Old device ids are followed.
+    /// Requires the device version read by the caller: stale writes fail with `STALE_VERSION`
+    /// and `storedVersion`. Invalid vocabulary, OS relationships or roles fail with
+    /// `INVALID_DAI_CLASSIFICATION` and the store's reason. Refusals write nothing.
+    /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn set_dai_device_classification(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        device_id: ID,
+        version: StringNumber<u64>,
+        input: DaiOperatorClassificationInput,
+    ) -> Result<bool> {
+        let (customer, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let device = parse_device_id(&device_id)?;
+        store
+            .set_dai_device_classification(customer, device, version.0, &input.into())
+            .map_err(dai_refusal)?;
+        Ok(true)
+    }
+
     /// Imports operator device rows, and returns one result per row, in
     /// input order.
     ///
@@ -100,6 +125,9 @@ impl DaiOperatorMutation {
     /// their ids become aliases of the survivor. Merging devices with
     /// different asset ids, or the survivor into itself, is refused. Old ids
     /// are followed to the current devices.
+    /// The survivor keeps its own override type, vendor and OS fields, taking an absorbed
+    /// type or vendor only where unset, and its OS fields together only where no OS field
+    /// is set. Added and removed roles are united; the survivor wins a clash.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -130,7 +158,7 @@ impl DaiOperatorMutation {
     ///
     /// Choosing no identifier, every identifier of the device, or one it
     /// does not hold, is refused. An old id is followed to the current
-    /// device.
+    /// device. The override stays on the original device.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -206,8 +234,8 @@ impl DaiOperatorMutation {
     /// `true`.
     ///
     /// The service stays in the device's detail with the removed flag, and
-    /// the device's version does not change. An old id is followed to the
-    /// current device.
+    /// the device's version rises if removal changes its classification. An
+    /// old id is followed to the current device.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.

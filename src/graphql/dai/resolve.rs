@@ -8,6 +8,7 @@ use review_database::{
     DaiResolveWhen,
 };
 
+use super::classification::DaiResolvedClassification;
 use super::{
     DaiObservationKind, accessible_customer, dai_refusal, nanos, parse_ip, request_time, timestamp,
 };
@@ -64,6 +65,7 @@ impl DaiResolveQuery {
             })
             .collect();
         let store = crate::graphql::get_store(ctx)?;
+        let tables = store.classification_tables();
         let mut answers = store
             .dai_resolve(customer_id, &valid, with_explanation, now)
             .map_err(dai_refusal)?
@@ -74,6 +76,10 @@ impl DaiResolveQuery {
                 Some(failure) => Ok(DaiResolveOutcome::Error(failure)),
                 None => match answers.next() {
                     Some(Ok(inner)) => Ok(DaiResolveOutcome::Answer(DaiResolveSubject {
+                        classification: inner
+                            .classification
+                            .as_ref()
+                            .map(|c| DaiResolvedClassification::new(c, &tables)),
                         inner: Box::new(inner),
                     })),
                     Some(Err(error)) => Ok(DaiResolveOutcome::Error(error.into())),
@@ -280,11 +286,19 @@ impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
 /// The answer to one resolve item, boxed so that it does not make every
 /// [`DaiResolveOutcome`] as large as an answer.
 struct DaiResolveSubject {
+    classification: Option<DaiResolvedClassification>,
     inner: Box<DaiResolveAnswer>,
 }
 
 #[Object(name = "DaiResolveAnswer")]
 impl DaiResolveSubject {
+    /// The device's current reliable classification, including device evidence gaps.
+    /// Non-null exactly for a dev: subject, even when no value is reliable;
+    /// null for IP subjects and ambiguous answers. This is not historical classification.
+    async fn classification(&self) -> Option<&DaiResolvedClassification> {
+        self.classification.as_ref()
+    }
+
     /// The kind of the answer.
     async fn kind(&self) -> DaiSubjectKind {
         self.inner.kind.into()
