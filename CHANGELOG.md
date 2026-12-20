@@ -4,6 +4,13 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.81.0](https://github.com/aicers/review-web/compare/0.80.1...0.81.0) - 2026-12-20
+
+### Added
+
+- [**breaking**] validate Hog time-series policy selections and expose the time-series detection details ([#1426](https://github.com/aicers/review-web/pull/1426))
+- [**breaking**] expose endpoint verdicts, SHA-256 indicators, endpoint rules and customer rule packs ([#1423](https://github.com/aicers/review-web/pull/1423))
+
 ## [0.80.1](https://github.com/aicers/review-web/compare/0.80.0...0.80.1) - 2026-12-16
 
 ### Added
