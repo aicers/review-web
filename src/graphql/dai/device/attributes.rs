@@ -1,6 +1,8 @@
 //! GraphQL forms of observed device fingerprints and attributes.
+//!
+//! Unsigned 32-bit values use `StringNumber` to preserve their full range.
 
-use async_graphql::{Enum, SimpleObject, Union};
+use async_graphql::{Enum, SimpleObject, StringNumber, Union};
 use itertools::Itertools;
 use review_protocol::types::DaiObservationBody;
 
@@ -40,7 +42,7 @@ pub(super) struct DaiDhcpFingerprint {
     class_id: String,
     client_id_type: Option<u8>,
     client_arch: Vec<u16>,
-    lease_secs: Option<u32>,
+    lease_secs: Option<StringNumber<u32>>,
     htype: u8,
     hops: u8,
     flags: u16,
@@ -104,9 +106,9 @@ pub(super) struct DaiDhcpv6PrefixAttribute {
     duid: String,
     duid_type: u16,
     duid_mac: Option<String>,
-    iaid: u32,
-    valid_lifetime: u32,
-    preferred_lifetime: u32,
+    iaid: StringNumber<u32>,
+    valid_lifetime: StringNumber<u32>,
+    preferred_lifetime: StringNumber<u32>,
     server_duid: String,
 }
 
@@ -146,7 +148,7 @@ pub(super) fn fingerprint(row: &review_database::DaiDhcpFingerprint) -> Option<D
         class_id: hex(class_id),
         client_id_type: *client_id_type,
         client_arch: client_arch.clone(),
-        lease_secs: *lease_secs,
+        lease_secs: lease_secs.map(StringNumber),
         htype: *htype,
         hops: *hops,
         flags: *flags,
@@ -234,9 +236,9 @@ pub(super) fn attribute(
                 duid: hex(duid),
                 duid_type: *duid_type,
                 duid_mac: duid_mac.map(mac_text),
-                iaid: *iaid,
-                valid_lifetime: *valid_lifetime,
-                preferred_lifetime: *preferred_lifetime,
+                iaid: StringNumber(*iaid),
+                valid_lifetime: StringNumber(*valid_lifetime),
+                preferred_lifetime: StringNumber(*preferred_lifetime),
                 server_duid: hex(server_duid),
             },
         )),
@@ -246,13 +248,14 @@ pub(super) fn attribute(
 
 #[cfg(test)]
 mod tests {
+    use async_graphql::{EmptyMutation, EmptySubscription, Schema};
     use review_protocol::types::{DaiDhcpv6Msg, DaiObservationKind, DaiSide};
 
     use super::*;
 
-    #[test]
-    fn absent_fingerprint_fields_and_empty_lists_are_preserved() {
-        let row = review_database::DaiDhcpFingerprint {
+    #[tokio::test]
+    async fn absent_fingerprint_fields_and_empty_lists_are_preserved() {
+        let mut row = review_database::DaiDhcpFingerprint {
             mac: "ab:cd:ef:00:01:02".into(),
             body: DaiObservationBody::DhcpFingerprint {
                 mac: [171, 205, 239, 0, 1, 2],
@@ -273,17 +276,32 @@ mod tests {
             first_seen: 1,
             last_seen: 2,
         };
-        let fingerprint = fingerprint(&row).unwrap();
-        assert_eq!(fingerprint.mac, "ab:cd:ef:00:01:02");
-        assert!(fingerprint.msg == DaiDhcpClientMsg::Discover);
-        assert_eq!(fingerprint.param_req_list, Vec::<u8>::new());
-        assert_eq!(fingerprint.class_id, "");
-        assert_eq!(fingerprint.client_arch, Vec::<u16>::new());
-        assert_eq!(fingerprint.client_id_type, None);
-        assert_eq!(fingerprint.lease_secs, None);
-        assert_eq!(fingerprint.ip_ttl, None);
-        assert_eq!(fingerprint.first_seen, timestamp(1));
-        assert_eq!(fingerprint.last_seen, timestamp(2));
+        let converted = fingerprint(&row).unwrap();
+        assert_eq!(converted.mac, "ab:cd:ef:00:01:02");
+        assert!(converted.msg == DaiDhcpClientMsg::Discover);
+        assert_eq!(converted.param_req_list, Vec::<u8>::new());
+        assert_eq!(converted.class_id, "");
+        assert_eq!(converted.client_arch, Vec::<u16>::new());
+        assert_eq!(converted.client_id_type, None);
+        assert!(converted.lease_secs.is_none());
+        assert_eq!(converted.ip_ttl, None);
+        assert_eq!(converted.first_seen, timestamp(1));
+        assert_eq!(converted.last_seen, timestamp(2));
+
+        for value in [2_147_483_647, 2_147_483_648, u32::MAX] {
+            if let DaiObservationBody::DhcpFingerprint { lease_secs, .. } = &mut row.body {
+                *lease_secs = Some(value);
+            }
+            let schema =
+                Schema::build(fingerprint(&row).unwrap(), EmptyMutation, EmptySubscription)
+                    .finish();
+            let response = schema.execute("{ leaseSecs }").await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data,
+                async_graphql::value!({ "leaseSecs": value.to_string() })
+            );
+        }
 
         let row = review_database::DaiObservedAttribute {
             kind: DaiObservationKind::SynFingerprint,
@@ -315,8 +333,8 @@ mod tests {
         assert_eq!(syn.last_seen, timestamp(2));
     }
 
-    #[test]
-    fn prefix_conversion_and_unsupported_rows() {
+    #[tokio::test]
+    async fn prefix_conversion_and_unsupported_rows() {
         let ip = "2001:db8::1".parse().unwrap();
         let mut row = review_database::DaiObservedAttribute {
             kind: DaiObservationKind::Dhcpv6Lease,
@@ -348,13 +366,42 @@ mod tests {
         assert_eq!(prefix.server_duid, "abcd");
         assert_eq!(prefix.duid_mac.as_deref(), Some("02:00:00:00:00:ff"));
         assert_eq!(prefix.duid_type, 3);
-        assert_eq!(prefix.iaid, 42);
-        assert_eq!(prefix.valid_lifetime, 3600);
-        assert_eq!(prefix.preferred_lifetime, 1800);
+        assert_eq!(prefix.iaid.0, 42);
+        assert_eq!(prefix.valid_lifetime.0, 3600);
+        assert_eq!(prefix.preferred_lifetime.0, 1800);
         assert_eq!(prefix.site, row.site);
         assert_eq!(prefix.ip, row.ip.to_string());
         assert_eq!(prefix.first_seen, timestamp(1));
         assert_eq!(prefix.last_seen, timestamp(2));
+        for value in [2_147_483_647, 2_147_483_648, u32::MAX] {
+            if let DaiObservationBody::Dhcpv6Lease {
+                iaid,
+                valid_lifetime,
+                preferred_lifetime,
+                ..
+            } = &mut row.body
+            {
+                *iaid = value;
+                *valid_lifetime = value;
+                *preferred_lifetime = value;
+            }
+            let Some(DaiObservedAttribute::Dhcpv6Prefix(prefix)) = attribute(&row) else {
+                panic!("a delegated prefix converts");
+            };
+            let schema = Schema::build(prefix, EmptyMutation, EmptySubscription).finish();
+            let response = schema
+                .execute("{ iaid validLifetime preferredLifetime }")
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data,
+                async_graphql::value!({
+                    "iaid": value.to_string(),
+                    "validLifetime": value.to_string(),
+                    "preferredLifetime": value.to_string(),
+                })
+            );
+        }
         if let DaiObservationBody::Dhcpv6Lease { prefix_len, .. } = &mut row.body {
             *prefix_len = None;
         }

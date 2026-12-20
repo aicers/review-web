@@ -859,7 +859,7 @@ async fn detail_exposes_fingerprints_attributes_and_each_name_source() {
         detail["dhcpFingerprints"],
         json!([{
             "mac": mac_text(1), "msg": "REQUEST", "paramReqList": [55,1,255], "classId": "00abff", "clientIdType": 1,
-            "clientArch": [9,0,65535], "leaseSecs": 300, "htype": 1, "hops": 2, "flags": 32768, "sname": "boot-server", "file": "boot.img", "ipTtl": 64, "renewing": true,
+            "clientArch": [9,0,65535], "leaseSecs": "300", "htype": 1, "hops": 2, "flags": 32768, "sname": "boot-server", "file": "boot.img", "ipTtl": 64, "renewing": true,
             "firstSeen": rfc3339(t), "lastSeen": rfc3339(t)
         }])
     );

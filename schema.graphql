@@ -2271,7 +2271,7 @@ type DaiDhcpFingerprint {
 	classId: String!
 	clientIdType: Int
 	clientArch: [Int!]!
-	leaseSecs: Int
+	leaseSecs: StringNumber
 	htype: Int!
 	hops: Int!
 	flags: Int!
@@ -2295,9 +2295,9 @@ type DaiDhcpv6PrefixAttribute {
 	duid: String!
 	duidType: Int!
 	duidMac: String
-	iaid: Int!
-	validLifetime: Int!
-	preferredLifetime: Int!
+	iaid: StringNumber!
+	validLifetime: StringNumber!
+	preferredLifetime: StringNumber!
 	serverDuid: String!
 }
 
