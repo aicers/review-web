@@ -61,7 +61,7 @@ fn results(value: &Value) -> &Vec<Value> {
 fn device_of_asset(schema: &TestSchema, asset: &str) -> Option<String> {
     let result = schema
         .store()
-        .dai_search(CUSTOMER, asset, super::wall_clock())
+        .dai_search(CUSTOMER, asset, false, super::wall_clock())
         .unwrap();
     result.matches.into_iter().find_map(|hit| match hit.target {
         review_database::DaiSearchTarget::Device(device)
@@ -612,7 +612,7 @@ async fn more_than_10000_rows_are_refused_whole() {
     assert!(error.message.contains("10001"), "{}", error.message);
     let found = schema
         .store()
-        .dai_search(OTHER, "R-0", super::wall_clock())
+        .dai_search(OTHER, "R-0", false, super::wall_clock())
         .unwrap();
     assert_eq!(found.matches, Vec::new());
 }

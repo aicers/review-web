@@ -19,6 +19,16 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ revision observationKinds {{ kind enabled enabledAt }} }} }}"#
         ),
         format!(r#"{{ daiSites(customerId: "{customer}") {{ token name }} }}"#),
+        format!(r#"{{ daiAccounts(customerId: "{customer}") {{ totalCount }} }}"#),
+        format!(
+            r#"{{ daiAccount(customerId: "{customer}", accountId: "{DEVICE}") {{ accountId }} }}"#
+        ),
+        format!(
+            r#"{{ daiAccountsById(customerId: "{customer}", accountIds: ["{DEVICE}"]) {{ askedId }} }}"#
+        ),
+        format!(
+            r#"{{ daiNetbiosRealms(customerId: "{customer}") {{ revision entries {{ domain realm }} learned {{ users }} }} }}"#
+        ),
         format!(r#"{{ daiRelaySites(customerId: "{customer}") {{ revision }} }}"#),
         format!(
             r#"{{ daiResolve(customerId: "{customer}", items: [{{ ip: "10.0.0.1", at: "2026-11-26T00:00:00Z" }}]) {{ __typename }} }}"#
@@ -41,6 +51,18 @@ fn queries(customer: u32) -> Vec<String> {
 /// Every DAI mutation, for `customer`.
 fn mutations(customer: u32) -> Vec<String> {
     vec![
+        format!(
+            r#"mutation {{ updateDaiAccount(customerId: "{customer}", accountId: "{DEVICE}", revision: "0", privileged: true) {{ accountId }} }}"#
+        ),
+        format!(
+            r#"mutation {{ setDaiDeviceMachineAccount(customerId: "{customer}", deviceId: "{DEVICE}", version: "0", account: "PC$@CORP.EXAMPLE") }}"#
+        ),
+        format!(
+            r#"mutation {{ removeDaiDeviceMachineAccount(customerId: "{customer}", deviceId: "{DEVICE}", version: "0") }}"#
+        ),
+        format!(
+            r#"mutation {{ replaceDaiNetbiosRealms(customerId: "{customer}", revision: "0", entries: []) }}"#
+        ),
         format!(
             r#"mutation {{ setDaiDeviceClassification(customerId: "{customer}", deviceId: "{DEVICE}", version: "0", input: {{}}) }}"#
         ),
@@ -85,6 +107,18 @@ fn mutations(customer: u32) -> Vec<String> {
 }
 
 fn is_forbidden(res: &async_graphql::Response) -> bool {
+    for error in res
+        .errors
+        .iter()
+        .filter(|error| error.message == "Forbidden")
+    {
+        super::accounts::assert_refusal(
+            error,
+            "Forbidden",
+            &serde_json::Value::Null,
+            &["PC$@CORP.EXAMPLE", "printer"],
+        );
+    }
     res.errors.iter().any(|error| error.message == "Forbidden")
 }
 
@@ -190,6 +224,20 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
     for mutation in mutations(CUSTOMER) {
         let res = schema.execute_as_system_admin(&mutation).await;
         assert_locked(&res);
+        if mutation.contains("updateDaiAccount")
+            || mutation.contains("DaiDeviceMachineAccount")
+            || mutation.contains("replaceDaiNetbiosRealms")
+        {
+            assert_eq!(res.errors.len(), 1);
+            super::accounts::assert_refusal(
+                &res.errors[0],
+                &format!(
+                    "the data of customer {CUSTOMER} is being deleted; its nodes, services, time series generation policies, models and training definitions cannot change until the deletion completes"
+                ),
+                &serde_json::json!({"code": "CUSTOMER_DELETION_IN_PROGRESS"}),
+                &["PC$@CORP.EXAMPLE"],
+            );
+        }
     }
     // The reads still answer.
     for query in queries(CUSTOMER) {

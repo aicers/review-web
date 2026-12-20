@@ -1255,7 +1255,7 @@ fn dai_rows(
             })
     });
     let found = !store
-        .dai_search(customer_id, &ip.to_string(), now)
+        .dai_search(customer_id, &ip.to_string(), false, now)
         .unwrap()
         .matches
         .is_empty();

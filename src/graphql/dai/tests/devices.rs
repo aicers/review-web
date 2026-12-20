@@ -13,11 +13,13 @@ use crate::graphql::TestSchema;
 /// Returns the current id of the device holding MAC `n`.
 pub(super) fn device_of_mac(store: &Store, n: u8) -> String {
     let result = store
-        .dai_search(CUSTOMER, &mac_text(n), wall_clock())
+        .dai_search(CUSTOMER, &mac_text(n), false, wall_clock())
         .unwrap();
     match &result.matches.first().unwrap().target {
         DaiSearchTarget::Device(device) => device.to_string(),
-        DaiSearchTarget::IpDevice { .. } => panic!("a MAC names a device"),
+        DaiSearchTarget::Account(_) | DaiSearchTarget::IpDevice { .. } => {
+            panic!("a MAC names a device")
+        }
     }
 }
 

@@ -1556,6 +1556,109 @@ type CustomerFirstSeenBinaryDetail {
 	truncated: StringNumber!
 }
 
+type DaiAccount {
+	accountId: ID!
+	aliasIds: [ID!]!
+	name: String!
+	kind: DaiAccountKind!
+	kindSource: DaiAccountKindSource!
+	privileged: Boolean!
+	machineDeviceId: ID
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+	revision: StringNumber!
+}
+
+type DaiAccountBinding {
+	site: String!
+	ip: String!
+	start: DateTime!
+	end: DateTime
+	endEstimated: Boolean!
+}
+
+type DaiAccountConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiAccountEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiAccount!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+type DaiAccountDetail {
+	accountId: ID!
+	aliasIds: [ID!]!
+	name: String!
+	kind: DaiAccountKind!
+	kindSource: DaiAccountKindSource!
+	privileged: Boolean!
+	machineDeviceId: ID
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+	revision: StringNumber!
+	requestedId: ID!
+	aliasFollowed: Boolean!
+	forms: [String!]!
+	bindings: [DaiAccountBinding!]!
+	deviceSessions: [DaiDeviceAccountSession!]!
+	"""
+	Returns logons in the 30 UTC days ending on the request date, newest first.
+	"""
+	logons(after: String, first: Int): DaiLogonConnection!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiAccountEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiAccount!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+input DaiAccountFilterInput {
+	kinds: [DaiAccountKind!]
+	privileged: Boolean
+	namePart: String
+}
+
+enum DaiAccountKind {
+	USER
+	SERVICE
+	MACHINE
+}
+
+enum DaiAccountKindInput {
+	USER
+	SERVICE
+}
+
+enum DaiAccountKindSource {
+	NAME
+	OPERATOR
+}
+
+type DaiAccountLookup {
+	askedId: ID!
+	account: DaiAccount
+}
+
 type DaiActiveAnswer {
 	kind: DaiActiveQueryKind!
 	firstSeen: DateTime!
@@ -2366,6 +2469,16 @@ type DaiDevice {
 	latestBinding: DaiBindingSpan
 }
 
+type DaiDeviceAccountSession {
+	deviceId: ID!
+	nasId: String!
+	nasPort: StringNumber!
+	nasPortId: String!
+	start: DateTime!
+	end: DateTime
+	endEstimated: Boolean!
+}
+
 type DaiDeviceAlias {
 	"""
 	The old id.
@@ -2605,6 +2718,11 @@ input DaiDeviceFilterInput {
 }
 
 type DaiDeviceIdentifier {
+	"""
+	The account with this machine account name, or null for other kinds
+	and when no account has been observed.
+	"""
+	accountId: ID
 	kind: DaiIdentifierKind!
 	"""
 	The value, in the form its kind describes.
@@ -2863,6 +2981,9 @@ type DaiImportError {
 Why an import row was refused.
 """
 enum DaiImportErrorReason {
+	INVALID_MACHINE_ACCOUNT
+	MACHINE_ACCOUNT_HELD
+	DUPLICATE_MACHINE_ACCOUNT
 	"""
 	The asset id is empty.
 	"""
@@ -2943,6 +3064,10 @@ type DaiImportResult {
 A row of an operator device import.
 """
 input DaiImportRowInput {
+	"""
+	The machine account to set; null or empty preserves current marks.
+	"""
+	machineAccount: String
 	"""
 	The operator asset id; required, and unique within the customer.
 	"""
@@ -3053,6 +3178,60 @@ type DaiKindReceipt {
 	sensor: String
 }
 
+type DaiLogon {
+	date: String!
+	sourceSubject: String!
+	targetSubject: String
+	protocol: DaiLogonProtocol!
+	success: StringNumber!
+	failure: StringNumber!
+	unknown: StringNumber!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+}
+
+type DaiLogonConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiLogonEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiLogon!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiLogonEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiLogon!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+enum DaiLogonProtocol {
+	KERBEROS
+	NTLM
+	RDP
+	LDAP
+	HTTP
+	FTP
+}
+
 """
 An mDNS advertisement attached to a device.
 """
@@ -3103,6 +3282,31 @@ enum DaiNameSource {
 	A name an operator set.
 	"""
 	OPERATOR
+}
+
+type DaiNetbiosLearned {
+	domain: String!
+	realm: String!
+	users: Int!
+	proposed: Boolean!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+}
+
+type DaiNetbiosRealm {
+	domain: String!
+	realm: String!
+}
+
+input DaiNetbiosRealmInput {
+	domain: String!
+	realm: String!
+}
+
+type DaiNetbiosRealms {
+	revision: StringNumber!
+	entries: [DaiNetbiosRealm!]!
+	learned: [DaiNetbiosLearned!]!
 }
 
 """
@@ -3477,6 +3681,13 @@ type DaiResolvedClassification {
 }
 
 """
+An account a search matched.
+"""
+type DaiSearchAccount {
+	accountId: ID!
+}
+
+"""
 A device a search matched.
 """
 type DaiSearchDevice {
@@ -3535,6 +3746,7 @@ enum DaiSearchMatchKind {
 	A name returned by an active query for an IP device.
 	"""
 	ACTIVE_QUERY_NAME
+	ACCOUNT
 }
 
 type DaiSearchResult {
@@ -3551,7 +3763,7 @@ type DaiSearchResult {
 """
 What a search match names.
 """
-union DaiSearchTarget = DaiSearchDevice | DaiSearchIpDevice
+union DaiSearchTarget = DaiSearchDevice | DaiSearchIpDevice | DaiSearchAccount
 
 type DaiSensorCollection {
 	sensor: String!
@@ -9061,6 +9273,28 @@ type Mutation {
 	"""
 	removeDaiService(customerId: ID!, deviceId: ID!, port: Int!, protocol: Int!): Boolean!
 	"""
+	Edits kind or privilege given the stored revision and returns the stored row.
+	Requires at least one edit. Machine account kinds cannot be edited.
+	Refused while customer data deletion is in progress.
+	"""
+	updateDaiAccount(customerId: ID!, accountId: ID!, revision: StringNumber!, kind: DaiAccountKindInput, privileged: Boolean): DaiAccount!
+	"""
+	Sets the device's only machine account, trimmed and ASCII-uppercased.
+	The store requires NAME$@REALM, with a single name component of at least
+	two characters and a nonempty realm. Refused during customer data deletion.
+	"""
+	setDaiDeviceMachineAccount(customerId: ID!, deviceId: ID!, version: StringNumber!, account: String!): Boolean!
+	"""
+	Removes every machine account mark on the device.
+	Refused during customer data deletion.
+	"""
+	removeDaiDeviceMachineAccount(customerId: ID!, deviceId: ID!, version: StringNumber!): Boolean!
+	"""
+	Replaces operator mappings given the stored revision and returns the new revision.
+	Refused during customer data deletion.
+	"""
+	replaceDaiNetbiosRealms(customerId: ID!, revision: StringNumber!, entries: [DaiNetbiosRealmInput!]!): StringNumber!
+	"""
 	Ignores the candidate range `range` for the customer, recording the
 	time and `account`, and returns the range normalized to its network
 	address.
@@ -11260,10 +11494,29 @@ type Query {
 	its IP device rows), a MAC as `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`
 	or `aabb.ccdd.eeff` in any case, an operator asset id, a current or
 	old device id, and a case-insensitive substring of a device name.
-	Accounts are not searched. At most 100 matches are returned, with
-	`truncated` set if there were more.
+	With includeAccounts, canonical names and forms match substrings ignoring
+	case, with at least two characters and exact matches first. At most 20
+	accounts fit within the 100-match total; device matches never displace them.
+	`truncated` is set if there were more.
 	"""
-	daiSearch(customerId: ID!, text: String!): DaiSearchResult!
+	daiSearch(customerId: ID!, text: String!, includeAccounts: Boolean! = false): DaiSearchResult!
+	"""
+	Returns accounts matching the filter, ordered by account id.
+	"""
+	daiAccounts(customerId: ID!, filter: DaiAccountFilterInput, after: String, before: String, first: Int, last: Int): DaiAccountConnection!
+	"""
+	Returns account detail, following old ids, or null for an unknown account.
+	"""
+	daiAccount(customerId: ID!, accountId: ID!): DaiAccountDetail
+	"""
+	Returns one lookup per input id, preserving order and duplicates.
+	Follows aliases; malformed or unknown ids have a null account. At most 1,000 ids.
+	"""
+	daiAccountsById(customerId: ID!, accountIds: [ID!]!): [DaiAccountLookup!]!
+	"""
+	Returns operator mappings and learned proposals in stored order.
+	"""
+	daiNetbiosRealms(customerId: ID!): DaiNetbiosRealms!
 	"""
 	The customer's device identification collection status now.
 	"""

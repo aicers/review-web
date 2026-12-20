@@ -89,9 +89,12 @@ impl DaiOperatorMutation {
                     rows_at_unstored.push(at_unstored);
                     (row, None)
                 }
-                Err(error) => {
+                Err(mut error) => {
                     rows_at_unstored.push(Vec::new());
-                    (placeholder(&error.asset_id), Some(error))
+                    (
+                        placeholder(&error.asset_id, error.machine_account.take()),
+                        Some(error),
+                    )
                 }
             })
             .unzip();
@@ -412,7 +415,10 @@ fn import_from(
         return Err("review-database answered a different number of rows".into());
     }
     for row in request.iter_mut().skip(done) {
-        *row = placeholder(&std::mem::take(&mut row.asset_id));
+        *row = placeholder(
+            &std::mem::take(&mut row.asset_id),
+            row.machine_account.take(),
+        );
     }
     Ok(outcomes.into_iter().skip(done).collect())
 }
@@ -438,10 +444,11 @@ fn put_site(row: &mut DaiImportRow, at: &[usize], token: &str) {
 /// refused or one already imported: one it is sure to refuse, for an empty or
 /// repeated asset id or else for its MAC, writing nothing, and that still
 /// takes the row's place in the request, so a later row repeating its asset
-/// id is refused as such.
-fn placeholder(asset_id: &str) -> DaiImportRow {
+/// id or machine account is refused as such.
+fn placeholder(asset_id: &str, machine_account: Option<String>) -> DaiImportRow {
     DaiImportRow {
         asset_id: asset_id.to_string(),
+        machine_account,
         macs: vec![Vec::new()],
         ..DaiImportRow::default()
     }
@@ -450,6 +457,8 @@ fn placeholder(asset_id: &str) -> DaiImportRow {
 /// A row of an operator device import.
 #[derive(InputObject)]
 struct DaiImportRowInput {
+    /// The machine account to set; null or empty preserves current marks.
+    machine_account: Option<String>,
     /// The operator asset id; required, and unique within the customer.
     asset_id: String,
     /// The operator name; null or empty for none.
@@ -470,6 +479,7 @@ impl DaiImportRowInput {
     fn parse(self, site_in_use: &SiteInUse) -> Result<(DaiImportRow, Vec<usize>), ParsedRowError> {
         let refuse = |reason, message| ParsedRowError {
             asset_id: self.asset_id.clone(),
+            machine_account: self.machine_account.clone(),
             reason,
             message,
         };
@@ -508,6 +518,7 @@ impl DaiImportRowInput {
             macs,
             fixed_ips,
             memo: self.note,
+            machine_account: self.machine_account,
         };
         Ok((row, at_unstored))
     }
@@ -565,6 +576,7 @@ struct DaiIdentifierInput {
 
 /// A row this layer could not parse.
 struct ParsedRowError {
+    machine_account: Option<String>,
     asset_id: String,
     reason: DaiImportErrorReason,
     message: String,
@@ -588,6 +600,9 @@ enum DaiImportOutcomeKind {
 /// Why an import row was refused.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 enum DaiImportErrorReason {
+    InvalidMachineAccount,
+    MachineAccountHeld,
+    DuplicateMachineAccount,
     /// The asset id is empty.
     EmptyAssetId,
     /// An earlier row of the request has the asset id.
@@ -640,6 +655,16 @@ impl From<DaiImportRowError> for DaiImportError {
     fn from(error: DaiImportRowError) -> Self {
         let message = error.to_string();
         let (reason, device_ids) = match error {
+            DaiImportRowError::InvalidMachineAccount => {
+                (DaiImportErrorReason::InvalidMachineAccount, Vec::new())
+            }
+            DaiImportRowError::DuplicateMachineAccount => {
+                (DaiImportErrorReason::DuplicateMachineAccount, Vec::new())
+            }
+            DaiImportRowError::MachineAccountHeld { device } => (
+                DaiImportErrorReason::MachineAccountHeld,
+                vec![ID(device.to_string())],
+            ),
             DaiImportRowError::EmptyAssetId => (DaiImportErrorReason::EmptyAssetId, Vec::new()),
             DaiImportRowError::DuplicateAssetId { .. } => {
                 (DaiImportErrorReason::DuplicateAssetId, Vec::new())
