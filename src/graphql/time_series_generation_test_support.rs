@@ -10,8 +10,8 @@ use std::{
 use review_database::{
     Agent, AgentKind, AgentStatus, CounterpartScope, EndpointRole, GroupByUnit, HostNetworkGroup,
     Lifecycle, Measure, ModelInstance, ModelMethod, NewTimeSeriesGenerationPolicy,
-    NewTrainingDefinition, Node, NodeProfile, NodeUpdate, OwnedNetwork, RawEventKind, SlotSize,
-    Store, TimeSeriesGenerationPolicy, TimeSeriesTypeRef, WindowSize, event::NetworkType,
+    NewTrainingDefinition, Node, NodeProfile, NodeUpdate, OwnedNetwork, PolicyState, RawEventKind,
+    SlotSize, Store, TimeSeriesGenerationPolicy, TimeSeriesTypeRef, WindowSize, event::NetworkType,
 };
 use tempfile::TempDir;
 
@@ -173,6 +173,34 @@ pub(super) fn type_ref(id: &str, version: u32) -> TimeSeriesTypeRef {
     TimeSeriesTypeRef {
         id: id.to_string(),
         version,
+    }
+}
+
+/// Returns a policy `id`, not stored, of the default shape reading
+/// `sensors`: the value a completion lookup returns for a test that needs no
+/// store.
+pub(super) fn policy_value(id: u32, sensors: &[&str]) -> TimeSeriesGenerationPolicy {
+    let shape = PolicyShape::default();
+    TimeSeriesGenerationPolicy {
+        id,
+        name: format!("policy {id}"),
+        raw_event_kind: shape.raw_event_kind,
+        measure: shape.measure,
+        group_by: shape.group_by,
+        group_by_unit: shape.group_by_unit,
+        counterpart_scope: shape.counterpart_scope,
+        slot_size: shape.slot_size,
+        window_size: shape.window_size,
+        utc_offset: shape.utc_offset,
+        src_ip: None,
+        dst_ip: None,
+        sensors: sensors.iter().map(ToString::to_string).collect(),
+        time_series_type: None,
+        customer_id: POLICY_CUSTOMER,
+        state: PolicyState::Fixed,
+        assignee: None,
+        data_store: None,
+        creation_time: jiff::Timestamp::UNIX_EPOCH,
     }
 }
 

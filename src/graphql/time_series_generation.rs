@@ -39,7 +39,8 @@ pub(super) use self::node_apply::{
     refresh_data_stores,
 };
 pub(super) use self::policy_source::{
-    CustomKeys, ShapeReference, check_policy_sources, policy_id, time_series_type_of, trained_shape,
+    CustomKeys, ShapeReference, check_hog_sources, check_policy_sources, policy_id,
+    time_series_type_of, trained_shape,
 };
 
 const NO_SUCH_POLICY: &str = "no such time series generation policy";
@@ -303,6 +304,9 @@ pub(super) enum TimeSeriesGenerationPolicyUseKind {
     Definition,
     /// A detector of a timeseries model.
     Detector,
+    /// A Semi-supervised Engine (Hog) agent whose applied or pending
+    /// document selects the policy in its `time_series_sources`.
+    HogInstance,
     /// A timeseries model trained on the policy.
     Model,
 }
@@ -311,20 +315,24 @@ pub(super) enum TimeSeriesGenerationPolicyUseKind {
 #[derive(async_graphql::SimpleObject)]
 pub(super) struct TimeSeriesGenerationPolicyUse {
     kind: TimeSeriesGenerationPolicyUseKind,
-    /// The name of the definition or the model; null for a detector.
+    /// The name of a `DEFINITION` or a `MODEL`; null for a `DETECTOR` and a
+    /// `HOG_INSTANCE`.
     name: Option<String>,
-    /// The node of a detector's engine instance; null for anything else.
+    /// The node of a `DETECTOR`'s engine instance or of a `HOG_INSTANCE`;
+    /// null for a `DEFINITION` and a `MODEL`.
     node_id: Option<ID>,
-    /// The key of a detector's engine instance agent on the node; null for
-    /// anything else.
+    /// The key, on the node, of a `DETECTOR`'s engine instance agent or of
+    /// a `HOG_INSTANCE`'s agent; null for a `DEFINITION` and a `MODEL`.
     agent_key: Option<String>,
-    /// The id of a detector; null for anything else.
+    /// The id of a `DETECTOR`; null for anything else.
     detector_id: Option<ID>,
-    /// Whether the applied document's detector names the policy; null for
-    /// anything but a detector.
+    /// For a `DETECTOR`, whether the applied document's detector names the
+    /// policy; for a `HOG_INSTANCE`, whether the agent's `config` selects
+    /// it. Null for a `DEFINITION` and a `MODEL`.
     applied: Option<bool>,
-    /// Whether the pending document's detector names the policy; null for
-    /// anything but a detector.
+    /// For a `DETECTOR`, whether the pending document's detector names the
+    /// policy; for a `HOG_INSTANCE`, whether the agent's `draft` selects
+    /// it. Null for a `DEFINITION` and a `MODEL`.
     pending: Option<bool>,
 }
 
@@ -355,6 +363,19 @@ impl From<PolicyUse> for TimeSeriesGenerationPolicyUse {
                 node_id: Some(ID(instance.node_id.to_string())),
                 agent_key: Some(instance.agent_key),
                 detector_id: Some(ID(detector_id.to_string())),
+                applied: Some(applied),
+                pending: Some(pending),
+            },
+            PolicyUse::HogInstance {
+                instance,
+                applied,
+                pending,
+            } => Self {
+                kind: TimeSeriesGenerationPolicyUseKind::HogInstance,
+                name: None,
+                node_id: Some(ID(instance.node_id.to_string())),
+                agent_key: Some(instance.agent_key),
+                detector_id: None,
                 applied: Some(applied),
                 pending: Some(pending),
             },
@@ -473,10 +494,13 @@ impl Policy {
     }
 
     /// What uses the policy by naming its ID as a source: timeseries
-    /// training definitions, in name order; detectors of timeseries models
-    /// in an applied or pending engine document, by node, agent and detector;
-    /// and timeseries models trained on it, in name order. A policy in use
-    /// cannot be unassigned or removed.
+    /// training definitions (`DEFINITION`), in name order; detectors of
+    /// timeseries models in an applied or pending engine document
+    /// (`DETECTOR`), by node, agent and detector; Semi-supervised Engine
+    /// (Hog) agents whose `config` or `draft` selects it in
+    /// `time_series_sources` (`HOG_INSTANCE`), by node, then agent key; and
+    /// timeseries models trained on it (`MODEL`), in name order. A policy in
+    /// use cannot be unassigned or removed.
     async fn used_by(&self, ctx: &Context<'_>) -> Result<Vec<TimeSeriesGenerationPolicyUse>> {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
@@ -641,18 +665,21 @@ pub(super) fn generators_of_customer(
     Ok(generators)
 }
 
-/// Returns the sensors of every stored time series generation policy, by
-/// ID: the policy lookup an engine document's completion takes, which fills
-/// the `source_sensors` of a detector of a time-series-type model.
+/// Returns every stored time series generation policy, by ID: the policy
+/// lookup an engine document's completion takes, which fills the
+/// `source_sensors` of a detector of a time-series-type model and the
+/// `time_series_policies` of a Semi-supervised Engine document.
 ///
 /// # Errors
 ///
 /// Returns an error if the policy table cannot be read.
-pub(super) fn policy_sensors(store: &Store) -> anyhow::Result<HashMap<u32, Vec<String>>> {
+pub(super) fn stored_policies(
+    store: &Store,
+) -> anyhow::Result<HashMap<u32, review_database::TimeSeriesGenerationPolicy>> {
     store
         .time_series_generation_policy_map()
         .iter(Direction::Forward, None)
-        .map(|entry| entry.map(|policy| (policy.id, policy.sensors)))
+        .map(|entry| entry.map(|policy| (policy.id, policy)))
         .collect()
 }
 

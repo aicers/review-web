@@ -972,6 +972,10 @@ mod tests {
                 "ARP_DHCP_MISMATCH",
                 "ROGUE_DHCP_SERVER",
                 "WINDOW_OUTLIER",
+                "WINDOW_CLUSTER_NOVELTY",
+                "WINDOW_CLUSTER_SHIFT",
+                "TIME_OF_WEEK_DEVIATION",
+                "TIME_SERIES_FIRST_SEEN",
             ]
             .iter()
             .any(|model| entry["detectionModel"] == *model)
@@ -988,17 +992,19 @@ mod tests {
                 "{entry}"
             );
         }
+        let time_series_values = serde_json::json!([
+            enabled,
+            {
+                "name": "pcap_sessions", "valueType": "INTEGER", "defaultValue": "100",
+                "min": "1", "max": "1000", "minExclusive": false, "cells": null,
+            }
+        ]);
         for (model, values) in [
-            (
-                "WINDOW_OUTLIER",
-                serde_json::json!([
-                    enabled,
-                    {
-                        "name": "pcap_sessions", "valueType": "INTEGER", "defaultValue": "100",
-                        "min": "1", "max": "1000", "minExclusive": false, "cells": null,
-                    }
-                ]),
-            ),
+            ("WINDOW_OUTLIER", time_series_values.clone()),
+            ("WINDOW_CLUSTER_NOVELTY", time_series_values.clone()),
+            ("WINDOW_CLUSTER_SHIFT", time_series_values.clone()),
+            ("TIME_OF_WEEK_DEVIATION", time_series_values.clone()),
+            ("TIME_SERIES_FIRST_SEEN", time_series_values),
             ("FAR_OUTLIER", serde_json::json!([enabled])),
             // Enabling a model does not enable an indicator list or source.
             ("THREAT_FEED_MATCH", serde_json::json!([enabled])),
@@ -1027,7 +1033,7 @@ mod tests {
                 "FAR_OUTLIER",
                 vec!["HTTP", "TLS", "CONN", "DNS", "PROCESS_CREATE"],
             ),
-            ("WINDOW_OUTLIER", vec!["TLS"]),
+            ("WINDOW_OUTLIER", vec!["CONN", "DNS", "RDP", "HTTP", "TLS"]),
             ("ET_SIGNATURE", vec!["HTTP", "DNS", "TLS", "SSH", "CONN"]),
             (
                 "ET_POLICY_SIGNATURE",

@@ -2474,7 +2474,9 @@ async fn apply_fills_window_outlier_pcap_sessions_without_rewriting_the_draft() 
             assert_eq!(
                 f.stored_sections(),
                 Some(sections(
-                    "[window_outlier]\nenabled = true\npcap_sessions = 100\n"
+                    "[window_outlier]\nenabled = true\npcap_sessions = 100\n\
+                     [window_cluster_novelty]\nenabled = true\npcap_sessions = 100\n\
+                     [window_cluster_shift]\nenabled = true\npcap_sessions = 100\n"
                 )),
                 "{mutation}: {document}"
             );
@@ -2644,10 +2646,10 @@ async fn an_applied_time_series_detector_carries_the_sensors_of_its_policies() {
             })
         },
         &|id| {
-            sources
-                .iter()
-                .position(|source| *source == id.to_string())
-                .and_then(|i| p.sensors.get(i).cloned())
+            f.store()
+                .time_series_generation_policy_map()
+                .get_by_id(id)
+                .unwrap()
         },
         CompletionMode::Apply,
     )
@@ -2811,3 +2813,5 @@ async fn host_write_apply_keeps_applied_pending_scopes_and_refuses_invalid_write
     data(f.apply(f.engine_a.node_id).await);
     assert_eq!(f.refs(&f.engine_a).0, pending);
 }
+
+mod hog;

@@ -74,6 +74,10 @@ pub(super) enum DetectionModel {
     ClusterInflowSurge,
     EndpointVerdict,
     CustomerFirstSeenBinary,
+    WindowClusterNovelty,
+    WindowClusterShift,
+    TimeOfWeekDeviation,
+    TimeSeriesFirstSeen,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two

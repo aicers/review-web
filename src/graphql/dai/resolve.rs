@@ -73,7 +73,9 @@ impl DaiResolveQuery {
             .map(|failure| match failure {
                 Some(failure) => Ok(DaiResolveOutcome::Error(failure)),
                 None => match answers.next() {
-                    Some(Ok(inner)) => Ok(DaiResolveOutcome::Answer(DaiResolveSubject { inner })),
+                    Some(Ok(inner)) => Ok(DaiResolveOutcome::Answer(DaiResolveSubject {
+                        inner: Box::new(inner),
+                    })),
                     Some(Err(error)) => Ok(DaiResolveOutcome::Error(error.into())),
                     None => Err("review-database answered fewer items than it was given".into()),
                 },
@@ -275,9 +277,10 @@ impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
     }
 }
 
-/// The answer to one resolve item.
+/// The answer to one resolve item, boxed so that it does not make every
+/// [`DaiResolveOutcome`] as large as an answer.
 struct DaiResolveSubject {
-    inner: DaiResolveAnswer,
+    inner: Box<DaiResolveAnswer>,
 }
 
 #[Object(name = "DaiResolveAnswer")]

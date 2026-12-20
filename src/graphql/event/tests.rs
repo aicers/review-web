@@ -2704,6 +2704,10 @@ mod detection_event {
             "ClusterInflowSurge",
             "EndpointVerdict",
             "CustomerFirstSeenBinary",
+            "WindowClusterNovelty",
+            "WindowClusterShift",
+            "TimeOfWeekDeviation",
+            "TimeSeriesFirstSeen",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -5950,6 +5954,8 @@ mod filter_conditions {
                     | DetectionModel::SourceConcentratedOutlier
                     | DetectionModel::ClusterNovelty
                     | DetectionModel::ClusterInflowSurge
+                    | DetectionModel::WindowClusterNovelty
+                    | DetectionModel::WindowClusterShift
             ) {
                 review_database::event::LearningMethod::Unsupervised
             } else {
@@ -6558,6 +6564,8 @@ mod time_series_events {
             .await;
         assert_eq!(res.data.to_string(), r"{event: null}");
     }
+
+    mod details;
 }
 
 /// `detectionEventsByArrival` and `oldestDetectionEventTime`.

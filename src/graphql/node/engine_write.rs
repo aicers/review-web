@@ -2,8 +2,10 @@
 //! §5.11).
 //!
 //! `insertNode`, `updateNodeDraft`, `applyNode` and `applyNodeDraft` validate
-//! the Unsupervised Engine documents they write and refuse a customer or
-//! hostname change that would strand a model or a source reference. The
+//! the Unsupervised Engine documents they write, and the time series
+//! generation policies the Semi-supervised Engine documents they write select
+//! ([`hog`]), and refuse a customer or hostname change that would strand a
+//! model, a source reference or a policy selection. The
 //! steps run around the engine configuration lock: [`lookup_addrs`],
 //! [`check_agent_keys`] and [`check_duplicate_keys`] need only the request
 //! and run before it; everything else reads the store and runs with it held,
@@ -28,9 +30,20 @@ use crate::graphql::{
         indicator_not_allowed, kept_pairs, model_not_of_instance, retired_id,
     },
     refusal::{RefusalCode, refusal},
-    time_series_generation::policy_sensors,
+    time_series_generation::stored_policies,
     unsupervised::data_store_addrs,
 };
+
+mod hog;
+
+pub(super) use self::hog::{changed_hogs, validate_hog_documents};
+
+/// The root key of a Semi-supervised Engine document's list of selected time
+/// series generation policy ids.
+const TIME_SERIES_SOURCES: &str = "time_series_sources";
+/// The root key of the table of the selected policies a Semi-supervised
+/// Engine document's completion fills.
+const TIME_SERIES_POLICIES: &str = "time_series_policies";
 
 /// The refusal of a write made from a node that is no longer the stored one.
 pub(super) const STALE_NODE: &str = "the node changed since it was read; reload and retry";
@@ -131,16 +144,6 @@ pub(super) fn check_toml(text: &str) -> Result<()> {
             e.message(),
         )),
     }
-}
-
-/// Returns the agent keys of the Unsupervised Engine agents of `update`.
-pub(super) fn engine_keys(update: &NodeUpdate) -> Vec<&str> {
-    update
-        .agents
-        .iter()
-        .filter(|agent| agent.kind == AgentKind::Unsupervised)
-        .map(|agent| agent.key.as_str())
-        .collect()
 }
 
 /// Refuses, before the lock, a write that changes an agent's kind to or from
@@ -500,10 +503,9 @@ pub(super) fn store_refusal(
 ///
 /// The clustering model type of a model an Unsupervised Engine document
 /// names is that of the stored model record of that name, and none when
-/// there is no record or it cannot be read; the sensors of a policy are those
-/// of the stored policy, and none when the policies cannot be read. The
-/// completed documents only
-/// attribute the refusal; none is stored.
+/// there is no record or it cannot be read; a policy is the stored policy of
+/// that id, and none when the policies cannot be read. The completed
+/// documents only attribute the refusal; none is stored.
 pub(super) fn completion_refusal(
     error: &anyhow::Error,
     store: &Store,
@@ -517,8 +519,8 @@ pub(super) fn completion_refusal(
             .flatten()
             .map(|model| model.clustering_model_type)
     };
-    let sensors = policy_sensors(store).unwrap_or_default();
-    let policy_sensors = |id: u32| sensors.get(&id).cloned();
+    let policies = stored_policies(store).unwrap_or_default();
+    let policy = |id: u32| policies.get(&id).cloned();
     let fails_alike = |agent: &&Agent| {
         matches!(
             agent.kind,
@@ -528,7 +530,7 @@ pub(super) fn completion_refusal(
                 agent.kind,
                 config.as_ref(),
                 &model_type,
-                &policy_sensors,
+                &policy,
                 CompletionMode::Apply,
             )
             .err()
@@ -564,9 +566,12 @@ pub(super) fn completion_refusal(
 /// extension `agentKey`.
 ///
 /// `field` is the dotted path of the offending part, empty for a document
-/// that does not parse. `value` is the parser's message for such a
-/// document, the offending value as TOML for a value of the wrong type or
-/// out of range, and empty otherwise.
+/// that does not parse; for a `time_series_sources` that is not an array, an
+/// entry of it that is not a string, or a `time_series_policies` that is not
+/// a table, it is `time_series_sources`, `time_series_sources[<j>]` or
+/// `time_series_policies`. `value` is the parser's message for a document
+/// that does not parse, the offending value as TOML for a value of the wrong
+/// type or out of range, and empty otherwise.
 ///
 /// The errors that only an Unsupervised Engine document yields map as
 /// [`unsupervised_refusal`] maps them; completion of a Semi-supervised
@@ -617,6 +622,21 @@ pub(super) fn detection_models_refusal(
             format!("{SECTION}.{section}.{key}"),
             value.clone(),
         ),
+        DetectionModelsSectionError::TimeSeriesSourcesNotAnArray => (
+            RefusalCode::InvalidDocument,
+            TIME_SERIES_SOURCES.to_string(),
+            root_value(document, TIME_SERIES_SOURCES, None).unwrap_or_default(),
+        ),
+        DetectionModelsSectionError::TimeSeriesSourceNotAString { index } => (
+            RefusalCode::InvalidDocument,
+            format!("{TIME_SERIES_SOURCES}[{index}]"),
+            root_value(document, TIME_SERIES_SOURCES, Some(*index)).unwrap_or_default(),
+        ),
+        DetectionModelsSectionError::TimeSeriesPoliciesNotATable => (
+            RefusalCode::InvalidDocument,
+            TIME_SERIES_POLICIES.to_string(),
+            root_value(document, TIME_SERIES_POLICIES, None).unwrap_or_default(),
+        ),
         DetectionModelsSectionError::EntryNotATable { .. }
         | DetectionModelsSectionError::Cell(_)
         | DetectionModelsSectionError::DetectorsNotAnArrayOfTables
@@ -658,6 +678,18 @@ fn operator_value(document: &str, section: &str, key: &str) -> Option<String> {
     Some(value.to_string().trim().to_string())
 }
 
+/// Returns the value of the root key `key` of `document`, or of its entry at
+/// `index`, written as a TOML value, or `None` if there is none.
+fn root_value(document: &str, key: &str, index: Option<usize>) -> Option<String> {
+    let table = document.parse::<toml::Table>().ok()?;
+    let value = table.get(key)?;
+    let value = match index {
+        Some(index) => value.as_array()?.get(index)?,
+        None => value,
+    };
+    Some(value.to_string().trim().to_string())
+}
+
 /// Returns the last detector that `matches`, with its index: for a repeated
 /// id or model, the detector that repeats it.
 fn find_detector(
@@ -686,8 +718,11 @@ fn unnamed(code: RefusalCode, value: &str) -> Error {
 /// (`None` for a new node) whose resulting profile is `resulting`, from the
 /// stored applied profile `applied`, with the lock held.
 ///
-/// `engines` are the agent keys of the node's Unsupervised Engine agents after
-/// the write; the store detaches the records of one the write removes.
+/// `agents` are the node's agents after the write. A customer change is
+/// refused while one of its Unsupervised Engine agents owns a model or a
+/// training definition (the store detaches the records of one the write
+/// removes), and while one of its Semi-supervised Engine agents selects a
+/// stored time series generation policy in its `config` or `draft`.
 ///
 /// # Errors
 ///
@@ -696,7 +731,7 @@ fn unnamed(code: RefusalCode, value: &str) -> Error {
 pub(super) fn check_node_guards(
     store: &Store,
     node_id: Option<u32>,
-    engines: &[&str],
+    agents: &[Agent],
     applied: Option<&NodeProfile>,
     resulting: Option<&NodeProfile>,
     system_admin: bool,
@@ -704,7 +739,13 @@ pub(super) fn check_node_guards(
     let customer_changed =
         applied.map(|profile| profile.customer_id) != resulting.map(|profile| profile.customer_id);
     if customer_changed && let Some(node_id) = node_id {
-        check_owned_models(store, node_id, engines)?;
+        let engines: Vec<&str> = agents
+            .iter()
+            .filter(|agent| agent.kind == AgentKind::Unsupervised)
+            .map(|agent| agent.key.as_str())
+            .collect();
+        check_owned_models(store, node_id, &engines)?;
+        hog::check_hog_selections(store, node_id, agents)?;
     }
     match resulting.filter(|profile| !profile.hostname.is_empty()) {
         Some(resulting) => check_source_holders(store, applied, resulting, system_admin),

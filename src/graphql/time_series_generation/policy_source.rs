@@ -11,7 +11,8 @@
 
 use review_database::{
     ClusteringModelTypeRef, CounterpartScope, EndpointRole, GroupByUnit, Measure, RawEventKind,
-    SlotSize, Store, TimeSeriesGenerationPolicy, WindowSize, time_series_type,
+    SlotSize, Store, TimeSeriesGenerationPolicy, WindowSize, event::LearningMethod, properties,
+    time_series_type,
 };
 
 use super::generator_data_store;
@@ -128,6 +129,19 @@ impl SourceRefusal {
             SourceField::Source(j) => format!("{prefix}sources[{j}]"),
             SourceField::Key(key) => format!("{prefix}{key}"),
             SourceField::DataStore => format!("{prefix}data_store.server_name"),
+        };
+        refusal(self.code, self.message, &field, self.value)
+    }
+
+    /// Returns a refusal of [`check_hog_sources`] as a GraphQL error whose
+    /// `field` is `time_series_sources[<j>]` for an entry and `giganto_name`
+    /// for the Data Store.
+    #[must_use]
+    pub(in crate::graphql) fn into_hog_error(self) -> async_graphql::Error {
+        let field = match self.field {
+            SourceField::Source(j) => format!("time_series_sources[{j}]"),
+            SourceField::Key(key) => key.to_string(),
+            SourceField::DataStore => "giganto_name".to_string(),
         };
         refusal(self.code, self.message, &field, self.value)
     }
@@ -268,8 +282,19 @@ pub(in crate::graphql) fn check_policy_sources(
         return Ok(Some(refused));
     }
 
+    check_data_stores(store, &policies, server_name)
+}
+
+/// Returns the refusal of steps 5 and 6 of [`check_policy_sources`] for
+/// `policies`, read from the Data Store `server_name`; `None` if every one
+/// is kept in it.
+fn check_data_stores(
+    store: &Store,
+    policies: &[TimeSeriesGenerationPolicy],
+    server_name: &str,
+) -> anyhow::Result<Option<SourceRefusal>> {
     let mut generators = Vec::with_capacity(policies.len());
-    for policy in &policies {
+    for policy in policies {
         match applied_giganto_name(store, policy)? {
             Some(giganto_name) => generators.push(giganto_name),
             None => {
@@ -312,6 +337,127 @@ pub(in crate::graphql) fn check_policy_sources(
         }));
     }
     Ok(None)
+}
+
+/// Applies the selection rule of a Semi-supervised Engine (Hog) document to
+/// its `time_series_sources` entries `sources`, for the customer
+/// `customer_id` (`None` for a node with no applied profile) and the Hog's
+/// Data Store `giganto_name`, with the engine configuration lock held.
+///
+/// In this order:
+///
+/// 1. Entry by entry, in order: the entry is the canonical decimal ID of a
+///    time series generation policy of the customer that has an assignee,
+///    otherwise `SOURCE_NOT_ALLOWED` at the entry, the first entry with no
+///    customer; it repeats no earlier entry, otherwise `DUPLICATE_ENTRY` at
+///    the entry; and the policy was made from a time-series type of the
+///    catalog whose detection models include one the Semi-supervised Engine
+///    runs, otherwise `SOURCES_INCOMPATIBLE` at the entry, a custom policy
+///    included.
+/// 2. With any entry, the Data Store rule of steps 5 and 6 of
+///    [`check_policy_sources`] against `giganto_name`, refused at
+///    [`SourceField::DataStore`].
+///
+/// Unlike a detector's sources, the policies need no common shape.
+///
+/// Returns the stored policies the entries name, in order, or `Some`
+/// refusal.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be read.
+pub(in crate::graphql) fn check_hog_sources(
+    store: &Store,
+    customer_id: Option<u32>,
+    sources: &[String],
+    giganto_name: &str,
+) -> anyhow::Result<Result<Vec<TimeSeriesGenerationPolicy>, SourceRefusal>> {
+    let map = store.time_series_generation_policy_map();
+    let mut policies: Vec<TimeSeriesGenerationPolicy> = Vec::with_capacity(sources.len());
+    for (j, source) in sources.iter().enumerate() {
+        let refused = |code: RefusalCode, message: String| SourceRefusal {
+            code,
+            message,
+            field: SourceField::Source(j),
+            value: source.clone(),
+        };
+        let Some(customer_id) = customer_id else {
+            return Ok(Err(refused(
+                RefusalCode::SourceNotAllowed,
+                "the node has no applied profile, so its Semi-supervised Engine document can \
+                 select no time series generation policy"
+                    .to_string(),
+            )));
+        };
+        let policy = match policy_id(source) {
+            Some(id) => map.get_by_id(id)?,
+            None => None,
+        };
+        let Some(policy) = policy.filter(|policy| policy.customer_id == customer_id) else {
+            return Ok(Err(refused(
+                RefusalCode::SourceNotAllowed,
+                format!(
+                    "{source:?} is not a time series generation policy of customer {customer_id}"
+                ),
+            )));
+        };
+        if policy.assignee.is_none() {
+            return Ok(Err(refused(
+                RefusalCode::SourceNotAllowed,
+                format!(
+                    "time series generation policy {} has no assignee",
+                    policy.id
+                ),
+            )));
+        }
+        if sources
+            .get(..j)
+            .is_some_and(|earlier| earlier.contains(source))
+        {
+            return Ok(Err(refused(
+                RefusalCode::DuplicateEntry,
+                format!("time series generation policy {source:?} is selected twice"),
+            )));
+        }
+        if !has_semi_supervised_model(&policy) {
+            let made_from = match &policy.time_series_type {
+                Some(of) => format!("time-series type {:?}", of.id),
+                None => "no time-series type".to_string(),
+            };
+            return Ok(Err(refused(
+                RefusalCode::SourcesIncompatible,
+                format!(
+                    "time series generation policy {} was made from {made_from}, which has no \
+                     detection model of the Semi-supervised Engine",
+                    policy.id
+                ),
+            )));
+        }
+        policies.push(policy);
+    }
+    if policies.is_empty() {
+        return Ok(Ok(policies));
+    }
+    Ok(match check_data_stores(store, &policies, giganto_name)? {
+        Some(refused) => Err(refused),
+        None => Ok(policies),
+    })
+}
+
+/// Returns whether `policy` was made from a time-series type of the catalog,
+/// at any version, whose detection models include a model the
+/// Semi-supervised Engine runs, by the detection model property table.
+fn has_semi_supervised_model(policy: &TimeSeriesGenerationPolicy) -> bool {
+    policy
+        .time_series_type
+        .as_ref()
+        .and_then(|of| time_series_type(&of.id))
+        .is_some_and(|ts_type| {
+            ts_type
+                .detection_models
+                .iter()
+                .any(|model| properties(*model).learning_method == LearningMethod::SemiSupervised)
+        })
 }
 
 /// Returns the refusal of step 2 of [`check_policy_sources`] for the

@@ -401,6 +401,10 @@ impl DaiDeviceFilterInput {
                 .map(|network| parse_network(network, "network"))
                 .transpose()?,
             seen: self.seen.map(DaiTimeRangeInput::parse).transpose()?,
+            device_types: None,
+            os_families: None,
+            vendor: None,
+            type_unknown: None,
         })
     }
 }
@@ -662,6 +666,8 @@ enum DaiChangeSource {
     Operator,
     /// Retention.
     Expiry,
+    /// The applied classification pack changed.
+    RuleRecompute,
 }
 
 /// The side of a software string.
@@ -1024,6 +1030,9 @@ impl DaiChangeEntry<'_> {
             review_database::DaiChangeSource::Import => DaiChangeSource::Import,
             review_database::DaiChangeSource::Operator => DaiChangeSource::Operator,
             review_database::DaiChangeSource::Expiry => DaiChangeSource::Expiry,
+            review_database::DaiChangeSource::RuleRecompute { .. } => {
+                DaiChangeSource::RuleRecompute
+            }
         }
     }
 

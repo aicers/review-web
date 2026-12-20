@@ -170,7 +170,16 @@ async fn server_daily_tls_and_a_hog_only_type_are_returned() {
     assert_eq!(tls["slotSize"], "FIVE_MINUTES");
     assert_eq!(tls["windowSize"], "ONE_DAY");
     assert_eq!(tls["threatRole"], "TARGET");
-    assert_eq!(tls["detectionModels"], json!(["WINDOW_OUTLIER"]));
+    assert_eq!(
+        tls["detectionModels"],
+        json!([
+            "WINDOW_OUTLIER",
+            "WINDOW_CLUSTER_NOVELTY",
+            "WINDOW_CLUSTER_SHIFT",
+            "TIME_OF_WEEK_DEVIATION",
+            "TIME_SERIES_FIRST_SEEN"
+        ])
+    );
     assert_ne!(tls["fixedValues"], json!([]));
 
     let rdp = entry("host_daily_rdp");
