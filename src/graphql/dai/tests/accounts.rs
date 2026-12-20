@@ -3,6 +3,7 @@
 //! Coverage includes exact stored forms and order, direct removal of a linked
 //! machine account independently of replacement, and complete refusal messages,
 //! extensions and import error objects with private-value checks.
+use async_graphql::connection::{CursorType, OpaqueCursor};
 use review_database::{DaiAccountFilter, DaiPageDirection, DaiPageRequest};
 use review_protocol::types::DaiObservationKind as Kind;
 use serde_json::{Value, json};
@@ -599,6 +600,11 @@ async fn netbios_replace_refusals_and_aliases() {
 
 #[tokio::test]
 async fn logons_page_without_gaps_and_use_the_request_utc_window() {
+    const NAME: &str = "PRIVATE-LOGON-USER@PRIVATE.EXAMPLE";
+    const FORM: &str = "PRIVATE\\private-logon-user";
+    const MACHINE: &str = "PRIVATE-LOGON-PC$@PRIVATE.EXAMPLE";
+    const SEARCH: &str = "private-logon-search-text";
+
     let schema = TestSchema::new().await;
     let (mut agent, _) = collecting(&schema);
     let time = agent.at(1);
@@ -677,6 +683,23 @@ async fn logons_page_without_gaps_and_use_the_request_utc_window() {
         "The value of first and last must be within 0-100",
         &Value::Null,
         &["logon-user", "LOGON-USER"],
+    );
+
+    let payload = serde_json::to_vec(&json!({
+        "name": NAME,
+        "form": FORM,
+        "machineAccount": MACHINE,
+        "search": SEARCH,
+    }))
+    .unwrap();
+    // The outer cursor is valid; its object payload cannot be a logon-key tuple.
+    let after = OpaqueCursor(payload).encode_cursor();
+    let error = refused(&schema, &query(&format!(r#"after: "{after}""#))).await;
+    assert_refusal(
+        &error,
+        "invalid cursor",
+        &Value::Null,
+        &[NAME, FORM, MACHINE, SEARCH],
     );
 }
 
