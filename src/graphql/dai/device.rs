@@ -403,6 +403,7 @@ impl DaiDeviceFilterInput {
                 .map(|network| parse_network(network, "network"))
                 .transpose()?,
             seen: self.seen.map(DaiTimeRangeInput::parse).transpose()?,
+            roles: None,
             device_types: None,
             os_families: None,
             vendor: None,
@@ -1063,6 +1064,22 @@ impl DaiChangeEntry<'_> {
         }
     }
 
+    async fn from_pack_version(&self) -> Option<String> {
+        match self.inner.source {
+            review_database::DaiChangeSource::RuleRecompute { from, .. } => {
+                from.map(|v| v.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    async fn to_pack_version(&self) -> Option<String> {
+        match self.inner.source {
+            review_database::DaiChangeSource::RuleRecompute { to, .. } => Some(to.to_string()),
+            _ => None,
+        }
+    }
+
     /// The observation kind of a change an observation made.
     async fn observation_kind(&self) -> Option<DaiObservationKind> {
         match self.inner.source {
@@ -1235,5 +1252,67 @@ impl DaiSearchIpDevice {
 
     async fn last_seen(&self) -> Timestamp {
         timestamp(self.last_seen)
+    }
+}
+
+#[cfg(test)]
+mod pack_change_tests {
+    use super::*;
+
+    struct ChangeQuery(DaiDeviceChange);
+    #[Object]
+    impl ChangeQuery {
+        async fn change(&self) -> DaiChangeEntry<'_> {
+            DaiChangeEntry { inner: &self.0 }
+        }
+    }
+
+    #[tokio::test]
+    async fn pack_versions_follow_only_recompute() {
+        use review_database::DaiChangeSource as Source;
+        let to = "20261218.2".parse().unwrap();
+        let from = "20261218.1".parse().unwrap();
+        for source in [
+            Source::RuleRecompute {
+                from: Some(from),
+                to,
+            },
+            Source::RuleRecompute { from: None, to },
+            Source::Import,
+            Source::Operator,
+            Source::Expiry,
+            Source::Observation(None),
+        ] {
+            let inner = DaiDeviceChange {
+                version: 1,
+                kind: review_database::DaiChangeKind::Changed,
+                related_device: None,
+                fields: vec![],
+                time: 0,
+                source,
+            };
+            let schema = async_graphql::Schema::build(
+                ChangeQuery(inner),
+                async_graphql::EmptyMutation,
+                async_graphql::EmptySubscription,
+            )
+            .finish();
+            let response = schema
+                .execute("{ change { source fromPackVersion toPackVersion } }")
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let value = response.data.into_json().unwrap();
+            if let Source::RuleRecompute { from, to } = source {
+                assert_eq!(value["change"]["source"], "RULE_RECOMPUTE");
+                assert_eq!(
+                    value["change"]["fromPackVersion"],
+                    serde_json::json!(from.map(|v| v.to_string()))
+                );
+                assert_eq!(value["change"]["toPackVersion"], to.to_string());
+            } else {
+                assert!(value["change"]["fromPackVersion"].is_null());
+                assert!(value["change"]["toPackVersion"].is_null());
+            }
+        }
     }
 }

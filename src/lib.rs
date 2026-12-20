@@ -59,7 +59,8 @@ use crate::backend::{
     SharedAgentManager, SharedPackageDeployer, TrustManager,
 };
 use crate::ingress::{
-    IndicatorListLimit, PackageUploadLimit, SignatureSourceLimit, TrustGenerationLimit,
+    DaiClassificationPackLimit, IndicatorListLimit, PackageUploadLimit, SignatureSourceLimit,
+    TrustGenerationLimit,
 };
 
 const ERR_MTLS_REQUIRED: &str = "mTLS is required";
@@ -143,6 +144,9 @@ const _: () =
 /// sized to the fetcher's 64 MiB fetch cap.
 pub const DEFAULT_SIGNATURE_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The default inclusive classification pack upload limit (64 MiB).
+pub const DEFAULT_DAI_CLASSIFICATION_PACK_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The default indicator-list upload cap: 64 MiB, the same as a fetched feed
 /// may be.
 pub const DEFAULT_INDICATOR_LIST_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -201,6 +205,9 @@ pub struct ServerConfig {
     /// this many bytes is accepted; one byte more is refused mid-stream with
     /// `413`.
     pub signature_source_max_bytes: u64,
+    /// The inclusive classification pack byte limit; the shipped default is
+    /// [`DEFAULT_DAI_CLASSIFICATION_PACK_MAX_BYTES`].
+    pub dai_classification_pack_max_bytes: u64,
     /// The effective maximum indicator-list request-body size in bytes.
     ///
     /// The shipped default is [`DEFAULT_INDICATOR_LIST_MAX_BYTES`]. Exactly
@@ -300,6 +307,9 @@ where
                 .layer(Extension(schema.clone()))
                 .layer(Extension(store.clone()))
                 .layer(Extension(Arc::clone(&agent_manager)))
+                .layer(Extension(DaiClassificationPackLimit(
+                    config.dai_classification_pack_max_bytes,
+                )))
                 .layer(Extension(SignatureSourceLimit(
                     config.signature_source_max_bytes,
                 )))
