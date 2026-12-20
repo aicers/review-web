@@ -1,7 +1,8 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
 //! customer, point-in-time resolve, the device list and the IP device rows,
 //! the device detail and search, the operator device operations, the
-//! collection status and the candidate unregistered ranges.
+//! collection status and the candidate unregistered ranges, account reads and
+//! edits, device machine account marks and `NetBIOS` realm mappings.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -16,10 +17,12 @@
 //! `CUSTOMER_DELETION_IN_PROGRESS` while that customer's data deletion is
 //! unfinished.
 
+mod account;
 mod active_query;
 mod classification;
 mod collection;
 mod device;
+mod netbios;
 mod operator;
 mod pack;
 mod resolve;
@@ -64,6 +67,8 @@ pub(super) struct DaiQuery(
     site::DaiSiteQuery,
     resolve::DaiResolveQuery,
     device::DaiDeviceQuery,
+    account::DaiAccountQuery,
+    netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
 );
 
@@ -75,6 +80,8 @@ pub(super) struct DaiMutation(
     settings::DaiSettingsMutation,
     site::DaiSiteMutation,
     operator::DaiOperatorMutation,
+    account::DaiAccountMutation,
+    netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
 );
 
@@ -360,6 +367,13 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Ok(refusal) => return refusal.to_string().into(),
         Err(error) => error,
     };
+    let error = match error.downcast::<review_database::DaiAccountError>() {
+        Ok(review_database::DaiAccountError::StaleRevision { stored }) => {
+            return stale_revision(stored);
+        }
+        Ok(refusal) => return refusal.to_string().into(),
+        Err(error) => error,
+    };
     let error = match error.downcast::<DaiConfigError>() {
         Ok(DaiConfigError::InvalidSettings {
             field: "observation_kinds",
@@ -377,6 +391,17 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Err(error) => error,
     };
     let error = match error.downcast::<DaiDeviceError>() {
+        Ok(DaiDeviceError::InvalidMachineAccount) => {
+            return async_graphql::Error::new("invalid machine account form")
+                .extend_with(|_, e| e.set("code", "INVALID_MACHINE_ACCOUNT"));
+        }
+        Ok(DaiDeviceError::MachineAccountHeld { device }) => {
+            return async_graphql::Error::new("machine account is held by another device")
+                .extend_with(|_, e| {
+                    e.set("code", "MACHINE_ACCOUNT_HELD");
+                    e.set("deviceId", device.to_string());
+                });
+        }
         Ok(DaiDeviceError::StaleDeviceVersion { stored }) => return stale_version(stored),
         Ok(
             refusal @ (DaiDeviceError::UnknownOsName

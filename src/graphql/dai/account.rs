@@ -1,0 +1,546 @@
+//! Account lists, detail, logons and operator account edits.
+
+use async_graphql::{
+    Context, Enum, InputObject, Object, Result, SimpleObject, StringNumber,
+    connection::{Connection, EmptyFields, OpaqueCursor},
+    types::ID,
+};
+
+use super::device::{DaiTotalCount, PageRequest, cursor_text};
+use super::{accessible_customer, dai_refusal, request_time, timestamp, writable_customer};
+use crate::graphql::{Role, RoleGuard, query_with_constraints, timestamp::Timestamp};
+fn account_id(id: &str) -> Result<uuid::Uuid> {
+    id.trim().parse().map_err(|_| "invalid account id".into())
+}
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiAccountKind")]
+enum DaiAccountKind {
+    User,
+    Service,
+    Machine,
+}
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiAccountKindSource")]
+enum DaiAccountKindSource {
+    Name,
+    Operator,
+}
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+enum DaiAccountKindInput {
+    User,
+    Service,
+}
+impl From<DaiAccountKindInput> for review_database::DaiAccountKind {
+    fn from(value: DaiAccountKindInput) -> Self {
+        match value {
+            DaiAccountKindInput::User => Self::User,
+            DaiAccountKindInput::Service => Self::Service,
+        }
+    }
+}
+#[derive(InputObject)]
+struct DaiAccountFilterInput {
+    kinds: Option<Vec<DaiAccountKind>>,
+    privileged: Option<bool>,
+    name_part: Option<String>,
+}
+impl From<DaiAccountFilterInput> for review_database::DaiAccountFilter {
+    fn from(v: DaiAccountFilterInput) -> Self {
+        Self {
+            kinds: v.kinds.map(|k| k.into_iter().map(Into::into).collect()),
+            privileged: v.privileged,
+            name_part: v.name_part,
+        }
+    }
+}
+/// The customer account queries.
+#[derive(Default)]
+pub(super) struct DaiAccountQuery;
+#[Object]
+impl DaiAccountQuery {
+    /// Returns accounts matching the filter, ordered by account id.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator)).or(RoleGuard::new(Role::SecurityManager)).or(RoleGuard::new(Role::SecurityMonitor))"
+    )]
+    #[allow(clippy::too_many_arguments)] // The customer, filter and connection arguments.
+    async fn dai_accounts(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        filter: Option<DaiAccountFilterInput>,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<OpaqueCursor<Vec<u8>>, DaiAccount, DaiTotalCount, EmptyFields>> {
+        let customer = accessible_customer(ctx, &customer_id)?;
+        let now = request_time(ctx)?;
+        query_with_constraints(after, before, first, last, |a, b, f, l| async move {
+            let request = PageRequest::new(a, b, f, l);
+            let from = request
+                .from
+                .as_deref()
+                .map(|c| account_id(cursor_text(c)?))
+                .transpose()?;
+            let store = crate::graphql::get_store(ctx)?;
+            let page = store
+                .dai_accounts(
+                    customer,
+                    &filter.map_or_default(Into::into),
+                    &request.with_key(from),
+                    now,
+                )
+                .map_err(dai_refusal)?;
+            Ok::<_, async_graphql::Error>(request.connection(
+                page,
+                |r| r.account.to_string().into_bytes(),
+                |inner| DaiAccount { inner },
+            ))
+        })
+        .await
+    }
+    /// Returns account detail, following old ids, or null for an unknown account.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator)).or(RoleGuard::new(Role::SecurityManager)).or(RoleGuard::new(Role::SecurityMonitor))"
+    )]
+    async fn dai_account(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        account_id: ID,
+    ) -> Result<Option<DaiAccountDetail>> {
+        let customer = accessible_customer(ctx, &customer_id)?;
+        let id = self::account_id(&account_id)?;
+        let now = request_time(ctx)?;
+        let store = crate::graphql::get_store(ctx)?;
+        Ok(store
+            .dai_account(customer, id, now)
+            .map_err(dai_refusal)?
+            .map(|inner| DaiAccountDetail {
+                inner,
+                customer,
+                now,
+            }))
+    }
+    /// Returns one lookup per input id, preserving order and duplicates.
+    /// Follows aliases; malformed or unknown ids have a null account. At most 1,000 ids.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator)).or(RoleGuard::new(Role::SecurityManager)).or(RoleGuard::new(Role::SecurityMonitor))"
+    )]
+    async fn dai_accounts_by_id(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        account_ids: Vec<ID>,
+    ) -> Result<Vec<DaiAccountLookup>> {
+        let customer = accessible_customer(ctx, &customer_id)?;
+        if account_ids.len() > review_database::DAI_ACCOUNTS_BY_ID_MAX_IDS {
+            return Err(review_database::DaiAccountsByIdError::TooManyIds {
+                count: account_ids.len(),
+            }
+            .to_string()
+            .into());
+        }
+        let now = request_time(ctx)?;
+        let asked: Vec<_> = account_ids
+            .into_iter()
+            .map(|id| {
+                let parsed = account_id(&id).ok();
+                (id, parsed)
+            })
+            .collect();
+        let valid: Vec<_> = asked.iter().filter_map(|(_, id)| *id).collect();
+        let store = crate::graphql::get_store(ctx)?;
+        let mut rows = store
+            .dai_accounts_by_id(customer, &valid, now)
+            .map_err(dai_refusal)?
+            .into_iter();
+        asked
+            .into_iter()
+            .map(|(asked_id, id)| {
+                let account = if id.is_some() {
+                    rows.next()
+                        .ok_or("review-database answered fewer ids than it was given")?
+                        .1
+                        .map(|inner| DaiAccount { inner })
+                } else {
+                    None
+                };
+                Ok(DaiAccountLookup { asked_id, account })
+            })
+            .collect()
+    }
+}
+#[derive(SimpleObject)]
+struct DaiAccountLookup {
+    asked_id: ID,
+    account: Option<DaiAccount>,
+}
+struct DaiAccount {
+    inner: review_database::DaiAccountListRow,
+}
+struct DaiAccountDetail {
+    inner: review_database::DaiAccountDetail,
+    customer: u32,
+    now: i64,
+}
+#[Object]
+impl DaiAccount {
+    async fn account_id(&self) -> ID {
+        ID(self.inner.account.to_string())
+    }
+    async fn alias_ids(&self) -> Vec<ID> {
+        self.inner
+            .alias_ids
+            .iter()
+            .map(|v| ID(v.to_string()))
+            .collect()
+    }
+    async fn name(&self) -> &str {
+        &self.inner.name
+    }
+    async fn kind(&self) -> DaiAccountKind {
+        self.inner.kind.into()
+    }
+    async fn kind_source(&self) -> DaiAccountKindSource {
+        self.inner.kind_source.into()
+    }
+    async fn privileged(&self) -> bool {
+        self.inner.privileged
+    }
+    async fn machine_device_id(&self) -> Option<ID> {
+        self.inner.machine_device.map(|v| ID(v.to_string()))
+    }
+    async fn first_seen(&self) -> Timestamp {
+        timestamp(self.inner.first_seen)
+    }
+    async fn last_seen(&self) -> Timestamp {
+        timestamp(self.inner.last_seen)
+    }
+    async fn revision(&self) -> StringNumber<u64> {
+        StringNumber(self.inner.revision)
+    }
+}
+#[Object]
+impl DaiAccountDetail {
+    async fn account_id(&self) -> ID {
+        ID(self.inner.row.account.to_string())
+    }
+    async fn alias_ids(&self) -> Vec<ID> {
+        self.inner
+            .row
+            .alias_ids
+            .iter()
+            .map(|v| ID(v.to_string()))
+            .collect()
+    }
+    async fn name(&self) -> &str {
+        &self.inner.row.name
+    }
+    async fn kind(&self) -> DaiAccountKind {
+        self.inner.row.kind.into()
+    }
+    async fn kind_source(&self) -> DaiAccountKindSource {
+        self.inner.row.kind_source.into()
+    }
+    async fn privileged(&self) -> bool {
+        self.inner.row.privileged
+    }
+    async fn machine_device_id(&self) -> Option<ID> {
+        self.inner.row.machine_device.map(|v| ID(v.to_string()))
+    }
+    async fn first_seen(&self) -> Timestamp {
+        timestamp(self.inner.row.first_seen)
+    }
+    async fn last_seen(&self) -> Timestamp {
+        timestamp(self.inner.row.last_seen)
+    }
+    async fn revision(&self) -> StringNumber<u64> {
+        StringNumber(self.inner.row.revision)
+    }
+    async fn requested_id(&self) -> ID {
+        ID(self.inner.requested.to_string())
+    }
+    async fn alias_followed(&self) -> bool {
+        self.inner.alias_followed
+    }
+    async fn forms(&self) -> &[String] {
+        &self.inner.forms
+    }
+    async fn bindings(&self) -> Vec<DaiAccountBinding<'_>> {
+        self.inner.bindings.iter().map(DaiAccountBinding).collect()
+    }
+    async fn device_sessions(&self) -> Vec<DaiDeviceAccountSession<'_>> {
+        self.inner
+            .device_sessions
+            .iter()
+            .map(DaiDeviceAccountSession)
+            .collect()
+    }
+    /// Returns logons in the 30 UTC days ending on the request date, newest first.
+    async fn logons(
+        &self,
+        ctx: &Context<'_>,
+        after: Option<String>,
+        first: Option<i32>,
+    ) -> Result<Connection<OpaqueCursor<Vec<u8>>, DaiLogon, DaiTotalCount, EmptyFields>> {
+        query_with_constraints(after, None, first, None, |a, b, f, l| async move {
+            let request = PageRequest::new(a, b, f, l);
+            let from = request
+                .from
+                .as_deref()
+                .map(|c| -> Result<_> {
+                    let (date, source, target, protocol): (i32, String, String, u8) =
+                        serde_json::from_slice(c).map_err(|_| "invalid cursor")?;
+                    Ok(review_database::DaiLogonKey {
+                        date,
+                        source,
+                        target,
+                        protocol,
+                    })
+                })
+                .transpose()?;
+            let store = crate::graphql::get_store(ctx)?;
+            let page = store
+                .dai_account_logons(
+                    self.customer,
+                    self.inner.account,
+                    &request.with_key(from),
+                    self.now,
+                )
+                .map_err(dai_refusal)?
+                .ok_or("account no longer exists")?;
+            Ok::<_, async_graphql::Error>(request.connection(
+                page,
+                |r| {
+                    serde_json::to_vec(&(r.key.date, &r.key.source, &r.key.target, r.key.protocol))
+                        .expect("a tuple of primitive logon key fields serializes")
+                },
+                DaiLogon,
+            ))
+        })
+        .await
+    }
+}
+struct DaiAccountBinding<'a>(&'a review_database::DaiAccountBinding);
+#[Object]
+impl DaiAccountBinding<'_> {
+    async fn site(&self) -> &str {
+        &self.0.site
+    }
+    async fn ip(&self) -> String {
+        self.0.ip.to_string()
+    }
+    async fn start(&self) -> Timestamp {
+        timestamp(self.0.start)
+    }
+    async fn end(&self) -> Option<Timestamp> {
+        self.0.end.map(timestamp)
+    }
+    async fn end_estimated(&self) -> bool {
+        self.0.end_estimated
+    }
+}
+struct DaiDeviceAccountSession<'a>(&'a review_database::DaiAccountDeviceSession);
+#[Object]
+impl DaiDeviceAccountSession<'_> {
+    async fn device_id(&self) -> ID {
+        ID(self.0.device.to_string())
+    }
+    async fn nas_id(&self) -> &str {
+        &self.0.nas_id
+    }
+    async fn nas_port(&self) -> StringNumber<u32> {
+        StringNumber(self.0.nas_port)
+    }
+    async fn nas_port_id(&self) -> &str {
+        &self.0.nas_port_id
+    }
+    async fn start(&self) -> Timestamp {
+        timestamp(self.0.start)
+    }
+    async fn end(&self) -> Option<Timestamp> {
+        self.0.end.map(timestamp)
+    }
+    async fn end_estimated(&self) -> bool {
+        self.0.end_estimated
+    }
+}
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+enum DaiLogonProtocol {
+    Kerberos,
+    Ntlm,
+    Rdp,
+    Ldap,
+    Http,
+    Ftp,
+}
+struct DaiLogon(review_database::DaiLogon);
+#[Object]
+impl DaiLogon {
+    async fn date(&self) -> Result<String> {
+        super::collection::date_text(self.0.key.date)
+    }
+    async fn source_subject(&self) -> &str {
+        &self.0.key.source
+    }
+    async fn target_subject(&self) -> Option<&str> {
+        (!self.0.key.target.is_empty()).then_some(self.0.key.target.as_str())
+    }
+    async fn protocol(&self) -> Result<DaiLogonProtocol> {
+        match self.0.key.protocol {
+            0 => Ok(DaiLogonProtocol::Kerberos),
+            1 => Ok(DaiLogonProtocol::Ntlm),
+            2 => Ok(DaiLogonProtocol::Rdp),
+            3 => Ok(DaiLogonProtocol::Ldap),
+            4 => Ok(DaiLogonProtocol::Http),
+            5 => Ok(DaiLogonProtocol::Ftp),
+            n => Err(format!("unknown logon protocol {n}").into()),
+        }
+    }
+    async fn success(&self) -> StringNumber<u64> {
+        StringNumber(self.0.success)
+    }
+    async fn failure(&self) -> StringNumber<u64> {
+        StringNumber(self.0.failure)
+    }
+    async fn unknown(&self) -> StringNumber<u64> {
+        StringNumber(self.0.unknown)
+    }
+    async fn first_seen(&self) -> Timestamp {
+        timestamp(self.0.first_seen)
+    }
+    async fn last_seen(&self) -> Timestamp {
+        timestamp(self.0.last_seen)
+    }
+}
+/// The account edits and device machine account marks.
+#[derive(Default)]
+pub(super) struct DaiAccountMutation;
+#[Object]
+impl DaiAccountMutation {
+    /// Edits kind or privilege given the stored revision and returns the stored row.
+    /// Requires at least one edit. Machine account kinds cannot be edited.
+    /// Refused while customer data deletion is in progress.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
+    )]
+    async fn update_dai_account(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        account_id: ID,
+        revision: StringNumber<u64>,
+        kind: Option<DaiAccountKindInput>,
+        privileged: Option<bool>,
+    ) -> Result<DaiAccount> {
+        let (customer, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let id = self::account_id(&account_id)?;
+        if kind.is_none() && privileged.is_none() {
+            return Err("at least one of kind and privileged is required".into());
+        }
+        Ok(DaiAccount {
+            inner: store
+                .update_dai_account(customer, id, revision.0, kind.map(Into::into), privileged)
+                .map_err(dai_refusal)?,
+        })
+    }
+    /// Sets the device's only machine account, trimmed and ASCII-uppercased.
+    /// The store requires NAME$@REALM, with a single name component of at least
+    /// two characters and a nonempty realm. Refused during customer data deletion.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
+    )]
+    async fn set_dai_device_machine_account(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        device_id: ID,
+        version: StringNumber<u64>,
+        account: String,
+    ) -> Result<bool> {
+        let (customer, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let id = super::parse_device_id(&device_id)?;
+        store
+            .set_dai_device_machine_account(customer, id, version.0, &account)
+            .map_err(dai_refusal)?;
+        Ok(true)
+    }
+    /// Removes every machine account mark on the device.
+    /// Refused during customer data deletion.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
+    )]
+    async fn remove_dai_device_machine_account(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        device_id: ID,
+        version: StringNumber<u64>,
+    ) -> Result<bool> {
+        let (customer, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let id = super::parse_device_id(&device_id)?;
+        store
+            .remove_dai_device_machine_account(customer, id, version.0)
+            .map_err(dai_refusal)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_graphql::{EmptyMutation, EmptySubscription, Schema};
+
+    use super::*;
+
+    struct Query(u8);
+    #[Object]
+    impl Query {
+        async fn logon(&self) -> DaiLogon {
+            DaiLogon(review_database::DaiLogon {
+                key: review_database::DaiLogonKey {
+                    date: 0,
+                    source: "source-id".to_string(),
+                    target: String::new(),
+                    protocol: self.0,
+                },
+                success: u64::MAX,
+                failure: 2,
+                unknown: 3,
+                first_seen: 0,
+                last_seen: 1,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn protocol_numbers_empty_target_and_counts() {
+        for (number, name) in ["KERBEROS", "NTLM", "RDP", "LDAP", "HTTP", "FTP"]
+            .iter()
+            .enumerate()
+        {
+            let schema = Schema::build(
+                Query(u8::try_from(number).unwrap()),
+                EmptyMutation,
+                EmptySubscription,
+            )
+            .finish();
+            let response = schema.execute("{ logon { date sourceSubject targetSubject protocol success failure unknown firstSeen lastSeen } }").await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let value = response.data.into_json().unwrap();
+            assert_eq!(value["logon"]["protocol"], *name);
+            assert_eq!(value["logon"]["date"], "1970-01-01");
+            assert_eq!(value["logon"]["targetSubject"], serde_json::Value::Null);
+            assert_eq!(value["logon"]["success"], u64::MAX.to_string());
+            assert_eq!(value["logon"]["failure"], "2");
+            assert_eq!(value["logon"]["unknown"], "3");
+        }
+        let schema = Schema::build(Query(255), EmptyMutation, EmptySubscription).finish();
+        let response = schema.execute("{ logon { protocol } }").await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "unknown logon protocol 255");
+        assert_eq!(response.errors[0].extensions, None);
+        let text = serde_json::to_string(&response.errors).unwrap();
+        assert!(!text.contains("source-id"));
+    }
+}

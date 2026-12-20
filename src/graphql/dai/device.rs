@@ -31,15 +31,15 @@ use crate::graphql::{Role, RoleGuard, query_with_constraints, timestamp::Timesta
 
 /// A page of a DAI listing as review-web asks for it: the key to start
 /// after or before, the direction and the size.
-struct PageRequest {
-    from: Option<Vec<u8>>,
+pub(super) struct PageRequest {
+    pub(super) from: Option<Vec<u8>>,
     direction: DaiPageDirection,
     limit: usize,
 }
 
 impl PageRequest {
     /// Returns the page the connection arguments select.
-    fn new(
+    pub(super) fn new(
         after: Option<OpaqueCursor<Vec<u8>>>,
         before: Option<OpaqueCursor<Vec<u8>>>,
         first: Option<usize>,
@@ -66,7 +66,7 @@ impl PageRequest {
 
     /// Returns review-database's page request starting at the key `from`
     /// decodes to.
-    fn with_key<K>(&self, from: Option<K>) -> DaiPageRequest<K> {
+    pub(super) fn with_key<K>(&self, from: Option<K>) -> DaiPageRequest<K> {
         DaiPageRequest {
             from,
             direction: self.direction,
@@ -76,7 +76,7 @@ impl PageRequest {
 
     /// Returns the connection of `page`, each row with the cursor `cursor`
     /// gives it.
-    fn connection<T, N>(
+    pub(super) fn connection<T, N>(
         &self,
         page: DaiPage<T>,
         cursor: impl Fn(&T) -> Vec<u8>,
@@ -107,13 +107,13 @@ impl PageRequest {
 
 /// The number of rows of a DAI listing.
 #[derive(SimpleObject)]
-struct DaiTotalCount {
+pub(super) struct DaiTotalCount {
     /// The number of rows that match the filter, on every page.
     total_count: StringNumber<usize>,
 }
 
 /// Returns the text a cursor holds as a string.
-fn cursor_text(cursor: &[u8]) -> Result<&str> {
+pub(super) fn cursor_text(cursor: &[u8]) -> Result<&str> {
     std::str::from_utf8(cursor).map_err(|_| "invalid cursor".into())
 }
 
@@ -344,8 +344,10 @@ impl DaiDeviceQuery {
     /// its IP device rows), a MAC as `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`
     /// or `aabb.ccdd.eeff` in any case, an operator asset id, a current or
     /// old device id, and a case-insensitive substring of a device name.
-    /// Accounts are not searched. At most 100 matches are returned, with
-    /// `truncated` set if there were more.
+    /// With includeAccounts, canonical names and forms match substrings ignoring
+    /// case, with at least two characters and exact matches first. At most 20
+    /// accounts fit within the 100-match total; device matches never displace them.
+    /// `truncated` is set if there were more.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -355,12 +357,13 @@ impl DaiDeviceQuery {
         ctx: &Context<'_>,
         customer_id: ID,
         text: String,
+        #[graphql(default = false)] include_accounts: bool,
     ) -> Result<DaiSearchResult> {
         let customer_id = accessible_customer(ctx, &customer_id)?;
         let now = request_time(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
         let result = store
-            .dai_search(customer_id, &text, now)
+            .dai_search(customer_id, &text, include_accounts, now)
             .map_err(dai_refusal)?;
         Ok(DaiSearchResult {
             matches: result.matches.into_iter().map(Into::into).collect(),
@@ -420,6 +423,7 @@ struct DaiDeviceFilterInput {
 impl DaiDeviceFilterInput {
     fn parse(self) -> Result<DaiDeviceFilter, String> {
         Ok(DaiDeviceFilter {
+            fingerprint: None,
             sites: self.sites,
             verdicts: self
                 .verdicts
@@ -973,6 +977,11 @@ struct DaiIdentifierEntry<'a> {
 
 #[Object(name = "DaiDeviceIdentifier")]
 impl DaiIdentifierEntry<'_> {
+    /// The account with this machine account name, or null for other kinds
+    /// and when no account has been observed.
+    async fn account_id(&self) -> Option<ID> {
+        self.inner.account.map(|id| ID(id.to_string()))
+    }
     async fn kind(&self) -> DaiIdentifierKind {
         self.inner.identifier.kind.into()
     }
@@ -1253,6 +1262,7 @@ enum DaiSearchMatchKind {
     Name,
     /// A name returned by an active query for an IP device.
     ActiveQueryName,
+    Account,
 }
 
 /// The result of a search.
@@ -1285,6 +1295,11 @@ impl From<DaiSearchMatch> for DaiSearchHit {
         Self {
             matched: hit.matched.into(),
             target: match hit.target {
+                DaiSearchTarget::Account(account) => {
+                    DaiSearchTargetEntry::Account(DaiSearchAccount {
+                        account_id: ID(account.to_string()),
+                    })
+                }
                 DaiSearchTarget::Device(device) => DaiSearchTargetEntry::Device(DaiSearchDevice {
                     device_id: ID(device.to_string()),
                 }),
@@ -1321,6 +1336,7 @@ impl DaiSearchHit {
 enum DaiSearchTargetEntry {
     Device(DaiSearchDevice),
     IpDevice(DaiSearchIpDevice),
+    Account(DaiSearchAccount),
 }
 
 /// A device a search matched.
@@ -1412,4 +1428,10 @@ mod pack_change_tests {
             }
         }
     }
+}
+
+/// An account a search matched.
+#[derive(SimpleObject)]
+struct DaiSearchAccount {
+    account_id: ID,
 }

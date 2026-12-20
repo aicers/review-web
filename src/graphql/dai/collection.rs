@@ -155,7 +155,7 @@ fn parse_range(text: &str) -> Result<IpNet> {
 }
 
 /// Returns the UTC date `date`, days since the UNIX epoch, as `YYYY-MM-DD`.
-fn date_text(date: i32) -> Result<String> {
+pub(super) fn date_text(date: i32) -> Result<String> {
     let start = jiff::Timestamp::from_second(i64::from(date) * SECS_PER_DAY)
         .map_err(|_| format!("date {date} is outside the supported range"))?;
     Ok(start.strftime("%Y-%m-%d").to_string())
