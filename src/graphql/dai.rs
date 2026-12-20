@@ -17,6 +17,7 @@
 //! unfinished.
 
 mod active_query;
+mod classification;
 mod collection;
 mod device;
 mod operator;
@@ -42,7 +43,7 @@ use review_database::{DaiConfigError, DaiDeviceError, DaiResolveError, Store};
 
 use super::customer_access::check_customer_membership;
 use super::customer_deletion_guard;
-use super::customer_network::{parse_customer_id, stale_revision};
+use super::customer_network::{parse_customer_id, stale_revision, stale_version};
 use crate::graphql::timestamp::Timestamp;
 
 /// The `extensions.code` of a time series generation policy refused because
@@ -376,6 +377,21 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Err(error) => error,
     };
     let error = match error.downcast::<DaiDeviceError>() {
+        Ok(DaiDeviceError::StaleDeviceVersion { stored }) => return stale_version(stored),
+        Ok(
+            refusal @ (DaiDeviceError::UnknownOsName
+            | DaiDeviceError::UnknownOsVersion
+            | DaiDeviceError::UnknownVendor
+            | DaiDeviceError::OsFamilyMismatch { .. }
+            | DaiDeviceError::OsVersionWithoutName
+            | DaiDeviceError::OsVersionOfOtherName
+            | DaiDeviceError::SharedIpOwnerRole
+            | DaiDeviceError::RoleAddedAndRemoved { .. }),
+        ) => {
+            return async_graphql::Error::new(refusal.to_string()).extend_with(|_, extensions| {
+                extensions.set("code", "INVALID_DAI_CLASSIFICATION");
+            });
+        }
         Ok(refusal) => return refusal.to_string().into(),
         Err(error) => error,
     };

@@ -1801,6 +1801,87 @@ enum DaiChangeSource {
 }
 
 """
+One conflicting candidate, retaining its own grade and evidence.
+"""
+type DaiClassificationCandidate {
+	value: String!
+	grade: DaiClassificationGrade!
+	evidence: DaiClassificationEvidence!
+}
+
+"""
+Evidence in the store's order; observed text is never logged.
+"""
+type DaiClassificationEvidence {
+	input: DaiClassificationInput!
+	ruleId: String
+	observedValue: String!
+}
+
+"""
+The store's `DaiConfidence` vocabulary, with uppercase schema names.
+"""
+enum DaiClassificationGrade {
+	LOW
+	MEDIUM
+	HIGH
+}
+
+"""
+The store's `DaiInputKind` vocabulary, with uppercase schema names.
+"""
+enum DaiClassificationInput {
+	OUI
+	DHCP
+	DHCP_VENDOR_CLASS
+	MDNS
+	SYN
+	SSDP
+	USER_AGENT
+	SSH_BANNER
+	SERVICE
+	DHCP_SERVER
+	ROLE
+}
+
+"""
+A stored field's quality. Empty and conflicting fields have no grade or origin.
+"""
+type DaiClassificationMark {
+	"""
+	Null for an operator value, an empty field or a conflict.
+	"""
+	grade: DaiClassificationGrade
+	"""
+	Null for an empty or conflicting field.
+	"""
+	origin: DaiClassificationOrigin
+	"""
+	Distinguishes a conflict from an empty field.
+	"""
+	conflicted: Boolean!
+}
+
+"""
+Quality marks of the stored list values, at any grade and origin.
+"""
+type DaiClassificationMarks {
+	deviceType: DaiClassificationMark!
+	osFamily: DaiClassificationMark!
+	osName: DaiClassificationMark!
+	vendor: DaiClassificationMark!
+}
+
+"""
+The store's `DaiInferenceOrigin` vocabulary, with uppercase schema names.
+"""
+enum DaiClassificationOrigin {
+	PACK
+	DEVICE_OPERATOR
+	FINGERPRINT_OPERATOR
+}
+
+"""
 A recorded classification pack version and its preview.
 """
 type DaiClassificationPack {
@@ -1990,6 +2071,50 @@ type DaiClassificationRecompute {
 	The installation-wide number of customers to recompute.
 	"""
 	totalCustomers: StringNumber!
+}
+
+"""
+The applied pack's choices for the whole installation; both lists are empty without a pack.
+"""
+type DaiClassificationVocabulary {
+	"""
+	Sorted by name in Rust string order; versions retain pack order.
+	"""
+	osNames: [DaiOsNameChoice!]!
+	"""
+	Sorted in Rust string order.
+	"""
+	vendors: [String!]!
+}
+
+"""
+A classified role in store order; operator roles have no grade or evidence.
+"""
+type DaiClassifiedRole {
+	role: DaiDeviceRole!
+	grade: DaiClassificationGrade
+	origin: DaiClassificationOrigin!
+	evidence: [DaiClassificationEvidence!]!
+}
+
+"""
+A stored value with evidence and conflicts, all in store order.
+"""
+type DaiClassifiedValue {
+	"""
+	Null when empty or in conflict. Types and OS families use uppercase enum names.
+	"""
+	value: String
+	"""
+	Null for an operator value or no value.
+	"""
+	grade: DaiClassificationGrade
+	"""
+	Null for no value.
+	"""
+	origin: DaiClassificationOrigin
+	evidence: [DaiClassificationEvidence!]!
+	conflicts: [DaiClassificationCandidate!]!
 }
 
 type DaiCollectionStatus {
@@ -2192,6 +2317,27 @@ type DaiDecidingBinding {
 }
 
 type DaiDevice {
+	"""
+	Stored type at any grade or origin; null when empty or in conflict.
+	"""
+	deviceType: DaiDeviceType
+	"""
+	Stored family at any grade or origin; null when empty or in conflict.
+	"""
+	osFamily: DaiOsFamily
+	"""
+	Stored OS name at any grade or origin; null when empty or in conflict.
+	"""
+	osName: String
+	"""
+	Stored vendor at any grade or origin; null when empty or in conflict.
+	"""
+	vendor: String
+	"""
+	Stored roles in store order, at any grade or origin.
+	"""
+	roles: [DaiDeviceRole!]!
+	classificationMarks: DaiClassificationMarks!
 	deviceId: ID!
 	"""
 	Every old id that leads to this device, including alias chains,
@@ -2277,6 +2423,26 @@ type DaiDeviceChange {
 	observationKind: DaiObservationKind
 }
 
+"""
+The current stored classification. A never-computed device has empty fields and roles.
+"""
+type DaiDeviceClassification {
+	deviceType: DaiClassifiedValue!
+	osFamily: DaiClassifiedValue!
+	osName: DaiClassifiedValue!
+	osVersion: DaiClassifiedValue!
+	vendor: DaiClassifiedValue!
+	roles: [DaiClassifiedRole!]!
+	"""
+	YYYYMMDD.N; null when computed without a pack.
+	"""
+	packVersion: String
+	"""
+	Null for a device never computed.
+	"""
+	computedAt: DateTime
+}
+
 type DaiDeviceConnection {
 	"""
 	Information to aid in pagination.
@@ -2297,6 +2463,15 @@ type DaiDeviceConnection {
 }
 
 type DaiDeviceDetail {
+	classification: DaiDeviceClassification!
+	"""
+	Null when the stored override is empty. A set OS name includes its recorded family.
+	"""
+	operatorClassification: DaiOperatorClassification
+	"""
+	Canonical products and versions, in store order.
+	"""
+	softwareProducts: [DaiSoftwareProduct!]!
 	"""
 	The id asked for.
 	"""
@@ -2393,6 +2568,26 @@ The filter of the device list; each field absent matches every device.
 """
 input DaiDeviceFilterInput {
 	"""
+	Stored types of any grade or origin; conflicting fields never match.
+	"""
+	deviceTypes: [DaiDeviceType!]
+	"""
+	Stored families of any grade or origin; conflicting fields never match.
+	"""
+	osFamilies: [DaiOsFamily!]
+	"""
+	Matches at least one of these roles.
+	"""
+	roles: [DaiDeviceRole!]
+	"""
+	Case-insensitive part of the stored vendor; conflicting fields never match.
+	"""
+	vendor: String
+	"""
+	True selects an empty or conflicting type, false selects the others; absent selects all.
+	"""
+	classificationUnknown: Boolean
+	"""
 	The site tokens.
 	"""
 	sites: [String!]
@@ -2439,6 +2634,32 @@ type DaiDeviceName {
 	value: String!
 	source: DaiNameSource!
 	lastSeen: DateTime!
+}
+
+"""
+The store's `DaiDeviceRole` vocabulary, with uppercase schema names.
+"""
+enum DaiDeviceRole {
+	DOMAIN_CONTROLLER
+	DNS_SERVER
+	DHCP_SERVER
+	PRINTER
+	IOT_CANDIDATE
+	SHARED_IP_OWNER
+}
+
+"""
+The store's `DaiDeviceType` vocabulary, with uppercase schema names.
+"""
+enum DaiDeviceType {
+	WORKSTATION
+	SERVER
+	MOBILE
+	PRINTER
+	NETWORK
+	IOT
+	MEDIA
+	VOIP
 }
 
 """
@@ -2925,6 +3146,41 @@ An attribute attached to a device through an address binding.
 union DaiObservedAttribute = DaiMdnsAttribute | DaiSynFingerprintAttribute | DaiSsdpAttribute | DaiDhcpv6PrefixAttribute
 
 """
+The stored operator override, with roles in store order.
+"""
+type DaiOperatorClassification {
+	deviceType: DaiDeviceType
+	"""
+	With a set name, the family recorded by the store, even if omitted in the input.
+	"""
+	osFamily: DaiOsFamily
+	osName: String
+	osVersion: String
+	vendor: String
+	addRoles: [DaiDeviceRole!]!
+	removeRoles: [DaiDeviceRole!]!
+}
+
+"""
+Replaces the entire override. Absent and null fields are unset; empty input removes it.
+Text is passed unchanged. Duplicate roles count once. Names, versions and vendors
+must be in the applied pack. A version requires its OS name and must belong to it;
+a given family must match that name. Type and family alone need no applied pack.
+"""
+input DaiOperatorClassificationInput {
+	deviceType: DaiDeviceType
+	osFamily: DaiOsFamily
+	osName: String
+	osVersion: String
+	vendor: String
+	"""
+	`SHARED_IP_OWNER` is forbidden, as is adding and removing the same role.
+	"""
+	addRoles: [DaiDeviceRole!]
+	removeRoles: [DaiDeviceRole!]
+}
+
+"""
 How a device came to be.
 """
 enum DaiOrigin {
@@ -2936,6 +3192,26 @@ enum DaiOrigin {
 	Created by an operator import.
 	"""
 	IMPORT
+}
+
+"""
+The store's `DaiOsFamily` vocabulary, with uppercase schema names.
+"""
+enum DaiOsFamily {
+	WINDOWS
+	MACOS
+	IOS
+	ANDROID
+	LINUX
+	BSD
+	CHROMEOS
+	EMBEDDED
+}
+
+type DaiOsNameChoice {
+	name: String!
+	family: DaiOsFamily!
+	versions: [String!]!
 }
 
 type DaiRangeCandidate {
@@ -3042,6 +3318,12 @@ type DaiRelaySites {
 }
 
 type DaiResolveAnswer {
+	"""
+	The device's current reliable classification, including device evidence gaps.
+	Non-null exactly for a dev: subject, even when no value is reliable;
+	null for IP subjects and ambiguous answers. This is not historical classification.
+	"""
+	classification: DaiResolvedClassification
 	"""
 	The kind of the answer.
 	"""
@@ -3176,6 +3458,23 @@ input DaiResolveItemInput {
 The outcome of one resolve item.
 """
 union DaiResolveOutcome = DaiResolveAnswer | DaiResolveItemError
+
+"""
+Current reliable values: medium/high pack values and values of origin
+`DEVICE_OPERATOR` or `FINGERPRINT_OPERATOR`, never low pack values or conflicts.
+"""
+type DaiResolvedClassification {
+	deviceType: DaiDeviceType
+	"""
+	Reliable name plus reliable version, else the reliable family's applied-pack display name.
+	Null if neither is available, including a family without an applied display name.
+	"""
+	os: String
+	"""
+	Independently reliable roles, in store order.
+	"""
+	roles: [DaiDeviceRole!]!
+}
 
 """
 A device a search matched.
@@ -3389,6 +3688,27 @@ type DaiSoftware {
 	side: DaiSide!
 	source: DaiSoftwareSource!
 	text: String!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+}
+
+"""
+A canonical software product, in store order.
+"""
+type DaiSoftwareProduct {
+	product: String!
+	displayName: String!
+	versions: [DaiSoftwareProductVersion!]!
+}
+
+"""
+A product version and its observed times, in store order.
+"""
+type DaiSoftwareProductVersion {
+	"""
+	Null when no version is known.
+	"""
+	version: String
 	firstSeen: DateTime!
 	lastSeen: DateTime!
 }
@@ -8655,6 +8975,16 @@ type Mutation {
 	"""
 	replaceDaiRelaySites(customerId: ID!, revision: StringNumber!, entries: [DaiRelaySiteInput!]!): StringNumber!
 	"""
+	Replaces the entire device override, or removes it with an empty input.
+	Only System Administrators and Security Administrators belonging to the customer may call it.
+	Values are passed unchanged; duplicate roles count once. Old device ids are followed.
+	Requires the device version read by the caller: stale writes fail with `STALE_VERSION`
+	and `storedVersion` as a decimal string. Invalid vocabulary, OS relationships or roles fail with
+	`INVALID_DAI_CLASSIFICATION` and the store's reason. Refusals write nothing.
+	Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+	"""
+	setDaiDeviceClassification(customerId: ID!, deviceId: ID!, version: StringNumber!, input: DaiOperatorClassificationInput!): Boolean!
+	"""
 	Imports operator device rows, and returns one result per row, in
 	input order.
 	
@@ -8682,6 +9012,9 @@ type Mutation {
 	their ids become aliases of the survivor. Merging devices with
 	different asset ids, or the survivor into itself, is refused. Old ids
 	are followed to the current devices.
+	The survivor keeps its own override type, vendor and OS fields, taking an absorbed
+	type or vendor only where unset, and its OS fields together only where no OS field
+	is set. Added and removed roles are united; the survivor wins a clash.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -8694,7 +9027,7 @@ type Mutation {
 	
 	Choosing no identifier, every identifier of the device, or one it
 	does not hold, is refused. An old id is followed to the current
-	device.
+	device. The override stays on the original device.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -8720,8 +9053,8 @@ type Mutation {
 	`true`.
 	
 	The service stays in the device's detail with the removed flag, and
-	the device's version does not change. An old id is followed to the
-	current device.
+	the device's version rises if removal changes its classification. An
+	old id is followed to the current device.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -10870,6 +11203,13 @@ type Query {
 	gap.
 	"""
 	daiResolve(customerId: ID!, items: [DaiResolveItemInput!]!, withExplanation: Boolean! = false): [DaiResolveOutcome!]!
+	"""
+	Returns the applied classification pack's choices for the whole installation.
+	OS names and vendors are sorted by text; versions retain pack order.
+	Without an applied pack both lists are empty. Available to System Administrator,
+	Security Administrator, Security Manager and Security Monitor, without customer scope.
+	"""
+	daiClassificationVocabulary: DaiClassificationVocabulary!
 	"""
 	Returns one lookup per asked device id, in input order, including
 	duplicates. Old ids follow aliases to the current device's list row

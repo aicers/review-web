@@ -11,6 +11,7 @@
 
 mod access;
 mod active_query;
+mod classification;
 mod collection;
 mod devices;
 mod operator;

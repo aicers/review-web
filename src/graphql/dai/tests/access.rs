@@ -42,6 +42,9 @@ fn queries(customer: u32) -> Vec<String> {
 fn mutations(customer: u32) -> Vec<String> {
     vec![
         format!(
+            r#"mutation {{ setDaiDeviceClassification(customerId: "{customer}", deviceId: "{DEVICE}", version: "0", input: {{}}) }}"#
+        ),
+        format!(
             r#"mutation {{ updateDaiCustomerSettings(customerId: "{customer}", revision: "0", input: {{
                 observationKinds: [], deviceAccountIdentification: true, inactivityMultiplier: 2,
                 noLeaseInactivitySecs: "3600", evidenceAgingSecs: "86400", kerberosPreauthRealms: []
@@ -234,4 +237,20 @@ async fn every_mutation_waits_for_the_dai_writes_lock() {
     let store = schema.store();
     assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 1);
     assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 1);
+}
+
+#[tokio::test]
+async fn vocabulary_is_installation_wide_and_requires_a_dai_role() {
+    let schema = TestSchema::new().await;
+    let query = "{ daiClassificationVocabulary { osNames { name family versions } vendors } }";
+    assert!(is_forbidden(&schema.schema.execute(query).await));
+    for role in [
+        Role::SystemAdministrator,
+        Role::SecurityAdministrator,
+        Role::SecurityManager,
+        Role::SecurityMonitor,
+    ] {
+        let res = run_as(&schema, query, role, &[OTHER]).await;
+        assert!(res.errors.is_empty(), "{role:?}: {:?}", res.errors);
+    }
 }
