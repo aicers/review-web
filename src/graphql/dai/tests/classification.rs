@@ -15,6 +15,8 @@ fn apply_pack(store: &Store, n: u8) {
         "changes":{"previous_version":null,"rules":{"added":[],"changed":[],"removed":[]},"sources":[]},
         "notice":"Test", "oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
             {"id":"ssh-a","pattern":"^Acme_([0-9.]+)","result":{"device_type":"server","os_family":"windows","os_name":"Windows 11","os_version":"23H2","vendor":"Acme"},"product":"acme:agent","version_group":1,"grade":"high"},
+            {"id":"ssh-os-conflict","pattern":"^OtherOs","result":{"os_family":"linux"},"grade":"high"},
+            {"id":"ssh-vendor-conflict","pattern":"^OtherVendor","result":{"vendor":format!("Zed {n}")},"grade":"high"},
             {"id":"ssh-b","pattern":"^Printer","result":{"device_type":"printer"},"grade":"high"},
             {"id":"ssh-c","pattern":"^Unversioned","product":"acme:agent","grade":"medium"},
             {"id":"ssh-low","pattern":"^Low","result":{"device_type":"mobile","os_family":"windows","os_name":"Windows 11","os_version":"23H2"},"grade":"low"},
@@ -293,6 +295,159 @@ async fn stored_filters_counts_pagination_and_by_id_projection() {
         value["daiDevicesById"][1]["device"]["classificationMarks"]["deviceType"],
         json!({"grade":null,"origin":null,"conflicted":false})
     );
+}
+
+#[tokio::test]
+async fn resolve_distinguishes_never_computed_from_computed_empty() {
+    use super::devices::collecting;
+    use super::{data_at, ip, rfc3339};
+
+    let schema = TestSchema::new().await;
+    let (agent, site) = collecting(&schema);
+    let result = schema
+        .store()
+        .import_dai_devices(
+            CUSTOMER,
+            &[DaiImportRow {
+                asset_id: "never-computed".into(),
+                fixed_ips: vec![(site, ip("10.0.0.1"))],
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    let DaiImportOutcome::Created { device } = result.first().unwrap() else {
+        panic!("fresh asset creates a device");
+    };
+    let id = device.to_string();
+    let stored = schema
+        .store()
+        .dai_device(CUSTOMER, *device, agent.at(61))
+        .unwrap()
+        .unwrap();
+    // The store returns default when there is no stored classification.
+    assert_eq!(
+        stored.classification,
+        review_database::DaiDeviceClassification::default()
+    );
+    assert!(
+        data(&schema, &detail(&id)).await["daiDevice"]["classification"]["computedAt"].is_null()
+    );
+    let query = format!(
+        r#"{{ daiResolve(customerId: "{CUSTOMER}", items: [{{ ip: "10.0.0.1", at: "{}" }}]) {{
+        ... on DaiResolveAnswer {{ subjectId classification {{ deviceType os roles }} }}
+    }} }}"#,
+        rfc3339(agent.at(56))
+    );
+    let expected = json!({"deviceType":null,"os":null,"roles":[]});
+    let resolved = data_at(&schema, &query, agent.at(61)).await;
+    assert_eq!(resolved["daiResolve"][0]["subjectId"], format!("dev:{id}"));
+    assert_eq!(resolved["daiResolve"][0]["classification"], expected);
+
+    apply_pack(&schema.store(), 1);
+    assert!(
+        schema
+            .store()
+            .recompute_dai_customer(CUSTOMER, agent.at(60))
+            .unwrap()
+    );
+    let computed = data(&schema, &detail(&id)).await;
+    assert_eq!(
+        computed["daiDevice"]["classification"]["computedAt"],
+        rfc3339(agent.at(60))
+    );
+    assert_eq!(
+        computed["daiDevice"]["classification"]["packVersion"],
+        "20261218.1"
+    );
+    assert_eq!(
+        data_at(&schema, &query, agent.at(61)).await["daiResolve"][0]["classification"],
+        expected
+    );
+}
+
+#[tokio::test]
+async fn conflicted_os_family_and_vendor_match_no_filter() {
+    use review_protocol::types::{
+        DaiObservationBody, DaiObservationKind as Kind, DaiSide, DaiSoftwareSource,
+    };
+
+    use super::devices::{collecting, device_of_mac};
+    use super::{Seen, ack, apply_all, data_at, ip};
+
+    for (text, field, candidates, filters) in [
+        (
+            "OtherOs",
+            "osFamily",
+            vec!["WINDOWS", "LINUX"],
+            vec![
+                "osFamilies: [WINDOWS]",
+                "osFamilies: [LINUX]",
+                "osFamilies: [WINDOWS, MACOS, IOS, ANDROID, LINUX, BSD, CHROMEOS, EMBEDDED]",
+            ],
+        ),
+        (
+            "OtherVendor",
+            "vendor",
+            vec!["Acme", "Zed 1"],
+            vec![r#"vendor: "Acme""#, r#"vendor: "Zed 1""#, r#"vendor: "e""#],
+        ),
+    ] {
+        let schema = TestSchema::new().await;
+        apply_pack(&schema.store(), 1);
+        let (mut agent, _) = collecting(&schema);
+        let time = agent.at(55);
+        let mut observations = vec![ack(time, "10.0.0.1", 1)];
+        for banner in ["Acme_1.0", text] {
+            observations.push(Seen {
+                first: time,
+                last: time,
+                body: DaiObservationBody::SoftwareString {
+                    ip: ip("10.0.0.1"),
+                    side: DaiSide::Server,
+                    source: DaiSoftwareSource::Ssh,
+                    text: format!("SSH-2.0-{banner}"),
+                },
+            });
+        }
+        {
+            let store = schema.store();
+            agent.send(&store, observations);
+            agent.reach(
+                &store,
+                &[Kind::DhcpLease, Kind::SoftwareString],
+                agent.at(60),
+            );
+            apply_all(&store);
+        }
+        let id = device_of_mac(&schema.store(), 1);
+        let query = format!(
+            r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{id}") {{ classification {{ {field} {{ value conflicts {{ value }} }} }} }} }}"#
+        );
+        let detail = data(&schema, &query).await;
+        let classified = &detail["daiDevice"]["classification"][field];
+        assert!(classified["value"].is_null());
+        let mut actual: Vec<_> = classified["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["value"].as_str().unwrap())
+            .collect();
+        actual.sort_unstable();
+        let mut candidates = candidates;
+        candidates.sort_unstable();
+        assert_eq!(actual, candidates);
+        let all = data_at(&schema, &listing("", ""), agent.at(61)).await;
+        assert_eq!(all["daiDevices"]["totalCount"], "1");
+        assert_eq!(
+            all["daiDevices"]["edges"][0]["node"]["classificationMarks"][field]["conflicted"],
+            true
+        );
+        for filter in filters {
+            let value = data_at(&schema, &listing(filter, ""), agent.at(61)).await;
+            assert_eq!(value["daiDevices"]["totalCount"], "0", "{filter}");
+            assert_eq!(value["daiDevices"]["edges"], json!([]), "{filter}");
+        }
+    }
 }
 
 #[tokio::test]

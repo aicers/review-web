@@ -23,9 +23,10 @@ pub(super) struct DaiOperatorMutation;
 #[Object]
 impl DaiOperatorMutation {
     /// Replaces the entire device override, or removes it with an empty input.
+    /// Only System Administrators and Security Administrators belonging to the customer may call it.
     /// Values are passed unchanged; duplicate roles count once. Old device ids are followed.
     /// Requires the device version read by the caller: stale writes fail with `STALE_VERSION`
-    /// and `storedVersion`. Invalid vocabulary, OS relationships or roles fail with
+    /// and `storedVersion` as a decimal string. Invalid vocabulary, OS relationships or roles fail with
     /// `INVALID_DAI_CLASSIFICATION` and the store's reason. Refusals write nothing.
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
