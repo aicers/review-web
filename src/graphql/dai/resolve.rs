@@ -568,6 +568,7 @@ mod tests {
 
     #[test]
     fn each_observation_kind_names_its_own_evidence_source() {
+        use async_graphql::InputType;
         let pairs = [
             (Kind::DhcpLease, DaiEvidenceSource::DhcpLease),
             (Kind::DhcpServer, DaiEvidenceSource::DhcpServer),
@@ -576,12 +577,25 @@ mod tests {
             (Kind::Service, DaiEvidenceSource::Service),
             (Kind::SoftwareString, DaiEvidenceSource::SoftwareString),
             (Kind::DnsName, DaiEvidenceSource::DnsName),
+            (Kind::DhcpFingerprint, DaiEvidenceSource::DhcpFingerprint),
+            (Kind::AccountString, DaiEvidenceSource::AccountString),
+            (Kind::MdnsAdvert, DaiEvidenceSource::MdnsAdvert),
+            (Kind::ArpPair, DaiEvidenceSource::ArpPair),
+            (Kind::SynFingerprint, DaiEvidenceSource::SynFingerprint),
+            (Kind::RadiusSession, DaiEvidenceSource::RadiusSession),
+            (Kind::NbnsLlmnrName, DaiEvidenceSource::NbnsLlmnrName),
+            (Kind::SsdpAdvert, DaiEvidenceSource::SsdpAdvert),
+            (Kind::Dhcpv6Lease, DaiEvidenceSource::Dhcpv6Lease),
             (Kind::IpActivity, DaiEvidenceSource::IpActivity),
         ];
         for (kind, source) in pairs {
             let mapped =
                 DaiEvidenceSource::from(review_database::DaiEvidenceSource::Observation(kind));
             assert!(mapped == source);
+            assert_eq!(
+                mapped.to_value(),
+                super::super::DaiObservationKind::from(kind).to_value()
+            );
         }
         assert!(
             DaiEvidenceSource::from(review_database::DaiEvidenceSource::OperatorFixedIp)

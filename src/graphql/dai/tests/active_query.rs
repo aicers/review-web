@@ -597,7 +597,7 @@ async fn every_send_changing_mutation_waits_before_storing_and_responding() {
         schema.store().dai_active_query_sites(CUSTOMER).unwrap()[0].revision,
         1
     );
-    blocked(&schema, r#"mutation { updateDaiCustomerSettings(customerId: "1", revision: "0", input: { deviceAccountIdentification: true, inactivityMultiplier: 2, noLeaseInactivitySecs: "3600", evidenceAgingSecs: "86400", kerberosPreauthRealms: [] }) { revision } }"#, || {
+    blocked(&schema, r#"mutation { updateDaiCustomerSettings(customerId: "1", revision: "0", input: { observationKinds: [], deviceAccountIdentification: true, inactivityMultiplier: 2, noLeaseInactivitySecs: "3600", evidenceAgingSecs: "86400", kerberosPreauthRealms: [] }) { revision } }"#, || {
         assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap().revision, 0);
     }).await;
     assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap().revision, 1);

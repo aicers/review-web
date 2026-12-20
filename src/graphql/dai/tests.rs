@@ -535,3 +535,62 @@ fn a_refusal_names_its_cause_and_another_error_keeps_its_context() {
     let error = dai_refusal(anyhow::anyhow!("disk full").context("reading the sites"));
     assert_eq!(error.message, "reading the sites: disk full");
 }
+
+#[test]
+fn new_observation_kinds_convert_both_ways_and_keep_their_graphql_names() {
+    use async_graphql::InputType;
+    for (kind, gql, name) in [
+        (
+            Kind::DhcpFingerprint,
+            super::DaiObservationKind::DhcpFingerprint,
+            "DHCP_FINGERPRINT",
+        ),
+        (
+            Kind::AccountString,
+            super::DaiObservationKind::AccountString,
+            "ACCOUNT_STRING",
+        ),
+        (
+            Kind::MdnsAdvert,
+            super::DaiObservationKind::MdnsAdvert,
+            "MDNS_ADVERT",
+        ),
+        (
+            Kind::ArpPair,
+            super::DaiObservationKind::ArpPair,
+            "ARP_PAIR",
+        ),
+        (
+            Kind::SynFingerprint,
+            super::DaiObservationKind::SynFingerprint,
+            "SYN_FINGERPRINT",
+        ),
+        (
+            Kind::RadiusSession,
+            super::DaiObservationKind::RadiusSession,
+            "RADIUS_SESSION",
+        ),
+        (
+            Kind::NbnsLlmnrName,
+            super::DaiObservationKind::NbnsLlmnrName,
+            "NBNS_LLMNR_NAME",
+        ),
+        (
+            Kind::SsdpAdvert,
+            super::DaiObservationKind::SsdpAdvert,
+            "SSDP_ADVERT",
+        ),
+        (
+            Kind::Dhcpv6Lease,
+            super::DaiObservationKind::Dhcpv6Lease,
+            "DHCPV6_LEASE",
+        ),
+    ] {
+        assert_eq!(super::DaiObservationKind::from(kind), gql);
+        assert_eq!(Kind::from(gql), kind);
+        assert_eq!(
+            gql.to_value(),
+            async_graphql::Value::Enum(async_graphql::Name::new(name))
+        );
+    }
+}

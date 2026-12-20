@@ -1,6 +1,8 @@
 //! The device reads: the device list, the IP device rows, the device detail
 //! and search.
 
+mod attributes;
+
 use std::net::IpAddr;
 
 use async_graphql::{
@@ -600,15 +602,22 @@ pub(super) enum DaiIdentifierKind {
     MachineAccount,
 }
 
-/// The source of a name of a device.
+/// The source of a device name, ranked lowest first: DNS query, DNS canonical,
+/// DNS PTR, NBNS, LLMNR, mDNS, DHCP, operator.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiNameSource")]
 enum DaiNameSource {
+    /// A name queried through DNS.
     DnsQuery,
+    /// A canonical name reached through a DNS CNAME chain.
     DnsCanonical,
+    /// A name returned by a DNS PTR lookup.
     DnsPtr,
+    /// A name supplied by NBNS.
     Nbns,
+    /// A name supplied by LLMNR.
     Llmnr,
+    /// A host name advertised through mDNS.
     Mdns,
     /// A DHCP hostname.
     Dhcp,
@@ -811,6 +820,24 @@ impl DaiDeviceDetails {
             .software
             .iter()
             .map(|inner| DaiSoftwareEntry { inner })
+            .collect()
+    }
+
+    /// The DHCP fingerprints, in the stored order.
+    async fn dhcp_fingerprints(&self) -> Vec<attributes::DaiDhcpFingerprint> {
+        self.inner
+            .dhcp_fingerprints
+            .iter()
+            .filter_map(attributes::fingerprint)
+            .collect()
+    }
+
+    /// The observed device attributes, in the stored order.
+    async fn observed_attributes(&self) -> Vec<attributes::DaiObservedAttribute> {
+        self.inner
+            .observed_attributes
+            .iter()
+            .filter_map(attributes::attribute)
             .collect()
     }
 

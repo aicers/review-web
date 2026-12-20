@@ -1914,6 +1914,10 @@ type DaiCustomerSettings {
 	"""
 	kerberosPreauthRealms: [String!]!
 	"""
+	The nine settable observation kinds, in kind number order.
+	"""
+	observationKinds: [DaiObservationKindSetting!]!
+	"""
 	The settings revision, incremented by every settings write.
 	"""
 	revision: StringNumber!
@@ -1928,6 +1932,11 @@ type DaiCustomerSettings {
 The settable device identification settings of a customer.
 """
 input DaiCustomerSettingsInput {
+	"""
+	The new observation kinds to enable; omitted new kinds are disabled.
+	Always-on kinds and duplicates are refused.
+	"""
+	observationKinds: [DaiObservationKind!]!
 	"""
 	Whether device account identification is enabled.
 	"""
@@ -2154,6 +2163,14 @@ type DaiDeviceDetail {
 	services: [DaiService!]!
 	software: [DaiSoftware!]!
 	"""
+	The DHCP fingerprints, in the stored order.
+	"""
+	dhcpFingerprints: [DaiDhcpFingerprint!]!
+	"""
+	The observed device attributes, in the stored order.
+	"""
+	observedAttributes: [DaiObservedAttribute!]!
+	"""
 	The change history, in version order.
 	"""
 	changes: [DaiDeviceChange!]!
@@ -2228,6 +2245,60 @@ type DaiDeviceName {
 	value: String!
 	source: DaiNameSource!
 	lastSeen: DateTime!
+}
+
+"""
+The DHCP client message.
+"""
+enum DaiDhcpClientMsg {
+	"""
+	A DHCPDISCOVER message.
+	"""
+	DISCOVER
+	"""
+	A DHCPREQUEST message.
+	"""
+	REQUEST
+}
+
+"""
+A DHCP client fingerprint and its sighting times.
+"""
+type DaiDhcpFingerprint {
+	mac: String!
+	msg: DaiDhcpClientMsg!
+	paramReqList: [Int!]!
+	classId: String!
+	clientIdType: Int
+	clientArch: [Int!]!
+	leaseSecs: StringNumber
+	htype: Int!
+	hops: Int!
+	flags: Int!
+	sname: String!
+	file: String!
+	ipTtl: Int
+	renewing: Boolean!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+}
+
+"""
+A `DHCPv6` delegated prefix attached to a device.
+"""
+type DaiDhcpv6PrefixAttribute {
+	site: String!
+	ip: String!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+	prefixLen: Int!
+	duid: String!
+	duidType: Int!
+	duidMac: String
+	iaid: StringNumber!
+	validLifetime: StringNumber!
+	preferredLifetime: StringNumber!
+	serverDuid: String!
 }
 
 type DaiEvidenceRef {
@@ -2568,14 +2639,46 @@ type DaiKindReceipt {
 }
 
 """
-The source of a name of a device.
+An mDNS advertisement attached to a device.
+"""
+type DaiMdnsAttribute {
+	site: String!
+	ip: String!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+	host: String!
+	services: [String!]!
+	txt: [String!]!
+}
+
+"""
+The source of a device name, ranked lowest first: DNS query, DNS canonical,
+DNS PTR, NBNS, LLMNR, mDNS, DHCP, operator.
 """
 enum DaiNameSource {
+	"""
+	A name queried through DNS.
+	"""
 	DNS_QUERY
+	"""
+	A canonical name reached through a DNS CNAME chain.
+	"""
 	DNS_CANONICAL
+	"""
+	A name returned by a DNS PTR lookup.
+	"""
 	DNS_PTR
+	"""
+	A name supplied by NBNS.
+	"""
 	NBNS
+	"""
+	A name supplied by LLMNR.
+	"""
 	LLMNR
+	"""
+	A host name advertised through mDNS.
+	"""
 	MDNS
 	"""
 	A DHCP hostname.
@@ -2609,6 +2712,23 @@ enum DaiObservationKind {
 	SSDP_ADVERT
 	DHCPV6_LEASE
 }
+
+"""
+The collection setting of one new observation kind.
+"""
+type DaiObservationKindSetting {
+	kind: DaiObservationKind!
+	enabled: Boolean!
+	"""
+	When collection was enabled; null while off or without a stored time.
+	"""
+	enabledAt: DateTime
+}
+
+"""
+An attribute attached to a device through an address binding.
+"""
+union DaiObservedAttribute = DaiMdnsAttribute | DaiSynFingerprintAttribute | DaiSsdpAttribute | DaiDhcpv6PrefixAttribute
 
 """
 How a device came to be.
@@ -3098,6 +3218,19 @@ enum DaiSoftwareSource {
 }
 
 """
+An SSDP advertisement attached to a device.
+"""
+type DaiSsdpAttribute {
+	site: String!
+	ip: String!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+	kind: String!
+	usn: String!
+	server: String!
+}
+
+"""
 The kind of a resolve answer.
 """
 enum DaiSubjectKind {
@@ -3118,6 +3251,24 @@ enum DaiSubjectKind {
 	lies in a range skipped by the catch-up limit.
 	"""
 	EVIDENCE_GAP
+}
+
+"""
+A TCP SYN fingerprint attached to a device.
+"""
+type DaiSynFingerprintAttribute {
+	site: String!
+	ip: String!
+	firstSeen: DateTime!
+	lastSeen: DateTime!
+	mac: String
+	ipTtl: Int!
+	df: Boolean!
+	tcpFlags: Int!
+	window: Int!
+	windowScale: Int
+	mss: Int
+	options: [Int!]!
 }
 
 """
@@ -8225,6 +8376,12 @@ type Mutation {
 	stored one is refused with the error code `STALE_REVISION`, whose
 	`storedRevision` extension holds the stored revision.
 	
+	Only the nine new observation kinds are settable. Always-on kinds and
+	duplicates in `observationKinds` are refused without writing anything.
+	Turning a kind on starts collection at the time of the write; the time
+	it was off is never filled in. A kind left on keeps its `enabledAt`,
+	including null; turning it off clears `enabledAt`.
+	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
 	"""
@@ -10452,8 +10609,10 @@ type Query {
 	
 	A customer whose settings were never written reads as disabled, never
 	enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
-	days of evidence aging, no realm and both revisions 0. One id the
-	caller is not a member of refuses the whole call with `Forbidden`.
+	days of evidence aging, no realm and both revisions 0. The nine
+	settable observation kinds are enabled except `SYN_FINGERPRINT`, all
+	with null `enabledAt`. One id the caller is not a member of refuses
+	the whole call with `Forbidden`.
 	"""
 	daiCustomerSettings(customerIds: [ID!]!): [DaiCustomerSettings!]!
 	"""
