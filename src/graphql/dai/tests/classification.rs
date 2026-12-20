@@ -16,7 +16,10 @@ fn apply_pack(store: &Store, n: u8) {
         "notice":"Test", "oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
             {"id":"ssh-a","pattern":"^Acme_([0-9.]+)","result":{"device_type":"server","os_family":"windows","os_name":"Windows 11","os_version":"23H2","vendor":"Acme"},"product":"acme:agent","version_group":1,"grade":"high"},
             {"id":"ssh-b","pattern":"^Printer","result":{"device_type":"printer"},"grade":"high"},
-            {"id":"ssh-c","pattern":"^Unversioned","product":"acme:agent","grade":"medium"}
+            {"id":"ssh-c","pattern":"^Unversioned","product":"acme:agent","grade":"medium"},
+            {"id":"ssh-low","pattern":"^Low","result":{"device_type":"mobile","os_family":"windows","os_name":"Windows 11","os_version":"23H2"},"grade":"low"},
+            {"id":"ssh-family","pattern":"^Family","result":{"os_family":"windows"},"grade":"medium"},
+            {"id":"ssh-name","pattern":"^Name","result":{"device_type":"server","os_name":"Windows 11"},"grade":"medium"}
         ],"ssdp":[],
         "ua_regexes":{"user_agent_parsers":[],"os_parsers":[],"device_parsers":[]},"ua_map":[],"roles":[{"id":"dns","role":"dns_server","any_service":[{"port":53,"proto":"tcp"}],"grade":"medium"}],
         "products":[{"source":"ssh_banner","name":"Acme","product":"acme:agent"},{"source":"ssh_banner","name":"Unversioned","product":"acme:agent"}],
@@ -449,6 +452,33 @@ async fn observed_classification_conflicts_roles_products_and_old_id_override() 
         rows["daiDevices"]["edges"][0]["node"]["classificationMarks"]["deviceType"],
         json!({"grade":null,"origin":null,"conflicted":true})
     );
+    let query = format!(
+        r#"{{ daiDevicesById(customerId: "{CUSTOMER}", deviceIds: ["{a}", "{b}"]) {{
+            device {{ deviceType osFamily osName vendor classificationMarks {{
+                deviceType {{ grade origin conflicted }}
+            }} }}
+        }} }}"#
+    );
+    let by_id = data_at(&schema, &query, agent.at(61)).await;
+    assert_eq!(
+        by_id["daiDevicesById"][0]["device"],
+        json!({
+            "deviceType":"SERVER", "osFamily":"WINDOWS", "osName":"Windows 11", "vendor":"Acme",
+            "classificationMarks":{"deviceType":{"grade":"HIGH","origin":"PACK","conflicted":false}}
+        })
+    );
+    assert!(by_id["daiDevicesById"][1]["device"]["deviceType"].is_null());
+    assert_eq!(
+        by_id["daiDevicesById"][1]["device"]["classificationMarks"]["deviceType"],
+        json!({"grade":null,"origin":null,"conflicted":true})
+    );
+    let filtered = data_at(&schema, &listing("deviceTypes: [SERVER]", ""), agent.at(61)).await;
+    assert_eq!(filtered["daiDevices"]["totalCount"], "1");
+    assert_eq!(filtered["daiDevices"]["edges"][0]["node"]["deviceId"], a);
+    assert_eq!(
+        filtered["daiDevices"]["edges"][0]["node"]["classificationMarks"]["deviceType"],
+        by_id["daiDevicesById"][0]["device"]["classificationMarks"]["deviceType"]
+    );
     set(&schema, &a, "addRoles: [PRINTER]").await;
     let roles = data(&schema, &detail(&a)).await;
     assert_eq!(
@@ -465,4 +495,87 @@ async fn observed_classification_conflicts_roles_products_and_old_id_override() 
         data(&schema, &detail(&a)).await["daiDevice"]["classification"]["deviceType"]["value"],
         "NETWORK"
     );
+}
+
+#[tokio::test]
+async fn list_keeps_low_values_while_resolve_checks_name_and_version_independently() {
+    use review_protocol::types::{
+        DaiObservationBody, DaiObservationKind as Kind, DaiSide, DaiSoftwareSource,
+    };
+
+    use super::devices::collecting;
+    use super::{Seen, ack, apply_all, data_at, ip, rfc3339};
+    let schema = TestSchema::new().await;
+    apply_pack(&schema.store(), 1);
+    let (mut agent, _) = collecting(&schema);
+    let time = agent.at(55);
+    let mut observations = Vec::new();
+    for (mac, addr, texts) in [
+        (1, "10.0.0.1", vec!["Low"]),
+        (2, "10.0.0.2", vec!["Low", "Family"]),
+        (3, "10.0.0.3", vec!["Low", "Name"]),
+        (4, "10.0.0.4", vec!["Acme_1.0", "Printer"]),
+    ] {
+        observations.push(ack(time, addr, mac));
+        for text in texts {
+            observations.push(Seen {
+                first: time,
+                last: time,
+                body: DaiObservationBody::SoftwareString {
+                    ip: ip(addr),
+                    side: DaiSide::Server,
+                    source: DaiSoftwareSource::Ssh,
+                    text: format!("SSH-2.0-{text}"),
+                },
+            });
+        }
+    }
+    {
+        let store = schema.store();
+        agent.send(&store, observations);
+        agent.reach(
+            &store,
+            &[Kind::DhcpLease, Kind::SoftwareString],
+            agent.at(60),
+        );
+        apply_all(&store);
+    }
+    let at = rfc3339(agent.at(56));
+    let items = (1..=4)
+        .map(|n| format!(r#"{{ ip: "10.0.0.{n}", at: "{at}" }}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let query = format!(
+        r#"{{ daiResolve(customerId: "{CUSTOMER}", items: [{items}]) {{
+        ... on DaiResolveAnswer {{ classification {{ deviceType os roles }} }}
+    }} }}"#
+    );
+    let value = data_at(&schema, &query, agent.at(61)).await;
+    for (index, expected) in [
+        json!({"deviceType":null,"os":null,"roles":[]}),
+        json!({"deviceType":null,"os":"Windows","roles":[]}),
+        json!({"deviceType":"SERVER","os":"Windows 11","roles":[]}),
+        json!({"deviceType":null,"os":"Windows 11 23H2","roles":[]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(value["daiResolve"][index]["classification"], expected);
+    }
+    let low = data_at(
+        &schema,
+        &listing("deviceTypes: [MOBILE], osFamilies: [WINDOWS]", ""),
+        agent.at(61),
+    )
+    .await;
+    assert_eq!(low["daiDevices"]["totalCount"], "2");
+    for edge in low["daiDevices"]["edges"].as_array().unwrap() {
+        assert_eq!(edge["node"]["deviceType"], "MOBILE");
+        assert_eq!(edge["node"]["osFamily"], "WINDOWS");
+        assert_eq!(edge["node"]["osName"], "Windows 11");
+        assert_eq!(
+            edge["node"]["classificationMarks"]["deviceType"],
+            json!({"grade":"LOW","origin":"PACK","conflicted":false})
+        );
+    }
 }
