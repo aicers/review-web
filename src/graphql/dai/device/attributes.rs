@@ -251,6 +251,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn absent_fingerprint_fields_and_empty_lists_are_preserved() {
+        let row = review_database::DaiDhcpFingerprint {
+            mac: "ab:cd:ef:00:01:02".into(),
+            body: DaiObservationBody::DhcpFingerprint {
+                mac: [171, 205, 239, 0, 1, 2],
+                msg: review_protocol::types::DaiDhcpClientMsg::Discover,
+                param_req_list: vec![],
+                class_id: vec![],
+                client_id_type: None,
+                client_arch: vec![],
+                lease_secs: None,
+                htype: 1,
+                hops: 0,
+                flags: 0,
+                sname: String::new(),
+                file: String::new(),
+                ip_ttl: None,
+                renewing: false,
+            },
+            first_seen: 1,
+            last_seen: 2,
+        };
+        let fingerprint = fingerprint(&row).unwrap();
+        assert_eq!(fingerprint.mac, "ab:cd:ef:00:01:02");
+        assert!(fingerprint.msg == DaiDhcpClientMsg::Discover);
+        assert_eq!(fingerprint.param_req_list, Vec::<u8>::new());
+        assert_eq!(fingerprint.class_id, "");
+        assert_eq!(fingerprint.client_arch, Vec::<u16>::new());
+        assert_eq!(fingerprint.client_id_type, None);
+        assert_eq!(fingerprint.lease_secs, None);
+        assert_eq!(fingerprint.ip_ttl, None);
+        assert_eq!(fingerprint.first_seen, timestamp(1));
+        assert_eq!(fingerprint.last_seen, timestamp(2));
+
+        let row = review_database::DaiObservedAttribute {
+            kind: DaiObservationKind::SynFingerprint,
+            body: DaiObservationBody::SynFingerprint {
+                ip: "2001:db8::1".parse().unwrap(),
+                mac: None,
+                ip_ttl: 64,
+                df: false,
+                tcp_flags: 2,
+                window: 0,
+                window_scale: None,
+                mss: None,
+                options: vec![],
+            },
+            site: "testsite".into(),
+            ip: "2001:db8::2".parse().unwrap(),
+            first_seen: 1,
+            last_seen: 2,
+        };
+        let Some(DaiObservedAttribute::SynFingerprint(syn)) = attribute(&row) else {
+            panic!("a SYN fingerprint without optional fields converts");
+        };
+        assert_eq!(syn.mac, None);
+        assert_eq!(syn.window_scale, None);
+        assert_eq!(syn.mss, None);
+        assert_eq!(syn.options, Vec::<u8>::new());
+        assert_eq!(syn.ip, "2001:db8::2");
+        assert_eq!(syn.first_seen, timestamp(1));
+        assert_eq!(syn.last_seen, timestamp(2));
+    }
+
+    #[test]
     fn prefix_conversion_and_unsupported_rows() {
         let ip = "2001:db8::1".parse().unwrap();
         let mut row = review_database::DaiObservedAttribute {

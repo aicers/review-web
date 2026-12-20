@@ -183,6 +183,43 @@ fn kinds(value: &serde_json::Value) -> &serde_json::Value {
 }
 
 #[tokio::test]
+async fn all_new_kinds_can_be_enabled_and_read_back_in_kind_order() {
+    let schema = TestSchema::new().await;
+    let names = [
+        "DHCP_FINGERPRINT",
+        "ACCOUNT_STRING",
+        "MDNS_ADVERT",
+        "ARP_PAIR",
+        "SYN_FINGERPRINT",
+        "RADIUS_SESSION",
+        "NBNS_LLMNR_NAME",
+        "SSDP_ADVERT",
+        "DHCPV6_LEASE",
+    ];
+    let input = names.iter().rev().copied().collect::<Vec<_>>().join(" ");
+    let before = wall_clock();
+    let written = data(&schema, &with_kinds(0, &input)).await;
+    let after = wall_clock();
+    let rows = kinds(&written).as_array().unwrap();
+    assert_eq!(rows.len(), names.len());
+    for (row, name) in rows.iter().zip(names) {
+        assert_eq!(row["kind"], name);
+        assert_eq!(row["enabled"], true);
+        if name == "SYN_FINGERPRINT" {
+            let enabled_at: jiff::Timestamp = row["enabledAt"].as_str().unwrap().parse().unwrap();
+            assert!((before..=after).contains(&i64::try_from(enabled_at.as_nanosecond()).unwrap()));
+        } else {
+            assert!(row["enabledAt"].is_null());
+        }
+    }
+    let read = data(&schema, &settings_query(&[CUSTOMER])).await;
+    assert_eq!(
+        read["daiCustomerSettings"][0],
+        written["updateDaiCustomerSettings"]
+    );
+}
+
+#[tokio::test]
 async fn kind_settings_track_enable_disable_and_reenable_times() {
     let schema = TestSchema::new().await;
     let value = data(&schema, &with_kinds(0, "DHCP_FINGERPRINT SYN_FINGERPRINT")).await;
