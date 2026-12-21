@@ -380,6 +380,8 @@ async fn invalid_shared_ip_replacements_are_atomic_and_do_not_disclose_memos() {
         (vec![(&site, "::", PRIVATE_MEMO)], "IP"),
         (vec![entry, entry], "shared"),
     ] {
+        // A valid new entry before the invalid entries must not be committed either.
+        let entries = [vec![(site.as_str(), "10.0.0.3", PRIVATE_MEMO)], entries].concat();
         let error = refused(&schema, &shared(1, &entries)).await;
         assert!(error.message.contains(cause), "{error:?}");
         assert!(error.extensions.is_none(), "{error:?}");

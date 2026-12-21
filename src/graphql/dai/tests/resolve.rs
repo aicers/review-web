@@ -972,8 +972,20 @@ async fn resolve_maps_optional_accounts_past_ips_certainty_and_multi_site() {
     assert_eq!(answers(&absent)[5]["kind"], "EVIDENCE_GAP");
     assert_eq!(answers(&absent)[6]["certainty"], Value::Null);
     let mut evidence = std::collections::BTreeSet::new();
-    for (with_accounts, with_past_ips) in [(true, false), (false, true), (true, true)] {
-        let flags = format!("withAccounts: {with_accounts}, withPastIps: {with_past_ips}");
+    for (with_explanation, with_accounts, with_past_ips) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let flags = format!(
+            "withExplanation: {with_explanation}, withAccounts: {with_accounts}, withPastIps: {with_past_ips}"
+        );
+        let old = data_at(&schema, &resolve(CUSTOMER, &items, with_explanation), t(62)).await;
         let high = data_at(&schema, &detailed(&high_items, &flags), t(20)).await;
         assert_eq!(answers(&high)[0]["certainty"], "HIGH");
         let query = detailed(&items, &flags);
@@ -1010,9 +1022,9 @@ async fn resolve_maps_optional_accounts_past_ips_certainty_and_multi_site() {
                         when,
                     }],
                     DaiResolveOptions {
+                        with_explanation,
                         with_accounts,
                         with_past_ips,
-                        ..Default::default()
                     },
                     t(62),
                 )
