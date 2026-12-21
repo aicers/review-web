@@ -687,6 +687,34 @@ Where the crate handles key material or secrets:
 - Commit messages: English.
 - GitHub issue and pull request bodies, and comments on them: English.
 
+## Token signing settings
+
+1. The one place: `validate_context_jwt` in `src/auth/mtls.rs` binds the
+   context JWT algorithm to the client certificate's public key. It
+   matches ML-DSA keys by OID itself and verifies them in
+   `decode_ml_dsa_claims`; it passes every other key through
+   `decode_classical_claims` to `decoding_key_from_cert`, which accepts
+   RSA and EC keys. All three are in the same file. Every path that takes
+   a context JWT calls `validate_context_jwt`: the mTLS GraphQL handler,
+   the GraphQL WebSocket `connection_init`, and the ingress routes through
+   `ingress::authenticate`.
+2. review-web issues no JWT. It verifies B1 (aice-web-next → REview mTLS
+   context JWT) and B3 (roxyd → REview health-gate context JWT) the same
+   way, bound to the key of the client certificate the connection
+   presented: RS256, RS384 or RS512, as the header names, for an RSA key;
+   ES256 for P-256; ES384 for P-384; and ML-DSA-44, ML-DSA-65 or ML-DSA-87
+   (pure, empty context) for the matching ML-DSA key. Any other header
+   `alg`, EC curve or key type is rejected. The issuers take the algorithm
+   from their mTLS key: aice-web-next issues RS256, RS384 or RS512 for RSA
+   2048, 3072 or 4096, ES256 or ES384 for P-256 or P-384, and the matching
+   ML-DSA-44/65/87; roxyd issues ES256 or ES384 for P-256 or P-384, RS256
+   for RSA, and the matching ML-DSA-44/65/87.
+3. External issuers and their pinned values: None.
+
+New JWT code adds its branch to that place and to this section in the
+same pull request. A change to what a branch accepts updates both in
+the same pull request as well.
+
 ## Validation
 
 - Run local checks on the host's own operating system: macOS on a Mac,
