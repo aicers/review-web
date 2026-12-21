@@ -55,6 +55,8 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
             relaySiteUnknown {{ date count }}
             filteredAtReceipt {{ date count }}
             notApplied {{ date count }}
+            arpDeviceCapExceeded {{ date count }}
+            accountCapExceeded {{ date serverIp count }}
             candidateRanges
         }} }}"#
     );
@@ -111,6 +113,8 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
     );
     assert_eq!(status["relaySiteUnknown"], json!([]));
     assert_eq!(status["notApplied"], json!([]));
+    assert_eq!(status["arpDeviceCapExceeded"], json!([]));
+    assert_eq!(status["accountCapExceeded"], json!([]));
     assert_eq!(status["candidateRanges"], json!("0"));
 }
 
@@ -256,4 +260,105 @@ async fn an_ignored_range_leaves_the_candidates_until_it_is_unignored() {
         data_at(&schema, &ignored, now).await,
         json!({ "daiIgnoredRanges": [] })
     );
+}
+
+#[tokio::test]
+async fn collection_returns_cap_counts_including_repeated_refusals_for_one_name() {
+    let schema = TestSchema::new().await;
+    crate::graphql::time_series_generation_test_support::insert_internal_network(
+        &schema.store(),
+        CUSTOMER,
+    );
+    let (mut agent, _) = collecting(&schema);
+    let now = wall_clock() + 8 * DAY;
+    {
+        let store = schema.store();
+        let mut observations: Vec<_> = (1..=200)
+            .map(|n| {
+                super::kerberos(
+                    agent.at(1),
+                    "10.0.0.1",
+                    &format!("account-{n}"),
+                    super::REALM,
+                )
+            })
+            .collect();
+        observations.extend((1..=205).map(|n| super::Seen {
+            first: agent.at(1),
+            last: agent.at(1),
+            body: review_protocol::types::DaiObservationBody::ArpPair {
+                mac: [2, 0, 1, 0, 0, n],
+                ip: super::ip(&format!("10.1.0.{n}")),
+                vlan: None,
+                gratuitous: false,
+            },
+        }));
+        agent.send(&store, observations);
+        while let Some(head) = store.dai_pending_heads().unwrap().into_iter().next() {
+            store
+                .apply_dai_slot(
+                    &head.sensor,
+                    head.slot_start,
+                    review_database::DAI_APPLY_DEFAULT_MAX_COUNT,
+                    now,
+                )
+                .unwrap();
+        }
+        // Separate evidence for the same refused name counts three attempts.
+        agent.send(
+            &store,
+            [6, 11, 16]
+                .into_iter()
+                .map(|minute| {
+                    super::kerberos(agent.at(minute), "10.0.0.1", "refused-name", super::REALM)
+                })
+                .collect(),
+        );
+        while let Some(head) = store.dai_pending_heads().unwrap().into_iter().next() {
+            store
+                .apply_dai_slot(
+                    &head.sensor,
+                    head.slot_start,
+                    review_database::DAI_APPLY_DEFAULT_MAX_COUNT,
+                    now,
+                )
+                .unwrap();
+        }
+    }
+    let status = schema.store().dai_collection_status(CUSTOMER, now).unwrap();
+    assert_eq!(
+        status
+            .arp_device_cap_exceeded
+            .iter()
+            .map(|c| c.count)
+            .sum::<u64>(),
+        5
+    );
+    assert_eq!(
+        status
+            .account_cap_exceeded
+            .iter()
+            .map(|c| c.count)
+            .sum::<u64>(),
+        3
+    );
+    let query = format!(
+        r#"{{ daiCollectionStatus(customerId: "{CUSTOMER}") {{
+        arpDeviceCapExceeded {{ date count }} accountCapExceeded {{ date serverIp count }}
+    }} }}"#
+    );
+    assert_eq!(
+        data_at(&schema, &query, now).await,
+        json!({"daiCollectionStatus": {
+            "arpDeviceCapExceeded": status.arp_device_cap_exceeded.iter().map(|row| json!({
+                "date": date_text(row.date), "count": row.count.to_string(),
+            })).collect::<Vec<_>>(),
+            "accountCapExceeded": status.account_cap_exceeded.iter().map(|row| json!({
+                "date": date_text(row.date), "serverIp": row.server_ip.to_string(), "count": row.count.to_string(),
+            })).collect::<Vec<_>>(),
+        }})
+    );
+    let sdl = schema.schema.sdl();
+    assert!(sdl.contains("account creation attempts"));
+    assert!(sdl.contains("repeated refusals for the same name count each time"));
 }

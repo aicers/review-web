@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use async_graphql::{Context, Enum, InputObject, Object, Result, StringNumber, types::ID};
 use review_database::{
     DaiActivityChange, DaiIdentifier, DaiImportOutcome, DaiImportRow, DaiImportRowError,
-    DaiResolveItem, DaiResolveItemError, DaiResolveWhen, Store,
+    DaiResolveItem, DaiResolveItemError, DaiResolveOptions, DaiResolveWhen, Store,
 };
 
 use super::classification::DaiOperatorClassificationInput;
@@ -295,7 +295,12 @@ fn site_in_use(store: &Store, customer_id: u32, now: i64) -> Result<SiteInUse> {
         when: DaiResolveWhen::At(now),
     };
     let answer = store
-        .dai_resolve(customer_id, std::slice::from_ref(&probe), false, now)
+        .dai_resolve(
+            customer_id,
+            std::slice::from_ref(&probe),
+            DaiResolveOptions::default(),
+            now,
+        )
         .map_err(dai_refusal)?
         .into_iter()
         .next()

@@ -266,3 +266,165 @@ async fn the_relay_site_table_is_replaced_whole_at_its_revision() {
     }
     assert_eq!(data(&schema, &relay_query).await, stored);
 }
+
+const PRIVATE_MEMO: &str = "private shared address memo";
+
+/// Returns a replacement mutation for the declared shared address set.
+pub(super) fn shared(revision: u64, entries: &[(&str, &str, &str)]) -> String {
+    let entries = entries
+        .iter()
+        .map(|(site, ip, memo)| format!("{{ site: {site:?}, ip: {ip:?}, memo: {memo:?} }}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"mutation {{ replaceDaiSharedIps(customerId: "{CUSTOMER}", revision: "{revision}", entries: [{entries}]) }}"#
+    )
+}
+
+fn shared_query() -> String {
+    format!(
+        r#"{{ daiSharedIps(customerId: "{CUSTOMER}") {{ revision entries {{ site ip memo declaredAt }} }} }}"#
+    )
+}
+
+#[tokio::test]
+async fn shared_ips_replace_the_set_keep_declaration_times_and_use_store_order() {
+    let schema = TestSchema::new().await;
+    let default = default_site(&schema.store(), CUSTOMER);
+    let north = schema
+        .store()
+        .create_dai_site(CUSTOMER, "North", &[])
+        .unwrap();
+    let now = super::wall_clock();
+    assert_eq!(
+        data(&schema, &shared_query()).await,
+        json!({"daiSharedIps": {"revision": "0", "entries": []}})
+    );
+    let entries = [
+        (north.as_str(), "2001:db8::1", PRIVATE_MEMO),
+        (default.as_str(), "10.0.0.2", "second"),
+        (default.as_str(), "10.0.0.1", "first"),
+    ];
+    assert_eq!(
+        super::data_at(&schema, &shared(0, &entries), now).await,
+        json!({"replaceDaiSharedIps": "1"})
+    );
+    let stored = schema.store().dai_shared_ips(CUSTOMER).unwrap();
+    let expected: Vec<_> = stored
+        .entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "site": entry.site, "ip": entry.ip.to_string(), "memo": entry.memo,
+                "declaredAt": super::rfc3339(entry.declared_at),
+            })
+        })
+        .collect();
+    assert_eq!(
+        data(&schema, &shared_query()).await,
+        json!({"daiSharedIps": {"revision": "1", "entries": expected}})
+    );
+    assert!(stored.entries.iter().all(|entry| entry.declared_at == now));
+    let later = now + super::MINUTE;
+    super::data_at(
+        &schema,
+        &shared(
+            1,
+            &[
+                (&north, "2001:db8::1", "changed"),
+                (&north, "10.0.0.9", "new"),
+            ],
+        ),
+        later,
+    )
+    .await;
+    assert_eq!(
+        data(&schema, &shared_query()).await,
+        json!({"daiSharedIps": {
+            "revision": "2", "entries": [
+                {"site": north, "ip": "10.0.0.9", "memo": "new", "declaredAt": super::rfc3339(later)},
+                {"site": north, "ip": "2001:db8::1", "memo": "changed", "declaredAt": super::rfc3339(now)},
+            ]
+        }})
+    );
+    let error = refused(&schema, &remove(&north)).await;
+    assert!(error.message.contains("shared"), "{error:?}");
+    assert!(
+        !serde_json::to_string(&error)
+            .unwrap()
+            .contains(PRIVATE_MEMO)
+    );
+    data(&schema, &shared(2, &[])).await;
+    data(&schema, &remove(&north)).await;
+}
+
+#[tokio::test]
+async fn invalid_shared_ip_replacements_are_atomic_and_do_not_disclose_memos() {
+    let schema = TestSchema::new().await;
+    let site = default_site(&schema.store(), CUSTOMER);
+    let entry = (site.as_str(), "10.0.0.1", PRIVATE_MEMO);
+    data(&schema, &shared(0, &[entry])).await;
+    let original = schema.store().dai_shared_ips(CUSTOMER).unwrap();
+    let stale = refused(&schema, &shared(0, &[entry])).await;
+    assert_eq!(code(&stale).as_deref(), Some("STALE_REVISION"));
+    assert_eq!(extension(&stale, "storedRevision"), "1");
+    assert!(
+        !serde_json::to_string(&stale)
+            .unwrap()
+            .contains(PRIVATE_MEMO)
+    );
+    for (entries, cause) in [
+        (vec![("nosuchst", "10.0.0.2", PRIVATE_MEMO)], "site"),
+        (vec![(&site, "not an IP", PRIVATE_MEMO)], "ip"),
+        (vec![(&site, "0.0.0.0", PRIVATE_MEMO)], "IP"),
+        (vec![(&site, "::", PRIVATE_MEMO)], "IP"),
+        (vec![entry, entry], "shared"),
+    ] {
+        let error = refused(&schema, &shared(1, &entries)).await;
+        assert!(error.message.contains(cause), "{error:?}");
+        assert!(error.extensions.is_none(), "{error:?}");
+        assert!(
+            !serde_json::to_string(&error)
+                .unwrap()
+                .contains(PRIVATE_MEMO)
+        );
+        assert_eq!(schema.store().dai_shared_ips(CUSTOMER).unwrap(), original);
+    }
+}
+
+#[tokio::test]
+async fn shared_ip_write_refusals_do_not_disclose_the_supplied_memo() {
+    let schema = TestSchema::new().await;
+    let site = default_site(&schema.store(), CUSTOMER);
+    let mutation = shared(0, &[(&site, "10.0.0.1", PRIVATE_MEMO)]);
+    for (role, customers) in [
+        (crate::graphql::Role::SecurityManager, vec![CUSTOMER]),
+        (crate::graphql::Role::SecurityMonitor, vec![CUSTOMER]),
+        (crate::graphql::Role::SecurityAdministrator, vec![OTHER]),
+    ] {
+        let response = super::run_as(&schema, &mutation, role, &customers).await;
+        assert_eq!(response.errors.len(), 1);
+        super::accounts::assert_refusal(
+            &response.errors[0],
+            "Forbidden",
+            &Value::Null,
+            &[PRIVATE_MEMO],
+        );
+    }
+    crate::graphql::customer_deletion_guard::test_support::put_running_job(
+        &schema.store(),
+        CUSTOMER,
+        &[],
+    );
+    let error = refused(&schema, &mutation).await;
+    assert_eq!(
+        code(&error).as_deref(),
+        Some("CUSTOMER_DELETION_IN_PROGRESS")
+    );
+    assert!(
+        !serde_json::to_string(&error)
+            .unwrap()
+            .contains(PRIVATE_MEMO)
+    );
+    assert_eq!(schema.store().dai_shared_ips(CUSTOMER).unwrap().revision, 0);
+}

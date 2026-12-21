@@ -217,6 +217,28 @@ impl DaiCollection {
         daily(&self.inner.not_applied)
     }
 
+    /// The devices not created because of the ARP device creation cap, per UTC date.
+    async fn arp_device_cap_exceeded(&self) -> Result<Vec<DaiDateCount>> {
+        daily(&self.inner.arp_device_cap_exceeded)
+    }
+
+    /// The number of account creation attempts the server's daily account cap
+    /// refused on each UTC date, in date then server IP order. These are not
+    /// distinct accounts: repeated refusals for the same name count each time.
+    async fn account_cap_exceeded(&self) -> Result<Vec<DaiServerDateCount>> {
+        self.inner
+            .account_cap_exceeded
+            .iter()
+            .map(|count| {
+                Ok(DaiServerDateCount {
+                    date: date_text(count.date)?,
+                    server_ip: count.server_ip.to_string(),
+                    count: StringNumber(count.count),
+                })
+            })
+            .collect()
+    }
+
     /// The number of candidate unregistered ranges.
     async fn candidate_ranges(&self) -> StringNumber<usize> {
         StringNumber(self.inner.candidate_ranges)
@@ -228,6 +250,15 @@ impl DaiCollection {
 struct DaiDateCount {
     /// The UTC date, as `YYYY-MM-DD`.
     date: String,
+    count: StringNumber<u64>,
+}
+
+/// A server's count on a UTC date.
+#[derive(SimpleObject)]
+struct DaiServerDateCount {
+    /// The UTC date, as `YYYY-MM-DD`.
+    date: String,
+    server_ip: String,
     count: StringNumber<u64>,
 }
 

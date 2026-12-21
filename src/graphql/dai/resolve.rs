@@ -5,9 +5,10 @@ use async_graphql::{Context, Enum, InputObject, Object, Result, Union, types::ID
 use review_database::{
     DAI_RESOLVE_MAX_ITEMS, DaiComparedValue, DaiDecidingBinding, DaiEvidenceRef, DaiExplanation,
     DaiGapCause, DaiResolveAnswer, DaiResolveError, DaiResolveItem, DaiResolveItemError,
-    DaiResolveWhen,
+    DaiResolveOptions, DaiResolveWhen,
 };
 
+use super::account::DaiAccountKind;
 use super::classification::DaiResolvedClassification;
 use super::{
     DaiObservationKind, accessible_customer, dai_refusal, nanos, parse_ip, request_time, timestamp,
@@ -32,17 +33,21 @@ impl DaiResolveQuery {
     /// a site or sensors. Null and empty `sensors` mean no sensors. More
     /// than 1,000 items refuse the whole call. With `withExplanation`, each answer
     /// carries the bindings that decided it and the causes of an evidence
-    /// gap.
+    /// gap. `withAccounts` and `withPastIps` request account and past IP lists
+    /// for every answer in the call.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
         .or(RoleGuard::new(Role::SecurityMonitor))")]
+    #[allow(clippy::too_many_arguments)] // Request-wide flags accompany the customer and items.
     async fn dai_resolve(
         &self,
         ctx: &Context<'_>,
         customer_id: ID,
         items: Vec<DaiResolveItemInput>,
         #[graphql(default = false)] with_explanation: bool,
+        #[graphql(default = false)] with_accounts: bool,
+        #[graphql(default = false)] with_past_ips: bool,
     ) -> Result<Vec<DaiResolveOutcome>> {
         let customer_id = accessible_customer(ctx, &customer_id)?;
         if items.len() > DAI_RESOLVE_MAX_ITEMS {
@@ -67,7 +72,16 @@ impl DaiResolveQuery {
         let store = crate::graphql::get_store(ctx)?;
         let tables = store.classification_tables();
         let mut answers = store
-            .dai_resolve(customer_id, &valid, with_explanation, now)
+            .dai_resolve(
+                customer_id,
+                &valid,
+                DaiResolveOptions {
+                    with_explanation,
+                    with_accounts,
+                    with_past_ips,
+                },
+                now,
+            )
             .map_err(dai_refusal)?
             .into_iter();
         failures
@@ -299,7 +313,46 @@ impl DaiResolveSubject {
         self.classification.as_ref()
     }
 
-    /// The kind of the answer.
+    /// High or low for a device answer; null for an IP subject, an ambiguous
+    /// answer and an evidence gap on an IP subject, whatever the request flags.
+    async fn certainty(&self) -> Option<DaiCertainty> {
+        self.inner.certainty.map(Into::into)
+    }
+
+    /// Whether the customer is multi-site.
+    async fn multi_site(&self) -> bool {
+        self.inner.multi_site
+    }
+
+    /// At most 16 accounts, newest evidence first; null unless `withAccounts`.
+    /// For a device answer, includes the address's account bindings, the device's
+    /// account sessions and Kerberos and NTLM logons at the address while the
+    /// device was bound there. For an IP subject, includes the address's account
+    /// bindings and logons at times with no device bound there. At a declared
+    /// shared address, includes account bindings only. An ambiguous answer has
+    /// an empty list. Logons are read over [t − 10 hours, t] for a time and
+    /// [from − 10 hours, to] for a window.
+    async fn accounts(&self) -> Option<Vec<DaiResolvedAccount<'_>>> {
+        self.inner
+            .accounts
+            .as_ref()
+            .map(|accounts| accounts.iter().map(DaiResolvedAccount).collect())
+    }
+
+    /// The device's other addresses over the 14 days before the time (the
+    /// window's start for a window), excluding the asked address and declared
+    /// shared addresses: at most 64, newest first. Null unless `withPastIps`;
+    /// empty for an IP subject or an ambiguous answer. An evidence gap follows
+    /// the subject under it.
+    async fn past_ips(&self) -> Option<Vec<DaiPastIp<'_>>> {
+        self.inner
+            .past_ips
+            .as_ref()
+            .map(|ips| ips.iter().map(DaiPastIp).collect())
+    }
+
+    /// The kind of the answer. An answer at a declared shared address is an
+    /// IP subject.
     async fn kind(&self) -> DaiSubjectKind {
         self.inner.kind.into()
     }
@@ -356,6 +409,76 @@ impl DaiResolveSubject {
             .explanation
             .as_ref()
             .map(|inner| DaiResolveExplanation { inner })
+    }
+}
+
+/// The certainty of a device answer.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiCertainty")]
+enum DaiCertainty {
+    High,
+    Low,
+}
+
+/// The account evidence contributing to a resolved account.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiAccountEvidenceSource")]
+enum DaiAccountEvidenceSource {
+    RadiusSession,
+    Kerberos,
+    Ntlm,
+}
+
+/// An account associated with the resolved subject.
+struct DaiResolvedAccount<'a>(&'a review_database::DaiResolvedAccount);
+
+#[Object]
+impl DaiResolvedAccount<'_> {
+    async fn account_id(&self) -> ID {
+        ID(self.0.account.to_string())
+    }
+
+    async fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    async fn kind(&self) -> DaiAccountKind {
+        self.0.kind.into()
+    }
+
+    async fn privileged(&self) -> bool {
+        self.0.privileged
+    }
+
+    async fn evidence_sources(&self) -> Vec<DaiAccountEvidenceSource> {
+        self.0
+            .evidence_sources
+            .iter()
+            .copied()
+            .map(Into::into)
+            .collect()
+    }
+}
+
+/// Another address previously held by the resolved device.
+struct DaiPastIp<'a>(&'a review_database::DaiPastIp);
+
+#[Object]
+impl DaiPastIp<'_> {
+    async fn site(&self) -> &str {
+        &self.0.site
+    }
+
+    async fn ip(&self) -> String {
+        self.0.ip.to_string()
+    }
+
+    async fn start(&self) -> Timestamp {
+        timestamp(self.0.start)
+    }
+
+    async fn end(&self) -> Timestamp {
+        timestamp(self.0.end)
     }
 }
 

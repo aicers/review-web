@@ -14,7 +14,7 @@ fn account_id(id: &str) -> Result<uuid::Uuid> {
 }
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiAccountKind")]
-enum DaiAccountKind {
+pub(super) enum DaiAccountKind {
     User,
     Service,
     Machine,
