@@ -827,3 +827,310 @@ async fn arp_pair_is_reported_as_binding_evidence() {
         "ARP_PAIR"
     );
 }
+
+fn radius(time: i64, addr: &str, user: &str, device: Option<u8>) -> super::Seen {
+    super::Seen {
+        first: time,
+        last: time,
+        body: review_protocol::types::DaiObservationBody::RadiusSession {
+            time,
+            status: review_protocol::types::DaiAcctStatus::Start,
+            session_id: format!("session-{addr}"),
+            user: user.to_string(),
+            calling_station_id: device.map_or_else(String::new, mac_text),
+            calling_mac: device.map(|n| [2, 0, 0, 0, 0, n]),
+            called_station_id: String::new(),
+            framed_ip: Some(ip(addr)),
+            nas_ip: ip("10.0.0.253"),
+            nas_id: String::new(),
+            nas_port: 0,
+            nas_port_id: String::new(),
+            nas_port_type: 0,
+            server_ip: ip("10.0.0.254"),
+        },
+    }
+}
+
+const DETAILS: &str = "certainty multiSite accounts { accountId name kind privileged evidenceSources } pastIps { site ip start end }";
+
+fn detailed(items: &[String], flags: &str) -> String {
+    format!(
+        r#"{{ daiResolve(customerId: "{CUSTOMER}", items: [{}] {flags}) {{ {ANSWER} ... on DaiResolveAnswer {{ {DETAILS} }} }} }}"#,
+        items.join(", ")
+    )
+}
+
+fn expected_accounts(accounts: &[review_database::DaiResolvedAccount]) -> Value {
+    use review_database::{DaiAccountEvidenceSource as Source, DaiAccountKind as Kind};
+    json!(accounts.iter().map(|row| json!({
+        "accountId": row.account.to_string(), "name": row.name,
+        "kind": match row.kind { Kind::User => "USER", Kind::Service => "SERVICE", Kind::Machine => "MACHINE" },
+        "privileged": row.privileged,
+        "evidenceSources": row.evidence_sources.iter().map(|s| match s {
+            Source::RadiusSession => "RADIUS_SESSION", Source::Kerberos => "KERBEROS", Source::Ntlm => "NTLM",
+        }).collect::<Vec<_>>(),
+    })).collect::<Vec<_>>())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One stored fixture exercises every combination of request-wide flags.
+async fn resolve_maps_optional_accounts_past_ips_certainty_and_multi_site() {
+    use review_database::{DaiResolveItem, DaiResolveOptions, DaiResolveWhen};
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let start = agent.start;
+    let t = |minutes| start + minutes * MINUTE;
+    {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(t(1), "10.0.0.10", 1),
+                ack(t(20), "10.0.0.1", 1),
+                ack(t(1), "10.0.0.4", 4),
+                ack(t(20), "10.0.0.4", 5),
+                kerberos(t(21), "10.0.0.1", "alice", super::REALM),
+                ntlm(t(22), "10.0.0.1", "bob", "CORP", ""),
+                radius(t(23), "10.0.0.1", "carol@corp.example", Some(1)),
+                kerberos(t(21), "10.0.0.9", "ip-user", super::REALM),
+                ntlm(t(22), "10.0.0.9", "ip-ntlm", "CORP", ""),
+                radius(t(23), "10.0.0.9", "ip-radius@corp.example", None),
+            ],
+        );
+        agent.reach(
+            &store,
+            &[
+                Kind::DhcpLease,
+                Kind::Kerberos,
+                Kind::Ntlm,
+                Kind::RadiusSession,
+            ],
+            t(60),
+        );
+        apply_all(&store);
+        fixed(&store, "fixed", &[], &site, "10.0.0.3");
+        let account = store
+            .dai_accounts(
+                CUSTOMER,
+                &review_database::DaiAccountFilter {
+                    name_part: Some("alice".to_string()),
+                    ..Default::default()
+                },
+                &review_database::DaiPageRequest {
+                    from: None,
+                    direction: review_database::DaiPageDirection::Forward,
+                    limit: 10,
+                },
+                t(24),
+            )
+            .unwrap()
+            .rows
+            .remove(0);
+        store
+            .update_dai_account(
+                CUSTOMER,
+                account.account,
+                account.revision,
+                Some(review_database::DaiAccountKind::Service),
+                Some(true),
+            )
+            .unwrap();
+    }
+    let items = [
+        at_site(&site, "10.0.0.1", t(24)),
+        at_site(&site, "10.0.0.9", t(24)),
+        at_site(&site, "10.0.0.3", t(24)),
+        at_site(&site, "10.0.0.8", t(24)),
+        window("10.0.0.4", t(0), t(24)),
+        at_site(&site, "10.0.0.1", t(61)),
+        at_site(&site, "10.0.0.8", t(61)),
+    ];
+    let absent = data_at(&schema, &detailed(&items, ""), t(62)).await;
+    let explicit = data_at(
+        &schema,
+        &detailed(&items, "withAccounts: false, withPastIps: false"),
+        t(62),
+    )
+    .await;
+    assert_eq!(absent, explicit);
+    let old = data_at(&schema, &resolve(CUSTOMER, &items, false), t(62)).await;
+    for (answer, old) in answers(&absent).iter().zip(answers(&old)) {
+        assert!(answer["accounts"].is_null());
+        assert!(answer["pastIps"].is_null());
+        assert_eq!(answer["multiSite"], false);
+        for (field, expected) in old.as_object().unwrap() {
+            assert_eq!(&answer[field], expected);
+        }
+    }
+    let high_items = [at_site(&site, "10.0.0.1", t(20))];
+    let high = data_at(&schema, &detailed(&high_items, ""), t(20)).await;
+    assert_eq!(answers(&high)[0]["certainty"], "HIGH");
+    assert_eq!(answers(&absent)[0]["certainty"], "LOW");
+    assert_eq!(answers(&absent)[1]["certainty"], Value::Null);
+    assert_eq!(answers(&absent)[2]["certainty"], "LOW");
+    assert_eq!(answers(&absent)[4]["certainty"], Value::Null);
+    assert_eq!(answers(&absent)[5]["kind"], "EVIDENCE_GAP");
+    assert_eq!(answers(&absent)[6]["certainty"], Value::Null);
+    let mut evidence = std::collections::BTreeSet::new();
+    for (with_explanation, with_accounts, with_past_ips) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let flags = format!(
+            "withExplanation: {with_explanation}, withAccounts: {with_accounts}, withPastIps: {with_past_ips}"
+        );
+        let old = data_at(&schema, &resolve(CUSTOMER, &items, with_explanation), t(62)).await;
+        let high = data_at(&schema, &detailed(&high_items, &flags), t(20)).await;
+        assert_eq!(answers(&high)[0]["certainty"], "HIGH");
+        let query = detailed(&items, &flags);
+        let got = data_at(&schema, &query, t(62)).await;
+        for (index, answer) in answers(&got).iter().enumerate() {
+            assert_eq!(
+                answer["certainty"],
+                answers(&absent).get(index).unwrap()["certainty"]
+            );
+            for (field, expected) in answers(&old).get(index).unwrap().as_object().unwrap() {
+                assert_eq!(&answer[field], expected);
+            }
+            let when = if index == 4 {
+                DaiResolveWhen::Window {
+                    from: t(0),
+                    to: t(24),
+                }
+            } else {
+                DaiResolveWhen::At(if index >= 5 { t(61) } else { t(24) })
+            };
+            let addr = [
+                "10.0.0.1", "10.0.0.9", "10.0.0.3", "10.0.0.8", "10.0.0.4", "10.0.0.1", "10.0.0.8",
+            ]
+            .get(index)
+            .unwrap();
+            let stored = schema
+                .store()
+                .dai_resolve(
+                    CUSTOMER,
+                    &[DaiResolveItem {
+                        site: Some(site.clone()),
+                        sensors: vec![],
+                        ip: ip(addr),
+                        when,
+                    }],
+                    DaiResolveOptions {
+                        with_explanation,
+                        with_accounts,
+                        with_past_ips,
+                    },
+                    t(62),
+                )
+                .unwrap()
+                .remove(0)
+                .unwrap();
+            if let Some(accounts) = stored.accounts {
+                assert_eq!(answer["accounts"], expected_accounts(&accounts));
+                for source in accounts.iter().flat_map(|a| &a.evidence_sources) {
+                    evidence.insert(format!("{source:?}"));
+                }
+            } else {
+                assert!(answer["accounts"].is_null());
+            }
+            if let Some(ips) = stored.past_ips {
+                assert_eq!(answer["pastIps"], json!(ips.iter().map(|row| json!({
+                    "site": row.site, "ip": row.ip.to_string(), "start": rfc3339(row.start), "end": rfc3339(row.end),
+                })).collect::<Vec<_>>()));
+            } else {
+                assert!(answer["pastIps"].is_null());
+            }
+        }
+        if with_accounts {
+            assert_ne!(answers(&got)[0]["accounts"], json!([]));
+            assert_ne!(answers(&got)[1]["accounts"], json!([]));
+            assert_eq!(answers(&got)[3]["accounts"], json!([]));
+            assert_eq!(answers(&got)[4]["accounts"], json!([]));
+            assert!(
+                answers(&got)[0]["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["kind"] == "SERVICE" && row["privileged"] == true)
+            );
+        }
+        if with_past_ips {
+            assert_ne!(answers(&got)[0]["pastIps"], json!([]));
+            assert_eq!(answers(&got)[1]["pastIps"], json!([]));
+            assert_eq!(answers(&got)[4]["pastIps"], json!([]));
+        }
+    }
+    assert_eq!(
+        evidence,
+        ["Kerberos", "Ntlm", "RadiusSession"]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    );
+    let b = sensor(&schema.store(), "b.example.com", CUSTOMER);
+    schema
+        .store()
+        .create_dai_site(CUSTOMER, "North", &[b])
+        .unwrap();
+    let got = data_at(
+        &schema,
+        &detailed(&items[..1], "withAccounts: true, withPastIps: true"),
+        t(62),
+    )
+    .await;
+    assert_eq!(answers(&got)[0]["multiSite"], true);
+}
+
+#[tokio::test]
+async fn declared_shared_addresses_resolve_to_ip_subjects_with_only_bound_accounts() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let time = agent.at(1);
+    let now = agent.at(4);
+    {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(time, "10.0.0.1", 1),
+                radius(time, "10.0.0.1", "bound@corp.example", None),
+                kerberos(agent.at(2), "10.0.0.1", "logon", super::REALM),
+            ],
+        );
+        agent.reach(
+            &store,
+            &[Kind::DhcpLease, Kind::RadiusSession, Kind::Kerberos],
+            agent.at(60),
+        );
+        apply_all(&store);
+    }
+    let query = detailed(
+        &[at_site(&site, "10.0.0.1", agent.at(3))],
+        "withAccounts: true, withPastIps: true",
+    );
+    assert_eq!(
+        answers(&data_at(&schema, &query, now).await)[0]["kind"],
+        "DEVICE"
+    );
+    data_at(
+        &schema,
+        &super::sites::shared(0, &[(&site, "10.0.0.1", "private-memo")]),
+        now,
+    )
+    .await;
+    let got = data_at(&schema, &query, now).await;
+    let row = &answers(&got)[0];
+    assert_eq!(row["kind"], "IP_SUBJECT");
+    assert!(row["certainty"].is_null());
+    assert_eq!(row["pastIps"], json!([]));
+    let accounts = row["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["name"], "BOUND@CORP.EXAMPLE");
+    assert_eq!(accounts[0]["evidenceSources"], json!(["RADIUS_SESSION"]));
+}

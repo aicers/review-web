@@ -29,9 +29,12 @@ fn queries(customer: u32) -> Vec<String> {
         format!(
             r#"{{ daiNetbiosRealms(customerId: "{customer}") {{ revision entries {{ domain realm }} learned {{ users }} }} }}"#
         ),
+        format!(
+            r#"{{ daiSharedIps(customerId: "{customer}") {{ revision entries {{ site ip memo declaredAt }} }} }}"#
+        ),
         format!(r#"{{ daiRelaySites(customerId: "{customer}") {{ revision }} }}"#),
         format!(
-            r#"{{ daiResolve(customerId: "{customer}", items: [{{ ip: "10.0.0.1", at: "2026-11-26T00:00:00Z" }}]) {{ __typename }} }}"#
+            r#"{{ daiResolve(customerId: "{customer}", withAccounts: true, withPastIps: true, items: [{{ ip: "10.0.0.1", at: "2026-11-26T00:00:00Z" }}]) {{ __typename ... on DaiResolveAnswer {{ certainty multiSite accounts {{ accountId }} pastIps {{ ip }} }} }} }}"#
         ),
         format!(r#"{{ daiDevices(customerId: "{customer}") {{ totalCount }} }}"#),
         format!(r#"{{ daiIpOnlyDevices(customerId: "{customer}") {{ totalCount }} }}"#),
@@ -79,6 +82,9 @@ fn mutations(customer: u32) -> Vec<String> {
             r#"mutation {{ updateDaiSite(customerId: "{customer}", token: "nosuchst", name: "North", sensors: []) {{ token }} }}"#
         ),
         format!(r#"mutation {{ removeDaiSite(customerId: "{customer}", token: "nosuchst") }}"#),
+        format!(
+            r#"mutation {{ replaceDaiSharedIps(customerId: "{customer}", revision: "0", entries: []) }}"#
+        ),
         format!(
             r#"mutation {{ replaceDaiRelaySites(customerId: "{customer}", revision: "0", entries: []) }}"#
         ),
@@ -182,6 +188,7 @@ async fn every_mutation_works_for_both_administrator_roles() {
                 .any(|site| site.name == "North")
         );
         assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 1);
+        assert_eq!(store.dai_shared_ips(CUSTOMER).unwrap().revision, 1);
     }
 }
 
@@ -227,6 +234,7 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
         if mutation.contains("updateDaiAccount")
             || mutation.contains("DaiDeviceMachineAccount")
             || mutation.contains("replaceDaiNetbiosRealms")
+            || mutation.contains("replaceDaiSharedIps")
         {
             assert_eq!(res.errors.len(), 1);
             super::accounts::assert_refusal(
@@ -249,6 +257,7 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
         assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 0);
         assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
         assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 0);
+        assert_eq!(store.dai_shared_ips(CUSTOMER).unwrap().revision, 0);
         assert_eq!(store.dai_ignored_ranges(CUSTOMER).unwrap(), Vec::new());
     }
 

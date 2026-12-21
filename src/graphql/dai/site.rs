@@ -6,9 +6,11 @@ use std::collections::BTreeSet;
 use async_graphql::{Context, InputObject, Object, Result, StringNumber, types::ID};
 use review_database::{DaiRelaySite, Store};
 
-use super::{accessible_customer, dai_refusal, parse_ip, writable_customer};
+use super::{
+    accessible_customer, dai_refusal, parse_ip, request_time, timestamp, writable_customer,
+};
 use crate::graphql::customer_access::customer_sensor_names;
-use crate::graphql::{Role, RoleGuard};
+use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
 #[derive(Default)]
 pub(super) struct DaiSiteQuery;
@@ -68,6 +70,19 @@ impl DaiSiteQuery {
                 })
             })
             .collect()
+    }
+
+    /// The customer's declared shared IPs, in site-token then IP order, and revision.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_shared_ips(&self, ctx: &Context<'_>, customer_id: ID) -> Result<DaiSharedIps> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        let store = crate::graphql::get_store(ctx)?;
+        Ok(DaiSharedIps(
+            store.dai_shared_ips(customer_id).map_err(dai_refusal)?,
+        ))
     }
 
     /// The customer's DHCP relay site table and its revision.
@@ -151,8 +166,8 @@ impl DaiSiteMutation {
     /// Removes the customer's site `token`, and returns the token.
     ///
     /// The default site, a site that lists sensors, a site the relay site
-    /// table names, and a site a sensor is still assigned to, in effect or
-    /// scheduled, cannot be removed.
+    /// table names, a site a shared IP names, and a site a sensor is still
+    /// assigned to, in effect or scheduled, cannot be removed.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -170,6 +185,43 @@ impl DaiSiteMutation {
             .remove_dai_site(customer_id, &token)
             .map_err(dai_refusal)?;
         Ok(token)
+    }
+
+    /// Replaces the customer's declared shared IP set with `entries`, given its
+    /// stored revision, and returns the new revision. A (site, IP) listed again
+    /// keeps its declaration time and takes the new memo. A newly listed address
+    /// is declared at the time of the write and closes the device bindings in
+    /// effect there. An unlisted address is undeclared at the time of the write.
+    ///
+    /// Unknown sites, unspecified IPs and repeated (site, IP) pairs are refused.
+    /// A stale revision is refused with `STALE_REVISION` and `storedRevision`.
+    /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn replace_dai_shared_ips(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        revision: StringNumber<u64>,
+        entries: Vec<DaiSharedIpInput>,
+    ) -> Result<StringNumber<u64>> {
+        let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let now = request_time(ctx)?;
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                Ok(review_database::DaiSharedIpEntry {
+                    site: entry.site,
+                    ip: parse_ip(&entry.ip, "ip")?,
+                    memo: entry.memo,
+                    owner_device: None,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        store
+            .replace_dai_shared_ips(customer_id, revision.0, &entries, now)
+            .map(StringNumber)
+            .map_err(dai_refusal)
     }
 
     /// Replaces the customer's whole DHCP relay site table with `entries`,
@@ -319,4 +371,49 @@ struct DaiRelaySiteInput {
     giaddr: String,
     /// The token of one of the customer's sites.
     site: String,
+}
+
+/// The customer's declared shared addresses and their revision.
+struct DaiSharedIps(review_database::DaiSharedIps);
+
+#[Object]
+impl DaiSharedIps {
+    async fn revision(&self) -> StringNumber<u64> {
+        StringNumber(self.0.revision)
+    }
+
+    /// The entries, ordered by site token then IP.
+    async fn entries(&self) -> Vec<DaiSharedIp<'_>> {
+        self.0.entries.iter().map(DaiSharedIp).collect()
+    }
+}
+
+/// An operator-declared shared address.
+struct DaiSharedIp<'a>(&'a review_database::DaiSharedIp);
+
+#[Object]
+impl DaiSharedIp<'_> {
+    async fn site(&self) -> &str {
+        &self.0.site
+    }
+
+    async fn ip(&self) -> String {
+        self.0.ip.to_string()
+    }
+
+    async fn memo(&self) -> &str {
+        &self.0.memo
+    }
+
+    async fn declared_at(&self) -> Timestamp {
+        timestamp(self.0.declared_at)
+    }
+}
+
+/// A shared address to declare.
+#[derive(InputObject)]
+struct DaiSharedIpInput {
+    site: String,
+    ip: String,
+    memo: String,
 }

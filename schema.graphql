@@ -1632,6 +1632,15 @@ type DaiAccountEdge {
 	cursor: String!
 }
 
+"""
+The account evidence contributing to a resolved account.
+"""
+enum DaiAccountEvidenceSource {
+	RADIUS_SESSION
+	KERBEROS
+	NTLM
+}
+
 input DaiAccountFilterInput {
 	kinds: [DaiAccountKind!]
 	privileged: Boolean
@@ -1856,6 +1865,14 @@ type DaiCatchupGap {
 	The end, exclusive.
 	"""
 	end: DateTime!
+}
+
+"""
+The certainty of a device answer.
+"""
+enum DaiCertainty {
+	HIGH
+	LOW
 }
 
 """
@@ -2251,6 +2268,16 @@ type DaiCollectionStatus {
 	The observations deleted before they were applied, per date.
 	"""
 	notApplied: [DaiDateCount!]!
+	"""
+	The devices not created because of the ARP device creation cap, per UTC date.
+	"""
+	arpDeviceCapExceeded: [DaiDateCount!]!
+	"""
+	The number of account creation attempts the server's daily account cap
+	refused on each UTC date, in date then server IP order. These are not
+	distinct accounts: repeated refusals for the same name count each time.
+	"""
+	accountCapExceeded: [DaiServerDateCount!]!
 	"""
 	The number of candidate unregistered ranges.
 	"""
@@ -3418,6 +3445,13 @@ type DaiOsNameChoice {
 	versions: [String!]!
 }
 
+type DaiPastIp {
+	site: String!
+	ip: String!
+	start: DateTime!
+	end: DateTime!
+}
+
 type DaiRangeCandidate {
 	"""
 	The range, as a network address.
@@ -3529,7 +3563,36 @@ type DaiResolveAnswer {
 	"""
 	classification: DaiResolvedClassification
 	"""
-	The kind of the answer.
+	High or low for a device answer; null for an IP subject, an ambiguous
+	answer and an evidence gap on an IP subject, whatever the request flags.
+	"""
+	certainty: DaiCertainty
+	"""
+	Whether the customer is multi-site.
+	"""
+	multiSite: Boolean!
+	"""
+	At most 16 accounts, newest evidence first; null unless `withAccounts`.
+	For a device answer, includes the address's account bindings, the device's
+	account sessions and Kerberos and NTLM logons at the address while the
+	device was bound there. For an IP subject, includes the address's account
+	bindings and logons at times with no device bound there. At a declared
+	shared address, includes account bindings only. An ambiguous answer has
+	an empty list. Logons are read over [t − 10 hours, t] for a time and
+	[from − 10 hours, to] for a window.
+	"""
+	accounts: [DaiResolvedAccount!]
+	"""
+	The device's other addresses over the 14 days before the time (the
+	window's start for a window), excluding the asked address and declared
+	shared addresses: at most 64, newest first. Null unless `withPastIps`;
+	empty for an IP subject or an ambiguous answer. An evidence gap follows
+	the subject under it.
+	"""
+	pastIps: [DaiPastIp!]
+	"""
+	The kind of the answer. An answer at a declared shared address is an
+	IP subject.
 	"""
 	kind: DaiSubjectKind!
 	"""
@@ -3663,6 +3726,14 @@ The outcome of one resolve item.
 """
 union DaiResolveOutcome = DaiResolveAnswer | DaiResolveItemError
 
+type DaiResolvedAccount {
+	accountId: ID!
+	name: String!
+	kind: DaiAccountKind!
+	privileged: Boolean!
+	evidenceSources: [DaiAccountEvidenceSource!]!
+}
+
 """
 Current reliable values: medium/high pack values and values of origin
 `DEVICE_OPERATOR` or `FINGERPRINT_OPERATOR`, never low pack values or conflicts.
@@ -3789,6 +3860,18 @@ type DaiSensorKind {
 	kind: DaiObservationKind!
 }
 
+"""
+A server's count on a UTC date.
+"""
+type DaiServerDateCount {
+	"""
+	The UTC date, as `YYYY-MM-DD`.
+	"""
+	date: String!
+	serverIp: String!
+	count: StringNumber!
+}
+
 type DaiService {
 	port: Int!
 	"""
@@ -3810,6 +3893,30 @@ type DaiService {
 	Whether it was last seen more than 30 days ago.
 	"""
 	notSeen: Boolean!
+}
+
+type DaiSharedIp {
+	site: String!
+	ip: String!
+	memo: String!
+	declaredAt: DateTime!
+}
+
+"""
+A shared address to declare.
+"""
+input DaiSharedIpInput {
+	site: String!
+	ip: String!
+	memo: String!
+}
+
+type DaiSharedIps {
+	revision: StringNumber!
+	"""
+	The entries, ordered by site token then IP.
+	"""
+	entries: [DaiSharedIp!]!
 }
 
 """
@@ -9164,13 +9271,25 @@ type Mutation {
 	Removes the customer's site `token`, and returns the token.
 	
 	The default site, a site that lists sensors, a site the relay site
-	table names, and a site a sensor is still assigned to, in effect or
-	scheduled, cannot be removed.
+	table names, a site a shared IP names, and a site a sensor is still
+	assigned to, in effect or scheduled, cannot be removed.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
 	"""
 	removeDaiSite(customerId: ID!, token: String!): String!
+	"""
+	Replaces the customer's declared shared IP set with `entries`, given its
+	stored revision, and returns the new revision. A (site, IP) listed again
+	keeps its declaration time and takes the new memo. A newly listed address
+	is declared at the time of the write and closes the device bindings in
+	effect there. An unlisted address is undeclared at the time of the write.
+	
+	Unknown sites, unspecified IPs and repeated (site, IP) pairs are refused.
+	A stale revision is refused with `STALE_REVISION` and `storedRevision`.
+	Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+	"""
+	replaceDaiSharedIps(customerId: ID!, revision: StringNumber!, entries: [DaiSharedIpInput!]!): StringNumber!
 	"""
 	Replaces the customer's whole DHCP relay site table with `entries`,
 	given the stored relay table `revision`, and returns the new
@@ -11417,6 +11536,10 @@ type Query {
 	"""
 	daiSites(customerId: ID!): [DaiSite!]!
 	"""
+	The customer's declared shared IPs, in site-token then IP order, and revision.
+	"""
+	daiSharedIps(customerId: ID!): DaiSharedIps!
+	"""
 	The customer's DHCP relay site table and its revision.
 	"""
 	daiRelaySites(customerId: ID!): DaiRelaySites!
@@ -11434,9 +11557,10 @@ type Query {
 	a site or sensors. Null and empty `sensors` mean no sensors. More
 	than 1,000 items refuse the whole call. With `withExplanation`, each answer
 	carries the bindings that decided it and the causes of an evidence
-	gap.
+	gap. `withAccounts` and `withPastIps` request account and past IP lists
+	for every answer in the call.
 	"""
-	daiResolve(customerId: ID!, items: [DaiResolveItemInput!]!, withExplanation: Boolean! = false): [DaiResolveOutcome!]!
+	daiResolve(customerId: ID!, items: [DaiResolveItemInput!]!, withExplanation: Boolean! = false, withAccounts: Boolean! = false, withPastIps: Boolean! = false): [DaiResolveOutcome!]!
 	"""
 	Returns the applied classification pack's choices for the whole installation.
 	OS names and vendors are sorted by text; versions retain pack order.
