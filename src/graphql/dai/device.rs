@@ -23,6 +23,7 @@ use super::classification::{
     DaiClassificationMarks, DaiClassificationVocabulary, DaiDeviceClassification, DaiDeviceRole,
     DaiDeviceType, DaiOperatorClassification, DaiOsFamily, DaiSoftwareProduct,
 };
+use super::fingerprint::DaiFingerprintInput;
 use super::{
     DaiActivity, DaiObservationKind, DaiVerdict, accessible_customer, dai_refusal, nanos,
     parse_device_id, request_time, timestamp,
@@ -418,12 +419,18 @@ struct DaiDeviceFilterInput {
     /// Matches a device whose first-to-last seen range overlaps it; a device
     /// never observed never matches it.
     seen: Option<DaiTimeRangeInput>,
+    /// Matches the devices counted in the `devices` of this unknown
+    /// fingerprint; a fingerprint not in the list matches none.
+    fingerprint: Option<DaiFingerprintInput>,
 }
 
 impl DaiDeviceFilterInput {
     fn parse(self) -> Result<DaiDeviceFilter, String> {
         Ok(DaiDeviceFilter {
-            fingerprint: None,
+            fingerprint: self
+                .fingerprint
+                .map(DaiFingerprintInput::parse)
+                .transpose()?,
             sites: self.sites,
             verdicts: self
                 .verdicts

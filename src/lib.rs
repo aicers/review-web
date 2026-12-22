@@ -242,6 +242,10 @@ pub struct ServerConfig {
     /// queries and subscriptions still run. The application keeps a clone of
     /// the gate to close and open it.
     pub maintenance_gate: maintenance::MaintenanceGate,
+    /// The version of the product this server is embedded in, which this
+    /// crate does not know: the embedding application sets it. The unknown
+    /// fingerprint export writes it in its first line.
+    pub product_version: String,
 }
 
 /// Runs a web server.
@@ -295,6 +299,7 @@ where
         config.active_query_send_gate.clone(),
         customer_data_deletion_manager,
         detection_arrivals,
+        config.product_version.clone(),
     );
     let web_srv_shutdown_handle = Arc::new(Notify::new());
     let shutdown_handle = web_srv_shutdown_handle.clone();

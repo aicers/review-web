@@ -11,6 +11,7 @@ use crate::graphql::customer_deletion_guard::test_support::{
 
 const DEVICE: &str = "6b7d2c4e-9a1f-4c3b-8e5d-0f1a2b3c4d5e";
 const OTHER_DEVICE: &str = "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
+const HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Every DAI query, for `customer`.
 fn queries(customer: u32) -> Vec<String> {
@@ -48,7 +49,20 @@ fn queries(customer: u32) -> Vec<String> {
         format!(r#"{{ daiCollectionStatus(customerId: "{customer}") {{ candidateRanges }} }}"#),
         format!(r#"{{ daiRangeCandidates(customerId: "{customer}") {{ range }} }}"#),
         format!(r#"{{ daiIgnoredRanges(customerId: "{customer}") {{ range }} }}"#),
+        format!(
+            r#"{{ daiUnknownFingerprints(customerId: "{customer}", kind: DHCP, labeled: false, first: 10) {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiSharedIpCandidates(customerId: "{customer}", includeDismissed: true) {{ ip }} }}"#
+        ),
     ]
+}
+
+/// Every DAI query only the administrator roles may call, for `customer`.
+fn administrator_queries(customer: u32) -> Vec<String> {
+    vec![format!(
+        r#"{{ daiUnknownFingerprintExport(customerId: "{customer}") }}"#
+    )]
 }
 
 /// Every DAI mutation, for `customer`.
@@ -109,6 +123,15 @@ fn mutations(customer: u32) -> Vec<String> {
         format!(
             r#"mutation {{ unignoreDaiRangeCandidate(customerId: "{customer}", range: "10.1.0.0/16") }}"#
         ),
+        format!(
+            r#"mutation {{ setDaiFingerprintLabel(customerId: "{customer}", kind: DHCP, fingerprintHash: "{HASH}", label: {{ deviceType: SERVER }}) }}"#
+        ),
+        format!(
+            r#"mutation {{ removeDaiFingerprintLabel(customerId: "{customer}", kind: SYN, fingerprintHash: "{HASH}") }}"#
+        ),
+        format!(
+            r#"mutation {{ dismissDaiSharedIpCandidate(customerId: "{customer}", site: "nosuchst", ip: "10.0.0.1") }}"#
+        ),
     ]
 }
 
@@ -131,7 +154,10 @@ fn is_forbidden(res: &async_graphql::Response) -> bool {
 #[tokio::test]
 async fn every_query_refuses_a_caller_without_a_role() {
     let schema = TestSchema::new().await;
-    for query in queries(CUSTOMER) {
+    for query in queries(CUSTOMER)
+        .into_iter()
+        .chain(administrator_queries(CUSTOMER))
+    {
         let res = schema.schema.execute(query.clone()).await;
         assert!(is_forbidden(&res), "{query}: {:?}", res.errors);
     }
@@ -158,7 +184,10 @@ async fn every_query_answers_each_of_the_four_roles() {
 async fn every_mutation_refuses_the_manager_and_the_monitor() {
     let schema = TestSchema::new().await;
     for role in [Role::SecurityManager, Role::SecurityMonitor] {
-        for mutation in mutations(CUSTOMER) {
+        for mutation in mutations(CUSTOMER)
+            .into_iter()
+            .chain(administrator_queries(CUSTOMER))
+        {
             let res = run_as(&schema, &mutation, role, &[CUSTOMER]).await;
             assert!(is_forbidden(&res), "{role:?} {mutation}: {:?}", res.errors);
         }
@@ -176,6 +205,10 @@ async fn every_mutation_works_for_both_administrator_roles() {
         for mutation in mutations(CUSTOMER) {
             let res = run_as(&schema, &mutation, role, &[CUSTOMER]).await;
             assert!(!is_forbidden(&res), "{role:?} {mutation}: {:?}", res.errors);
+        }
+        for query in administrator_queries(CUSTOMER) {
+            let res = run_as(&schema, &query, role, &[CUSTOMER]).await;
+            assert!(res.errors.is_empty(), "{role:?} {query}: {:?}", res.errors);
         }
         // The mutations that need no stored device or site took effect.
         let store = schema.store();
@@ -205,7 +238,10 @@ async fn a_caller_scoped_to_other_customers_is_forbidden_everywhere() {
             assert!(is_forbidden(&res), "{role:?} {query}: {:?}", res.errors);
         }
     }
-    for mutation in mutations(CUSTOMER) {
+    for mutation in mutations(CUSTOMER)
+        .into_iter()
+        .chain(administrator_queries(CUSTOMER))
+    {
         let res = run_as(&schema, &mutation, Role::SecurityAdministrator, &[OTHER]).await;
         assert!(is_forbidden(&res), "{mutation}: {:?}", res.errors);
     }
@@ -235,6 +271,8 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
             || mutation.contains("DaiDeviceMachineAccount")
             || mutation.contains("replaceDaiNetbiosRealms")
             || mutation.contains("replaceDaiSharedIps")
+            || mutation.contains("DaiFingerprintLabel")
+            || mutation.contains("dismissDaiSharedIpCandidate")
         {
             assert_eq!(res.errors.len(), 1);
             super::accounts::assert_refusal(
@@ -248,7 +286,10 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
         }
     }
     // The reads still answer.
-    for query in queries(CUSTOMER) {
+    for query in queries(CUSTOMER)
+        .into_iter()
+        .chain(administrator_queries(CUSTOMER))
+    {
         let res = schema.execute_as_system_admin(&query).await;
         assert!(res.errors.is_empty(), "{query}: {:?}", res.errors);
     }

@@ -132,6 +132,7 @@ impl DaiOperatorMutation {
     /// The survivor keeps its own override type, vendor and OS fields, taking an absorbed
     /// type or vendor only where unset, and its OS fields together only where no OS field
     /// is set. Added and removed roles are united; the survivor wins a clash.
+    /// The survivor becomes the owner of the shared IPs the others owned.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -162,7 +163,8 @@ impl DaiOperatorMutation {
     ///
     /// Choosing no identifier, every identifier of the device, or one it
     /// does not hold, is refused. An old id is followed to the current
-    /// device. The override stays on the original device.
+    /// device. The override stays on the original device, and so does the
+    /// ownership of its shared IPs.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.

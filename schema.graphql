@@ -2742,6 +2742,11 @@ input DaiDeviceFilterInput {
 	never observed never matches it.
 	"""
 	seen: DaiTimeRangeInput
+	"""
+	Matches the devices counted in the `devices` of this unknown
+	fingerprint; a fingerprint not in the list matches none.
+	"""
+	fingerprint: DaiFingerprintInput
 }
 
 type DaiDeviceIdentifier {
@@ -2844,6 +2849,21 @@ type DaiDhcpFingerprint {
 }
 
 """
+The values of a DHCP fingerprint.
+"""
+type DaiDhcpFingerprintValue {
+	"""
+	The parameter request list, option 55, in order.
+	"""
+	paramReqList: [Int!]!
+	"""
+	The vendor class identifier, option 60, as UTF-8 text or else
+	lowercase hexadecimal; null when empty.
+	"""
+	classId: String
+}
+
+"""
 A `DHCPv6` delegated prefix attached to a device.
 """
 type DaiDhcpv6PrefixAttribute {
@@ -2925,6 +2945,77 @@ type DaiFieldChange {
 	"""
 	after: String!
 }
+
+"""
+A fingerprint to select devices by.
+"""
+input DaiFingerprintInput {
+	kind: DaiFingerprintKind!
+	"""
+	64 lowercase hexadecimal digits.
+	"""
+	fingerprintHash: String!
+}
+
+"""
+The kind of a fingerprint.
+"""
+enum DaiFingerprintKind {
+	"""
+	A DHCP client fingerprint: the parameter request list and the vendor
+	class identifier.
+	"""
+	DHCP
+	"""
+	A TCP SYN fingerprint.
+	"""
+	SYN
+}
+
+"""
+An operator's label of a fingerprint, which classifies every device
+with the fingerprint.
+"""
+type DaiFingerprintLabel {
+	deviceType: DaiDeviceType
+	"""
+	With a set name, the family of the name, also when the input left it
+	out.
+	"""
+	osFamily: DaiOsFamily
+	osName: String
+	osVersion: String
+	vendor: String
+	memo: String!
+	"""
+	When the label's fields were set: a change of the memo alone keeps
+	the time.
+	"""
+	labeledAt: DateTime!
+}
+
+"""
+A fingerprint label to set. Absent and null fields are unset. At least one
+field other than `memo` is set. Names, versions and vendors must be in the
+applied pack; a version requires its OS name and must belong to it; a
+given family must match that name.
+"""
+input DaiFingerprintLabelInput {
+	deviceType: DaiDeviceType
+	osFamily: DaiOsFamily
+	osName: String
+	osVersion: String
+	vendor: String
+	"""
+	Absent is the empty text.
+	"""
+	memo: String
+}
+
+"""
+The values that make a fingerprint.
+"""
+union DaiFingerprintValue = DaiDhcpFingerprintValue | DaiSynFingerprintValue
 
 """
 A fixed IP of an import row.
@@ -3619,6 +3710,13 @@ type DaiResolveAnswer {
 	"""
 	deviceName: String
 	"""
+	The device that owns the address, with its current id, when the
+	address is declared shared now and has an owner, an evidence gap
+	included; null otherwise. The answer stays an IP subject in every
+	other field.
+	"""
+	sharedIpOwner: DaiSharedIpOwner
+	"""
 	The current ids of the devices the evidence gives, in id order.
 	"""
 	deviceIds: [ID!]!
@@ -3900,6 +3998,55 @@ type DaiSharedIp {
 	ip: String!
 	memo: String!
 	declaredAt: DateTime!
+	"""
+	The current id of the device that owns the address; null without an
+	owner.
+	"""
+	ownerDeviceId: ID
+}
+
+"""
+An address that looks shared by many hosts. It is never declared
+automatically: declaring it with `replaceDaiSharedIps` removes the
+candidate, and a dismissed one is not raised again for 365 days.
+"""
+type DaiSharedIpCandidate {
+	"""
+	The site token.
+	"""
+	site: String!
+	ip: String!
+	"""
+	The first UTC date, `YYYY-MM-DD`, on which the address was raised.
+	"""
+	firstRaised: String!
+	"""
+	The last UTC date, `YYYY-MM-DD`, on which the address was raised.
+	"""
+	lastRaised: String!
+	"""
+	The OS families seen at the address on `lastRaised`.
+	"""
+	osFamilies: [DaiOsFamily!]!
+	state: DaiSharedIpCandidateState!
+	"""
+	When the candidate was first dismissed; null while `OPEN`.
+	"""
+	dismissedAt: DateTime
+}
+
+"""
+The review state of a shared-IP candidate.
+"""
+enum DaiSharedIpCandidateState {
+	"""
+	Waiting for an operator's decision.
+	"""
+	OPEN
+	"""
+	Dismissed by an operator; not raised again for 365 days.
+	"""
+	DISMISSED
 }
 
 """
@@ -3909,6 +4056,26 @@ input DaiSharedIpInput {
 	site: String!
 	ip: String!
 	memo: String!
+	"""
+	The device that owns the address; an old id is followed to the
+	current device. Null or absent means no owner, so a replacement that
+	leaves it out clears the owner.
+	"""
+	ownerDeviceId: ID
+}
+
+"""
+The device that owns a declared shared address.
+"""
+type DaiSharedIpOwner {
+	"""
+	The device's current id.
+	"""
+	deviceId: ID!
+	"""
+	The device's representative name; null if it has none.
+	"""
+	name: String
 }
 
 type DaiSharedIps {
@@ -4105,11 +4272,103 @@ type DaiSynFingerprintAttribute {
 }
 
 """
+The values of a TCP SYN fingerprint.
+"""
+type DaiSynFingerprintValue {
+	"""
+	The initial IP TTL: 64, 128 or 255.
+	"""
+	ttl: Int!
+	"""
+	Whether the don't-fragment flag is set.
+	"""
+	df: Boolean!
+	window: Int!
+	windowScale: Int
+	mss: Int
+	"""
+	The TCP option kind numbers, in order.
+	"""
+	options: [Int!]!
+}
+
+"""
 A closed time range, both ends included.
 """
 input DaiTimeRangeInput {
 	from: DateTime!
 	to: DateTime!
+}
+
+"""
+A fingerprint of the customer's devices that the applied classification
+pack does not match, or a labelled one.
+"""
+type DaiUnknownFingerprint {
+	kind: DaiFingerprintKind!
+	"""
+	The lowercase hexadecimal SHA-256 that names the fingerprint.
+	"""
+	fingerprintHash: String!
+	"""
+	The values that make the fingerprint.
+	"""
+	fingerprint: DaiFingerprintValue!
+	"""
+	The number of devices that have the fingerprint now.
+	"""
+	devices: StringNumber!
+	"""
+	The UTC date, `YYYY-MM-DD`, the fingerprint was first seen on a
+	device that has it.
+	"""
+	firstSeen: String!
+	"""
+	The UTC date, `YYYY-MM-DD`, the fingerprint was last seen on a device
+	that has it.
+	"""
+	lastSeen: String!
+	"""
+	The operator's label; null when not labelled.
+	"""
+	label: DaiFingerprintLabel
+	"""
+	Whether the applied classification pack matches the fingerprint now.
+	"""
+	matchedByPack: Boolean!
+}
+
+type DaiUnknownFingerprintConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiUnknownFingerprintEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiUnknownFingerprint!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiUnknownFingerprintEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiUnknownFingerprint!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
 }
 
 """
@@ -9281,15 +9540,33 @@ type Mutation {
 	"""
 	Replaces the customer's declared shared IP set with `entries`, given its
 	stored revision, and returns the new revision. A (site, IP) listed again
-	keeps its declaration time and takes the new memo. A newly listed address
-	is declared at the time of the write and closes the device bindings in
-	effect there. An unlisted address is undeclared at the time of the write.
+	keeps its declaration time and takes the new memo and owner. A newly
+	listed address is declared at the time of the write and closes the
+	device bindings in effect there, and its shared-IP candidate is
+	removed. An unlisted address is undeclared at the time of the write.
+	An entry's owner device has the role `SHARED_IP_OWNER`; an entry
+	without `ownerDeviceId` has no owner, so leaving it out clears the
+	owner.
 	
-	Unknown sites, unspecified IPs and repeated (site, IP) pairs are refused.
+	Unknown sites, unspecified IPs, repeated (site, IP) pairs and an owner
+	id that names no device of the customer are refused; an old device id
+	is followed to the current device.
 	A stale revision is refused with `STALE_REVISION` and `storedRevision`.
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
 	"""
 	replaceDaiSharedIps(customerId: ID!, revision: StringNumber!, entries: [DaiSharedIpInput!]!): StringNumber!
+	"""
+	Dismisses the customer's shared-IP candidate at `ip` of the site
+	`site`, and returns `true`. Dismissing a dismissed candidate changes
+	nothing.
+	
+	A dismissed candidate is not raised again for 365 days. It is not
+	declared: declaring an address is done with `replaceDaiSharedIps`.
+	An address that is not a candidate is refused with
+	`UNKNOWN_DAI_SHARED_IP_CANDIDATE`. Refused with
+	`CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+	"""
+	dismissDaiSharedIpCandidate(customerId: ID!, site: String!, ip: String!): Boolean!
 	"""
 	Replaces the customer's whole DHCP relay site table with `entries`,
 	given the stored relay table `revision`, and returns the new
@@ -9346,6 +9623,7 @@ type Mutation {
 	The survivor keeps its own override type, vendor and OS fields, taking an absorbed
 	type or vendor only where unset, and its OS fields together only where no OS field
 	is set. Added and removed roles are united; the survivor wins a clash.
+	The survivor becomes the owner of the shared IPs the others owned.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -9358,7 +9636,8 @@ type Mutation {
 	
 	Choosing no identifier, every identifier of the device, or one it
 	does not hold, is refused. An old id is followed to the current
-	device. The override stays on the original device.
+	device. The override stays on the original device, and so does the
+	ownership of its shared IPs.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -9434,6 +9713,43 @@ type Mutation {
 	the customer is unfinished.
 	"""
 	unignoreDaiRangeCandidate(customerId: ID!, range: String!): Boolean!
+	"""
+	Sets the label of the customer's fingerprint, replacing the whole
+	previous label, and returns `true` once every device with the
+	fingerprint has its new classification.
+	
+	The label classifies every device with the fingerprint. A device's
+	own override comes first: for the type and the vendor field by field,
+	and for the OS fields as a whole, so with an override that sets an OS
+	family or name no label decides an OS field. Labels come before the
+	classification pack. A labelled fingerprint stays in the list also
+	when the pack matches it or no device has it.
+	
+	A fingerprint not in the list is refused with `UNKNOWN_DAI_FINGERPRINT`.
+	A label that sets no field other than the memo, a name, version or
+	vendor not in the applied pack, a family other than the name's, and a
+	version without a name or not one of the name's, are refused with
+	`INVALID_DAI_CLASSIFICATION`. Refused with
+	`CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+	Refusals write nothing.
+	"""
+	setDaiFingerprintLabel(customerId: ID!, kind: DaiFingerprintKind!, fingerprintHash: String!, label: DaiFingerprintLabelInput!): Boolean!
+	"""
+	Removes the label of the customer's fingerprint, and returns `true`
+	once every device with the fingerprint has its new classification.
+	
+	Each device's values are chosen again from what is left: its
+	override, the label of another of its fingerprints, and the
+	classification pack; a field none of them gives is empty. A
+	fingerprint the pack matches or no device has leaves the list.
+	Removing the label of a listed fingerprint that has none changes
+	nothing.
+	
+	A fingerprint not in the list is refused with `UNKNOWN_DAI_FINGERPRINT`.
+	Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data
+	deletion. Refusals write nothing.
+	"""
+	removeDaiFingerprintLabel(customerId: ID!, kind: DaiFingerprintKind!, fingerprintHash: String!): Boolean!
 }
 
 type Netflow5Body {
@@ -11540,6 +11856,17 @@ type Query {
 	"""
 	daiSharedIps(customerId: ID!): DaiSharedIps!
 	"""
+	The customer's shared-IP candidates: addresses at which three or more
+	OS families were seen on one UTC date, which may be shared by many
+	hosts. Newest `lastRaised` first, then by site and IP. Dismissed
+	candidates are listed only with `includeDismissed`.
+	
+	A candidate is never declared automatically. Declaring the address
+	with `replaceDaiSharedIps` removes the candidate. A dismissed
+	candidate is not raised again for 365 days.
+	"""
+	daiSharedIpCandidates(customerId: ID!, includeDismissed: Boolean! = false): [DaiSharedIpCandidate!]!
+	"""
 	The customer's DHCP relay site table and its revision.
 	"""
 	daiRelaySites(customerId: ID!): DaiRelaySites!
@@ -11657,6 +11984,34 @@ type Query {
 	The ranges the customer ignores, ordered by range.
 	"""
 	daiIgnoredRanges(customerId: ID!): [DaiIgnoredRange!]!
+	"""
+	The customer's unknown fingerprints: the DHCP and SYN fingerprints
+	of its devices that the applied classification pack does not match,
+	and every labelled fingerprint, also one the pack matches or no
+	device has.
+	
+	`kind` absent lists both kinds. `labeled` selects the labelled
+	(`true`) or the unlabelled (`false`) ones; absent lists both. Pages
+	go forward only, most devices first, then by kind and hash.
+	"""
+	daiUnknownFingerprints(customerId: ID!, kind: DaiFingerprintKind, labeled: Boolean, after: String, first: Int): DaiUnknownFingerprintConnection!
+	"""
+	Returns the text of a JSON Lines file of the customer's unknown
+	fingerprints, for the caller to save; every line ends with a newline.
+	
+	The first line is `{ format, exported_at, product_version,
+	pack_version }`: the format `1`, the time of the request in RFC 3339
+	UTC, the version of this product, and the applied classification
+	pack's version as `YYYYMMDD.N`, null without one. Each further line
+	is one fingerprint of the list, in list order: `{ kind, fingerprint,
+	fingerprint_hash, devices, first_seen, last_seen }` and, for a
+	labelled one, `label` with the label's set classification fields. No
+	line holds a memo, an address, a device or a customer.
+	
+	Only System Administrators and Security Administrators may call it,
+	as its content leaves the installation.
+	"""
+	daiUnknownFingerprintExport(customerId: ID!): String!
 }
 
 type RadiusBody {

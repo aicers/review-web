@@ -169,6 +169,7 @@ pub(super) fn schema<O>(
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     customer_data_deletion_manager: Arc<CustomerDataDeletionTaskManager>,
     detection_arrivals: tokio::sync::watch::Receiver<crate::DetectionArrivalTable>,
+    product_version: String,
 ) -> Schema
 where
     O: HostOnboarder + 'static,
@@ -187,6 +188,7 @@ where
         active_query_send_gate,
         customer_data_deletion_manager,
         detection_arrivals,
+        product_version,
         Arc::new(network_list::NetworkListsLock::default()),
         Arc::new(engine_config::EngineConfigLock::default()),
         Arc::new(dai::DaiWritesLock::default()),
@@ -212,6 +214,7 @@ fn build_schema(
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     customer_data_deletion_manager: Arc<CustomerDataDeletionTaskManager>,
     detection_arrivals: tokio::sync::watch::Receiver<crate::DetectionArrivalTable>,
+    product_version: String,
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
     dai_writes_lock: Arc<dai::DaiWritesLock>,
@@ -238,6 +241,7 @@ fn build_schema(
     .data(network_lists_lock)
     .data(engine_config_lock)
     .data(dai_writes_lock)
+    .data(dai::ProductVersion(product_version))
     .extension(install_state::LatestBuildMemoExtension)
     .extension(MaintenanceExtension::new(maintenance_gate));
     if let Some(ip_locator) = ip_locator {
@@ -1656,6 +1660,11 @@ impl CertManager for TestCertManager {
     }
 }
 
+/// The product version a [`TestSchema`] serves, as an embedding application
+/// sets `ServerConfig::product_version`.
+#[cfg(test)]
+const TEST_PRODUCT_VERSION: &str = "1.2.3-test";
+
 #[cfg(test)]
 struct TestSchema {
     dir: tempfile::TempDir,         // to delete the data directory when dropped
@@ -1819,6 +1828,7 @@ impl TestSchema {
             active_query_send_gate.clone(),
             customer_data_deletion_manager,
             detection_arrivals,
+            TEST_PRODUCT_VERSION.to_string(),
             Arc::clone(&network_lists_lock),
             Arc::clone(&engine_config_lock),
             Arc::clone(&dai_writes_lock),

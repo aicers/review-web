@@ -15,10 +15,12 @@ mod active_query;
 mod classification;
 mod collection;
 mod devices;
+mod fingerprints;
 mod operator;
 mod policy;
 mod resolve;
 mod settings;
+mod shared_ips;
 mod sites;
 
 use std::{collections::BTreeMap, net::IpAddr};
