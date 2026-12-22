@@ -4,6 +4,21 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.82.0](https://github.com/aicers/review-web/compare/0.81.0...0.82.0) - 2026-12-22
+
+### Added
+
+- *(dai)* expose resolve details, shared IPs and cap counts ([#1437](https://github.com/aicers/review-web/pull/1437))
+- *(dai)* expose accounts, machine account marks and NetBIOS mappings ([#1431](https://github.com/aicers/review-web/pull/1431))
+- expose device classification, overrides and software products in GraphQL ([#1430](https://github.com/aicers/review-web/pull/1430))
+- [**breaking**] add DAI classification pack uploads and GraphQL management ([#1429](https://github.com/aicers/review-web/pull/1429))
+- *(dai)* [**breaking**] expose observation settings and device attributes ([#1427](https://github.com/aicers/review-web/pull/1427))
+
+### Other
+
+- add the token signing settings section to AGENTS.md ([#1436](https://github.com/aicers/review-web/pull/1436))
+- *(dai)* verify privacy of malformed logon cursor refusals ([#1433](https://github.com/aicers/review-web/pull/1433))
+
 ## [0.81.0](https://github.com/aicers/review-web/compare/0.80.1...0.81.0) - 2026-12-20
 
 ### Added
