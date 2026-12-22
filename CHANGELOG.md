@@ -4,6 +4,16 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.83.0](https://github.com/aicers/review-web/compare/0.82.0...0.83.0) - 2026-12-22
+
+### Added
+
+- *(dai)* [**breaking**] expose unknown fingerprints, shared-IP candidates and owners ([#1440](https://github.com/aicers/review-web/pull/1440))
+
+### Other
+
+- *(dai)* check current shared-IP memos in site-removal refusals ([#1439](https://github.com/aicers/review-web/pull/1439))
+
 ## [0.82.0](https://github.com/aicers/review-web/compare/0.81.0...0.82.0) - 2026-12-22
 
 ### Added
