@@ -104,9 +104,9 @@ pub(super) fn apply_pack(store: &Store, n: u8, match_a: bool, syn: &[(u16, &str)
         })
         .collect();
     let pack: ClassificationPack = serde_json::from_value(json!({
-        "manifest": {"format":1,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
+        "manifest": {"format":2,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
         "changes":{"previous_version":null,"rules":{"added":[],"changed":[],"removed":[]},"sources":[]},
-        "notice":"Test", "oui":[],"dhcp":dhcp,"dhcp_vendor_class":[],"mdns":[],"syn":syn,"ssh":[],"ssdp":[],
+        "notice":"Test", "eol":[],"oui":[],"dhcp":dhcp,"dhcp_vendor_class":[],"mdns":[],"syn":syn,"ssh":[],"ssdp":[],
         "ua_regexes":{"user_agent_parsers":[],"os_parsers":[],"device_parsers":[]},"ua_map":[],"roles":[],
         "products":[],
         "normalize":[
