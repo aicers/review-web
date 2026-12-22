@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.84.0](https://github.com/aicers/review-web/compare/0.83.1...0.84.0) - 2026-12-22
+
+### Other
+
+- *(deps)* [**breaking**] update review-database to 0.96.0 to read only format 2 classification packs ([#1457](https://github.com/aicers/review-web/pull/1457))
+
 ## [0.83.1](https://github.com/aicers/review-web/compare/0.83.0...0.83.1) - 2026-12-22
 
 ### Other
