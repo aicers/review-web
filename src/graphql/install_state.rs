@@ -2923,6 +2923,7 @@ mod tests {
             crate::active_query::ActiveQuerySendGate::default(),
             Arc::new(crate::customer_data_deletion::CustomerDataDeletionTaskManager::default()),
             tokio::sync::watch::channel(crate::DetectionArrivalTable::default()).1,
+            crate::graphql::TEST_PRODUCT_VERSION.to_string(),
         );
 
         let res = schema

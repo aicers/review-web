@@ -3,11 +3,13 @@
 
 use std::collections::BTreeSet;
 
-use async_graphql::{Context, InputObject, Object, Result, StringNumber, types::ID};
+use async_graphql::{Context, Enum, InputObject, Object, Result, StringNumber, types::ID};
 use review_database::{DaiRelaySite, Store};
 
+use super::classification::DaiOsFamily;
 use super::{
-    accessible_customer, dai_refusal, parse_ip, request_time, timestamp, writable_customer,
+    accessible_customer, dai_refusal, parse_device_id_of, parse_ip, request_time, timestamp,
+    utc_date, writable_customer,
 };
 use crate::graphql::customer_access::customer_sensor_names;
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
@@ -83,6 +85,34 @@ impl DaiSiteQuery {
         Ok(DaiSharedIps(
             store.dai_shared_ips(customer_id).map_err(dai_refusal)?,
         ))
+    }
+
+    /// The customer's shared-IP candidates: addresses at which three or more
+    /// OS families were seen on one UTC date, which may be shared by many
+    /// hosts. Newest `lastRaised` first, then by site and IP. Dismissed
+    /// candidates are listed only with `includeDismissed`.
+    ///
+    /// A candidate is never declared automatically. Declaring the address
+    /// with `replaceDaiSharedIps` removes the candidate. A dismissed
+    /// candidate is not raised again for 365 days.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_shared_ip_candidates(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        #[graphql(default = false)] include_dismissed: bool,
+    ) -> Result<Vec<DaiSharedIpCandidate>> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        let store = crate::graphql::get_store(ctx)?;
+        store
+            .dai_shared_ip_candidates(customer_id, include_dismissed)
+            .map_err(dai_refusal)?
+            .into_iter()
+            .map(DaiSharedIpCandidate::new)
+            .collect()
     }
 
     /// The customer's DHCP relay site table and its revision.
@@ -189,11 +219,17 @@ impl DaiSiteMutation {
 
     /// Replaces the customer's declared shared IP set with `entries`, given its
     /// stored revision, and returns the new revision. A (site, IP) listed again
-    /// keeps its declaration time and takes the new memo. A newly listed address
-    /// is declared at the time of the write and closes the device bindings in
-    /// effect there. An unlisted address is undeclared at the time of the write.
+    /// keeps its declaration time and takes the new memo and owner. A newly
+    /// listed address is declared at the time of the write and closes the
+    /// device bindings in effect there, and its shared-IP candidate is
+    /// removed. An unlisted address is undeclared at the time of the write.
+    /// An entry's owner device has the role `SHARED_IP_OWNER`; an entry
+    /// without `ownerDeviceId` has no owner, so leaving it out clears the
+    /// owner.
     ///
-    /// Unknown sites, unspecified IPs and repeated (site, IP) pairs are refused.
+    /// Unknown sites, unspecified IPs, repeated (site, IP) pairs and an owner
+    /// id that names no device of the customer are refused; an old device id
+    /// is followed to the current device.
     /// A stale revision is refused with `STALE_REVISION` and `storedRevision`.
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -214,14 +250,45 @@ impl DaiSiteMutation {
                     site: entry.site,
                     ip: parse_ip(&entry.ip, "ip")?,
                     memo: entry.memo,
-                    owner_device: None,
+                    owner_device: entry
+                        .owner_device_id
+                        .as_deref()
+                        .map(|id| parse_device_id_of(id, "ownerDeviceId"))
+                        .transpose()?,
                 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>>>()?;
         store
             .replace_dai_shared_ips(customer_id, revision.0, &entries, now)
             .map(StringNumber)
             .map_err(dai_refusal)
+    }
+
+    /// Dismisses the customer's shared-IP candidate at `ip` of the site
+    /// `site`, and returns `true`. Dismissing a dismissed candidate changes
+    /// nothing.
+    ///
+    /// A dismissed candidate is not raised again for 365 days. It is not
+    /// declared: declaring an address is done with `replaceDaiSharedIps`.
+    /// An address that is not a candidate is refused with
+    /// `UNKNOWN_DAI_SHARED_IP_CANDIDATE`. Refused with
+    /// `CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn dismiss_dai_shared_ip_candidate(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        site: String,
+        ip: String,
+    ) -> Result<bool> {
+        let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let ip = parse_ip(&ip, "ip")?;
+        let now = request_time(ctx)?;
+        store
+            .dismiss_dai_shared_ip_candidate(customer_id, &site, ip, now)
+            .map_err(dai_refusal)?;
+        Ok(true)
     }
 
     /// Replaces the customer's whole DHCP relay site table with `entries`,
@@ -408,6 +475,12 @@ impl DaiSharedIp<'_> {
     async fn declared_at(&self) -> Timestamp {
         timestamp(self.0.declared_at)
     }
+
+    /// The current id of the device that owns the address; null without an
+    /// owner.
+    async fn owner_device_id(&self) -> Option<ID> {
+        self.0.owner_device.map(|device| ID(device.to_string()))
+    }
 }
 
 /// A shared address to declare.
@@ -416,4 +489,81 @@ struct DaiSharedIpInput {
     site: String,
     ip: String,
     memo: String,
+    /// The device that owns the address; an old id is followed to the
+    /// current device. Null or absent means no owner, so a replacement that
+    /// leaves it out clears the owner.
+    owner_device_id: Option<ID>,
+}
+
+/// The review state of a shared-IP candidate.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiSharedIpCandidateState")]
+enum DaiSharedIpCandidateState {
+    /// Waiting for an operator's decision.
+    Open,
+    /// Dismissed by an operator; not raised again for 365 days.
+    Dismissed,
+}
+
+/// An address that looks shared by many hosts. It is never declared
+/// automatically: declaring it with `replaceDaiSharedIps` removes the
+/// candidate.
+struct DaiSharedIpCandidate {
+    inner: review_database::DaiSharedIpCandidate,
+    first_raised: String,
+    last_raised: String,
+}
+
+impl DaiSharedIpCandidate {
+    fn new(inner: review_database::DaiSharedIpCandidate) -> Result<Self> {
+        Ok(Self {
+            first_raised: utc_date(inner.first_date)?,
+            last_raised: utc_date(inner.last_date)?,
+            inner,
+        })
+    }
+}
+
+/// An address that looks shared by many hosts. It is never declared
+/// automatically: declaring it with `replaceDaiSharedIps` removes the
+/// candidate, and a dismissed one is not raised again for 365 days.
+#[Object]
+impl DaiSharedIpCandidate {
+    /// The site token.
+    async fn site(&self) -> &str {
+        &self.inner.site
+    }
+
+    async fn ip(&self) -> String {
+        self.inner.ip.to_string()
+    }
+
+    /// The first UTC date, `YYYY-MM-DD`, on which the address was raised.
+    async fn first_raised(&self) -> &str {
+        &self.first_raised
+    }
+
+    /// The last UTC date, `YYYY-MM-DD`, on which the address was raised.
+    async fn last_raised(&self) -> &str {
+        &self.last_raised
+    }
+
+    /// The OS families seen at the address on `lastRaised`.
+    async fn os_families(&self) -> Vec<DaiOsFamily> {
+        self.inner
+            .os_families
+            .iter()
+            .copied()
+            .map(Into::into)
+            .collect()
+    }
+
+    async fn state(&self) -> DaiSharedIpCandidateState {
+        self.inner.state.into()
+    }
+
+    /// When the candidate was first dismissed; null while `OPEN`.
+    async fn dismissed_at(&self) -> Option<Timestamp> {
+        self.inner.dismissed_at.map(timestamp)
+    }
 }

@@ -2,7 +2,9 @@
 //! customer, point-in-time resolve, the device list and the IP device rows,
 //! the device detail and search, the operator device operations, the
 //! collection status and the candidate unregistered ranges, account reads and
-//! edits, device machine account marks and `NetBIOS` realm mappings.
+//! edits, device machine account marks and `NetBIOS` realm mappings, the
+//! unknown fingerprints with their labels and export, and the shared-IP
+//! candidates.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -10,8 +12,9 @@
 //! `DateTime` scalar, nanoseconds since the UNIX epoch in review-database;
 //! "now" is the time of the request.
 //!
-//! Reads are allowed to the four roles. Writes require an administrator role;
-//! active query site settings require System Administrator. Every field takes
+//! Reads are allowed to the four roles, except the unknown fingerprint export.
+//! Writes and that export require an administrator role; active query site
+//! settings require System Administrator. Every field takes
 //! a customer id and checks the caller's membership
 //! of it before anything else, and every write is refused with
 //! `CUSTOMER_DELETION_IN_PROGRESS` while that customer's data deletion is
@@ -22,6 +25,7 @@ mod active_query;
 mod classification;
 mod collection;
 mod device;
+mod fingerprint;
 mod netbios;
 mod operator;
 mod pack;
@@ -57,6 +61,21 @@ pub(super) const SENSORS_SPAN_SITES: &str = "SENSORS_SPAN_SITES";
 const SITE_CHANGE_BREAKS_POLICY: &str = "SITE_CHANGE_BREAKS_POLICY";
 /// The refusal code for overlapping active query ranges.
 const ACTIVE_QUERY_RANGES_OVERLAP: &str = "ACTIVE_QUERY_RANGES_OVERLAP";
+/// The refusal code of a vocabulary or relation check of a classification
+/// an operator gives.
+const INVALID_DAI_CLASSIFICATION: &str = "INVALID_DAI_CLASSIFICATION";
+/// The refusal code of a fingerprint that is not in the customer's list of
+/// unknown fingerprints.
+const UNKNOWN_DAI_FINGERPRINT: &str = "UNKNOWN_DAI_FINGERPRINT";
+/// The refusal code of an address that is not a shared-IP candidate.
+const UNKNOWN_DAI_SHARED_IP_CANDIDATE: &str = "UNKNOWN_DAI_SHARED_IP_CANDIDATE";
+/// The number of hexadecimal digits of a fingerprint hash.
+const FINGERPRINT_HASH_LEN: usize = 64;
+
+/// The version of the product this server is embedded in, as
+/// [`ServerConfig::product_version`](crate::ServerConfig::product_version)
+/// gives it.
+pub(crate) struct ProductVersion(pub(crate) String);
 
 /// The device identification queries.
 #[derive(MergedObject, Default)]
@@ -70,6 +89,7 @@ pub(super) struct DaiQuery(
     account::DaiAccountQuery,
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
+    fingerprint::DaiFingerprintQuery,
 );
 
 /// The device identification mutations.
@@ -83,6 +103,7 @@ pub(super) struct DaiMutation(
     account::DaiAccountMutation,
     netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
+    fingerprint::DaiFingerprintMutation,
 );
 
 /// The kind of a DAI observation.
@@ -329,6 +350,37 @@ fn parse_ip(text: &str, field: &str) -> Result<IpAddr, String> {
         .map_err(|_| format!("{field} {text:?} is not an IP address"))
 }
 
+/// Parses `text` as a fingerprint hash, 64 lowercase hexadecimal digits,
+/// naming `field` in the error.
+///
+/// The error does not repeat the text.
+fn parse_fingerprint_hash(text: &str, field: &str) -> Result<String, String> {
+    if text.len() == FINGERPRINT_HASH_LEN
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(text.to_string())
+    } else {
+        Err(format!(
+            "{field} is not {FINGERPRINT_HASH_LEN} lowercase hexadecimal digits"
+        ))
+    }
+}
+
+/// Returns the UTC date, `YYYY-MM-DD`, of `days` days since the UNIX epoch.
+///
+/// # Errors
+///
+/// Returns an error if the date is outside jiff's range.
+fn utc_date(days: i64) -> Result<String> {
+    let date = days
+        .checked_mul(86_400)
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .ok_or_else(|| format!("day {days} since the UNIX epoch is out of range"))?;
+    Ok(date.strftime("%Y-%m-%d").to_string())
+}
+
 /// Parses `id` as a device id.
 ///
 /// The device id type is review-database's, inferred from where the value
@@ -341,6 +393,17 @@ where
     id.trim()
         .parse()
         .map_err(|e| format!("{id:?} is not a device id: {e}").into())
+}
+
+/// Parses `id` as a device id, naming `field` in the error.
+fn parse_device_id_of<T>(id: &str, field: &str) -> Result<T>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    id.trim()
+        .parse()
+        .map_err(|e| format!("{field} {id:?} is not a device id: {e}").into())
 }
 
 /// Maps a refusal of a DAI write or read to the error a resolver returns,
@@ -413,11 +476,24 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
             | DaiDeviceError::SharedIpOwnerRole
             | DaiDeviceError::RoleAddedAndRemoved { .. }),
         ) => {
-            return async_graphql::Error::new(refusal.to_string()).extend_with(|_, extensions| {
-                extensions.set("code", "INVALID_DAI_CLASSIFICATION");
-            });
+            return coded(refusal.to_string(), INVALID_DAI_CLASSIFICATION);
         }
         Ok(refusal) => return refusal.to_string().into(),
+        Err(error) => error,
+    };
+    let error = match error.downcast::<review_database::DaiFingerprintLabelError>() {
+        Ok(refusal @ review_database::DaiFingerprintLabelError::UnknownFingerprint) => {
+            return coded(refusal.to_string(), UNKNOWN_DAI_FINGERPRINT);
+        }
+        Ok(refusal @ review_database::DaiFingerprintLabelError::EmptyLabel) => {
+            return coded(refusal.to_string(), INVALID_DAI_CLASSIFICATION);
+        }
+        Err(error) => error,
+    };
+    let error = match error.downcast::<review_database::DaiSharedIpCandidateError>() {
+        Ok(refusal @ review_database::DaiSharedIpCandidateError::NotFound) => {
+            return coded(refusal.to_string(), UNKNOWN_DAI_SHARED_IP_CANDIDATE);
+        }
         Err(error) => error,
     };
     let error = match error.downcast::<review_database::DaiDevicesByIdError>() {
@@ -428,6 +504,13 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Ok(refusal) => refusal.to_string().into(),
         Err(error) => format!("{error:#}").into(),
     }
+}
+
+/// Returns the error with `message` and the `extensions.code` `code`.
+fn coded(message: String, code: &'static str) -> async_graphql::Error {
+    async_graphql::Error::new(message).extend_with(|_, extensions| {
+        extensions.set("code", code);
+    })
 }
 
 /// Returns the `SENSORS_SPAN_SITES` refusal of a time series generation

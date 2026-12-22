@@ -384,6 +384,17 @@ impl DaiResolveSubject {
         self.inner.device_name.as_deref()
     }
 
+    /// The device that owns the address, with its current id, when the
+    /// address is declared shared now and has an owner, an evidence gap
+    /// included; null otherwise. The answer stays an IP subject in every
+    /// other field.
+    async fn shared_ip_owner(&self) -> Option<DaiSharedIpOwner<'_>> {
+        self.inner.owner_device.map(|device| DaiSharedIpOwner {
+            device,
+            name: self.inner.owner_device_name.as_deref(),
+        })
+    }
+
     /// The current ids of the devices the evidence gives, in id order.
     async fn device_ids(&self) -> Vec<ID> {
         self.inner
@@ -409,6 +420,26 @@ impl DaiResolveSubject {
             .explanation
             .as_ref()
             .map(|inner| DaiResolveExplanation { inner })
+    }
+}
+
+/// The device that owns a declared shared address.
+struct DaiSharedIpOwner<'a> {
+    device: uuid::Uuid,
+    name: Option<&'a str>,
+}
+
+/// The device that owns a declared shared address.
+#[Object]
+impl DaiSharedIpOwner<'_> {
+    /// The device's current id.
+    async fn device_id(&self) -> ID {
+        ID(self.device.to_string())
+    }
+
+    /// The device's representative name; null if it has none.
+    async fn name(&self) -> Option<&str> {
+        self.name
     }
 }
 

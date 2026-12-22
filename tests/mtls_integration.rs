@@ -780,6 +780,7 @@ mod mtls_integration {
             endpoint_manager: Arc::new(StubEndpointManager),
             maintenance_gate: maintenance_gate.clone(),
             active_query_send_gate: review_web::active_query::ActiveQuerySendGate::default(),
+            product_version: "0.0.0-test".to_string(),
         };
 
         let (detection_arrivals, receiver) =
