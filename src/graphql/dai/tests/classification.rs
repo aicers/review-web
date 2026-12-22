@@ -11,9 +11,9 @@ use crate::graphql::TestSchema;
 
 fn apply_pack(store: &Store, n: u8) {
     let pack: ClassificationPack = serde_json::from_value(json!({
-        "manifest": {"format":1,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
+        "manifest": {"format":2,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
         "changes":{"previous_version":null,"rules":{"added":[],"changed":[],"removed":[]},"sources":[]},
-        "notice":"Test", "oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
+        "notice":"Test", "eol":[],"oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
             {"id":"ssh-a","pattern":"^Acme_([0-9.]+)","result":{"device_type":"server","os_family":"windows","os_name":"Windows 11","os_version":"23H2","vendor":"Acme"},"product":"acme:agent","version_group":1,"grade":"high"},
             {"id":"ssh-os-conflict","pattern":"^OtherOs","result":{"os_family":"linux"},"grade":"high"},
             {"id":"ssh-vendor-conflict","pattern":"^OtherVendor","result":{"vendor":format!("Zed {n}")},"grade":"high"},

@@ -330,9 +330,9 @@ mod tests {
     ) -> PackVersion {
         let version = format!("20261218.{n}");
         let mut pack: ClassificationPack = serde_json::from_value(json!({
-            "manifest": {"format":1, "version":version, "built_at":"2026-12-18T00:00:00Z", "sources":[{"name":"test", "version":"one", "license":"MIT", "url":"https://example.test"}], "files":{}},
+            "manifest": {"format":2, "version":version, "built_at":"2026-12-18T00:00:00Z", "sources":[{"name":"test", "version":"one", "license":"MIT", "url":"https://example.test"}], "files":{}},
             "changes":{"previous_version":"20261217.1","rules":{"added":["rule"],"changed":["changed-rule"],"removed":["removed-rule"]},"sources":[{"name":"test","from":"zero","to":"one"}]},
-            "notice":"Test notice", "oui":[], "dhcp":[], "dhcp_vendor_class":[], "mdns":[], "syn":[], "ssh":[], "ssdp":[], "ua_regexes":{"user_agent_parsers":[],"os_parsers":[],"device_parsers":[]}, "ua_map":[], "roles":[], "normalize":[], "products":[]
+            "notice":"Test notice", "eol":[], "oui":[], "dhcp":[], "dhcp_vendor_class":[], "mdns":[], "syn":[], "ssh":[], "ssdp":[], "ua_regexes":{"user_agent_parsers":[],"os_parsers":[],"device_parsers":[]}, "ua_map":[], "roles":[], "normalize":[], "products":[]
         })).unwrap();
         pack.normalize = [
             "windows", "macos", "ios", "android", "linux", "bsd", "chromeos", "embedded",
