@@ -268,6 +268,16 @@ async fn the_relay_site_table_is_replaced_whole_at_its_revision() {
 }
 
 const PRIVATE_MEMO: &str = "private shared address memo";
+const REPLACED_MEMO: &str = "replacement memo for a shared address";
+const ADDED_MEMO: &str = "memo of a newly shared address";
+
+/// Asserts that neither the message nor any extension of `error` contains
+/// `memo`.
+fn assert_memo_withheld(error: &async_graphql::ServerError, memo: &str) {
+    assert!(!error.message.contains(memo), "{memo:?} in {error:?}");
+    let extensions = serde_json::to_string(&error.extensions).unwrap();
+    assert!(!extensions.contains(memo), "{memo:?} in {extensions}");
+}
 
 /// Returns a replacement mutation for the declared shared address set.
 pub(super) fn shared(revision: u64, entries: &[(&str, &str, &str)]) -> String {
@@ -331,8 +341,8 @@ async fn shared_ips_replace_the_set_keep_declaration_times_and_use_store_order()
         &shared(
             1,
             &[
-                (&north, "2001:db8::1", "changed"),
-                (&north, "10.0.0.9", "new"),
+                (&north, "2001:db8::1", REPLACED_MEMO),
+                (&north, "10.0.0.9", ADDED_MEMO),
             ],
         ),
         later,
@@ -342,18 +352,16 @@ async fn shared_ips_replace_the_set_keep_declaration_times_and_use_store_order()
         data(&schema, &shared_query()).await,
         json!({"daiSharedIps": {
             "revision": "2", "entries": [
-                {"site": north, "ip": "10.0.0.9", "memo": "new", "declaredAt": super::rfc3339(later)},
-                {"site": north, "ip": "2001:db8::1", "memo": "changed", "declaredAt": super::rfc3339(now)},
+                {"site": north, "ip": "10.0.0.9", "memo": ADDED_MEMO, "declaredAt": super::rfc3339(later)},
+                {"site": north, "ip": "2001:db8::1", "memo": REPLACED_MEMO, "declaredAt": super::rfc3339(now)},
             ]
         }})
     );
     let error = refused(&schema, &remove(&north)).await;
     assert!(error.message.contains("shared"), "{error:?}");
-    assert!(
-        !serde_json::to_string(&error)
-            .unwrap()
-            .contains(PRIVATE_MEMO)
-    );
+    for memo in [REPLACED_MEMO, ADDED_MEMO, PRIVATE_MEMO] {
+        assert_memo_withheld(&error, memo);
+    }
     data(&schema, &shared(2, &[])).await;
     data(&schema, &remove(&north)).await;
 }
