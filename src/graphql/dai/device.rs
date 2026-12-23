@@ -732,7 +732,6 @@ impl DaiIpDevice {
 
 /// The kind of a strong identifier of a device.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiIdentifierKind")]
 pub(super) enum DaiIdentifierKind {
     /// A MAC address, as lowercase colon-separated hex.
     Mac,
@@ -740,6 +739,31 @@ pub(super) enum DaiIdentifierKind {
     OperatorAssetId,
     /// A machine account, as `<CNAME>@<REALM>` ASCII-uppercased.
     MachineAccount,
+}
+
+impl DaiIdentifierKind {
+    /// Returns the kind the API has for `kind`, or `None` for the kinds of
+    /// endpoints, which it does not have.
+    fn listed(kind: review_database::DaiIdentifierKind) -> Option<Self> {
+        match kind {
+            review_database::DaiIdentifierKind::Mac => Some(Self::Mac),
+            review_database::DaiIdentifierKind::OperatorAssetId => Some(Self::OperatorAssetId),
+            review_database::DaiIdentifierKind::MachineAccount => Some(Self::MachineAccount),
+            review_database::DaiIdentifierKind::EndpointId
+            | review_database::DaiIdentifierKind::MachineIdHash
+            | review_database::DaiIdentifierKind::Smbios => None,
+        }
+    }
+}
+
+impl From<DaiIdentifierKind> for review_database::DaiIdentifierKind {
+    fn from(kind: DaiIdentifierKind) -> Self {
+        match kind {
+            DaiIdentifierKind::Mac => Self::Mac,
+            DaiIdentifierKind::OperatorAssetId => Self::OperatorAssetId,
+            DaiIdentifierKind::MachineAccount => Self::MachineAccount,
+        }
+    }
 }
 
 /// The source of a device name, ranked lowest first: DNS query, DNS canonical,
@@ -819,6 +843,21 @@ enum DaiChangeSource {
     RuleRecompute,
 }
 
+impl DaiChangeSource {
+    /// Returns the source the API has for `source`, or `None` for the rule
+    /// that detaches an endpoint from its device, which it does not have.
+    fn listed(source: review_database::DaiChangeSource) -> Option<Self> {
+        match source {
+            review_database::DaiChangeSource::Observation(_) => Some(Self::Observation),
+            review_database::DaiChangeSource::Import => Some(Self::Import),
+            review_database::DaiChangeSource::Operator => Some(Self::Operator),
+            review_database::DaiChangeSource::Expiry => Some(Self::Expiry),
+            review_database::DaiChangeSource::RuleRecompute { .. } => Some(Self::RuleRecompute),
+            review_database::DaiChangeSource::Automatic => None,
+        }
+    }
+}
+
 /// The side of a software string.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_protocol::types::DaiSide")]
@@ -886,7 +925,7 @@ impl DaiDeviceDetails {
         self.inner
             .identifiers
             .iter()
-            .map(|inner| DaiIdentifierEntry { inner })
+            .filter_map(DaiIdentifierEntry::listed)
             .collect()
     }
 
@@ -1042,7 +1081,7 @@ impl DaiDeviceDetails {
         changes.sort_unstable_by_key(|change| change.version);
         Ok(changes
             .into_iter()
-            .map(|inner| DaiChangeEntry { inner })
+            .filter_map(DaiChangeEntry::listed)
             .collect())
     }
 
@@ -1066,7 +1105,17 @@ pub(super) struct DaiSiteIp {
 
 /// A strong identifier of a device.
 struct DaiIdentifierEntry<'a> {
+    kind: DaiIdentifierKind,
     inner: &'a DaiDeviceIdentifier,
+}
+
+impl<'a> DaiIdentifierEntry<'a> {
+    /// Returns the entry of `inner`, or `None` if the API does not have its
+    /// kind.
+    fn listed(inner: &'a DaiDeviceIdentifier) -> Option<Self> {
+        let kind = DaiIdentifierKind::listed(inner.identifier.kind)?;
+        Some(Self { kind, inner })
+    }
 }
 
 #[Object(name = "DaiDeviceIdentifier")]
@@ -1077,7 +1126,7 @@ impl DaiIdentifierEntry<'_> {
         self.inner.account.map(|id| ID(id.to_string()))
     }
     async fn kind(&self) -> DaiIdentifierKind {
-        self.inner.identifier.kind.into()
+        self.kind
     }
 
     /// The value, in the form its kind describes.
@@ -1219,7 +1268,17 @@ impl DaiSoftwareEntry<'_> {
 
 /// An entry of a device's change history.
 struct DaiChangeEntry {
+    source: DaiChangeSource,
     inner: DaiDeviceChange,
+}
+
+impl DaiChangeEntry {
+    /// Returns the entry of `inner`, or `None` if the API does not have its
+    /// source.
+    fn listed(inner: DaiDeviceChange) -> Option<Self> {
+        let source = DaiChangeSource::listed(inner.source)?;
+        Some(Self { source, inner })
+    }
 }
 
 #[Object(name = "DaiDeviceChange")]
@@ -1255,15 +1314,7 @@ impl DaiChangeEntry {
 
     /// What made the change.
     async fn source(&self) -> DaiChangeSource {
-        match self.inner.source {
-            review_database::DaiChangeSource::Observation(_) => DaiChangeSource::Observation,
-            review_database::DaiChangeSource::Import => DaiChangeSource::Import,
-            review_database::DaiChangeSource::Operator => DaiChangeSource::Operator,
-            review_database::DaiChangeSource::Expiry => DaiChangeSource::Expiry,
-            review_database::DaiChangeSource::RuleRecompute { .. } => {
-                DaiChangeSource::RuleRecompute
-            }
-        }
+        self.source
     }
 
     async fn from_pack_version(&self) -> Option<String> {
@@ -1467,16 +1518,40 @@ impl DaiSearchIpDevice {
 }
 
 #[cfg(test)]
-mod pack_change_tests {
+mod listed_tests {
     use super::*;
 
     struct ChangeQuery(DaiDeviceChange);
     #[Object]
     impl ChangeQuery {
-        async fn change(&self) -> DaiChangeEntry {
-            DaiChangeEntry {
-                inner: self.0.clone(),
-            }
+        async fn change(&self) -> Option<DaiChangeEntry> {
+            DaiChangeEntry::listed(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn identifiers_of_endpoints_are_left_out() {
+        use review_database::DaiIdentifierKind as Kind;
+        for (kind, listed) in [
+            (Kind::Mac, true),
+            (Kind::OperatorAssetId, true),
+            (Kind::MachineAccount, true),
+            (Kind::EndpointId, false),
+            (Kind::MachineIdHash, false),
+            (Kind::Smbios, false),
+        ] {
+            let identifier = DaiDeviceIdentifier {
+                account: None,
+                identifier: review_database::DaiIdentifier {
+                    kind,
+                    value: String::new(),
+                },
+                last_confirmed: None,
+                earlier_owners: vec![],
+            };
+            let entry = DaiIdentifierEntry::listed(&identifier);
+            assert_eq!(entry.is_some(), listed, "{kind:?}");
+            assert!(entry.is_none_or(|entry| Kind::from(entry.kind) == kind));
         }
     }
 
@@ -1495,6 +1570,7 @@ mod pack_change_tests {
             Source::Operator,
             Source::Expiry,
             Source::Observation(None),
+            Source::Automatic,
         ] {
             let inner = DaiDeviceChange {
                 device: uuid::Uuid::nil(),
@@ -1516,7 +1592,9 @@ mod pack_change_tests {
                 .await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             let value = response.data.into_json().unwrap();
-            if let Source::RuleRecompute { from, to } = source {
+            if source == Source::Automatic {
+                assert!(value["change"].is_null());
+            } else if let Source::RuleRecompute { from, to } = source {
                 assert_eq!(value["change"]["source"], "RULE_RECOMPUTE");
                 assert_eq!(
                     value["change"]["fromPackVersion"],

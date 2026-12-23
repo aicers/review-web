@@ -4419,7 +4419,9 @@ enum DaiResolveItemErrorCode {
 	"""
 	SITE_AMBIGUOUS
 	"""
-	The item has no site token and the customer has no site at all.
+	The item has no site token and no site can be chosen for it: the
+	customer has no site at all, or is multi-site and `sensors` holds an
+	endpoint id whose site is not known.
 	"""
 	NO_SITE
 	"""
@@ -12766,9 +12768,7 @@ type Query {
 	At most 256 networks are returned, the lowest coverage first, then the
 	larger `base`, then by network. A network whose addresses are all
 	`accountOnly` or `shared` has no coverage and comes after those that
-	have one. An address declared shared after it was last seen, and
-	resolved to a device then, is not counted in such a network. A site
-	the customer does not have gives an empty list.
+	have one. A site the customer does not have gives an empty list.
 	"""
 	daiCoverageSubnets(		customerId: ID!,
 		"""

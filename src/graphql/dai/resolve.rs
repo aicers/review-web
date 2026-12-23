@@ -180,7 +180,9 @@ enum DaiResolveItemErrorCode {
     SiteAndSensors,
     /// The sensors do not agree on one site at the time or over the window.
     SiteAmbiguous,
-    /// The item has no site token and the customer has no site at all.
+    /// The item has no site token and no site can be chosen for it: the
+    /// customer has no site at all, or is multi-site and `sensors` holds an
+    /// endpoint id whose site is not known.
     NoSite,
     /// The window's `from` is after its `to`.
     InvertedWindow,

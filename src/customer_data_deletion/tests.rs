@@ -2725,6 +2725,7 @@ fn put_endpoint_customer(
                     last_connected_at: 1,
                     connected: true,
                 },
+                false,
             )
             .unwrap();
         store

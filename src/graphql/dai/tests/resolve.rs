@@ -96,6 +96,26 @@ async fn sensors_choose_the_site_from_history_and_errors_keep_their_position() {
 }
 
 #[tokio::test]
+async fn an_endpoint_id_among_the_sensors_gives_no_site_only_for_a_multi_site_customer() {
+    let schema = TestSchema::new().await;
+    let (agent, default) = collecting(&schema);
+    insert_internal_network(&schema.store(), CUSTOMER);
+    let sensors = json!([uuid::Uuid::from_u128(1).to_string()]).to_string();
+    let item = with_sensors(&at("10.0.0.9", agent.start), &sensors);
+    let query = resolve(CUSTOMER, &[item], false);
+    let value = data_at(&schema, &query, agent.start).await;
+    assert_eq!(answers(&value)[0]["site"], json!(default));
+
+    let b = sensor(&schema.store(), "b.example.com", CUSTOMER);
+    schema
+        .store()
+        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b))
+        .unwrap();
+    let value = data_at(&schema, &query, agent.start).await;
+    assert_eq!(answers(&value)[0]["code"], json!("NO_SITE"));
+}
+
+#[tokio::test]
 async fn null_empty_and_absent_sensors_preserve_site_selection() {
     let schema = TestSchema::new().await;
     let (agent, site) = collecting(&schema);

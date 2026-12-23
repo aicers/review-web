@@ -318,11 +318,8 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
     );
 }
 
-/// Records a known gap, not the wanted result: 10.0.4.0/24 should be returned
-/// with one shared address, but no read of the store tells that the address is
-/// active. This fails once the store returns the networks without a base.
 #[tokio::test]
-async fn a_network_misses_an_address_bound_to_a_device_and_not_seen_since_it_was_declared_shared() {
+async fn an_address_bound_to_a_device_and_not_seen_since_it_was_declared_shared_is_counted() {
     let schema = TestSchema::new().await;
     let (mut agent, site) = collecting(&schema);
     {
@@ -349,7 +346,7 @@ async fn a_network_misses_an_address_bound_to_a_device_and_not_seen_since_it_was
     );
     assert_eq!(
         data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
-        json!([])
+        json!([{ "network": "10.0.4.0/24", "counts": counts(&json!({ "shared": "1" })) }])
     );
 }
 
