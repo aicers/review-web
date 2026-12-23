@@ -7,7 +7,8 @@
 //! IPs that resolve to a device, the collection status and the candidate
 //! unregistered ranges, account reads and edits, device machine account marks
 //! and `NetBIOS` realm mappings, the unknown fingerprints with their labels
-//! and export, and the shared-IP candidates.
+//! and export, the shared-IP candidates, and the pairs of devices that may be
+//! the same one.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -33,6 +34,7 @@ mod conflict;
 mod context;
 mod coverage;
 mod device;
+mod duplicate;
 mod fingerprint;
 mod name;
 mod netbios;
@@ -81,6 +83,8 @@ const INVALID_DAI_CLASSIFICATION: &str = "INVALID_DAI_CLASSIFICATION";
 const UNKNOWN_DAI_FINGERPRINT: &str = "UNKNOWN_DAI_FINGERPRINT";
 /// The refusal code of an address that is not a shared-IP candidate.
 const UNKNOWN_DAI_SHARED_IP_CANDIDATE: &str = "UNKNOWN_DAI_SHARED_IP_CANDIDATE";
+/// The refusal code of two devices that are not a duplicate candidate.
+const UNKNOWN_DAI_DUPLICATE_CANDIDATE: &str = "UNKNOWN_DAI_DUPLICATE_CANDIDATE";
 /// The number of hexadecimal digits of a fingerprint hash.
 const FINGERPRINT_HASH_LEN: usize = 64;
 
@@ -108,6 +112,7 @@ pub(super) struct DaiQuery(
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
     fingerprint::DaiFingerprintQuery,
+    duplicate::DaiDuplicateQuery,
 );
 
 /// The device identification mutations.
@@ -125,6 +130,7 @@ pub(super) struct DaiMutation(
     netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
     fingerprint::DaiFingerprintMutation,
+    duplicate::DaiDuplicateMutation,
 );
 
 /// The kind of a DAI observation.
@@ -565,6 +571,15 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     let error = match error.downcast::<review_database::DaiSharedIpCandidateError>() {
         Ok(refusal @ review_database::DaiSharedIpCandidateError::NotFound) => {
             return coded(refusal.to_string(), UNKNOWN_DAI_SHARED_IP_CANDIDATE);
+        }
+        Err(error) => error,
+    };
+    let error = match error.downcast::<review_database::DaiDuplicateCandidateError>() {
+        Ok(
+            refusal @ (review_database::DaiDuplicateCandidateError::NotFound
+            | review_database::DaiDuplicateCandidateError::SameDevice),
+        ) => {
+            return coded(refusal.to_string(), UNKNOWN_DAI_DUPLICATE_CANDIDATE);
         }
         Err(error) => error,
     };

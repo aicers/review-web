@@ -145,6 +145,10 @@ impl DaiOperatorMutation {
     /// An identifier conflict that names one of the others names the survivor
     /// instead, and is deleted if that leaves it one device.
     ///
+    /// The duplicate candidate of the merged devices is deleted. Other pairs
+    /// of an absorbed device go to the survivor; where two become one, a
+    /// dismissal is kept.
+    ///
     /// A tag set, owner, criticality or memo given in `context` is used
     /// whatever the devices have; the tags are the whole set the survivor
     /// will have. Without a choice, the survivor gets the tags of all the

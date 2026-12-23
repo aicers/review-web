@@ -316,7 +316,7 @@ enum DaiFingerprintValue {
 
 /// The values of a DHCP fingerprint.
 #[derive(Deserialize, SimpleObject)]
-struct DaiDhcpFingerprintValue {
+pub(super) struct DaiDhcpFingerprintValue {
     /// The parameter request list, option 55, in order.
     param_req_list: Vec<u8>,
     /// The vendor class identifier, option 60, as UTF-8 text or else

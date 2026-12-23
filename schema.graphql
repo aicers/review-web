@@ -2940,6 +2940,12 @@ type DaiCustomerSettings {
 	"""
 	coverageAlertPercent: Int!
 	"""
+	The number of days the history of the customer's devices and accounts
+	is kept, 90 to 365: 180 for a customer that never set it. It applies
+	to all device and account history of the customer.
+	"""
+	historyRetentionDays: Int!
+	"""
 	The settings revision, incremented by every settings write.
 	"""
 	revision: StringNumber!
@@ -2992,6 +2998,15 @@ input DaiCustomerSettingsInput {
 	still low, the alert opens again only after three new evaluations.
 	"""
 	coverageAlertPercent: Int
+	"""
+	The number of days the history of the customer's devices and accounts
+	is kept, 90 to 365. Left out or null, the stored value stays.
+	
+	It applies to all device and account history of the customer. A
+	shorter period deletes everything older at the next retention run,
+	which cannot be undone. A longer one brings nothing back.
+	"""
+	historyRetentionDays: Int
 }
 
 """
@@ -3096,6 +3111,19 @@ type DaiDevice {
 	order of `DaiCheckKind`, without those that are off.
 	"""
 	checks: [DaiCheckKind!]!
+	"""
+	The identifiers the device held before and does not hold now, those no
+	device holds now included, each once: latest `leftAt` first. Empty if
+	there are none.
+	
+	Not among them are moves between devices that were merged later,
+	identifiers moved by a split, and moves older than the customer's
+	`historyRetentionDays`.
+	
+	They are read for each device on its own, so select the field for
+	many devices only when it is needed.
+	"""
+	earlierIdentifiers: [DaiEarlierIdentifier!]!
 }
 
 type DaiDeviceAccountSession {
@@ -3326,6 +3354,16 @@ type DaiDeviceDetail {
 	reports are left out.
 	"""
 	identifiers: [DaiDeviceIdentifier!]!
+	"""
+	The identifiers the device held before and does not hold now, those no
+	device holds now included, each once: latest `leftAt` first. Empty if
+	there are none.
+	
+	Not among them are moves between devices that were merged later,
+	identifiers moved by a split, and moves older than the customer's
+	`historyRetentionDays`.
+	"""
+	earlierIdentifiers: [DaiEarlierIdentifier!]!
 	names: [DaiDeviceName!]!
 	representativeName: String
 	"""
@@ -3504,6 +3542,16 @@ type DaiDeviceIdentifier {
 	When the identifier was last confirmed.
 	"""
 	lastConfirmed: DateTime
+	"""
+	The devices that held the identifier before, latest `leftAt` first.
+	A device that held it several times appears once for each time. Empty
+	if there are none.
+	
+	Not among them are moves between devices that were merged later, the
+	device a split moved the identifier from, and owners older than the
+	customer's `historyRetentionDays`.
+	"""
+	earlierOwners: [DaiEarlierOwner!]!
 }
 
 """
@@ -3672,6 +3720,185 @@ type DaiDhcpv6PrefixAttribute {
 	validLifetime: StringNumber!
 	preferredLifetime: StringNumber!
 	serverDuid: String!
+}
+
+"""
+Two devices of a customer that may be the same one.
+
+`evidence` is as of the last daily search for pairs. The names, the
+fingerprints, the identifiers and `seenTogether` are as of the request, so
+a listed pair may have nothing in common any more.
+"""
+type DaiDuplicateCandidate {
+	"""
+	The device with the smaller id.
+	"""
+	first: DaiDuplicateDevice!
+	"""
+	The device with the larger id.
+	"""
+	second: DaiDuplicateDevice!
+	"""
+	What suggested the pair at the last daily search, in the order of
+	`DaiDuplicateEvidence`.
+	"""
+	evidence: [DaiDuplicateEvidence!]!
+	"""
+	The time of the search that first found the pair.
+	"""
+	firstRaised: DateTime!
+	state: DaiDuplicateCandidateState!
+	"""
+	The time of the first dismissal; null for an open pair.
+	"""
+	dismissedAt: DateTime
+	"""
+	The names from DHCP, mDNS and NBNS that both devices have, ignoring
+	case and a trailing `.local` of an mDNS name. Names that more than
+	three devices have are listed too.
+	"""
+	sharedNames: [DaiDuplicateSharedName!]!
+	"""
+	The DHCP fingerprints both devices have.
+	"""
+	sharedDhcpFingerprints: [DaiDhcpFingerprintValue!]!
+	"""
+	Whether both devices were in use at the same time at some moment of
+	the last 30 days. Two devices seen together are different devices, or
+	one device with two network cards.
+	"""
+	seenTogether: Boolean!
+}
+
+type DaiDuplicateCandidateConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiDuplicateCandidateEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiDuplicateCandidate!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiDuplicateCandidateEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiDuplicateCandidate!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Whether an operator dismissed a duplicate candidate.
+"""
+enum DaiDuplicateCandidateState {
+	"""
+	Waits for an operator to merge the devices or to dismiss the pair.
+	"""
+	OPEN
+	"""
+	An operator judged the devices to be two.
+	"""
+	DISMISSED
+}
+
+"""
+A device of a duplicate candidate.
+"""
+type DaiDuplicateDevice {
+	device: DaiDeviceRef!
+	"""
+	The strong identifiers the device holds now: its MACs, machine
+	accounts and operator asset id, in the order they were added.
+	"""
+	identifiers: [DaiDuplicateIdentifier!]!
+}
+
+"""
+What suggests that two devices are the same one.
+"""
+enum DaiDuplicateEvidence {
+	"""
+	Both devices have the same name from DHCP, mDNS or NBNS, ignoring case
+	and a trailing `.local` of an mDNS name, that at most three devices of
+	the customer have, and their OS families do not differ.
+	"""
+	SAME_NAME
+	"""
+	The two also have the same DHCP fingerprint. Only given in addition to
+	`SAME_NAME`.
+	"""
+	SAME_FINGERPRINT
+}
+
+"""
+A strong identifier of a device of a duplicate candidate.
+"""
+type DaiDuplicateIdentifier {
+	kind: DaiIdentifierKind!
+	"""
+	The value, in the form its kind describes.
+	"""
+	value: String!
+}
+
+"""
+A name both devices of a duplicate candidate have, with each spelling,
+source and last seen time it has on either of them.
+"""
+type DaiDuplicateSharedName {
+	"""
+	The names of the candidate's `first` device that count as this one.
+	"""
+	first: [DaiDeviceName!]!
+	"""
+	The names of the candidate's `second` device that count as this one.
+	"""
+	second: [DaiDeviceName!]!
+}
+
+"""
+A strong identifier a device held before and does not hold now.
+"""
+type DaiEarlierIdentifier {
+	kind: DaiIdentifierKind!
+	"""
+	The value, in the form its kind describes.
+	"""
+	value: String!
+	"""
+	When the identifier last left the device.
+	"""
+	leftAt: DateTime!
+}
+
+"""
+A device that held an identifier before.
+"""
+type DaiEarlierOwner {
+	"""
+	The current device id.
+	"""
+	deviceId: ID!
+	"""
+	When the identifier left the device.
+	"""
+	leftAt: DateTime!
 }
 
 """
@@ -4723,6 +4950,21 @@ type DaiResolveAnswer {
 	"""
 	classification: DaiResolvedClassification
 	"""
+	The criticality the device has now, not at the time asked about, when
+	`subjectId` is `dev:<id>`, including an evidence gap. Null then means
+	that no operator set one, which is not the same as `NORMAL`. Always
+	null for every other subject, an address declared shared included.
+	"""
+	criticality: DaiCriticality
+	"""
+	The checks the device matches now, as of their last evaluation and not
+	at the time asked about, when `subjectId` is `dev:<id>`, including an
+	evidence gap: in the order of `DaiCheckKind`, without those that are
+	off. Empty then means that it matches none. Always empty for every
+	other subject, an address declared shared included.
+	"""
+	checks: [DaiCheckKind!]!
+	"""
 	High or low for a device answer; null for an IP subject, an ambiguous
 	answer and an evidence gap on an IP subject, whatever the request flags.
 	"""
@@ -4935,6 +5177,11 @@ type DaiSearchDevice {
 	The current device id.
 	"""
 	deviceId: ID!
+	"""
+	The device's representative name, whatever the text matched; null if
+	it has none.
+	"""
+	deviceName: String
 }
 
 type DaiSearchIpDevice {
@@ -10571,14 +10818,16 @@ type Mutation {
 	"""
 	Replaces every settable device identification setting of the customer
 	with `input`, given the stored settings `revision`, and returns the
-	stored settings with the new revision. Only `coverageAlertPercent`
-	keeps its stored value when it is left out or null.
+	stored settings with the new revision. Only `coverageAlertPercent` and
+	`historyRetentionDays` keep their stored values when they are left out
+	or null.
 	
 	The customer is left with a stored default site. Turning
 	`deviceAccountIdentification` on records the time of the write as the
 	last-enabled time; turning it off keeps it. A multiplier or a time of
-	0, an empty realm name, or a `coverageAlertPercent` outside 0 to 100,
-	is refused and changes nothing. A `revision` other than the
+	0, an empty realm name, a `coverageAlertPercent` outside 0 to 100, or
+	a `historyRetentionDays` outside 90 to 365, is refused and changes
+	nothing. A `revision` other than the
 	stored one is refused with the error code `STALE_REVISION`, whose
 	`storedRevision` extension holds the stored revision.
 	
@@ -10725,6 +10974,10 @@ type Mutation {
 	The survivor becomes the owner of the shared IPs the others owned.
 	An identifier conflict that names one of the others names the survivor
 	instead, and is deleted if that leaves it one device.
+	
+	The duplicate candidate of the merged devices is deleted. Other pairs
+	of an absorbed device go to the survivor; where two become one, a
+	dismissal is kept.
 	
 	A tag set, owner, criticality or memo given in `context` is used
 	whatever the devices have; the tags are the whole set the survivor
@@ -10965,6 +11218,27 @@ type Mutation {
 	deletion. Refusals write nothing.
 	"""
 	removeDaiFingerprintLabel(customerId: ID!, kind: DaiFingerprintKind!, fingerprintHash: String!): Boolean!
+	"""
+	Dismisses the customer's duplicate candidate of the two devices
+	`deviceIds`, and returns `true`. Dismissing a dismissed pair changes
+	nothing, its `dismissedAt` included.
+	
+	The ids are given in any order, and old ids are followed to the
+	current devices. A dismissed pair cannot be reopened, and is not
+	raised again for 365 days.
+	
+	Two devices that are no pair, and two ids of one device, are refused
+	with `UNKNOWN_DAI_DUPLICATE_CANDIDATE`; an id that is unknown or of
+	another customer's device is in no pair. Refused with
+	`CUSTOMER_DELETION_IN_PROGRESS` during customer data deletion.
+	Refusals write nothing.
+	"""
+	dismissDaiDuplicateCandidate(		customerId: ID!,
+		"""
+		The ids of the two devices, exactly two.
+		"""
+		deviceIds: [ID!]!
+	): Boolean!
 }
 
 type Netflow5Body {
@@ -13052,8 +13326,8 @@ type Query {
 	
 	A customer whose settings were never written reads as disabled, never
 	enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
-	days of evidence aging, no realm, a coverage alert below 50 percent
-	and both revisions 0. The nine
+	days of evidence aging, no realm, a coverage alert below 50 percent,
+	180 days of history and both revisions 0. The nine
 	settable observation kinds are enabled except `SYN_FINGERPRINT`, all
 	with null `enabledAt`. One id the caller is not a member of refuses
 	the whole call with `Forbidden`.
@@ -13368,6 +13642,21 @@ type Query {
 	as its content leaves the installation.
 	"""
 	daiUnknownFingerprintExport(customerId: ID!): String!
+	"""
+	The customer's duplicate candidates: pairs of devices that may be the
+	same one, such as a device that changed its network card. Latest
+	`firstRaised` first, then by the device ids. Dismissed pairs are
+	listed only with `includeDismissed`.
+	
+	Pages go forward only, with at most 100 pairs each. A cursor stays
+	valid when its pair is dismissed or gone.
+	
+	The pairs are searched for about once a day, and at most 1,000 open
+	ones are kept per customer. Devices are never merged automatically:
+	merge the two with `mergeDaiDevices`, or dismiss the pair with
+	`dismissDaiDuplicateCandidate`.
+	"""
+	daiDuplicateCandidates(customerId: ID!, includeDismissed: Boolean! = false, after: String, first: Int): DaiDuplicateCandidateConnection!
 }
 
 type RadiusBody {

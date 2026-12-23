@@ -14,6 +14,7 @@ const OTHER_DEVICE: &str = "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
 const HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Every DAI query, for `customer`.
+#[allow(clippy::too_many_lines)] // One entry for each query and field.
 fn queries(customer: u32) -> Vec<String> {
     vec![
         format!(
@@ -47,6 +48,27 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ device {{ checks }} }} }}"#
         ),
         format!(r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ checks }} }}"#),
+        format!(
+            r#"{{ daiDuplicateCandidates(customerId: "{customer}", includeDismissed: true, first: 1) {{ totalCount nodes {{ evidence }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevices(customerId: "{customer}") {{ nodes {{ earlierIdentifiers {{ kind value leftAt }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ device {{ earlierIdentifiers {{ kind }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ earlierIdentifiers {{ kind }} identifiers {{ earlierOwners {{ deviceId leftAt }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ historyRetentionDays }} }}"#
+        ),
+        format!(
+            r#"{{ daiResolve(customerId: "{customer}", items: [{{ ip: "10.0.0.1", at: "2026-11-26T00:00:00Z" }}]) {{ ... on DaiResolveAnswer {{ criticality checks }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiSearch(customerId: "{customer}", text: "printer") {{ matches {{ target {{ ... on DaiSearchDevice {{ deviceName }} }} }} }} }}"#
+        ),
         format!(
             r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ coverageAlertPercent }} }}"#
         ),
@@ -194,6 +216,9 @@ fn mutations(customer: u32) -> Vec<String> {
         ),
         format!(
             r#"mutation {{ setDaiConflictState(customerId: "{customer}", conflictId: "{DEVICE}", version: "1", state: DISMISSED) }}"#
+        ),
+        format!(
+            r#"mutation {{ dismissDaiDuplicateCandidate(customerId: "{customer}", deviceIds: ["{DEVICE}", "{OTHER_DEVICE}"]) }}"#
         ),
     ]
 }
@@ -345,6 +370,7 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
             || mutation.contains("replaceDaiSharedIps")
             || mutation.contains("DaiFingerprintLabel")
             || mutation.contains("dismissDaiSharedIpCandidate")
+            || mutation.contains("dismissDaiDuplicateCandidate")
         {
             assert_eq!(res.errors.len(), 1);
             super::accounts::assert_refusal(
