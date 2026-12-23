@@ -404,6 +404,58 @@ async fn the_devices_of_a_conflict_are_as_they_are_now_or_only_an_id() {
 }
 
 #[tokio::test]
+async fn a_device_of_a_conflict_has_every_address_it_holds_now_and_no_ended_one() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site, ids) = six_devices(&schema);
+    claim(&schema, &mut agent, 1, 1, "A");
+    claim(&schema, &mut agent, 2, 2, "A");
+    // The leases of 1, 3 and 5 are in effect, and those of 2 and 4 have ended.
+    {
+        let store = schema.store();
+        let renewed = [1, 3, 5].map(|n| ack(agent.at(21), &format!("10.0.0.{n}"), n));
+        agent.send(&store, renewed.into());
+        agent.reach(&store, &[Kind::DhcpLease, Kind::Kerberos], agent.at(25));
+        apply_all(&store);
+    }
+    let now = agent.at(24);
+    data(
+        &schema,
+        &format!(
+            r#"mutation {{ mergeDaiDevices(customerId: "{CUSTOMER}", survivor: "{}", others: ["{}", "{}"]) }}"#,
+            ids[0], ids[2], ids[3]
+        ),
+    )
+    .await;
+
+    let value = data_at(&schema, &list(""), now).await;
+    let nodes = value["daiConflicts"]["nodes"].as_array().unwrap();
+    let [conflict] = nodes.as_slice() else {
+        panic!("one conflict: {value}")
+    };
+    assert_eq!(conflict["identifierValue"], json!("A$@CORP.EXAMPLE"));
+    let devices = conflict["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    let addresses = |id: &str| {
+        let device = devices
+            .iter()
+            .find(|device| device["deviceId"] == json!(id))
+            .unwrap();
+        // The API gives the addresses in no stated order.
+        let mut addresses = device["currentAddresses"].as_array().unwrap().clone();
+        addresses.sort_unstable_by_key(|address| text(&address["ip"]).to_string());
+        addresses
+    };
+    assert_eq!(
+        addresses(&ids[0]),
+        [
+            json!({ "site": site, "ip": "10.0.0.1" }),
+            json!({ "site": site, "ip": "10.0.0.3" }),
+        ]
+    );
+    assert_eq!(addresses(&ids[1]), Vec::<Value>::new());
+}
+
+#[tokio::test]
 async fn a_merge_a_split_and_a_machine_account_mark_delete_the_conflicts_they_settle() {
     let schema = TestSchema::new().await;
     let (_, _, ids) = three_conflicts(&schema);
