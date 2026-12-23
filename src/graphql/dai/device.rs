@@ -19,6 +19,7 @@ use review_database::{
     DaiService, DaiSoftware, DaiTimeRange,
 };
 
+use super::check::DaiCheckKind;
 use super::classification::{
     DaiClassificationMarks, DaiClassificationVocabulary, DaiDeviceClassification, DaiDeviceRole,
     DaiDeviceType, DaiOperatorClassification, DaiOsFamily, DaiSoftwareProduct,
@@ -499,6 +500,10 @@ struct DaiDeviceFilterInput {
     /// True selects the devices without an owner, false selects the others;
     /// absent selects all.
     without_owner: Option<bool>,
+    /// Matches a device that matches at least one of these checks as of their
+    /// last evaluation; an empty list matches none. A check that is off is
+    /// matched by no device.
+    checks: Option<Vec<DaiCheckKind>>,
     /// True selects the devices named in at least one conflict whose state is
     /// `OPEN`, whether they hold the identifier or claimed it, false selects
     /// the others; absent selects all.
@@ -542,9 +547,10 @@ impl DaiDeviceFilterInput {
                 .map(|values| values.0.into_iter().map(Into::into).collect()),
             owner: self.owner.map(|owner| owner.0),
             without_owner: self.without_owner,
+            checks: self
+                .checks
+                .map(|values| values.into_iter().map(Into::into).collect()),
             open_conflict: self.open_conflict,
-            // Not in the GraphQL API; every device matches.
-            checks: None,
         })
     }
 }
@@ -700,6 +706,12 @@ impl DaiDevice {
     /// Null if no operator set one, which is not the same as `NORMAL`.
     async fn criticality(&self) -> Option<DaiCriticality> {
         self.inner.criticality.map(Into::into)
+    }
+
+    /// The checks the device matches as of their last evaluation, in the
+    /// order of `DaiCheckKind`, without those that are off.
+    async fn checks(&self) -> Vec<DaiCheckKind> {
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 }
 
@@ -907,6 +919,21 @@ enum DaiChangeSource {
     RuleRecompute,
 }
 
+impl DaiChangeSource {
+    /// Returns the source the API has for `source`, or `None` for the rule
+    /// that detaches an endpoint from its device, which it does not have.
+    fn listed(source: review_database::DaiChangeSource) -> Option<Self> {
+        match source {
+            review_database::DaiChangeSource::Observation(_) => Some(Self::Observation),
+            review_database::DaiChangeSource::Import => Some(Self::Import),
+            review_database::DaiChangeSource::Operator => Some(Self::Operator),
+            review_database::DaiChangeSource::Expiry => Some(Self::Expiry),
+            review_database::DaiChangeSource::RuleRecompute { .. } => Some(Self::RuleRecompute),
+            review_database::DaiChangeSource::Automatic => None,
+        }
+    }
+}
+
 /// The side of a software string.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_protocol::types::DaiSide")]
@@ -974,10 +1001,7 @@ impl DaiDeviceDetails {
         self.inner
             .identifiers
             .iter()
-            .filter_map(|inner| {
-                let kind = inner.identifier.kind.try_into().ok()?;
-                Some(DaiIdentifierEntry { kind, inner })
-            })
+            .filter_map(DaiIdentifierEntry::listed)
             .collect()
     }
 
@@ -1033,6 +1057,12 @@ impl DaiDeviceDetails {
     /// Null if no operator set one, which is not the same as `NORMAL`.
     async fn criticality(&self) -> Option<DaiCriticality> {
         self.inner.criticality.map(Into::into)
+    }
+
+    /// The checks the device matches as of their last evaluation, in the
+    /// order of `DaiCheckKind`, without those that are off.
+    async fn checks(&self) -> Vec<DaiCheckKind> {
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 
     /// The device version, incremented by every substantive change.
@@ -1128,6 +1158,15 @@ pub(super) struct DaiSiteIp {
 struct DaiIdentifierEntry<'a> {
     kind: DaiIdentifierKind,
     inner: &'a DaiDeviceIdentifier,
+}
+
+impl<'a> DaiIdentifierEntry<'a> {
+    /// Returns the entry of `inner`, or `None` if the API does not have its
+    /// kind.
+    fn listed(inner: &'a DaiDeviceIdentifier) -> Option<Self> {
+        let kind = inner.identifier.kind.try_into().ok()?;
+        Some(Self { kind, inner })
+    }
 }
 
 #[Object(name = "DaiDeviceIdentifier")]
@@ -1322,19 +1361,8 @@ impl DaiChangeEntry {
 
     /// What made the change.
     async fn source(&self) -> Result<DaiChangeSource> {
-        Ok(match self.inner.source {
-            review_database::DaiChangeSource::Observation(_) => DaiChangeSource::Observation,
-            review_database::DaiChangeSource::Import => DaiChangeSource::Import,
-            review_database::DaiChangeSource::Operator => DaiChangeSource::Operator,
-            review_database::DaiChangeSource::Expiry => DaiChangeSource::Expiry,
-            review_database::DaiChangeSource::RuleRecompute { .. } => {
-                DaiChangeSource::RuleRecompute
-            }
-            // Only the processing of endpoint reports makes such a change.
-            review_database::DaiChangeSource::Automatic => {
-                return Err("the API has no change source Automatic".into());
-            }
-        })
+        DaiChangeSource::listed(self.inner.source)
+            .ok_or_else(|| "the API has no change source Automatic".into())
     }
 
     async fn from_pack_version(&self) -> Option<String> {
@@ -1538,7 +1566,7 @@ impl DaiSearchIpDevice {
 }
 
 #[cfg(test)]
-mod pack_change_tests {
+mod listed_tests {
     use super::*;
 
     struct ChangeQuery(DaiDeviceChange);
@@ -1548,6 +1576,32 @@ mod pack_change_tests {
             DaiChangeEntry {
                 inner: self.0.clone(),
             }
+        }
+    }
+
+    #[test]
+    fn identifiers_of_endpoints_are_left_out() {
+        use review_database::DaiIdentifierKind as Kind;
+        for (kind, listed) in [
+            (Kind::Mac, true),
+            (Kind::OperatorAssetId, true),
+            (Kind::MachineAccount, true),
+            (Kind::EndpointId, false),
+            (Kind::MachineIdHash, false),
+            (Kind::Smbios, false),
+        ] {
+            let identifier = DaiDeviceIdentifier {
+                account: None,
+                identifier: review_database::DaiIdentifier {
+                    kind,
+                    value: String::new(),
+                },
+                last_confirmed: None,
+                earlier_owners: vec![],
+            };
+            let entry = DaiIdentifierEntry::listed(&identifier);
+            assert_eq!(entry.is_some(), listed, "{kind:?}");
+            assert!(entry.is_none_or(|entry| Kind::from(entry.kind) == kind));
         }
     }
 

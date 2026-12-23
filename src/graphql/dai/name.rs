@@ -1,6 +1,6 @@
 //! What device and account ids name now: the names lookup, and the references
-//! to devices and accounts that the change feed and the identifier conflicts
-//! give.
+//! to devices and accounts that the change feed, the identifier conflicts and
+//! the check matches give.
 //!
 //! No error and no log line here holds the name of a device or an account.
 

@@ -11,6 +11,7 @@ use review_database::{
     DaiTimeRange,
 };
 
+use super::check::DaiCheckKind;
 use super::classification::{DaiDeviceRole, DaiDeviceType, DaiOsFamily};
 use super::device::DaiIdentifierKind;
 use super::name::{DaiAccountRef, DaiDeviceRef, GoneDevices};
@@ -25,24 +26,6 @@ enum DaiChangeOrder {
     OldestFirst,
     /// By decreasing `seq`.
     NewestFirst,
-}
-
-/// A check the devices of a customer are judged by.
-#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiDeviceCheck")]
-enum DaiCheckKind {
-    /// Matches a device when the end-of-support date of its operating system
-    /// is today (UTC) or earlier.
-    EolOs,
-    /// Matches a device the network sees, but on which no endpoint was seen
-    /// for the number of days set.
-    EndpointMissing,
-    /// Matches a device whose criticality is `CRITICAL` and that has no
-    /// owner.
-    CriticalWithoutOwner,
-    /// Matches a device whose type is mobile and one of whose current IPs is
-    /// in one of the server ranges set.
-    MobileInServerRange,
 }
 
 /// The kind of a change in the change feed, which says what fields of

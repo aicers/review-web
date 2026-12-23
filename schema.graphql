@@ -1990,29 +1990,272 @@ enum DaiChangeSource {
 }
 
 """
+A check with its settings and its last evaluation. A threshold the check
+does not have is null.
+"""
+type DaiCheck {
+	kind: DaiCheckKind!
+	enabled: Boolean!
+	"""
+	Whether the check has data to judge by at the time of the request.
+	
+	False for `EOL_OS` while no classification pack is applied or the
+	applied one has no end-of-support dates, and for `ENDPOINT_MISSING`
+	while the customer has no endpoint IP history of the last 30 days.
+	Always true for the other two.
+	"""
+	hasSource: Boolean!
+	"""
+	The lowest grade at which an inferred classification value counts,
+	`MEDIUM` by default. A value an operator set always counts. Null for
+	`CRITICAL_WITHOUT_OWNER`.
+	"""
+	gradeFloor: DaiCheckGradeFloor
+	"""
+	For `ENDPOINT_MISSING`: the number of days without an endpoint after
+	which a device matches, 1 to 30 and 7 by default.
+	"""
+	days: Int
+	"""
+	For `MOBILE_IN_SERVER_RANGE`: the ranges that hold servers, at most
+	100 and none by default, each once, ordered by site and network. A
+	range whose site was removed after it was saved is still listed.
+	"""
+	ranges: [DaiCheckRange!]
+	"""
+	The last finished evaluation; null if there is none, and for a check
+	that is off.
+	"""
+	evaluation: DaiCheckEvaluation
+}
+
+"""
+What the last finished evaluation of a check found. The counts are as of
+then.
+"""
+type DaiCheckEvaluation {
+	finishedAt: DateTime!
+	"""
+	The number of devices that matched.
+	"""
+	matched: StringNumber!
+	"""
+	The devices the check could not judge: one entry for each reason the
+	check has, also if its count is 0.
+	"""
+	notJudged: [DaiCheckNotJudged!]!
+}
+
+"""
+The lowest grade at which an inferred classification value counts for a
+check. A value an operator set always counts.
+"""
+enum DaiCheckGradeFloor {
+	MEDIUM
+	HIGH
+}
+
+"""
 A check the devices of a customer are judged by.
+
+Only active devices that are not ignored are judged.
 """
 enum DaiCheckKind {
 	"""
 	Matches a device when the end-of-support date of its operating system
-	is today (UTC) or earlier.
+	is today (UTC) or earlier. On by default; its threshold is
+	`gradeFloor`.
 	"""
 	EOL_OS
 	"""
 	Matches a device the network sees, but on which no endpoint was seen
-	for the number of days set.
+	for `days` days. Off by default; its thresholds are `days` and
+	`gradeFloor`.
+	
+	It can miss a device whose private address was also reported by an
+	endpoint elsewhere, such as a PC at home.
 	"""
 	ENDPOINT_MISSING
 	"""
 	Matches a device whose criticality is `CRITICAL` and that has no
-	owner.
+	owner. On by default; it has no threshold.
 	"""
 	CRITICAL_WITHOUT_OWNER
 	"""
 	Matches a device whose type is mobile and one of whose current IPs is
-	in one of the server ranges set.
+	in one of `ranges`. Off by default; its thresholds are `ranges` and
+	`gradeFloor`.
 	"""
 	MOBILE_IN_SERVER_RANGE
+}
+
+"""
+A device that matches a check. A field that does not belong to the check
+is null.
+"""
+type DaiCheckMatch {
+	device: DaiDeviceRef!
+	"""
+	The time of the evaluation that first found the match. A device that
+	stopped matching and matches again starts over.
+	"""
+	firstMatched: DateTime!
+	"""
+	For `EOL_OS`: the name of the operating system.
+	"""
+	osName: String
+	"""
+	For `EOL_OS`: the version of the operating system, if the
+	end-of-support date is that of a version; null if it is that of every
+	version of the name.
+	"""
+	osVersion: String
+	"""
+	For `EOL_OS`: the end-of-support date, as `YYYY-MM-DD`.
+	"""
+	endOfSupport: String
+	"""
+	For `ENDPOINT_MISSING`: the start of the period checked, in which no
+	endpoint was seen on the device.
+	"""
+	checkedFrom: DateTime
+	"""
+	For `ENDPOINT_MISSING`: the end of the period checked.
+	"""
+	checkedTo: DateTime
+	"""
+	For `MOBILE_IN_SERVER_RANGE`: the IP of the device that is in a range.
+	"""
+	address: DaiSiteIp
+	"""
+	For `MOBILE_IN_SERVER_RANGE`: the range that holds `address`.
+	"""
+	network: String
+}
+
+type DaiCheckMatchConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiCheckMatchEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiCheckMatch!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiCheckMatchEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiCheckMatch!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+The number of devices a check could not judge for one reason.
+"""
+type DaiCheckNotJudged {
+	reason: DaiCheckNotJudgedReason!
+	devices: StringNumber!
+}
+
+"""
+Why a check cannot judge a device.
+"""
+enum DaiCheckNotJudgedReason {
+	"""
+	For `EOL_OS`: the device has no operating system family or name that
+	counts. It has none at all, only one in conflict, or only one below
+	`gradeFloor`.
+	"""
+	OS_UNKNOWN
+	"""
+	For `EOL_OS`: the device has an operating system family or name that
+	counts, but no end-of-support date is found for it, or the date has
+	passed and the device does not pass the evidence check that this
+	needs.
+	
+	The evidence check asks for observations of the last 30 days that
+	support the operating system, and keeps out devices that were
+	upgraded since. A value an operator set needs no check. A device that
+	already matches by the same name and version does not stop matching
+	only because its evidence is old.
+	"""
+	VERSION_UNKNOWN
+	"""
+	For `ENDPOINT_MISSING`: an endpoint was seen at the device's IP, but
+	the IP was active at several sites, so the endpoint may be at another
+	one.
+	"""
+	SITE_AMBIGUOUS
+}
+
+"""
+A network of a site that holds servers.
+"""
+type DaiCheckRange {
+	"""
+	The site token.
+	"""
+	site: String!
+	"""
+	The network address with its prefix length, such as `10.0.0.0/24`.
+	"""
+	network: String!
+}
+
+"""
+A network of a site that holds servers.
+"""
+input DaiCheckRangeInput {
+	"""
+	The site token.
+	"""
+	site: String!
+	"""
+	A CIDR network, such as `10.0.0.0/24`; host bits are ignored.
+	"""
+	network: String!
+}
+
+"""
+The settings of all four checks.
+"""
+input DaiCheckSettingsInput {
+	eolOs: DaiEolOsCheckInput!
+	endpointMissing: DaiEndpointMissingCheckInput!
+	criticalWithoutOwner: DaiCriticalWithoutOwnerCheckInput!
+	mobileInServerRange: DaiMobileInServerRangeCheckInput!
+}
+
+"""
+The checks of a customer's devices.
+"""
+type DaiChecks {
+	"""
+	The revision of the settings, incremented by every save; `"0"` for a
+	customer that never saved any.
+	"""
+	revision: StringNumber!
+	"""
+	All four checks, in the order of `DaiCheckKind`.
+	"""
+	checks: [DaiCheck!]!
 }
 
 """
@@ -2503,6 +2746,112 @@ enum DaiConflictState {
 }
 
 """
+The coverage of a customer's sites.
+"""
+type DaiCoverage {
+	"""
+	The customer's `coverageAlertPercent`: the percent below which the
+	coverage of a site is low, 50 by default; 0 while the alert is turned
+	off.
+	"""
+	alertPercent: Int!
+	"""
+	Every site the customer has, in token order.
+	"""
+	sites: [DaiSiteCoverage!]!
+}
+
+"""
+The active IP addresses of a site or a network, those seen within 24
+hours, by what they resolve to. Each is in exactly one of `dhcp`,
+`dhcpv6`, `arp`, `radius`, `fixedIp`, `unresolved`, `accountOnly` and
+`shared`.
+"""
+type DaiCoverageCounts {
+	"""
+	The coverage: `resolved` of `base`, as a percent rounded down; null if
+	`base` is 0.
+	"""
+	percent: Int
+	"""
+	`resolved` plus `unresolved`: the addresses expected to resolve to a
+	device.
+	"""
+	base: StringNumber!
+	"""
+	The addresses that resolve to a device: the sum of `dhcp`, `dhcpv6`,
+	`arp`, `radius` and `fixedIp`.
+	"""
+	resolved: StringNumber!
+	"""
+	Resolved by a DHCP lease.
+	"""
+	dhcp: StringNumber!
+	"""
+	Resolved by a `DHCPv6` lease.
+	"""
+	dhcpv6: StringNumber!
+	"""
+	Resolved by ARP.
+	"""
+	arp: StringNumber!
+	"""
+	Resolved by a RADIUS session.
+	"""
+	radius: StringNumber!
+	"""
+	Resolved only because an operator fixed the address to a device.
+	"""
+	fixedIp: StringNumber!
+	"""
+	Resolved to neither a device nor an account.
+	"""
+	unresolved: StringNumber!
+	"""
+	Resolved to an account only, such as an address of a VPN pool. Not
+	expected to resolve to a device, and outside `base`.
+	"""
+	accountOnly: StringNumber!
+	"""
+	Declared shared by an operator. Not expected to resolve to a device,
+	and outside `base`.
+	"""
+	shared: StringNumber!
+}
+
+"""
+The counts of a site on a UTC date.
+"""
+type DaiCoverageDay {
+	"""
+	The UTC date, as `YYYY-MM-DD`.
+	"""
+	date: String!
+	"""
+	The counts at the last evaluation of the date.
+	"""
+	counts: DaiCoverageCounts!
+}
+
+"""
+The coverage of a network of a site.
+"""
+type DaiCoverageSubnet {
+	"""
+	A /24 IPv4 or a /64 IPv6 network.
+	"""
+	network: String!
+	counts: DaiCoverageCounts!
+}
+
+"""
+The settings of the check `CRITICAL_WITHOUT_OWNER`.
+"""
+input DaiCriticalWithoutOwnerCheckInput {
+	enabled: Boolean!
+}
+
+"""
 How important a device is to the organization, as an operator set it.
 """
 enum DaiCriticality {
@@ -2570,6 +2919,12 @@ type DaiCustomerSettings {
 	"""
 	observationKinds: [DaiObservationKindSetting!]!
 	"""
+	The percent below which the coverage of a site is low, 0 to 100: 50
+	for a customer that never set it. 0 turns the coverage alert off. See
+	`daiCoverage` for when the alert opens and closes.
+	"""
+	coverageAlertPercent: Int!
+	"""
 	The settings revision, incremented by every settings write.
 	"""
 	revision: StringNumber!
@@ -2612,6 +2967,16 @@ input DaiCustomerSettingsInput {
 	non-empty.
 	"""
 	kerberosPreauthRealms: [String!]!
+	"""
+	The percent below which the coverage of a site is low, 0 to 100; 0
+	turns the coverage alert off. Left out or null, the stored value
+	stays.
+	
+	Changing it forgets the coverage alerts and the evaluations counted so
+	far, and so does turning device identification on. If the coverage is
+	still low, the alert opens again only after three new evaluations.
+	"""
+	coverageAlertPercent: Int
 }
 
 """
@@ -2711,6 +3076,11 @@ type DaiDevice {
 	Null if no operator set one, which is not the same as `NORMAL`.
 	"""
 	criticality: DaiCriticality
+	"""
+	The checks the device matches as of their last evaluation, in the
+	order of `DaiCheckKind`, without those that are off.
+	"""
+	checks: [DaiCheckKind!]!
 }
 
 type DaiDeviceAccountSession {
@@ -2971,6 +3341,11 @@ type DaiDeviceDetail {
 	"""
 	criticality: DaiCriticality
 	"""
+	The checks the device matches as of their last evaluation, in the
+	order of `DaiCheckKind`, without those that are off.
+	"""
+	checks: [DaiCheckKind!]!
+	"""
 	The device version, incremented by every substantive change.
 	"""
 	version: StringNumber!
@@ -3085,6 +3460,12 @@ input DaiDeviceFilterInput {
 	absent selects all.
 	"""
 	withoutOwner: Boolean
+	"""
+	Matches a device that matches at least one of these checks as of their
+	last evaluation; an empty list matches none. A check that is off is
+	matched by no device.
+	"""
+	checks: [DaiCheckKind!]
 	"""
 	True selects the devices named in at least one conflict whose state is
 	`OPEN`, whether they hold the identifier or claimed it, false selects
@@ -3276,6 +3657,33 @@ type DaiDhcpv6PrefixAttribute {
 	validLifetime: StringNumber!
 	preferredLifetime: StringNumber!
 	serverDuid: String!
+}
+
+"""
+The settings of the check `ENDPOINT_MISSING`.
+"""
+input DaiEndpointMissingCheckInput {
+	enabled: Boolean!
+	"""
+	The number of days without an endpoint after which a device matches,
+	1 to 30.
+	"""
+	days: Int!
+	"""
+	The lowest grade at which an inferred classification value counts.
+	"""
+	gradeFloor: DaiCheckGradeFloor!
+}
+
+"""
+The settings of the check `EOL_OS`.
+"""
+input DaiEolOsCheckInput {
+	enabled: Boolean!
+	"""
+	The lowest grade at which an inferred classification value counts.
+	"""
+	gradeFloor: DaiCheckGradeFloor!
 }
 
 type DaiEvidenceRef {
@@ -3979,6 +4387,23 @@ input DaiMergeContextInput {
 }
 
 """
+The settings of the check `MOBILE_IN_SERVER_RANGE`.
+"""
+input DaiMobileInServerRangeCheckInput {
+	enabled: Boolean!
+	"""
+	The ranges that hold servers, in any order: at most 100, a repeated
+	one counted once. The site of a range that is not stored yet has to be
+	one of the customer's.
+	"""
+	ranges: [DaiCheckRangeInput!]!
+	"""
+	The lowest grade at which an inferred classification value counts.
+	"""
+	gradeFloor: DaiCheckGradeFloor!
+}
+
+"""
 The source of a device name, ranked lowest first: DNS query, DNS canonical,
 DNS PTR, NBNS, LLMNR, mDNS, DHCP, operator.
 """
@@ -4393,7 +4818,9 @@ enum DaiResolveItemErrorCode {
 	"""
 	SITE_AMBIGUOUS
 	"""
-	The item has no site token and the customer has no site at all.
+	The item has no site token and no site can be chosen for it: the
+	customer has no site at all, or is multi-site and `sensors` holds an
+	endpoint id whose site is not known.
 	"""
 	NO_SITE
 	"""
@@ -4776,6 +5203,29 @@ type DaiSiteCollection {
 	because their first send has not finished.
 	"""
 	unsentPairs: [DaiSensorKind!]!
+}
+
+"""
+The coverage of a site.
+"""
+type DaiSiteCoverage {
+	"""
+	The site token.
+	"""
+	site: String!
+	"""
+	The counts of the 24 hours up to the request.
+	"""
+	counts: DaiCoverageCounts!
+	"""
+	When the coverage alert of the site opened; null if it is not open.
+	"""
+	alertSince: DateTime
+	"""
+	The stored days of the last 30 UTC dates, today included, oldest
+	first. A date without a stored count is left out.
+	"""
+	days: [DaiCoverageDay!]!
 }
 
 """
@@ -10106,12 +10556,14 @@ type Mutation {
 	"""
 	Replaces every settable device identification setting of the customer
 	with `input`, given the stored settings `revision`, and returns the
-	stored settings with the new revision.
+	stored settings with the new revision. Only `coverageAlertPercent`
+	keeps its stored value when it is left out or null.
 	
 	The customer is left with a stored default site. Turning
 	`deviceAccountIdentification` on records the time of the write as the
 	last-enabled time; turning it off keeps it. A multiplier or a time of
-	0, or an empty realm name, is refused. A `revision` other than the
+	0, an empty realm name, or a `coverageAlertPercent` outside 0 to 100,
+	is refused and changes nothing. A `revision` other than the
 	stored one is refused with the error code `STALE_REVISION`, whose
 	`storedRevision` extension holds the stored revision.
 	
@@ -10382,6 +10834,31 @@ type Mutation {
 		"""
 		version: StringNumber!,		state: DaiConflictState!
 	): Boolean!
+	"""
+	Replaces the settings of all four checks of the customer, given the
+	stored `revision`, and returns what `daiChecks` returns after the
+	save.
+	
+	The new settings take effect at the next evaluation, except that a
+	check turned off loses its matches at once. Turning a check on or
+	changing its thresholds makes the next evaluation of that check a
+	baseline, whose new matches are not reported as changes. So is every
+	evaluation in the 7 days after device identification is turned on.
+	
+	A refused save changes nothing. A `revision` other than the stored one
+	is refused with `STALE_REVISION`, whose `storedRevision` extension
+	holds the stored revision. Turning on a check that has no source is
+	refused with `CHECK_SOURCE_MISSING`, whose `check` extension holds its
+	`DaiCheckKind`; a check without a source that is on already may stay
+	on. Adding a range at a site the customer does not have is refused
+	with `UNKNOWN_DAI_SITE`, whose `site` extension holds the site. Days
+	or a number of ranges outside their limits, and a `network` that is
+	not a CIDR network, are refused with `INVALID_DAI_CHECK_SETTINGS`.
+	
+	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
+	the customer is unfinished.
+	"""
+	updateDaiCheckSettings(customerId: ID!, revision: StringNumber!, input: DaiCheckSettingsInput!): DaiChecks!
 	"""
 	Edits kind or privilege given the stored revision and returns the stored row.
 	Requires at least one edit. Machine account kinds cannot be edited.
@@ -12552,7 +13029,8 @@ type Query {
 	
 	A customer whose settings were never written reads as disabled, never
 	enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
-	days of evidence aging, no realm and both revisions 0. The nine
+	days of evidence aging, no realm, a coverage alert below 50 percent
+	and both revisions 0. The nine
 	settable observation kinds are enabled except `SYN_FINGERPRINT`, all
 	with null `enabledAt`. One id the caller is not a member of refuses
 	the whole call with `Forbidden`.
@@ -12750,6 +13228,62 @@ type Query {
 		"""
 		accountIds: [ID!]!
 	): DaiNames!
+	"""
+	The four checks of the customer's devices, with their settings and
+	what their last evaluation found.
+	
+	A customer that never saved settings has the defaults and revision
+	`"0"`: `EOL_OS` and `CRITICAL_WITHOUT_OWNER` are on,
+	`ENDPOINT_MISSING` is off with 7 days, `MOBILE_IN_SERVER_RANGE` is off
+	without a range, and every `gradeFloor` is `MEDIUM`.
+	
+	The checks are evaluated about once an hour. Only active devices that
+	are not ignored are judged. A device a check cannot judge does not
+	match it, and is counted in `notJudged`.
+	"""
+	daiChecks(customerId: ID!): DaiChecks!
+	"""
+	The customer's devices that match `check` as of its last evaluation,
+	the latest `firstMatched` first, then by device id.
+	
+	Pages go forward only, with at most 100 matches each. A cursor stays
+	valid when its match has ended. A check that is off has no matches
+	from the save that turned it off on.
+	"""
+	daiCheckMatches(customerId: ID!, check: DaiCheckKind!, after: String, first: Int): DaiCheckMatchConnection!
+	"""
+	The coverage of each of the customer's sites: the share of its active
+	IP addresses that resolves to a device, now and on the last 30 days,
+	with the alert of a low one.
+	
+	The alert of a site opens when `percent` is below `alertPercent` in
+	three evaluations in a row, which run about once an hour. It closes
+	when `percent` is at least 5 points above `alertPercent`, at most 100.
+	An evaluation with a `base` below 20 counts as if it had not happened:
+	it neither adds to the three nor starts them over, and an open alert
+	stays open.
+	
+	Changing `coverageAlertPercent` or turning device identification on
+	forgets the alert and the evaluations counted so far. If the coverage
+	is still low, the alert opens again only after three new evaluations.
+	None count in the 7 days after device identification is turned on.
+	"""
+	daiCoverage(customerId: ID!): DaiCoverage!
+	"""
+	The coverage of the networks of a site, /24 for IPv4 and /64 for IPv6,
+	counted over the 24 hours up to the request.
+	
+	At most 256 networks are returned, the lowest coverage first, then the
+	larger `base`, then by network. A network whose addresses are all
+	`accountOnly` or `shared` has no coverage and comes after those that
+	have one. A site the customer does not have gives an empty list.
+	"""
+	daiCoverageSubnets(		customerId: ID!,
+		"""
+		The site token.
+		"""
+		site: String!
+	): [DaiCoverageSubnet!]!
 	"""
 	Returns accounts matching the filter, ordered by account id.
 	"""

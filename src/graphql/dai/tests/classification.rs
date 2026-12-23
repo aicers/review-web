@@ -10,10 +10,15 @@ use super::{CUSTOMER, data, refused};
 use crate::graphql::TestSchema;
 
 fn apply_pack(store: &Store, n: u8) {
+    apply_pack_with_eol(store, n, &json!([]));
+}
+
+/// Applies a pack whose end-of-support rows are `eol`.
+pub(super) fn apply_pack_with_eol(store: &Store, n: u8, eol: &Value) {
     let pack: ClassificationPack = serde_json::from_value(json!({
         "manifest": {"format":2,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
         "changes":{"previous_version":null,"rules":{"added":[],"changed":[],"removed":[]},"sources":[]},
-        "notice":"Test", "eol":[],"oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
+        "notice":"Test", "eol":eol,"oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
             {"id":"ssh-a","pattern":"^Acme_([0-9.]+)","result":{"device_type":"server","os_family":"windows","os_name":"Windows 11","os_version":"23H2","vendor":"Acme"},"product":"acme:agent","version_group":1,"grade":"high"},
             {"id":"ssh-os-conflict","pattern":"^OtherOs","result":{"os_family":"linux"},"grade":"high"},
             {"id":"ssh-vendor-conflict","pattern":"^OtherVendor","result":{"vendor":format!("Zed {n}")},"grade":"high"},
@@ -85,7 +90,7 @@ fn detail(id: &str) -> String {
     }} }}"#
     )
 }
-async fn set(schema: &TestSchema, id: &str, input: &str) {
+pub(super) async fn set(schema: &TestSchema, id: &str, input: &str) {
     let version = data(schema, &detail(id)).await["daiDevice"]["version"]
         .as_str()
         .unwrap()

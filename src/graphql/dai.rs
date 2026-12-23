@@ -3,10 +3,11 @@
 //! the device detail and search, the operator device operations, the tags,
 //! owner, criticality and memo operators give devices, the change feed, the
 //! identifier conflicts with their states, the current names of devices and
-//! accounts, the collection status and the candidate unregistered ranges,
-//! account reads and edits, device machine account marks and `NetBIOS` realm
-//! mappings, the unknown fingerprints with their labels and export, and the
-//! shared-IP candidates.
+//! accounts, the checks with their settings and matches, the share of active
+//! IPs that resolve to a device, the collection status and the candidate
+//! unregistered ranges, account reads and edits, device machine account marks
+//! and `NetBIOS` realm mappings, the unknown fingerprints with their labels
+//! and export, and the shared-IP candidates.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -25,10 +26,12 @@
 mod account;
 mod active_query;
 mod change;
+mod check;
 mod classification;
 mod collection;
 mod conflict;
 mod context;
+mod coverage;
 mod device;
 mod fingerprint;
 mod name;
@@ -99,6 +102,8 @@ pub(super) struct DaiQuery(
     change::DaiChangeQuery,
     conflict::DaiConflictQuery,
     name::DaiNameQuery,
+    check::DaiCheckQuery,
+    coverage::DaiCoverageQuery,
     account::DaiAccountQuery,
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
@@ -115,6 +120,7 @@ pub(super) struct DaiMutation(
     operator::DaiOperatorMutation,
     context::DaiContextMutation,
     conflict::DaiConflictMutation,
+    check::DaiCheckMutation,
     account::DaiAccountMutation,
     netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
@@ -485,24 +491,7 @@ where
 /// passing every other error through with its context.
 fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     let error = match error.downcast::<review_database::DaiActiveQueryError>() {
-        Ok(review_database::DaiActiveQueryError::StaleRevision { stored }) => {
-            return stale_revision(stored);
-        }
-        Ok(review_database::DaiActiveQueryError::RangesOverlap { ranges }) => {
-            return async_graphql::Error::new("active query ranges overlap").extend_with(
-                |_, extensions| {
-                    extensions.set("code", ACTIVE_QUERY_RANGES_OVERLAP);
-                    extensions.set(
-                        "ranges",
-                        ranges
-                            .into_iter()
-                            .map(|range| range.to_string())
-                            .collect::<Vec<_>>(),
-                    );
-                },
-            );
-        }
-        Ok(refusal) => return refusal.to_string().into(),
+        Ok(refusal) => return active_query_refusal(refusal),
         Err(error) => error,
     };
     let error = match error.downcast::<review_database::DaiAccountError>() {
@@ -510,6 +499,10 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
             return stale_revision(stored);
         }
         Ok(refusal) => return refusal.to_string().into(),
+        Err(error) => error,
+    };
+    let error = match error.downcast::<review_database::DaiCheckError>() {
+        Ok(refusal) => return check::check_refusal(&refusal),
         Err(error) => error,
     };
     let error = match error.downcast::<DaiConfigError>() {
@@ -582,6 +575,27 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     match error.downcast::<DaiResolveError>() {
         Ok(refusal) => refusal.to_string().into(),
         Err(error) => format!("{error:#}").into(),
+    }
+}
+
+/// Returns the error of a refused write of active query settings.
+fn active_query_refusal(refusal: review_database::DaiActiveQueryError) -> async_graphql::Error {
+    match refusal {
+        review_database::DaiActiveQueryError::StaleRevision { stored } => stale_revision(stored),
+        review_database::DaiActiveQueryError::RangesOverlap { ranges } => coded(
+            "active query ranges overlap".to_string(),
+            ACTIVE_QUERY_RANGES_OVERLAP,
+        )
+        .extend_with(|_, extensions| {
+            extensions.set(
+                "ranges",
+                ranges
+                    .into_iter()
+                    .map(|range| range.to_string())
+                    .collect::<Vec<_>>(),
+            );
+        }),
+        refusal => refusal.to_string().into(),
     }
 }
 
