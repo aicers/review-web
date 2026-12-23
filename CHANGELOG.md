@@ -4,6 +4,13 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.85.0](https://github.com/aicers/review-web/compare/0.84.0...0.85.0) - 2026-12-23
+
+### Added
+
+- *(dai)* [**breaking**] expose device checks with their settings and matches, and per-site coverage with its alert threshold ([#1461](https://github.com/aicers/review-web/pull/1461))
+- *(dai)* [**breaking**] expose device tags, owners and criticality with edits, filters, import columns and merge choices ([#1459](https://github.com/aicers/review-web/pull/1459))
+
 ## [0.84.0](https://github.com/aicers/review-web/compare/0.83.1...0.84.0) - 2026-12-22
 
 ### Other
