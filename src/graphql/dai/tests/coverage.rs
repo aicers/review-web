@@ -261,8 +261,6 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
             radius(time, "fd00:0:0:1::1", "carol", None),
             // Bound to a device until it is declared shared, and seen after.
             ack(time, "10.0.2.1", 1),
-            // Bound, and not seen since its declaration.
-            ack(time, "10.0.4.1", 2),
         ];
         observations.extend(
             [
@@ -276,7 +274,6 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
             ]
             .map(|addr| activity(agent.at(2), agent.at(4), addr)),
         );
-        observations.push(activity(agent.at(1), agent.at(2), "10.0.4.1"));
         agent.send(&store, observations);
         agent.reach(
             &store,
@@ -288,13 +285,7 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
             &store,
             &site,
             // Nothing was seen at 10.0.8.1.
-            &[
-                "10.0.2.1",
-                "10.0.3.3",
-                "10.0.4.1",
-                "10.0.8.1",
-                "fd00:0:0:1::2",
-            ],
+            &["10.0.2.1", "10.0.3.3", "10.0.8.1", "fd00:0:0:1::2"],
             agent.at(3),
         );
         store.create_dai_site(CUSTOMER, "Other", &[]).unwrap()
@@ -303,10 +294,9 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
     assert_eq!(
         site_at(&schema, &site, now).await["counts"],
         counts(&json!({
-            "percent": 0, "base": "1", "unresolved": "1", "accountOnly": "3", "shared": "4",
+            "percent": 0, "base": "1", "unresolved": "1", "accountOnly": "3", "shared": "3",
         }))
     );
-    // 10.0.4.1 counts in the site only.
     assert_eq!(
         data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
         json!([
@@ -324,6 +314,41 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
     );
     assert_eq!(
         data_at(&schema, &subnets(&other), now).await["daiCoverageSubnets"],
+        json!([])
+    );
+}
+
+/// Records a known gap, not the wanted result: 10.0.4.0/24 should be returned
+/// with one shared address, but no read of the store tells that the address is
+/// active. This fails once the store returns the networks without a base.
+#[tokio::test]
+async fn a_network_misses_an_address_bound_to_a_device_and_not_seen_since_it_was_declared_shared() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(agent.at(1), "10.0.4.1", 1),
+                activity(agent.at(1), agent.at(2), "10.0.4.1"),
+            ],
+        );
+        agent.reach(
+            &store,
+            &[Kind::DhcpLease, Kind::RadiusSession, Kind::IpActivity],
+            agent.at(10),
+        );
+        apply_all(&store);
+        share(&store, &site, &["10.0.4.1"], agent.at(3));
+    }
+    let now = agent.at(5);
+    assert_eq!(
+        site_at(&schema, &site, now).await["counts"],
+        counts(&json!({ "shared": "1" }))
+    );
+    assert_eq!(
+        data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
         json!([])
     );
 }

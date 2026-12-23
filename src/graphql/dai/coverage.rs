@@ -104,7 +104,9 @@ impl DaiCoverageQuery {
 /// device binding at their last seen time. An account-only IP has none, and
 /// neither has a shared one seen since its declaration, which closes the
 /// binding. One not seen since may have had one, and no read of the store
-/// tells that it is active.
+/// tells that it is active, so it is missing here. Closing that gap takes a
+/// store that returns the networks without a base itself, which then replaces
+/// all of this but the call.
 ///
 /// Each read has its own database snapshot. The store's networks are read
 /// after the IPs, so that an IP that comes to count in the base meanwhile is
