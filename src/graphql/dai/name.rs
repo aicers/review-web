@@ -203,34 +203,61 @@ impl From<DaiFeedAccount> for DaiAccountRef {
     }
 }
 
-/// The devices of one answer that no longer exist.
+/// The devices of a page read from the store that no longer existed in the
+/// snapshot the page is from.
 ///
 /// review-database gives a device that is gone and one that has neither a
 /// name nor a current address alike, so which of the two it is takes a second
-/// read. That sees a later state of the store, in which a device can have
-/// been deleted since; it is then given as one that no longer exists, which
-/// it does not. No device comes back once it is gone.
+/// read, of a later state of the store. The page is read again whenever that
+/// leaves open what its own snapshot held; see [`read_with`](Self::read_with).
 pub(super) struct GoneDevices(BTreeSet<Uuid>);
 
 impl GoneDevices {
-    /// Reads which of `devices`, devices of `customer_id`, no longer exist.
+    /// Reads a page of `customer_id` by `read`, and which of its devices,
+    /// those `devices` gives, no longer existed in the snapshot it is from.
+    ///
+    /// No device comes back once it is gone: ids are random, and only a
+    /// device that exists can be merged into another. So a device that exists
+    /// after the page was read existed in the page's snapshot, and one found
+    /// gone before the page was read was gone in it. Only for a device found
+    /// gone afterwards is it unknown, and then the page is read again, which
+    /// makes it one found gone before. Each further read takes a device not
+    /// known to be gone until then, so a page without such a device is read
+    /// once, and usually any other twice.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database operation fails.
-    pub(super) fn read<'a>(
+    /// Returns an error if `read` or the database operation fails.
+    pub(super) fn read_with<P>(
         store: &Store,
         customer_id: u32,
-        devices: impl IntoIterator<Item = &'a DaiFeedDevice>,
-    ) -> Result<Self> {
-        let blank: BTreeSet<Uuid> = devices
-            .into_iter()
-            .filter(|device| device.representative_name.is_none() && device.current_ips.is_empty())
-            .map(|device| device.device)
-            .collect();
-        let blank: Vec<Uuid> = blank.into_iter().collect();
+        read: impl Fn() -> Result<P>,
+        devices: impl Fn(&P) -> Vec<&DaiFeedDevice>,
+    ) -> Result<(P, Self)> {
         let mut gone = BTreeSet::new();
-        for ids in blank.chunks(DAI_NAMES_BY_ID_MAX_IDS) {
+        loop {
+            let page = read()?;
+            let unclear: BTreeSet<Uuid> = devices(&page)
+                .into_iter()
+                .filter(|device| {
+                    device.representative_name.is_none() && device.current_ips.is_empty()
+                })
+                .map(|device| device.device)
+                .filter(|device| !gone.contains(device))
+                .collect();
+            let gone_since = Self::among(store, customer_id, unclear)?;
+            if gone_since.is_empty() {
+                return Ok((page, Self(gone)));
+            }
+            gone.extend(gone_since);
+        }
+    }
+
+    /// Returns those of `devices` that do not exist now.
+    fn among(store: &Store, customer_id: u32, devices: BTreeSet<Uuid>) -> Result<Vec<Uuid>> {
+        let devices: Vec<Uuid> = devices.into_iter().collect();
+        let mut gone = Vec::new();
+        for ids in devices.chunks(DAI_NAMES_BY_ID_MAX_IDS) {
             let names = store
                 .dai_names_by_id(customer_id, ids, &[])
                 .map_err(dai_refusal)?;
@@ -242,7 +269,7 @@ impl GoneDevices {
                     .map(|device| device.requested),
             );
         }
-        Ok(Self(gone))
+        Ok(gone)
     }
 
     /// Returns the reference to `device`, one of the devices this was read
@@ -263,5 +290,104 @@ impl GoneDevices {
                     .collect()
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::graphql::TestSchema;
+    use crate::graphql::dai::tests::{CUSTOMER, data};
+
+    /// Imports a device without a name and an address, and returns it as a
+    /// page gives it, whether or not it still exists.
+    async fn bare_device(schema: &TestSchema) -> DaiFeedDevice {
+        let value = data(
+            schema,
+            &format!(
+                r#"mutation {{ importDaiDevices(customerId: "{CUSTOMER}", rows: [{{ assetId: "A-1", macs: [], fixedIps: [] }}]) {{ deviceId }} }}"#
+            ),
+        )
+        .await;
+        let id = value["importDaiDevices"][0]["deviceId"].as_str().unwrap();
+        bare(id.parse().unwrap())
+    }
+
+    fn bare(device: Uuid) -> DaiFeedDevice {
+        DaiFeedDevice {
+            device,
+            representative_name: None,
+            current_ips: Vec::new(),
+        }
+    }
+
+    /// Reads a page that holds `devices`, calling `after_read` with the
+    /// number of each read once it is done. Returns the number of the read
+    /// the page is from and whether each device is given as existing.
+    fn read(
+        store: &Store,
+        devices: &[DaiFeedDevice],
+        after_read: impl Fn(u32),
+    ) -> (u32, Vec<bool>) {
+        let reads = Cell::new(0);
+        let ((number, page), gone) = GoneDevices::read_with(
+            store,
+            CUSTOMER,
+            || {
+                reads.set(reads.get() + 1);
+                after_read(reads.get());
+                Ok((reads.get(), devices.to_vec()))
+            },
+            |(_, devices)| devices.iter().collect(),
+        )
+        .unwrap();
+        assert_eq!(number, reads.get(), "the page is that of the last read");
+        let exist = page
+            .into_iter()
+            .map(|device| gone.reference(device).current_addresses.is_some())
+            .collect();
+        (number, exist)
+    }
+
+    #[tokio::test]
+    async fn a_page_is_read_again_only_if_a_device_is_gone() {
+        let schema = TestSchema::new().await;
+        let device = bare_device(&schema).await;
+        let store = schema.store();
+        let gone = bare(Uuid::from_u128(1));
+        assert_eq!(read(&store, &[], |_| ()), (1, vec![]));
+        assert_eq!(
+            read(&store, std::slice::from_ref(&device), |_| ()),
+            (1, vec![true])
+        );
+        assert_eq!(
+            read(&store, &[device, gone], |_| ()),
+            (2, vec![true, false])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_deleted_after_the_page_was_read_makes_it_be_read_again() {
+        let schema = TestSchema::new().await;
+        let device = bare_device(&schema).await;
+        let store = schema.store();
+        let delete_after = |number| {
+            let store = &store;
+            move |read| {
+                if read == number {
+                    store.delete_dai_customer(CUSTOMER, &[]).unwrap();
+                }
+            }
+        };
+        // The device existed in the snapshot of the first read, so the first
+        // page cannot be given with the device as gone. A device gone from
+        // the start has the page read a second time already.
+        let gone = bare(Uuid::from_u128(1));
+        assert_eq!(
+            read(&store, &[device, gone], delete_after(2)),
+            (3, vec![false, false])
+        );
     }
 }

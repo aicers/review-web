@@ -74,13 +74,21 @@ impl DaiConflictQuery {
                 let request = PageRequest::new(after, before, first, last);
                 let from = request.from.as_deref().map(conflict_key).transpose()?;
                 let store = crate::graphql::get_store(ctx)?;
-                let page = store
-                    .dai_conflicts(customer_id, states.as_deref(), &request.with_key(from), now)
-                    .map_err(dai_refusal)?;
-                let gone = GoneDevices::read(
+                let asked = request.with_key(from);
+                let (page, gone) = GoneDevices::read_with(
                     &store,
                     customer_id,
-                    page.rows.iter().flat_map(|conflict| &conflict.devices),
+                    || {
+                        store
+                            .dai_conflicts(customer_id, states.as_deref(), &asked, now)
+                            .map_err(dai_refusal)
+                    },
+                    |page| {
+                        page.rows
+                            .iter()
+                            .flat_map(|conflict| &conflict.devices)
+                            .collect()
+                    },
                 )?;
                 Ok::<_, async_graphql::Error>(request.connection(
                     page,

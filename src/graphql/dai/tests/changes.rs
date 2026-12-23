@@ -5,10 +5,13 @@
 //! tests write the rows of the feed as review-database stores them. That a
 //! change recorded by an observation is read is tested with the conflicts.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use bincode::Options;
-use review_database::{DaiDeviceCheck, DaiDeviceRole, DaiDeviceType, DaiOsFamily};
+use review_database::{
+    DaiDeviceCheck, DaiDeviceRole, DaiDeviceType, DaiFeedOrder, DaiFeedRequest, DaiOsFamily,
+};
 use review_protocol::types::DaiObservationKind as Kind;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,6 +24,7 @@ use super::{
     refused, rfc3339,
 };
 use crate::graphql::TestSchema;
+use crate::graphql::dai::{change::page_devices, name::GoneDevices};
 
 /// A device id no device has.
 const GONE: Uuid = Uuid::from_u128(0x6b7d_2c4e_9a1f_4c3b_8e5d_0f1a_2b3c_4d5e);
@@ -654,6 +658,65 @@ async fn more_than_100_devices_without_a_name_or_an_address_are_told_from_gone_o
     );
     let value = data(&schema, &query).await;
     assert_eq!(value["daiChanges"]["changes"], json!(expected));
+}
+
+/// What the resolver reads, with the customer's data deleted between the read
+/// of the changes and that of which devices exist: the changes, `nextSeq` and
+/// `lastSeq` of the snapshot in which the device still existed must not be
+/// returned with the device as gone.
+#[tokio::test]
+async fn a_page_and_whether_its_devices_exist_are_from_one_snapshot() {
+    let schema = TestSchema::new().await;
+    let value = data(
+        &schema,
+        &format!(
+            r#"mutation {{ importDaiDevices(customerId: "{CUSTOMER}", rows: [{{ assetId: "A-1", macs: [], fixedIps: [] }}]) {{ deviceId }} }}"#
+        ),
+    )
+    .await;
+    let device: Uuid = value["importDaiDevices"][0]["deviceId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let schema = seeded(
+        schema,
+        vec![
+            (1, Change::NewDevice { device }),
+            (2, Change::NewDevice { device }),
+        ],
+    )
+    .await;
+    let store = schema.store();
+    let request = DaiFeedRequest {
+        order: DaiFeedOrder::OldestFirst,
+        from: None,
+        limit: 1,
+        kinds: None,
+        recorded: None,
+    };
+    let read = Cell::new(Vec::new());
+    let (page, _) = GoneDevices::read_with(
+        &store,
+        CUSTOMER,
+        || {
+            let page = store.dai_change_feed(CUSTOMER, &request, second(3))?;
+            let mut pages = read.take();
+            pages.push((page.changes.len(), page.next_number, page.last_number));
+            if pages.len() == 1 {
+                store.delete_dai_customer(CUSTOMER, &[])?;
+            }
+            read.set(pages);
+            Ok(page)
+        },
+        page_devices,
+    )
+    .unwrap();
+    assert_eq!(read.take(), [(1, Some(1), 2), (0, None, 0)]);
+    assert_eq!(
+        (page.changes.len(), page.next_number, page.last_number),
+        (0, None, 0)
+    );
 }
 
 #[tokio::test]

@@ -147,13 +147,16 @@ impl DaiCheckQuery {
                 let request = PageRequest::new(after, before, first, last);
                 let from = request.from.as_deref().map(match_key).transpose()?;
                 let store = crate::graphql::get_store(ctx)?;
-                let page = store
-                    .dai_check_matches(customer_id, check.into(), &request.with_key(from), now)
-                    .map_err(dai_refusal)?;
-                let gone = GoneDevices::read(
+                let asked = request.with_key(from);
+                let (page, gone) = GoneDevices::read_with(
                     &store,
                     customer_id,
-                    page.rows.iter().map(|row| &row.device),
+                    || {
+                        store
+                            .dai_check_matches(customer_id, check.into(), &asked, now)
+                            .map_err(dai_refusal)
+                    },
+                    |page| page.rows.iter().map(|row| &row.device).collect(),
                 )?;
                 Ok::<_, async_graphql::Error>(request.connection(
                     page,

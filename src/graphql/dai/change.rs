@@ -125,13 +125,15 @@ impl DaiChangeQuery {
         };
         let now = request_time(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        let page = store
-            .dai_change_feed(customer_id, &request, now)
-            .map_err(dai_refusal)?;
-        let gone = GoneDevices::read(
+        let (page, gone) = GoneDevices::read_with(
             &store,
             customer_id,
-            page.changes.iter().flat_map(|entry| devices(&entry.change)),
+            || {
+                store
+                    .dai_change_feed(customer_id, &request, now)
+                    .map_err(dai_refusal)
+            },
+            page_devices,
         )?;
         Ok(DaiChangePage {
             changes: page
@@ -143,6 +145,14 @@ impl DaiChangeQuery {
             last_seq: StringNumber(page.last_number),
         })
     }
+}
+
+/// Returns the devices of the changes of `page`.
+pub(super) fn page_devices(page: &db::DaiFeedPage) -> Vec<&DaiFeedDevice> {
+    page.changes
+        .iter()
+        .flat_map(|entry| devices(&entry.change))
+        .collect()
 }
 
 /// Returns the devices of `change`.
