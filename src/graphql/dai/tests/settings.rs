@@ -8,7 +8,7 @@ use crate::graphql::TestSchema;
 
 const FIELDS: &str = "customerId deviceAccountIdentification lastEnabledTime \
     inactivityMultiplier noLeaseInactivitySecs evidenceAgingSecs kerberosPreauthRealms \
-    coverageAlertPercent revision relayRevision observationKinds { kind enabled enabledAt }";
+    coverageAlertPercent historyRetentionDays revision relayRevision observationKinds { kind enabled enabledAt }";
 
 fn update(revision: u64, enabled: bool, realms: &str) -> String {
     format!(
@@ -42,6 +42,7 @@ async fn settings_never_written_read_as_the_defaults_in_order() {
             "evidenceAgingSecs": "15552000",
             "kerberosPreauthRealms": [],
             "coverageAlertPercent": 50,
+            "historyRetentionDays": 180,
             "revision": "0",
             "relayRevision": "0",
             "observationKinds": [
@@ -308,7 +309,6 @@ async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
     let updated = schema.store().dai_settings(CUSTOMER).unwrap();
     assert_eq!(updated.revision, 2);
     assert_eq!(updated.inactivity_multiplier, 3);
-    assert_eq!(updated.history_retention_days, 200);
     assert_eq!(updated.host_kinds, stored.host_kinds);
     assert_eq!(updated.enabled_host_kinds(), [Kind::DcLog]);
 }
@@ -355,6 +355,53 @@ async fn the_coverage_alert_percent_is_kept_unless_given_and_is_0_to_100() {
         assert_eq!(
             error.message,
             "the DAI setting coverage_alert_percent is out of range, empty or repeats a value",
+            "{outside}"
+        );
+        assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
+    }
+}
+
+fn with_days(revision: u64, days: &str) -> String {
+    update(revision, true, "[]").replace(
+        "observationKinds: []",
+        &format!("observationKinds: [], historyRetentionDays: {days}"),
+    )
+}
+
+#[tokio::test]
+async fn the_history_retention_period_is_kept_unless_given_and_is_90_to_365_days() {
+    let schema = TestSchema::new().await;
+    let days = |value: &serde_json::Value| {
+        value["updateDaiCustomerSettings"]["historyRetentionDays"].clone()
+    };
+    // Never set, it stays the default.
+    let value = data(&schema, &update(0, true, "[]")).await;
+    assert_eq!(days(&value), json!(180));
+
+    let mut revision = 1;
+    for accepted in [90, 365, 200] {
+        let value = data(&schema, &with_days(revision, &accepted.to_string())).await;
+        assert_eq!(days(&value), json!(accepted));
+        // Left out, null, and a variable that is declared but not sent.
+        for kept in [
+            update(revision + 1, true, "[]"),
+            with_days(revision + 2, "null"),
+            with_days(revision + 3, "$days").replace("mutation {", "mutation($days: Int) {"),
+        ] {
+            let value = data(&schema, &kept).await;
+            assert_eq!(days(&value), json!(accepted), "{kept}");
+        }
+        revision += 4;
+    }
+    let read = data(&schema, &settings_query(&[CUSTOMER])).await;
+    assert_eq!(read["daiCustomerSettings"][0]["historyRetentionDays"], 200);
+
+    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
+    for outside in ["89", "366", "0", "-1", "9999999999"] {
+        let error = refused(&schema, &with_days(revision, outside)).await;
+        assert_eq!(
+            error.message,
+            "the DAI setting history_retention_days is out of range, empty or repeats a value",
             "{outside}"
         );
         assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);

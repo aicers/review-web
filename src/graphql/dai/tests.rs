@@ -20,6 +20,8 @@ mod conflicts;
 mod context;
 mod coverage;
 mod devices;
+mod duplicates;
+mod earlier;
 mod fingerprints;
 mod history;
 mod names;

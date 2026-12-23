@@ -220,7 +220,7 @@ impl DaiDeviceQuery {
                     rows.next()
                         .ok_or("review-database answered fewer ids than it was given")?
                         .1
-                        .map(|inner| DaiDevice { inner })
+                        .map(|inner| DaiDevice { customer_id, inner })
                 } else {
                     None
                 };
@@ -279,7 +279,7 @@ impl DaiDeviceQuery {
                 Ok::<_, async_graphql::Error>(request.connection(
                     page,
                     |row| row.device.to_string().into_bytes(),
-                    |inner| DaiDevice { inner },
+                    |inner| DaiDevice { customer_id, inner },
                 ))
             },
         )
@@ -582,6 +582,7 @@ impl DaiIpDeviceFilterInput {
 
 /// A row of the device list.
 struct DaiDevice {
+    customer_id: u32,
     inner: DaiDeviceListRow,
 }
 
@@ -712,6 +713,28 @@ impl DaiDevice {
     /// order of `DaiCheckKind`, without those that are off.
     async fn checks(&self) -> Vec<DaiCheckKind> {
         self.inner.checks.iter().copied().map(Into::into).collect()
+    }
+
+    /// The identifiers the device held before and does not hold now, those no
+    /// device holds now included, each once: latest `leftAt` first. Empty if
+    /// there are none.
+    ///
+    /// Not among them are moves between devices that were merged later,
+    /// identifiers moved by a split, and moves older than the customer's
+    /// `historyRetentionDays`.
+    ///
+    /// They are read for each device on its own, so select the field for
+    /// many devices only when it is needed.
+    async fn earlier_identifiers(&self, ctx: &Context<'_>) -> Result<Vec<DaiEarlierIdentifier>> {
+        // review-database gives them only with the device detail.
+        let now = request_time(ctx)?;
+        let store = crate::graphql::get_store(ctx)?;
+        let detail = store
+            .dai_device(self.customer_id, self.inner.device, now)
+            .map_err(dai_refusal)?;
+        Ok(detail.map_or_else(Vec::new, |detail| {
+            DaiEarlierIdentifier::list(detail.earlier_identifiers)
+        }))
     }
 }
 
@@ -1005,12 +1028,19 @@ impl DaiDeviceDetails {
             .collect()
     }
 
+    /// The identifiers the device held before and does not hold now, those no
+    /// device holds now included, each once: latest `leftAt` first. Empty if
+    /// there are none.
+    ///
+    /// Not among them are moves between devices that were merged later,
+    /// identifiers moved by a split, and moves older than the customer's
+    /// `historyRetentionDays`.
+    async fn earlier_identifiers(&self) -> Vec<DaiEarlierIdentifier> {
+        DaiEarlierIdentifier::list(self.inner.earlier_identifiers.iter().cloned())
+    }
+
     async fn names(&self) -> Vec<DaiNameEntry<'_>> {
-        self.inner
-            .names
-            .iter()
-            .map(|inner| DaiNameEntry { inner })
-            .collect()
+        self.inner.names.iter().map(DaiNameEntry::new).collect()
     }
 
     async fn representative_name(&self) -> Option<&str> {
@@ -1189,11 +1219,70 @@ impl DaiIdentifierEntry<'_> {
     async fn last_confirmed(&self) -> Option<Timestamp> {
         self.inner.last_confirmed.map(timestamp)
     }
+
+    /// The devices that held the identifier before, latest `leftAt` first.
+    /// A device that held it several times appears once for each time. Empty
+    /// if there are none.
+    ///
+    /// Not among them are moves between devices that were merged later, the
+    /// device a split moved the identifier from, and owners older than the
+    /// customer's `historyRetentionDays`.
+    async fn earlier_owners(&self) -> Vec<DaiEarlierOwner> {
+        self.inner
+            .earlier_owners
+            .iter()
+            .map(|owner| DaiEarlierOwner {
+                device_id: ID(owner.device.to_string()),
+                left_at: timestamp(owner.left),
+            })
+            .collect()
+    }
+}
+
+/// A device that held an identifier before.
+#[derive(SimpleObject)]
+struct DaiEarlierOwner {
+    /// The current device id.
+    device_id: ID,
+    /// When the identifier left the device.
+    left_at: Timestamp,
+}
+
+/// A strong identifier a device held before and does not hold now.
+#[derive(SimpleObject)]
+struct DaiEarlierIdentifier {
+    kind: DaiIdentifierKind,
+    /// The value, in the form its kind describes.
+    value: String,
+    /// When the identifier last left the device.
+    left_at: Timestamp,
+}
+
+impl DaiEarlierIdentifier {
+    /// Returns those of `earlier` whose kind the API has, in their order.
+    fn list(earlier: impl IntoIterator<Item = review_database::DaiEarlierIdentifier>) -> Vec<Self> {
+        earlier
+            .into_iter()
+            .filter_map(|earlier| {
+                Some(Self {
+                    kind: earlier.identifier.kind.try_into().ok()?,
+                    value: earlier.identifier.value,
+                    left_at: timestamp(earlier.left),
+                })
+            })
+            .collect()
+    }
 }
 
 /// A name of a device.
-struct DaiNameEntry<'a> {
+pub(super) struct DaiNameEntry<'a> {
     inner: &'a DaiDeviceName,
+}
+
+impl<'a> DaiNameEntry<'a> {
+    pub(super) fn new(inner: &'a DaiDeviceName) -> Self {
+        Self { inner }
+    }
 }
 
 #[Object(name = "DaiDeviceName")]
@@ -1499,6 +1588,7 @@ impl From<DaiSearchMatch> for DaiSearchHit {
                 }
                 DaiSearchTarget::Device(device) => DaiSearchTargetEntry::Device(DaiSearchDevice {
                     device_id: ID(device.to_string()),
+                    device_name: hit.device_name,
                 }),
                 DaiSearchTarget::IpDevice {
                     site,
@@ -1541,6 +1631,9 @@ enum DaiSearchTargetEntry {
 struct DaiSearchDevice {
     /// The current device id.
     device_id: ID,
+    /// The device's representative name, whatever the text matched; null if
+    /// it has none.
+    device_name: Option<String>,
 }
 
 /// An IP device row a search matched.
@@ -1602,6 +1695,13 @@ mod listed_tests {
             let entry = DaiIdentifierEntry::listed(&identifier);
             assert_eq!(entry.is_some(), listed, "{kind:?}");
             assert!(entry.is_none_or(|entry| Kind::from(entry.kind) == kind));
+
+            let earlier = review_database::DaiEarlierIdentifier {
+                identifier: identifier.identifier,
+                left: 0,
+            };
+            let entries = DaiEarlierIdentifier::list([earlier]);
+            assert_eq!(!entries.is_empty(), listed, "{kind:?}");
         }
     }
 

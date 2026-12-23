@@ -16,8 +16,8 @@ impl DaiSettingsQuery {
     ///
     /// A customer whose settings were never written reads as disabled, never
     /// enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
-    /// days of evidence aging, no realm, a coverage alert below 50 percent
-    /// and both revisions 0. The nine
+    /// days of evidence aging, no realm, a coverage alert below 50 percent,
+    /// 180 days of history and both revisions 0. The nine
     /// settable observation kinds are enabled except `SYN_FINGERPRINT`, all
     /// with null `enabledAt`. One id the caller is not a member of refuses
     /// the whole call with `Forbidden`.
@@ -52,14 +52,16 @@ pub(super) struct DaiSettingsMutation;
 impl DaiSettingsMutation {
     /// Replaces every settable device identification setting of the customer
     /// with `input`, given the stored settings `revision`, and returns the
-    /// stored settings with the new revision. Only `coverageAlertPercent`
-    /// keeps its stored value when it is left out or null.
+    /// stored settings with the new revision. Only `coverageAlertPercent` and
+    /// `historyRetentionDays` keep their stored values when they are left out
+    /// or null.
     ///
     /// The customer is left with a stored default site. Turning
     /// `deviceAccountIdentification` on records the time of the write as the
     /// last-enabled time; turning it off keeps it. A multiplier or a time of
-    /// 0, an empty realm name, or a `coverageAlertPercent` outside 0 to 100,
-    /// is refused and changes nothing. A `revision` other than the
+    /// 0, an empty realm name, a `coverageAlertPercent` outside 0 to 100, or
+    /// a `historyRetentionDays` outside 90 to 365, is refused and changes
+    /// nothing. A `revision` other than the
     /// stored one is refused with the error code `STALE_REVISION`, whose
     /// `storedRevision` extension holds the stored revision.
     ///
@@ -89,6 +91,13 @@ impl DaiSettingsMutation {
             .map_err(|_| DaiConfigError::InvalidSettings {
                 field: "coverage_alert_percent",
             })?;
+        let history_retention_days = input
+            .history_retention_days
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| DaiConfigError::InvalidSettings {
+                field: "history_retention_days",
+            })?;
         let update = DaiSettingsUpdate {
             observation_kinds: input
                 .observation_kinds
@@ -101,8 +110,8 @@ impl DaiSettingsMutation {
             evidence_aging_secs: input.evidence_aging_secs.0,
             kerberos_preauth_realms: input.kerberos_preauth_realms,
             coverage_alert_percent,
-            // Not in the GraphQL API; the stored values stay.
-            history_retention_days: None,
+            history_retention_days,
+            // Not in the GraphQL API; the stored value stays.
             host_kinds: None,
         };
         let inner = store
@@ -181,6 +190,13 @@ impl DaiCustomerSettings {
         self.inner.coverage_alert_percent
     }
 
+    /// The number of days the history of the customer's devices and accounts
+    /// is kept, 90 to 365: 180 for a customer that never set it. It applies
+    /// to all device and account history of the customer.
+    async fn history_retention_days(&self) -> u32 {
+        self.inner.history_retention_days
+    }
+
     /// The settings revision, incremented by every settings write.
     async fn revision(&self) -> StringNumber<u64> {
         StringNumber(self.inner.revision)
@@ -222,6 +238,14 @@ struct DaiCustomerSettingsInput {
     // Wider than its limits, so that every number outside them gets the same
     // refusal.
     coverage_alert_percent: Option<i64>,
+    /// The number of days the history of the customer's devices and accounts
+    /// is kept, 90 to 365. Left out or null, the stored value stays.
+    ///
+    /// It applies to all device and account history of the customer. A
+    /// shorter period deletes everything older at the next retention run,
+    /// which cannot be undone. A longer one brings nothing back.
+    // Wider than its limits, as above.
+    history_retention_days: Option<i64>,
 }
 
 /// The collection setting of one new observation kind.

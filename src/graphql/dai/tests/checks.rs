@@ -1014,3 +1014,150 @@ async fn a_check_turned_off_and_on_again_shows_its_earlier_results_until_evaluat
     assert_eq!(device_checks(&holding).await, json!([kind]));
     assert_eq!(device_checks(&ending).await, json!([]));
 }
+
+/// Resolves `items` at `now`, and returns the answers.
+async fn resolved(schema: &TestSchema, items: &[String], now: i64) -> Vec<Value> {
+    let query = format!(
+        r#"{{ daiResolve(customerId: "{CUSTOMER}", items: [{}]) {{ ... on DaiResolveAnswer {{
+            kind subjectId classification {{ os }} criticality checks sharedIpOwner {{ deviceId }} }} }} }}"#,
+        items.join(", ")
+    );
+    data_at(schema, &query, now).await["daiResolve"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture, resolved to each kind of subject.
+async fn a_resolve_answer_has_the_criticality_and_the_checks_of_its_device_only() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let start = agent.start;
+    let t = |minutes: i64| start + minutes * MINUTE;
+    let now = t(61);
+    apply_eol_pack(&schema.store(), 1);
+    let ids = {
+        let store = schema.store();
+        let mut seen: Vec<_> = (1..=5)
+            .map(|n| ack(t(55), &format!("10.0.0.{n}"), n))
+            .collect();
+        // Two devices at one address.
+        seen.push(ack(t(30), "10.0.0.5", 6));
+        agent.send(&store, seen);
+        agent.reach(&store, &[Kind::DhcpLease], t(60));
+        apply_all(&store);
+        [1, 2, 3, 4, 5].map(|n| device_of_mac(&store, n))
+    };
+    let criticalities = [Some("CRITICAL"), Some("NORMAL"), Some("LOW"), None, None];
+    for (id, criticality) in ids.iter().zip(criticalities) {
+        let Some(criticality) = criticality else {
+            continue;
+        };
+        data(
+            &schema,
+            &format!(
+                r#"mutation {{ updateDaiDeviceContexts(customerId: "{CUSTOMER}", deviceIds: ["{id}"], input: {{ criticality: {criticality} }}) }}"#
+            ),
+        )
+        .await;
+    }
+    set(&schema, &ids[0], r#"osName: "Ubuntu""#).await;
+    set(&schema, &ids[1], r#"osName: "Ubuntu""#).await;
+    // In support, so it is classified and matches no check.
+    set(
+        &schema,
+        &ids[3],
+        r#"osName: "Windows 11", osVersion: "23H2""#,
+    )
+    .await;
+    evaluate(&schema.store(), now);
+
+    let expected = [
+        (
+            json!("CRITICAL"),
+            json!(["EOL_OS", "CRITICAL_WITHOUT_OWNER"]),
+        ),
+        (json!("NORMAL"), json!(["EOL_OS"])),
+        (json!("LOW"), json!([])),
+        (Value::Null, json!([])),
+    ];
+    let at = |addr: &str, time: i64| format!(r#"{{ ip: "{addr}", at: "{}" }}"#, rfc3339(time));
+    let window = |addr: &str, from: i64, to: i64| {
+        format!(
+            r#"{{ ip: "{addr}", from: "{}", to: "{}" }}"#,
+            rfc3339(from),
+            rfc3339(to)
+        )
+    };
+    for ((n, id), (criticality, checks)) in (1..).zip(&ids).zip(&expected) {
+        let by_id = data_at(
+            &schema,
+            &format!(
+                r#"{{ daiDevicesById(customerId: "{CUSTOMER}", deviceIds: ["{id}"]) {{ device {{ criticality checks }} }} }}"#
+            ),
+            now,
+        )
+        .await;
+        assert_eq!(
+            by_id["daiDevicesById"][0]["device"],
+            json!({ "criticality": criticality, "checks": checks })
+        );
+        let addr = format!("10.0.0.{n}");
+        let items = [
+            at(&addr, t(56)),
+            window(&addr, t(56), t(57)),
+            at(&addr, t(62)),
+        ];
+        let answers = resolved(&schema, &items, now).await;
+        for (answer, kind) in answers.iter().zip(["DEVICE", "DEVICE", "EVIDENCE_GAP"]) {
+            assert_eq!(answer["kind"], kind, "{answer}");
+            assert_eq!(answer["subjectId"], format!("dev:{id}"), "{answer}");
+            assert!(!answer["classification"].is_null(), "{answer}");
+            assert_eq!(&answer["criticality"], criticality, "{answer}");
+            assert_eq!(&answer["checks"], checks, "{answer}");
+        }
+        assert_eq!(answers.len(), items.len());
+        if n == 4 {
+            assert_eq!(answers[0]["classification"]["os"], "Windows 11 23H2");
+        }
+    }
+
+    // The address of the critical device with checks is declared shared, and
+    // that device owns it.
+    data_at(
+        &schema,
+        &format!(
+            r#"mutation {{ replaceDaiSharedIps(customerId: "{CUSTOMER}", revision: "0", entries: [
+                {{ site: "{site}", ip: "10.0.0.1", memo: "", ownerDeviceId: "{}" }}]) }}"#,
+            ids[0]
+        ),
+        now,
+    )
+    .await;
+    let answers = resolved(
+        &schema,
+        &[
+            at("10.0.0.1", t(56)),
+            at("10.0.0.1", t(62)),
+            window("10.0.0.5", t(29), t(57)),
+            at("10.0.0.9", t(56)),
+            at("10.0.0.9", t(62)),
+        ],
+        now,
+    )
+    .await;
+    for (answer, (kind, owned)) in answers.iter().zip([
+        ("IP_SUBJECT", true),
+        ("EVIDENCE_GAP", true),
+        ("AMBIGUOUS", false),
+        ("IP_SUBJECT", false),
+        ("EVIDENCE_GAP", false),
+    ]) {
+        assert_eq!(answer["kind"], kind, "{answer}");
+        assert_eq!(!answer["sharedIpOwner"].is_null(), owned, "{answer}");
+        assert_eq!(answer["criticality"], Value::Null, "{answer}");
+        assert_eq!(answer["checks"], json!([]), "{answer}");
+    }
+    assert_eq!(answers.len(), 5);
+}

@@ -23,7 +23,7 @@ const NO_SUCH_HASH: &str = "0000000000000000000000000000000000000000000000000000
 
 /// Returns a DHCP request of MAC `mac_n` with the parameter request list
 /// `param_req_list` and the vendor class `class_id`.
-fn dhcp(mac_n: u8, param_req_list: &[u8], class_id: &[u8]) -> Body {
+pub(super) fn dhcp(mac_n: u8, param_req_list: &[u8], class_id: &[u8]) -> Body {
     Body::DhcpFingerprint {
         mac: [2, 0, 0, 0, 0, mac_n],
         msg: DaiDhcpClientMsg::Request,

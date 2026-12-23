@@ -606,24 +606,27 @@ fn search(text: &str) -> String {
             truncated
             matches {{ matched target {{
                 __typename
-                ... on DaiSearchDevice {{ deviceId }}
+                ... on DaiSearchDevice {{ deviceId deviceName }}
                 ... on DaiSearchIpDevice {{ site ip lastSeen }}
             }} }}
         }} }}"#
     )
 }
 
-fn device_match(matched: &str, device: &str) -> Value {
-    json!({ "matched": matched, "target": { "__typename": "DaiSearchDevice", "deviceId": device } })
+fn device_match(matched: &str, device: &str, name: Option<&str>) -> Value {
+    json!({ "matched": matched, "target": {
+        "__typename": "DaiSearchDevice", "deviceId": device, "deviceName": name
+    } })
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture, searched by each kind in turn.
 async fn search_finds_by_each_kind_and_truncates_beyond_100() {
     let schema = TestSchema::new().await;
     let (mut agent, site) = collecting(&schema);
     let start = agent.start;
     let t = |minutes: i64| start + minutes * MINUTE;
-    let (named, lettered, merged_away, asset) = {
+    let (named, lettered, merged_away, merged_into_named, asset) = {
         let store = schema.store();
         agent.send(
             &store,
@@ -631,6 +634,7 @@ async fn search_finds_by_each_kind_and_truncates_beyond_100() {
                 named_ack(t(1), "10.0.0.1", 1, "Printer-Lobby"),
                 ack(t(1), "10.0.0.2", 0xab),
                 ack(t(1), "10.0.0.3", 3),
+                ack(t(1), "10.0.0.4", 4),
                 activity(t(2), t(3), "10.0.0.21"),
             ],
         );
@@ -650,33 +654,63 @@ async fn search_finds_by_each_kind_and_truncates_beyond_100() {
             device_of_mac(&store, 1),
             device_of_mac(&store, 0xab),
             device_of_mac(&store, 3),
+            device_of_mac(&store, 4),
             device_of_mac(&store, 77),
         )
     };
-    data(
-        &schema,
-        &format!(
-            r#"mutation {{ mergeDaiDevices(customerId: "{CUSTOMER}", survivor: "{lettered}", others: ["{merged_away}"]) }}"#
-        ),
-    )
-    .await;
+    for (survivor, other) in [(&lettered, &merged_away), (&named, &merged_into_named)] {
+        data(
+            &schema,
+            &format!(
+                r#"mutation {{ mergeDaiDevices(customerId: "{CUSTOMER}", survivor: "{survivor}", others: ["{other}"]) }}"#
+            ),
+        )
+        .await;
+    }
     let now = t(55);
     let found = |value: &Value| value["daiSearch"]["matches"].clone();
+    let value = data_at(&schema, &devices_by_id(&[&named, &lettered, &asset]), now).await;
+    let [name, no_name, asset_name] = [0, 1, 2]
+        .map(|index| value["daiDevicesById"][index]["device"]["representativeName"].as_str());
+    assert_eq!((name, no_name), (Some("Printer-Lobby"), None));
 
     for (text, expected) in [
-        ("10.0.0.1", vec![device_match("IP", &named)]),
-        ("02:00:00:00:00:ab", vec![device_match("MAC", &lettered)]),
-        ("02:00:00:00:00:AB", vec![device_match("MAC", &lettered)]),
-        ("02-00-00-00-00-Ab", vec![device_match("MAC", &lettered)]),
-        ("0200.0000.00AB", vec![device_match("MAC", &lettered)]),
-        ("ASSET-77", vec![device_match("ASSET_ID", &asset)]),
-        ("printer-lob", vec![device_match("NAME", &named)]),
-        ("LOBBY", vec![device_match("NAME", &named)]),
-        (named.as_str(), vec![device_match("DEVICE_ID", &named)]),
+        ("10.0.0.1", vec![device_match("IP", &named, name)]),
+        (
+            "02:00:00:00:00:ab",
+            vec![device_match("MAC", &lettered, no_name)],
+        ),
+        (
+            "02:00:00:00:00:AB",
+            vec![device_match("MAC", &lettered, no_name)],
+        ),
+        (
+            "02-00-00-00-00-Ab",
+            vec![device_match("MAC", &lettered, no_name)],
+        ),
+        (
+            "0200.0000.00AB",
+            vec![device_match("MAC", &lettered, no_name)],
+        ),
+        (
+            "ASSET-77",
+            vec![device_match("ASSET_ID", &asset, asset_name)],
+        ),
+        ("printer-lob", vec![device_match("NAME", &named, name)]),
+        ("LOBBY", vec![device_match("NAME", &named, name)]),
+        (
+            named.as_str(),
+            vec![device_match("DEVICE_ID", &named, name)],
+        ),
         (
             merged_away.as_str(),
-            vec![device_match("OLD_DEVICE_ID", &lettered)],
+            vec![device_match("OLD_DEVICE_ID", &lettered, no_name)],
         ),
+        (
+            merged_into_named.as_str(),
+            vec![device_match("OLD_DEVICE_ID", &named, name)],
+        ),
+        ("02:00:00:00:00:01", vec![device_match("MAC", &named, name)]),
         (
             "10.0.0.21",
             vec![json!({ "matched": "IP", "target": {

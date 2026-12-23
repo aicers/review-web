@@ -9,7 +9,9 @@ use review_database::{
 };
 
 use super::account::DaiAccountKind;
+use super::check::DaiCheckKind;
 use super::classification::DaiResolvedClassification;
+use super::context::DaiCriticality;
 use super::{
     DaiObservationKind, ObservationKind, UnlistedObservationKind, accessible_customer, dai_refusal,
     nanos, parse_ip, request_time, timestamp,
@@ -314,6 +316,23 @@ impl DaiResolveSubject {
     /// null for IP subjects and ambiguous answers. This is not historical classification.
     async fn classification(&self) -> Option<&DaiResolvedClassification> {
         self.classification.as_ref()
+    }
+
+    /// The criticality the device has now, not at the time asked about, when
+    /// `subjectId` is `dev:<id>`, including an evidence gap. Null then means
+    /// that no operator set one, which is not the same as `NORMAL`. Always
+    /// null for every other subject, an address declared shared included.
+    async fn criticality(&self) -> Option<DaiCriticality> {
+        self.inner.criticality.map(Into::into)
+    }
+
+    /// The checks the device matches now, as of their last evaluation and not
+    /// at the time asked about, when `subjectId` is `dev:<id>`, including an
+    /// evidence gap: in the order of `DaiCheckKind`, without those that are
+    /// off. Empty then means that it matches none. Always empty for every
+    /// other subject, an address declared shared included.
+    async fn checks(&self) -> Vec<DaiCheckKind> {
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 
     /// High or low for a device answer; null for an IP subject, an ambiguous
