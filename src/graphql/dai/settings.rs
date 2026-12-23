@@ -90,6 +90,8 @@ impl DaiSettingsMutation {
             no_lease_inactivity_secs: input.no_lease_inactivity_secs.0,
             evidence_aging_secs: input.evidence_aging_secs.0,
             kerberos_preauth_realms: input.kerberos_preauth_realms,
+            // Not in the GraphQL API; the stored threshold stays.
+            coverage_alert_percent: None,
         };
         let inner = store
             .set_dai_settings(customer_id, revision.0, &update)

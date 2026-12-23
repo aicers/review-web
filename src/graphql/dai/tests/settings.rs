@@ -272,3 +272,33 @@ async fn invalid_kind_lists_do_not_write_settings_or_revision() {
         assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
     }
 }
+
+#[tokio::test]
+async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
+    const PERCENT: u8 = 35;
+    let schema = TestSchema::new().await;
+    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
+    assert_ne!(stored.coverage_alert_percent, PERCENT);
+    schema
+        .store()
+        .set_dai_settings(
+            CUSTOMER,
+            stored.revision,
+            &review_database::DaiSettingsUpdate {
+                observation_kinds: stored.enabled_observation_kinds(),
+                device_account_identification: false,
+                inactivity_multiplier: stored.inactivity_multiplier,
+                no_lease_inactivity_secs: stored.no_lease_inactivity_secs,
+                evidence_aging_secs: stored.evidence_aging_secs,
+                kerberos_preauth_realms: Vec::new(),
+                coverage_alert_percent: Some(PERCENT),
+            },
+        )
+        .unwrap();
+
+    data(&schema, &update(1, true, r#"["CORP.EXAMPLE"]"#)).await;
+    let updated = schema.store().dai_settings(CUSTOMER).unwrap();
+    assert_eq!(updated.revision, 2);
+    assert_eq!(updated.inactivity_multiplier, 3);
+    assert_eq!(updated.coverage_alert_percent, PERCENT);
+}

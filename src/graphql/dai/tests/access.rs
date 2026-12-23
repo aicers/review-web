@@ -20,6 +20,16 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ revision observationKinds {{ kind enabled enabledAt }} }} }}"#
         ),
         format!(r#"{{ daiSites(customerId: "{customer}") {{ token name }} }}"#),
+        format!(r#"{{ daiDeviceTags(customerId: "{customer}") {{ tag deviceCount }} }}"#),
+        format!(
+            r#"{{ daiDevices(customerId: "{customer}", filter: {{ tags: ["a"], criticalities: [NORMAL], owner: "a", withoutOwner: false }}) {{ nodes {{ tags owner criticality }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ device {{ tags owner criticality }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ tags owner criticality }} }}"#
+        ),
         format!(r#"{{ daiAccounts(customerId: "{customer}") {{ totalCount }} }}"#),
         format!(
             r#"{{ daiAccount(customerId: "{customer}", accountId: "{DEVICE}") {{ accountId }} }}"#
@@ -107,6 +117,15 @@ fn mutations(customer: u32) -> Vec<String> {
         ),
         format!(
             r#"mutation {{ mergeDaiDevices(customerId: "{customer}", survivor: "{DEVICE}", others: ["{OTHER_DEVICE}"]) }}"#
+        ),
+        format!(
+            r#"mutation {{ mergeDaiDevices(customerId: "{customer}", survivor: "{DEVICE}", others: ["{OTHER_DEVICE}"], context: {{ owner: "Kim" }}) }}"#
+        ),
+        format!(
+            r#"mutation {{ setDaiDeviceContext(customerId: "{customer}", deviceId: "{DEVICE}", version: "0", input: {{ owner: "Kim" }}) }}"#
+        ),
+        format!(
+            r#"mutation {{ updateDaiDeviceContexts(customerId: "{customer}", deviceIds: ["{DEVICE}"], input: {{ owner: "Kim" }}) }}"#
         ),
         format!(
             r#"mutation {{ splitDaiDevice(customerId: "{customer}", deviceId: "{DEVICE}", identifiers: [{{ kind: MAC, value: "02:00:00:00:00:01" }}]) }}"#

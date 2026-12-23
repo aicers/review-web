@@ -398,20 +398,19 @@ async fn refused_rows_store_no_default_site() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_dai_write_lands_between_the_steps_of_an_import_at_the_unstored_default_site() {
-    let schema = TestSchema::new().await;
-    // A single-site customer with no stored default site.
-    sensor(&schema.store(), "a.example.com", CUSTOMER);
-
-    // Between the steps of the import of `A`, once the default site is
-    // stored, the import still holds the DAI writes lock, and another import
-    // fixes the same IP, now at that site, to `B`. The hook starts it on
-    // another thread and returns once it waits for the lock.
+/// Runs `import`, an import written in two steps, and sends `competitor`
+/// between its steps, once the default site is stored. Returns the data of
+/// the import and the response to `competitor`.
+///
+/// The import still holds the DAI writes lock then: the hook starts the
+/// competitor on another thread and returns once it waits for the lock.
+pub(super) async fn during_import(
+    schema: &TestSchema,
+    import: &str,
+    competitor: &str,
+) -> (Value, async_graphql::Response) {
     let competitor = schema.request_with_context(
-        import(CUSTOMER, &[row("B", &[], &[(None, "10.0.0.80")], "", "")])
-            .as_str()
-            .into(),
+        competitor.into(),
         crate::graphql::RoleGuard::Role(crate::graphql::Role::SystemAdministrator),
         None,
     );
@@ -441,13 +440,9 @@ async fn no_dai_write_lands_between_the_steps_of_an_import_at_the_unstored_defau
         }
     };
     let res = schema
-        .execute_as_system_admin_with_data(
-            &import(CUSTOMER, &[row("A", &[], &[(None, "10.0.0.80")], "", "")]),
-            BetweenImportSteps(Arc::new(hook)),
-        )
+        .execute_as_system_admin_with_data(import, BetweenImportSteps(Arc::new(hook)))
         .await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
-    let value = res.data.into_json().unwrap();
     let competitor = thread
         .lock()
         .unwrap()
@@ -455,6 +450,23 @@ async fn no_dai_write_lands_between_the_steps_of_an_import_at_the_unstored_defau
         .expect("the import ran its steps")
         .join()
         .unwrap();
+    (res.data.into_json().unwrap(), competitor)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_dai_write_lands_between_the_steps_of_an_import_at_the_unstored_default_site() {
+    let schema = TestSchema::new().await;
+    // A single-site customer with no stored default site.
+    sensor(&schema.store(), "a.example.com", CUSTOMER);
+
+    // Between the steps of the import of `A`, another import fixes the same
+    // IP, now at the default site, to `B`.
+    let (value, competitor) = during_import(
+        &schema,
+        &import(CUSTOMER, &[row("A", &[], &[(None, "10.0.0.80")], "", "")]),
+        &import(CUSTOMER, &[row("B", &[], &[(None, "10.0.0.80")], "", "")]),
+    )
+    .await;
     assert!(competitor.errors.is_empty(), "{:?}", competitor.errors);
     let competitor = competitor.data.into_json().unwrap();
 

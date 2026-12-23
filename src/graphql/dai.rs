@@ -1,10 +1,10 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
 //! customer, point-in-time resolve, the device list and the IP device rows,
-//! the device detail and search, the operator device operations, the
-//! collection status and the candidate unregistered ranges, account reads and
-//! edits, device machine account marks and `NetBIOS` realm mappings, the
-//! unknown fingerprints with their labels and export, and the shared-IP
-//! candidates.
+//! the device detail and search, the operator device operations, the tags,
+//! owner, criticality and memo operators give devices, the collection status
+//! and the candidate unregistered ranges, account reads and edits, device
+//! machine account marks and `NetBIOS` realm mappings, the unknown
+//! fingerprints with their labels and export, and the shared-IP candidates.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -24,6 +24,7 @@ mod account;
 mod active_query;
 mod classification;
 mod collection;
+mod context;
 mod device;
 mod fingerprint;
 mod netbios;
@@ -34,6 +35,7 @@ mod settings;
 mod site;
 #[cfg(test)]
 mod tests;
+mod unechoed;
 
 use std::{
     fmt::Display,
@@ -48,6 +50,7 @@ use async_graphql::{
 };
 use review_database::{DaiConfigError, DaiDeviceError, DaiResolveError, Store};
 
+pub(super) use self::unechoed::UnechoedCriticalityExtension;
 use super::customer_access::check_customer_membership;
 use super::customer_deletion_guard;
 use super::customer_network::{parse_customer_id, stale_revision, stale_version};
@@ -86,6 +89,7 @@ pub(super) struct DaiQuery(
     site::DaiSiteQuery,
     resolve::DaiResolveQuery,
     device::DaiDeviceQuery,
+    context::DaiContextQuery,
     account::DaiAccountQuery,
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
@@ -100,6 +104,7 @@ pub(super) struct DaiMutation(
     settings::DaiSettingsMutation,
     site::DaiSiteMutation,
     operator::DaiOperatorMutation,
+    context::DaiContextMutation,
     account::DaiAccountMutation,
     netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
@@ -478,7 +483,10 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         ) => {
             return coded(refusal.to_string(), INVALID_DAI_CLASSIFICATION);
         }
-        Ok(refusal) => return refusal.to_string().into(),
+        Ok(refusal) => {
+            return context::context_refusal(&refusal)
+                .unwrap_or_else(|| refusal.to_string().into());
+        }
         Err(error) => error,
     };
     let error = match error.downcast::<review_database::DaiFingerprintLabelError>() {
