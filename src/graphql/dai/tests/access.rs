@@ -46,9 +46,7 @@ fn queries(customer: u32) -> Vec<String> {
         format!(
             r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ device {{ checks }} }} }}"#
         ),
-        format!(
-            r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ checks changes {{ version }} }} }}"#
-        ),
+        format!(r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ checks }} }}"#),
         format!(
             r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ coverageAlertPercent }} }}"#
         ),
@@ -86,6 +84,19 @@ fn queries(customer: u32) -> Vec<String> {
         ),
         format!(
             r#"{{ daiSharedIpCandidates(customerId: "{customer}", includeDismissed: true) {{ ip }} }}"#
+        ),
+        format!(
+            r#"{{ daiChanges(customerId: "{customer}", order: OLDEST_FIRST, limit: 1) {{ lastSeq nextSeq changes {{ seq }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiNames(customerId: "{customer}", deviceIds: ["{DEVICE}"], accountIds: ["{DEVICE}"]) {{ devices {{ name }} accounts {{ name }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceChanges(customerId: "{customer}", deviceId: "{DEVICE}") {{ totalCount }} }}"#
+        ),
+        format!(r#"{{ daiConflicts(customerId: "{customer}") {{ totalCount }} }}"#),
+        format!(
+            r#"{{ daiDevices(customerId: "{customer}", filter: {{ openConflict: true }}) {{ totalCount }} }}"#
         ),
     ]
 }
@@ -180,6 +191,9 @@ fn mutations(customer: u32) -> Vec<String> {
         ),
         format!(
             r#"mutation {{ dismissDaiSharedIpCandidate(customerId: "{customer}", site: "nosuchst", ip: "10.0.0.1") }}"#
+        ),
+        format!(
+            r#"mutation {{ setDaiConflictState(customerId: "{customer}", conflictId: "{DEVICE}", version: "1", state: DISMISSED) }}"#
         ),
     ]
 }
@@ -412,5 +426,32 @@ async fn vocabulary_is_installation_wide_and_requires_a_dai_role() {
     ] {
         let res = run_as(&schema, query, role, &[OTHER]).await;
         assert!(res.errors.is_empty(), "{role:?}: {:?}", res.errors);
+    }
+}
+
+#[tokio::test]
+async fn a_new_field_checks_the_customer_before_its_other_arguments() {
+    let schema = TestSchema::new().await;
+    let ids = vec![DEVICE; 101];
+    for query in [
+        format!(
+            r#"{{ daiChanges(customerId: "{CUSTOMER}", order: OLDEST_FIRST, limit: 0) {{ lastSeq }} }}"#
+        ),
+        format!(
+            r#"{{ daiNames(customerId: "{CUSTOMER}", deviceIds: {ids:?}, accountIds: []) {{ devices {{ name }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceChanges(customerId: "{CUSTOMER}", deviceId: "printer", first: 101) {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiConflicts(customerId: "{CUSTOMER}", after: "printer") {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"mutation {{ setDaiConflictState(customerId: "{CUSTOMER}", conflictId: "printer", version: "1", state: OPEN) }}"#
+        ),
+    ] {
+        let res = run_as(&schema, &query, Role::SecurityAdministrator, &[OTHER]).await;
+        assert_eq!(res.errors.len(), 1, "{query}: {:?}", res.errors);
+        assert!(is_forbidden(&res), "{query}: {:?}", res.errors);
     }
 }

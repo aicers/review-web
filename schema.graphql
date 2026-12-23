@@ -1668,6 +1668,39 @@ type DaiAccountLookup {
 	account: DaiAccount
 }
 
+"""
+What an account id names now.
+"""
+type DaiAccountNameLookup {
+	"""
+	The id exactly as asked, also when it is malformed or an old one.
+	"""
+	askedId: ID!
+	"""
+	The current account id; null for an unknown or malformed id.
+	"""
+	accountId: ID
+	"""
+	The canonical name; null for an unknown or malformed id.
+	"""
+	name: String
+}
+
+"""
+An account as it is at the time of the request. For an account that no
+longer exists only the id is set.
+"""
+type DaiAccountRef {
+	"""
+	The current account id.
+	"""
+	accountId: ID!
+	"""
+	The canonical name; null only for an account that no longer exists.
+	"""
+	name: String
+}
+
 type DaiActiveAnswer {
 	kind: DaiActiveQueryKind!
 	firstSeen: DateTime!
@@ -1892,6 +1925,42 @@ enum DaiChangeOp {
 	SET
 	ADD
 	REMOVE
+}
+
+"""
+The order a change feed is read in.
+"""
+enum DaiChangeOrder {
+	"""
+	By increasing `seq`, the order the changes were recorded in.
+	"""
+	OLDEST_FIRST
+	"""
+	By decreasing `seq`.
+	"""
+	NEWEST_FIRST
+}
+
+"""
+A page of a customer's change feed, all of it from one snapshot of the
+store.
+"""
+type DaiChangePage {
+	"""
+	The matching changes, in the order asked for. It may be empty while
+	`nextSeq` is set.
+	"""
+	changes: [DaiFeedChange!]!
+	"""
+	The `fromSeq` to continue with; null if nothing lies beyond the page.
+	A reader goes on until it is null.
+	"""
+	nextSeq: StringNumber
+	"""
+	The customer's last sequence number, whatever the filters; `"0"` if it
+	never had a change.
+	"""
+	lastSeq: StringNumber!
 }
 
 """
@@ -2591,6 +2660,107 @@ enum DaiComparedValue {
 }
 
 """
+An identifier several devices claim.
+"""
+type DaiConflict {
+	"""
+	The conflict id. One that arises over the same identifier after this
+	one was deleted has another.
+	"""
+	id: ID!
+	"""
+	Raised by each change of the devices or the state; the version
+	`setDaiConflictState` takes.
+	"""
+	version: StringNumber!
+	"""
+	The kind of the identifier. It is an error for one that
+	`DaiIdentifierKind` does not have, which only an endpoint reports.
+	"""
+	identifierKind: DaiIdentifierKind!
+	"""
+	The value in dispute, in the form its kind describes.
+	"""
+	identifierValue: String!
+	"""
+	The device that holds the identifier and every device that claimed
+	it, as they are now.
+	"""
+	devices: [DaiDeviceRef!]!
+	"""
+	The earliest time an observation of the conflict was seen.
+	"""
+	firstSeen: DateTime!
+	"""
+	The latest time an observation of the conflict was seen.
+	"""
+	lastSeen: DateTime!
+	state: DaiConflictState!
+	"""
+	When the state was last set, by an operator or by a device that made
+	or joined the conflict.
+	"""
+	stateTime: DateTime!
+}
+
+type DaiConflictConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiConflictEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiConflict!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiConflictEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiConflict!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+What an operator made of an identifier conflict.
+"""
+enum DaiConflictState {
+	"""
+	Nobody has looked at it, or a device joined it since. It lowers the
+	certainty of the resolve answers that name the holder of the
+	identifier.
+	"""
+	OPEN
+	"""
+	An operator considers it a real conflict. It still lowers the
+	certainty of resolve answers. A device that joins later sets it back
+	to `OPEN`.
+	"""
+	ACKNOWLEDGED
+	"""
+	An operator considers its cause normal. It no longer lowers the
+	certainty of resolve answers. A device that joins later sets it back
+	to `OPEN`.
+	"""
+	DISMISSED
+}
+
+"""
 The coverage of a customer's sites.
 """
 type DaiCoverage {
@@ -2970,7 +3140,12 @@ type DaiDeviceBinding {
 
 type DaiDeviceChange {
 	"""
-	The device version the change made.
+	The id the entry was recorded under. For an entry of a device that was
+	merged into the one asked for, it is the old id of that device.
+	"""
+	deviceId: ID!
+	"""
+	The version the change made of the device it was recorded under.
 	"""
 	version: StringNumber!
 	kind: DaiChangeKind!
@@ -2993,6 +3168,39 @@ type DaiDeviceChange {
 	The observation kind of a change an observation made.
 	"""
 	observationKind: DaiObservationKind
+}
+
+type DaiDeviceChangeConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiDeviceChangeEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiDeviceChange!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiDeviceChangeEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiDeviceChange!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
 }
 
 """
@@ -3114,7 +3322,8 @@ type DaiDeviceDetail {
 	aliasFollowed: Boolean!
 	"""
 	The strong identifiers the device holds, machine accounts included,
-	in the order they were added.
+	in the order they were added. Those the endpoint on the device
+	reports are left out.
 	"""
 	identifiers: [DaiDeviceIdentifier!]!
 	names: [DaiDeviceName!]!
@@ -3184,11 +3393,6 @@ type DaiDeviceDetail {
 	The observed device attributes, in the stored order.
 	"""
 	observedAttributes: [DaiObservedAttribute!]!
-	"""
-	The change history recorded under the current device id, in version
-	order. It leaves out that of devices merged into this one.
-	"""
-	changes: [DaiDeviceChange!]!
 	"""
 	The old ids aliased to the device, ordered by time and then id.
 	"""
@@ -3277,6 +3481,12 @@ input DaiDeviceFilterInput {
 	matched by no device.
 	"""
 	checks: [DaiCheckKind!]
+	"""
+	True selects the devices named in at least one conflict whose state is
+	`OPEN`, whether they hold the identifier or claimed it, false selects
+	the others; absent selects all.
+	"""
+	openConflict: Boolean
 }
 
 type DaiDeviceIdentifier {
@@ -3314,6 +3524,25 @@ type DaiDeviceName {
 	value: String!
 	source: DaiNameSource!
 	lastSeen: DateTime!
+}
+
+"""
+What a device id names now.
+"""
+type DaiDeviceNameLookup {
+	"""
+	The id exactly as asked, also when it is malformed or an old one.
+	"""
+	askedId: ID!
+	"""
+	The current device id; null for an unknown or malformed id.
+	"""
+	deviceId: ID
+	"""
+	The representative name; null if the device has none, or for an
+	unknown or malformed id.
+	"""
+	name: String
 }
 
 """
@@ -3519,6 +3748,162 @@ type DaiExplanation {
 	The causes of an evidence gap; empty if there is none.
 	"""
 	gapCauses: [DaiGapCause!]!
+}
+
+"""
+A change of the change feed. A field that does not belong to its kind is
+null.
+"""
+type DaiFeedChange {
+	"""
+	The sequence number, which increases in the order the customer's
+	changes are recorded. Numbers are not consecutive.
+	"""
+	seq: StringNumber!
+	"""
+	When the change was recorded.
+	"""
+	recordedAt: DateTime!
+	"""
+	The time of the observation that made the change, which is old for a
+	late one. For `CHECK_MATCHED`, `COVERAGE_LOW` and `COVERAGE_RECOVERED`
+	it is `recordedAt`.
+	"""
+	observedAt: DateTime!
+	kind: DaiFeedChangeKind!
+	"""
+	The devices of the change, as they are now: several only for
+	`CONFLICT_OPENED`, and none for `COVERAGE_LOW` and
+	`COVERAGE_RECOVERED`.
+	"""
+	devices: [DaiDeviceRef!]!
+	"""
+	For `ACCOUNT_FIRST_DEVICE` and `PRIVILEGED_ACCOUNT_FIRST_DEVICE`: the
+	account, as it is now.
+	"""
+	account: DaiAccountRef
+	"""
+	The value before: for `DEVICE_TYPE_CHANGED` the name of a
+	`DaiDeviceType` value, and for `OS_CHANGED` of a `DaiOsFamily` value.
+	"""
+	before: String
+	"""
+	The value after, in the form of `before`.
+	"""
+	after: String
+	"""
+	For `ROLES_CHANGED`: the roles the device gained; may be empty.
+	"""
+	addedRoles: [DaiDeviceRole!]
+	"""
+	For `ROLES_CHANGED`: the roles the device lost; may be empty.
+	"""
+	removedRoles: [DaiDeviceRole!]
+	"""
+	For `SERVICE_NEW`: the port.
+	"""
+	port: Int
+	"""
+	For `SERVICE_NEW`: the IP protocol number.
+	"""
+	proto: Int
+	"""
+	For `SOFTWARE_VERSION_NEW`: the canonical product.
+	"""
+	product: String
+	"""
+	For `SOFTWARE_VERSION_NEW`: the version of the product.
+	"""
+	version: String
+	"""
+	For `CONFLICT_OPENED`: the kind of the identifier in dispute; null
+	also there for one that `DaiIdentifierKind` does not have, which only
+	an endpoint reports.
+	"""
+	identifierKind: DaiIdentifierKind
+	"""
+	For `CONFLICT_OPENED`: the id `daiConflicts` lists the conflict with
+	while it exists.
+	"""
+	conflictId: ID
+	"""
+	For `CHECK_MATCHED`: the check the device matches.
+	"""
+	check: DaiCheckKind
+	"""
+	For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the site token.
+	"""
+	site: String
+	"""
+	For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the share of the site's
+	active IPs that resolve to a device, a whole percent.
+	"""
+	percent: Int
+	"""
+	For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the percent below which
+	the coverage was low.
+	"""
+	threshold: Int
+}
+
+"""
+The kind of a change in the change feed, which says what fields of
+`DaiFeedChange` are set.
+"""
+enum DaiFeedChangeKind {
+	"""
+	An observation created a device.
+	"""
+	NEW_DEVICE
+	"""
+	The type of a device changed from one value to another.
+	"""
+	DEVICE_TYPE_CHANGED
+	"""
+	The OS family of a device changed from one value to another.
+	"""
+	OS_CHANGED
+	"""
+	The roles of a device changed.
+	"""
+	ROLES_CHANGED
+	"""
+	A device offers a service it was not seen offering before.
+	"""
+	SERVICE_NEW
+	"""
+	An SSH server of a device shows a version of a product that none of
+	the device's SSH servers was seen with before.
+	"""
+	SOFTWARE_VERSION_NEW
+	"""
+	An account not marked privileged then was used on a device for the
+	first time.
+	"""
+	ACCOUNT_FIRST_DEVICE
+	"""
+	An account marked privileged then was used on a device for the first
+	time.
+	"""
+	PRIVILEGED_ACCOUNT_FIRST_DEVICE
+	"""
+	Several devices claim one identifier, or a further device joined them.
+	"""
+	CONFLICT_OPENED
+	"""
+	A device matches a check that it did not match before.
+	"""
+	CHECK_MATCHED
+	"""
+	Too few of a site's active IPs resolve to a device: the share was
+	below the threshold in three evaluations in a row.
+	"""
+	COVERAGE_LOW
+	"""
+	The coverage of a site reported low is at least 5 points above the
+	threshold again, or 100 percent.
+	"""
+	COVERAGE_RECOVERED
 }
 
 type DaiFieldChange {
@@ -4070,6 +4455,20 @@ enum DaiNameSource {
 	A name an operator set.
 	"""
 	OPERATOR
+}
+
+"""
+The current ids and names of the devices and accounts asked for.
+"""
+type DaiNames {
+	"""
+	One entry per id of `deviceIds`, in the same order.
+	"""
+	devices: [DaiDeviceNameLookup!]!
+	"""
+	One entry per id of `accountIds`, in the same order.
+	"""
+	accounts: [DaiAccountNameLookup!]!
 }
 
 type DaiNetbiosLearned {
@@ -10303,8 +10702,9 @@ type Mutation {
 	one, and else replaced. A refused row (`ERROR`) writes nothing, and
 	the other rows are written. A fixed IP without `site` is at the
 	customer's one site in use; for a multi-site customer it is a row
-	error. More than 10,000 rows refuse the whole call, and nothing is
-	written.
+	error. A row that changes the holder of a machine account deletes the
+	identifier conflict over that account. More than 10,000 rows refuse the
+	whole call, and nothing is written.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -10323,6 +10723,8 @@ type Mutation {
 	type or vendor only where unset, and its OS fields together only where no OS field
 	is set. Added and removed roles are united; the survivor wins a clash.
 	The survivor becomes the owner of the shared IPs the others owned.
+	An identifier conflict that names one of the others names the survivor
+	instead, and is deleted if that leaves it one device.
 	
 	A tag set, owner, criticality or memo given in `context` is used
 	whatever the devices have; the tags are the whole set the survivor
@@ -10349,6 +10751,8 @@ type Mutation {
 	does not hold, is refused. An old id is followed to the current
 	device. The override stays on the original device, and so do the
 	ownership of its shared IPs and its tags, owner, criticality and memo.
+	The identifier conflicts over the machine accounts that move are
+	deleted.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -10421,6 +10825,31 @@ type Mutation {
 	"""
 	updateDaiDeviceContexts(customerId: ID!, deviceIds: [ID!]!, input: DaiDeviceContextsInput!): Boolean!
 	"""
+	Sets the state of the identifier conflict `conflictId`, given the
+	`version` the caller read, and returns `true`, also if the conflict
+	has that state already.
+	
+	Any of the three states can be set from any other. `ACKNOWLEDGED` says
+	that the conflict is real, and `DISMISSED` that its cause is normal; a
+	dismissed conflict no longer lowers the certainty of resolve answers.
+	A device that joins the conflict later sets either back to `OPEN`.
+	
+	A `version` other than the stored one, as after a device joined, is
+	refused with `STALE_VERSION`, whose `storedVersion` extension holds
+	the stored version. An id that names no conflict of the customer, a
+	malformed one included, is refused with `UNKNOWN_DAI_CONFLICT`.
+	Refusals change nothing.
+	
+	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
+	the customer is unfinished.
+	"""
+	setDaiConflictState(		customerId: ID!,		conflictId: ID!,
+		"""
+		The version of the conflict the caller read.
+		"""
+		version: StringNumber!,		state: DaiConflictState!
+	): Boolean!
+	"""
 	Replaces the settings of all four checks of the customer, given the
 	stored `revision`, and returns what `daiChecks` returns after the
 	save.
@@ -10462,11 +10891,14 @@ type Mutation {
 	"""
 	Sets the device's only machine account, trimmed and ASCII-uppercased.
 	The store requires NAME$@REALM, with a single name component of at least
-	two characters and a nonempty realm. Refused during customer data deletion.
+	two characters and a nonempty realm. Always deletes the identifier conflicts
+	over the account set and over the machine accounts the device held.
+	Refused during customer data deletion.
 	"""
 	setDaiDeviceMachineAccount(customerId: ID!, deviceId: ID!, version: StringNumber!, account: String!): Boolean!
 	"""
-	Removes every machine account mark on the device.
+	Removes every machine account mark on the device, and always deletes the
+	identifier conflicts over the accounts removed.
 	Refused during customer data deletion.
 	"""
 	removeDaiDeviceMachineAccount(customerId: ID!, deviceId: ID!, version: StringNumber!): Boolean!
@@ -12723,6 +13155,16 @@ type Query {
 	"""
 	daiDevice(customerId: ID!, deviceId: ID!): DaiDeviceDetail
 	"""
+	The change history of the device `deviceId` names, newest first, with
+	the entries of every device that was merged into it.
+	
+	An old id, one a merge made an alias, is followed to the current
+	device, and an id that names no device of the customer gives an empty
+	connection; a malformed one is refused. A cursor stays valid when the
+	device is merged into another between two pages.
+	"""
+	daiDeviceChanges(customerId: ID!, deviceId: ID!, after: String, first: Int): DaiDeviceChangeConnection!
+	"""
 	Searches the customer's devices and IP device rows for `text`.
 	
 	`text` matches an IP address (the devices bound or fixed to it, and
@@ -12743,6 +13185,72 @@ type Query {
 	verdict and activity count.
 	"""
 	daiDeviceTags(customerId: ID!): [DaiDeviceTag!]!
+	"""
+	Returns a page of the customer's change feed: what changed on its
+	devices, which devices its accounts were first used on, the conflicts
+	and check matches that arose, and the coverage alerts of its sites.
+	
+	To read on, pass `nextSeq` as `fromSeq` until it is null. One call
+	examines at most 10,000 stored changes, so `changes` may hold fewer
+	than `limit`, or none, while `nextSeq` is set: a reader goes on until
+	`nextSeq` is null, not until a page is empty. To follow the feed, read
+	`OLDEST_FIRST` from the last `seq` read; every later change has a
+	larger one.
+	"""
+	daiChanges(		customerId: ID!,		order: DaiChangeOrder!,
+		"""
+		The sequence number to continue from in `order`, itself excluded; it need not be that of a change. Left out or null, reading starts at the end `order` names.
+		"""
+		fromSeq: StringNumber,
+		"""
+		The most changes to return, 1 to 500; any other value is refused.
+		"""
+		limit: Int!,
+		"""
+		The kinds to return; left out or null, every kind, and empty, no change.
+		"""
+		kinds: [DaiFeedChangeKind!],
+		"""
+		The earliest `recordedAt` to return, itself included.
+		"""
+		from: DateTime,
+		"""
+		The latest `recordedAt` to return, itself included.
+		"""
+		to: DateTime
+	): DaiChangePage!
+	"""
+	The customer's identifier conflicts, the latest `lastSeen` first.
+	
+	A conflict arises when a device claims an identifier that another one
+	holds. The holder keeps the identifier.
+	"""
+	daiConflicts(		customerId: ID!,
+		"""
+		The states to return; left out or null, every state, and empty, no conflict.
+		"""
+		states: [DaiConflictState!],		after: String,		first: Int
+	): DaiConflictConnection!
+	"""
+	Returns the current id and the name of each of the devices `deviceIds`
+	and the accounts `accountIds`, one entry per id, in the order asked,
+	repeated ids included.
+	
+	An old id, one a merge made an alias, gives the current id. An id that
+	is unknown or malformed gives neither an id nor a name, and a device
+	without a name gives its id only. More than 100 ids in either list
+	refuse the whole call; either list may be empty.
+	"""
+	daiNames(		customerId: ID!,
+		"""
+		Up to 100 device ids, current or old.
+		"""
+		deviceIds: [ID!]!,
+		"""
+		Up to 100 account ids, current or old.
+		"""
+		accountIds: [ID!]!
+	): DaiNames!
 	"""
 	The four checks of the customer's devices, with their settings and
 	what their last evaluation found.

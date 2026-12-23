@@ -447,7 +447,9 @@ impl DaiAccountMutation {
     }
     /// Sets the device's only machine account, trimmed and ASCII-uppercased.
     /// The store requires NAME$@REALM, with a single name component of at least
-    /// two characters and a nonempty realm. Refused during customer data deletion.
+    /// two characters and a nonempty realm. Always deletes the identifier conflicts
+    /// over the account set and over the machine accounts the device held.
+    /// Refused during customer data deletion.
     #[graphql(
         guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
     )]
@@ -466,7 +468,8 @@ impl DaiAccountMutation {
             .map_err(dai_refusal)?;
         Ok(true)
     }
-    /// Removes every machine account mark on the device.
+    /// Removes every machine account mark on the device, and always deletes the
+    /// identifier conflicts over the accounts removed.
     /// Refused during customer data deletion.
     #[graphql(
         guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"

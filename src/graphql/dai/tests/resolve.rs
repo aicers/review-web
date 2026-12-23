@@ -783,9 +783,11 @@ async fn no_answer_carries_an_account_of_an_observation() {
             ipHistory {{ site ip start end endEstimated evidenceKind }}
             services {{ port protocol externalClient firstSeen lastSeen removed notSeen }}
             software {{ side source text firstSeen lastSeen }}
-            changes {{ version kind relatedDeviceId fields {{ path op before after }} time source observationKind }}
             aliases {{ deviceId time reason }}
-        }} }}"#
+        }}
+        daiDeviceChanges(customerId: "{CUSTOMER}", deviceId: "{device}") {{ nodes {{
+            deviceId version kind relatedDeviceId fields {{ path op before after }} time source observationKind
+        }} }} }}"#
     );
     let mut value = data_at(&schema, &query, t(61)).await;
     let detail = value["daiDevice"].as_object_mut().unwrap();
@@ -800,7 +802,9 @@ async fn no_answer_carries_an_account_of_an_observation() {
         "{identifiers}"
     );
     // The change history adds the identifier, as an identifier.
-    for change in detail["changes"].as_array_mut().unwrap() {
+    let changes = value["daiDeviceChanges"]["nodes"].as_array_mut().unwrap();
+    assert_ne!(*changes, Vec::<Value>::new());
+    for change in changes {
         change["fields"]
             .as_array_mut()
             .unwrap()

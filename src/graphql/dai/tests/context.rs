@@ -372,15 +372,16 @@ async fn an_edit_is_one_entry_follows_an_old_id_and_refuses_an_old_version() {
     let changes = data(
         &schema,
         &format!(
-            r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{}") {{ changes {{ source fields {{ path before after }} }} }} }}"#,
+            r#"{{ daiDeviceChanges(customerId: "{CUSTOMER}", deviceId: "{}") {{ nodes {{ deviceId version source fields {{ path before after }} }} }} }}"#,
             ids[0]
         ),
     )
     .await;
-    let entry = changes["daiDevice"]["changes"]
+    let entry = changes["daiDeviceChanges"]["nodes"]
         .as_array()
         .unwrap()
-        .last()
+        .iter()
+        .find(|entry| entry["deviceId"] == json!(ids[0]) && entry["version"] == stored["version"])
         .unwrap();
     assert_eq!(entry["source"], json!("OPERATOR"));
     let mut fields = entry["fields"].as_array().unwrap().clone();
@@ -886,49 +887,6 @@ async fn a_merge_unites_up_to_20_tags_and_takes_a_given_set_as_the_whole() {
             assert_eq!(values(&schema, survivor).await[0], expected);
         }
     }
-}
-
-#[tokio::test]
-async fn the_changes_of_a_survivor_are_its_own_in_version_order() {
-    let schema = TestSchema::new().await;
-    let ids = observed(&schema, 2);
-    give(&schema, &ids[0], &json!({ "memo": "mine" })).await;
-    give(&schema, &ids[1], &json!({ "owner": "Kim" })).await;
-    give(&schema, &ids[1], &json!({ "owner": "Lee" })).await;
-    let changes = async |device: &str| {
-        let value = data(
-            &schema,
-            &format!(
-                r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{device}") {{
-                    version changes {{ version kind relatedDeviceId fields {{ path after }} }}
-                }} }}"#
-            ),
-        )
-        .await;
-        value["daiDevice"].clone()
-    };
-    let before = changes(&ids[0]).await["changes"].clone();
-    let before = before.as_array().unwrap();
-
-    ok(merge(&schema, Given::Variable, &ids[0], &[&ids[1]], &Value::Null).await);
-    let after = changes(&ids[0]).await;
-    let entries = after["changes"].as_array().unwrap();
-    assert_eq!(entries.len(), before.len() + 1);
-    assert_eq!(entries[..before.len()], before[..]);
-    let versions: Vec<Value> = entries
-        .iter()
-        .map(|entry| entry["version"].clone())
-        .collect();
-    let expected: Vec<Value> = (1..=entries.len()).map(|n| json!(n.to_string())).collect();
-    assert_eq!(versions, expected);
-    assert_eq!(after["version"], versions[versions.len() - 1]);
-    let merged = entries.last().unwrap();
-    assert_eq!(merged["kind"], json!("MERGED"));
-    assert_eq!(merged["relatedDeviceId"], json!(ids[0]));
-    let owner = json!({ "path": "owner", "after": r#""Lee""# });
-    assert!(merged["fields"].as_array().unwrap().contains(&owner));
-    // An old id reads the current device's.
-    assert_eq!(changes(&ids[1]).await, after);
 }
 
 #[tokio::test]

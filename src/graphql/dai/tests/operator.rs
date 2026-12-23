@@ -48,8 +48,8 @@ fn detail(device: &str) -> String {
             deviceId identifiers {{ kind value }} names {{ value source }} assetId memo
             fixedIps {{ site ip }} ipHistory {{ ip start }} verdict activity version
             services {{ port protocol removed }}
-            changes {{ version kind source }}
-        }} }}"#
+        }}
+        daiDeviceChanges(customerId: "{CUSTOMER}", deviceId: "{device}") {{ totalCount }} }}"#
     )
 }
 
@@ -822,7 +822,10 @@ async fn a_state_change_writes_one_entry_per_changed_device_and_no_answer_change
     );
     let answered = data_at(&schema, &resolve, t(20)).await;
     data(&schema, &states(&[&ids[2]], ", verdict: CONFIRMED")).await;
-    let changes = |value: &Value| value["daiDevice"]["changes"].as_array().unwrap().len();
+    let changes = |value: &Value| {
+        let count = value["daiDeviceChanges"]["totalCount"].as_str().unwrap();
+        count.parse::<usize>().unwrap()
+    };
     let mut before = Vec::new();
     for id in &ids {
         before.push(changes(&data(&schema, &detail(id)).await));

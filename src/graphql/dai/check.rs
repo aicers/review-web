@@ -5,8 +5,6 @@
 //!
 //! No error and no log line here holds the name of a device.
 
-use std::collections::HashSet;
-
 use async_graphql::{
     Context, Enum, ErrorExtensions, InputObject, InputType, Object, Result, SimpleObject,
     StringNumber,
@@ -18,6 +16,7 @@ use review_database as db;
 use uuid::Uuid;
 
 use super::device::{DaiSiteIp, DaiTotalCount, PageRequest, cursor_text};
+use super::name::{DaiDeviceRef, GoneDevices};
 use super::{accessible_customer, coded, dai_refusal, request_time, timestamp, writable_customer};
 use crate::graphql::customer_network::stale_revision;
 use crate::graphql::{Role, RoleGuard, query_with_constraints, timestamp::Timestamp};
@@ -163,17 +162,21 @@ impl DaiCheckQuery {
                 let request = PageRequest::new(after, before, first, last);
                 let from = request.from.as_deref().map(match_key).transpose()?;
                 let store = crate::graphql::get_store(ctx)?;
-                let page = store
-                    .dai_check_matches(customer_id, check.into(), &request.with_key(from), now)
-                    .map_err(dai_refusal)?;
-                let gone = gone_devices(&store, customer_id, &page.rows, now)?;
+                let asked = request.with_key(from);
+                let (page, gone) = GoneDevices::read_with(
+                    &store,
+                    customer_id,
+                    || {
+                        store
+                            .dai_check_matches(customer_id, check.into(), &asked, now)
+                            .map_err(dai_refusal)
+                    },
+                    |page| page.rows.iter().map(|row| &row.device).collect(),
+                )?;
                 Ok::<_, async_graphql::Error>(request.connection(
                     page,
                     |row| match_cursor(row.first_matched_at, row.device.device),
-                    |row| {
-                        let exists = !gone.contains(&row.device.device);
-                        DaiCheckMatch::new(row, exists)
-                    },
+                    |row| DaiCheckMatch::new(row, &gone),
                 ))
             },
         )
@@ -253,34 +256,6 @@ fn match_key(cursor: &[u8]) -> Result<db::DaiCheckMatchKey> {
         first_matched_at: first_matched_at.parse().map_err(|_| "invalid cursor")?,
         device: device.parse().map_err(|_| "invalid cursor")?,
     })
-}
-
-/// Returns the devices of `rows` that no longer exist.
-///
-/// review-database gives such a device as it gives one without a name and a
-/// current address, so those are looked up.
-fn gone_devices(
-    store: &db::Store,
-    customer_id: u32,
-    rows: &[db::DaiCheckMatch],
-    now: i64,
-) -> Result<HashSet<Uuid>> {
-    let bare: Vec<Uuid> = rows
-        .iter()
-        .map(|row| &row.device)
-        .filter(|device| device.representative_name.is_none() && device.current_ips.is_empty())
-        .map(|device| device.device)
-        .collect();
-    if bare.is_empty() {
-        return Ok(HashSet::new());
-    }
-    Ok(store
-        .dai_devices_by_id(customer_id, &bare, now)
-        .map_err(dai_refusal)?
-        .into_iter()
-        .filter(|(_, device)| device.is_none())
-        .map(|(id, _)| id)
-        .collect())
 }
 
 /// The checks of a customer's devices.
@@ -466,10 +441,11 @@ struct DaiCheckMatch {
 }
 
 impl DaiCheckMatch {
-    /// Returns the match `inner`, whose device still `exists` or not.
-    fn new(inner: db::DaiCheckMatch, exists: bool) -> Self {
+    /// Returns the match `inner`, of whose device `gone` tells whether it no
+    /// longer exists.
+    fn new(inner: db::DaiCheckMatch, gone: &GoneDevices) -> Self {
         let mut found = Self {
-            device: DaiDeviceRef::new(inner.device, exists),
+            device: gone.reference(inner.device),
             first_matched: timestamp(inner.first_matched_at),
             os_name: None,
             os_version: None,
@@ -503,38 +479,6 @@ impl DaiCheckMatch {
             }
         }
         found
-    }
-}
-
-/// A device as it is at the time of the request. For a device that no longer
-/// exists only the id is set.
-#[derive(SimpleObject)]
-struct DaiDeviceRef {
-    /// The current device id.
-    device_id: ID,
-    /// The representative name; null if the device has none.
-    name: Option<String>,
-    /// The addresses the device holds now, empty if it holds none; null only
-    /// for a device that no longer exists.
-    current_addresses: Option<Vec<DaiSiteIp>>,
-}
-
-impl DaiDeviceRef {
-    fn new(inner: db::DaiFeedDevice, exists: bool) -> Self {
-        Self {
-            device_id: ID(inner.device.to_string()),
-            name: inner.representative_name,
-            current_addresses: exists.then(|| {
-                inner
-                    .current_ips
-                    .into_iter()
-                    .map(|current| DaiSiteIp {
-                        site: current.site,
-                        ip: current.ip.to_string(),
-                    })
-                    .collect()
-            }),
-        }
     }
 }
 

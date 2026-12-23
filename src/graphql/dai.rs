@@ -1,12 +1,13 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
 //! customer, point-in-time resolve, the device list and the IP device rows,
 //! the device detail and search, the operator device operations, the tags,
-//! owner, criticality and memo operators give devices, the checks with their
-//! settings and matches, the share of active IPs that resolve to a device,
-//! the collection status and the candidate unregistered ranges, account reads
-//! and edits, device machine account marks and `NetBIOS` realm mappings, the
-//! unknown fingerprints with their labels and export, and the shared-IP
-//! candidates.
+//! owner, criticality and memo operators give devices, the change feed, the
+//! identifier conflicts with their states, the current names of devices and
+//! accounts, the checks with their settings and matches, the share of active
+//! IPs that resolve to a device, the collection status and the candidate
+//! unregistered ranges, account reads and edits, device machine account marks
+//! and `NetBIOS` realm mappings, the unknown fingerprints with their labels
+//! and export, and the shared-IP candidates.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -24,13 +25,16 @@
 
 mod account;
 mod active_query;
+mod change;
 mod check;
 mod classification;
 mod collection;
+mod conflict;
 mod context;
 mod coverage;
 mod device;
 mod fingerprint;
+mod name;
 mod netbios;
 mod operator;
 mod pack;
@@ -95,6 +99,9 @@ pub(super) struct DaiQuery(
     resolve::DaiResolveQuery,
     device::DaiDeviceQuery,
     context::DaiContextQuery,
+    change::DaiChangeQuery,
+    conflict::DaiConflictQuery,
+    name::DaiNameQuery,
     check::DaiCheckQuery,
     coverage::DaiCoverageQuery,
     account::DaiAccountQuery,
@@ -112,6 +119,7 @@ pub(super) struct DaiMutation(
     site::DaiSiteMutation,
     operator::DaiOperatorMutation,
     context::DaiContextMutation,
+    conflict::DaiConflictMutation,
     check::DaiCheckMutation,
     account::DaiAccountMutation,
     netbios::DaiNetbiosMutation,
@@ -540,6 +548,7 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         }
         Ok(refusal) => {
             return context::context_refusal(&refusal)
+                .or_else(|| conflict::conflict_refusal(&refusal))
                 .unwrap_or_else(|| refusal.to_string().into());
         }
         Err(error) => error,

@@ -12,13 +12,17 @@
 mod access;
 mod accounts;
 mod active_query;
+mod changes;
 mod checks;
 mod classification;
 mod collection;
+mod conflicts;
 mod context;
 mod coverage;
 mod devices;
 mod fingerprints;
+mod history;
+mod names;
 mod operator;
 mod policy;
 mod resolve;
@@ -631,6 +635,28 @@ fn the_kinds_of_host_evidence_are_not_in_the_api() {
         assert_eq!(
             error.to_string(),
             format!("the API has no observation kind {kind:?}")
+        );
+    }
+}
+
+#[test]
+fn identifier_kinds_convert_both_ways_except_those_an_endpoint_reports() {
+    use review_database::DaiIdentifierKind as Stored;
+
+    use super::device::DaiIdentifierKind;
+    for (stored, gql) in [
+        (Stored::Mac, DaiIdentifierKind::Mac),
+        (Stored::OperatorAssetId, DaiIdentifierKind::OperatorAssetId),
+        (Stored::MachineAccount, DaiIdentifierKind::MachineAccount),
+    ] {
+        assert_eq!(DaiIdentifierKind::try_from(stored).unwrap(), gql);
+        assert_eq!(Stored::from(gql), stored);
+    }
+    for stored in [Stored::EndpointId, Stored::MachineIdHash, Stored::Smbios] {
+        let error = DaiIdentifierKind::try_from(stored).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("the API has no identifier kind {stored:?}")
         );
     }
 }
