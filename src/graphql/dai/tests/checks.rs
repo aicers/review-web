@@ -928,3 +928,89 @@ async fn device_reads_give_the_checks_and_the_filter_follows_them() {
         without_owner
     );
 }
+
+#[tokio::test]
+async fn a_check_turned_off_and_on_again_shows_its_earlier_results_until_evaluated() {
+    let schema = TestSchema::new().await;
+    enable(&schema.store(), CUSTOMER);
+    let first = wall_clock();
+    let (holding, ending) = {
+        let store = schema.store();
+        (
+            import(&store, "holding", true, None),
+            import(&store, "ending", true, None),
+        )
+    };
+    evaluate(&schema.store(), first);
+
+    let kind = "CRITICAL_WITHOUT_OWNER";
+    let filter = "checks: [CRITICAL_WITHOUT_OWNER]";
+    let read = first + MINUTE;
+    let evaluation = |finished: i64, matched: &str| json!({ "finishedAt": rfc3339(finished), "matched": matched, "notJudged": [] });
+    let row = |id: &str| {
+        found(
+            &json!({ "deviceId": id, "name": null, "currentAddresses": [] }),
+            first,
+            &json!({}),
+        )
+    };
+    let device_checks = async |id: &str| {
+        let query =
+            format!(r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{id}") {{ checks }} }}"#);
+        data(&schema, &query).await["daiDevice"]["checks"].clone()
+    };
+    let mut both = [holding.as_str(), ending.as_str()];
+    both.sort_unstable();
+    let earlier = both.map(row);
+
+    assert_eq!(matches_at(&schema, kind, read).await, earlier);
+    assert_eq!(listed(&schema, filter, read).await, both);
+    assert_eq!(
+        check_at(&schema, kind, read).await["evaluation"],
+        evaluation(first, "2")
+    );
+    for id in both {
+        assert_eq!(device_checks(id).await, json!([kind]));
+    }
+
+    // Off, it is in no read.
+    data(
+        &schema,
+        &save(0, [EOL_ON, ENDPOINT_OFF, OWNER_OFF, MOBILE_OFF]),
+    )
+    .await;
+    assert_eq!(matches_at(&schema, kind, read).await, Vec::<Value>::new());
+    assert_eq!(listed(&schema, filter, read).await, Vec::<String>::new());
+    assert_eq!(
+        check_at(&schema, kind, read).await["evaluation"],
+        Value::Null
+    );
+    for id in both {
+        assert_eq!(device_checks(id).await, json!([]));
+    }
+
+    // On again without an evaluation in between, it shows what the last one
+    // found, also of a device that would not match any more.
+    set_owner(&schema, &ending).await;
+    data(&schema, &save(1, DEFAULTS)).await;
+    assert_eq!(matches_at(&schema, kind, read).await, earlier);
+    assert_eq!(listed(&schema, filter, read).await, both);
+    assert_eq!(
+        check_at(&schema, kind, read).await["evaluation"],
+        evaluation(first, "2")
+    );
+    for id in both {
+        assert_eq!(device_checks(id).await, json!([kind]));
+    }
+
+    // The next evaluation ends that match; the other keeps its first time.
+    evaluate(&schema.store(), read);
+    assert_eq!(matches_at(&schema, kind, read).await, [row(&holding)]);
+    assert_eq!(listed(&schema, filter, read).await, [holding.as_str()]);
+    assert_eq!(
+        check_at(&schema, kind, read).await["evaluation"],
+        evaluation(read, "1")
+    );
+    assert_eq!(device_checks(&holding).await, json!([kind]));
+    assert_eq!(device_checks(&ending).await, json!([]));
+}

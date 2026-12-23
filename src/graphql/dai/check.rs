@@ -43,6 +43,21 @@ pub(super) enum DaiCheckKind {
     /// for `days` days. Off by default; its thresholds are `days` and
     /// `gradeFloor`.
     ///
+    /// It judges a device only if all of these hold:
+    ///
+    /// - its operating system family is Windows, Linux or macOS;
+    /// - its type is workstation or server, or it has no type;
+    /// - it was created at least `days` days ago and was last seen within the
+    ///   last `days` days.
+    ///
+    /// An inferred operating system family or type whose grade is below
+    /// `gradeFloor` counts as absent, and so does one in conflict. So a
+    /// device whose operating system family is known only below `gradeFloor`
+    /// is not judged, while one whose type is known only below it counts
+    /// as having no type. A device outside these conditions neither matches
+    /// nor is counted in `notJudged`, so the absence of a match does not mean
+    /// that an endpoint was seen on it.
+    ///
     /// It can miss a device whose private address was also reported by an
     /// endpoint elsewhere, such as a PC at home.
     EndpointMissing,
@@ -176,10 +191,18 @@ impl DaiCheckMutation {
     /// save.
     ///
     /// The new settings take effect at the next evaluation, except that a
-    /// check turned off loses its matches at once. Turning a check on or
-    /// changing its thresholds makes the next evaluation of that check a
-    /// baseline, whose new matches are not reported as changes. So is every
-    /// evaluation in the 7 days after device identification is turned on.
+    /// check turned off shows no matches and no `evaluation` from the save
+    /// on, for as long as it is off: `daiCheckMatches`, the `checks` of the
+    /// devices and the `checks` filter leave it out. Its stored results are
+    /// deleted only by the next evaluation. If the check is turned on again
+    /// before that, its earlier matches and `evaluation` are shown again
+    /// until that evaluation, and a match that still holds then keeps its
+    /// `firstMatched`.
+    ///
+    /// Turning a check on or changing its thresholds makes the next
+    /// evaluation of that check a baseline, whose new matches are not
+    /// reported as changes. So is every evaluation in the 7 days after device
+    /// identification is turned on.
     ///
     /// A refused save changes nothing. A `revision` other than the stored one
     /// is refused with `STALE_REVISION`, whose `storedRevision` extension
