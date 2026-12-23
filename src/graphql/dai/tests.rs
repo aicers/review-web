@@ -14,6 +14,7 @@ mod accounts;
 mod active_query;
 mod classification;
 mod collection;
+mod context;
 mod devices;
 mod fingerprints;
 mod operator;
@@ -232,6 +233,7 @@ pub(super) fn enable(store: &Store, customer: u32) {
                 no_lease_inactivity_secs: 3600,
                 evidence_aging_secs: 180 * 86_400,
                 kerberos_preauth_realms: vec![REALM.to_string()],
+                coverage_alert_percent: None,
             },
         )
         .unwrap();

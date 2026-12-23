@@ -5,17 +5,22 @@ use std::net::Ipv4Addr;
 
 use async_graphql::{Context, Enum, InputObject, Object, Result, StringNumber, types::ID};
 use review_database::{
-    DaiActivityChange, DaiIdentifier, DaiImportOutcome, DaiImportRow, DaiImportRowError,
-    DaiResolveItem, DaiResolveItemError, DaiResolveOptions, DaiResolveWhen, Store,
+    DaiActivityChange, DaiCriticality, DaiIdentifier, DaiImportOutcome, DaiImportRow,
+    DaiImportRowError, DaiResolveItem, DaiResolveItemError, DaiResolveOptions, DaiResolveWhen,
+    DaiValueChange, Store,
 };
 
 use super::classification::DaiOperatorClassificationInput;
+use super::context::DaiMergeContextInput;
 use super::device::DaiIdentifierKind;
 use super::{
     DaiActivity, DaiVerdict, dai_refusal, parse_device_id, parse_ip, request_time,
     writable_customer,
 };
 use crate::graphql::{Role, RoleGuard};
+
+/// The character between two tags in the text of an import row.
+const TAG_SEPARATOR: char = ';';
 
 #[derive(Default)]
 pub(super) struct DaiOperatorMutation;
@@ -51,11 +56,13 @@ impl DaiOperatorMutation {
     /// input order.
     ///
     /// Rows apply in order, each seeing the earlier ones. A row whose asset
-    /// id a device holds replaces that device's name, MACs, fixed IPs and
-    /// note with the row's (`UPDATED`); else a row whose MACs belong to one
-    /// observed device without an asset id attaches the asset id to it, then
-    /// sets the values (`ATTACHED`); else a new device holding the asset id
-    /// is created (`CREATED`). A refused row (`ERROR`) writes nothing, and
+    /// id a device holds replaces that device's name, MACs and fixed IPs with
+    /// the row's (`UPDATED`); else a row whose MACs belong to one observed
+    /// device without an asset id attaches the asset id to it, then sets the
+    /// values (`ATTACHED`); else a new device holding the asset id is created
+    /// (`CREATED`). The tags, owner, criticality and note of the device are
+    /// kept where the row has none or null, cleared where it has an empty
+    /// one, and else replaced. A refused row (`ERROR`) writes nothing, and
     /// the other rows are written. A fixed IP without `site` is at the
     /// customer's one site in use; for a multi-site customer it is a row
     /// error. More than 10,000 rows refuse the whole call, and nothing is
@@ -134,6 +141,18 @@ impl DaiOperatorMutation {
     /// is set. Added and removed roles are united; the survivor wins a clash.
     /// The survivor becomes the owner of the shared IPs the others owned.
     ///
+    /// A tag set, owner, criticality or memo given in `context` is used
+    /// whatever the devices have; the tags are the whole set the survivor
+    /// will have. Without a choice, the survivor gets the tags of all the
+    /// devices, and each other value from the devices that have one. The
+    /// merge is refused with `CONTEXT_CHOICE_REQUIRED` if these differ in
+    /// their owner, criticality or memo, the `fields` extension listing those
+    /// of `owner`, `criticality` and `memo` that need a choice; and else with
+    /// `TAG_LIMIT_EXCEEDED` if the survivor would have more than 20 tags. A
+    /// value over its limit is refused with `TAG_TOO_LONG` or
+    /// `OWNER_TOO_LONG`. Refusals write nothing. The values an absorbed
+    /// device had stay in the change history.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -144,6 +163,7 @@ impl DaiOperatorMutation {
         customer_id: ID,
         survivor: ID,
         others: Vec<ID>,
+        context: Option<DaiMergeContextInput>,
     ) -> Result<ID> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
         let survivor = parse_device_id(&survivor)?;
@@ -151,8 +171,9 @@ impl DaiOperatorMutation {
             .iter()
             .map(|other| parse_device_id(other))
             .collect::<Result<Vec<_>>>()?;
+        let choices = context.map_or_default(Into::into);
         let survivor = store
-            .merge_dai_devices(customer_id, survivor, &others)
+            .merge_dai_devices(customer_id, survivor, &others, &choices)
             .map_err(dai_refusal)?;
         Ok(ID(survivor.to_string()))
     }
@@ -163,8 +184,8 @@ impl DaiOperatorMutation {
     ///
     /// Choosing no identifier, every identifier of the device, or one it
     /// does not hold, is refused. An old id is followed to the current
-    /// device. The override stays on the original device, and so does the
-    /// ownership of its shared IPs.
+    /// device. The override stays on the original device, and so do the
+    /// ownership of its shared IPs and its tags, owner, criticality and memo.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -475,8 +496,18 @@ struct DaiImportRowInput {
     macs: Vec<String>,
     /// The fixed IPs.
     fixed_ips: Vec<DaiFixedIpInput>,
-    /// The note; null or empty for none.
+    /// The note; null keeps the stored one, and an empty one clears it.
     note: Option<String>,
+    /// The tags, separated by semicolons, blank ones being ignored: at most
+    /// 20 of at most 64 characters each. Null keeps the stored ones; a text
+    /// without a tag clears them.
+    tags: Option<String>,
+    /// The person in charge, at most 128 characters without the surrounding
+    /// whitespace; null keeps the stored one, and an empty one clears it.
+    owner: Option<String>,
+    /// `critical`, `normal` or `low`, ignoring case and surrounding
+    /// whitespace; null keeps the stored one, and an empty one clears it.
+    criticality: Option<String>,
 }
 
 impl DaiImportRowInput {
@@ -519,16 +550,42 @@ impl DaiImportRowInput {
             };
             fixed_ips.push((site, ip));
         }
+        let criticality = parse_criticality(self.criticality.as_deref()).ok_or_else(|| {
+            refuse(
+                DaiImportErrorReason::InvalidCriticality,
+                "the criticality is not critical, normal or low".to_string(),
+            )
+        })?;
         let row = DaiImportRow {
             asset_id: self.asset_id,
             name: self.name,
             macs,
             fixed_ips,
+            tags: self
+                .tags
+                .map(|tags| tags.split(TAG_SEPARATOR).map(str::to_string).collect()),
+            owner: self.owner,
+            criticality,
             memo: self.note,
             machine_account: self.machine_account,
         };
         Ok((row, at_unstored))
     }
+}
+
+/// Returns the change the criticality `text` of an import row makes, or
+/// `None` if it is not a criticality.
+fn parse_criticality(text: Option<&str>) -> Option<DaiValueChange<DaiCriticality>> {
+    let Some(text) = text.map(str::trim) else {
+        return Some(DaiValueChange::Keep);
+    };
+    if text.is_empty() {
+        return Some(DaiValueChange::Clear);
+    }
+    text.to_ascii_lowercase()
+        .parse()
+        .ok()
+        .map(DaiValueChange::Set)
 }
 
 /// Returns the 6 bytes of `text`, a MAC address as `aa:bb:cc:dd:ee:ff`,
@@ -630,6 +687,14 @@ enum DaiImportErrorReason {
     AssetIdMismatch,
     /// A fixed IP of the row is fixed to another device.
     FixedIpHeld,
+    /// The row has more than 20 different tags.
+    TagLimitExceeded,
+    /// A tag has more than 64 characters.
+    TagTooLong,
+    /// The owner has more than 128 characters.
+    OwnerTooLong,
+    /// The criticality is not `critical`, `normal` or `low`.
+    InvalidCriticality,
 }
 
 /// The refusal of one import row.
@@ -677,6 +742,13 @@ impl From<DaiImportRowError> for DaiImportError {
                 (DaiImportErrorReason::DuplicateAssetId, Vec::new())
             }
             DaiImportRowError::InvalidMac { .. } => (DaiImportErrorReason::InvalidMac, Vec::new()),
+            DaiImportRowError::TooManyTags { .. } => {
+                (DaiImportErrorReason::TagLimitExceeded, Vec::new())
+            }
+            DaiImportRowError::TagTooLong { .. } => (DaiImportErrorReason::TagTooLong, Vec::new()),
+            DaiImportRowError::OwnerTooLong { .. } => {
+                (DaiImportErrorReason::OwnerTooLong, Vec::new())
+            }
             DaiImportRowError::UnknownSite { .. } => {
                 (DaiImportErrorReason::UnknownSite, Vec::new())
             }

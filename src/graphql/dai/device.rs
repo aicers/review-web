@@ -23,6 +23,7 @@ use super::classification::{
     DaiClassificationMarks, DaiClassificationVocabulary, DaiDeviceClassification, DaiDeviceRole,
     DaiDeviceType, DaiOperatorClassification, DaiOsFamily, DaiSoftwareProduct,
 };
+use super::context::DaiCriticality;
 use super::fingerprint::DaiFingerprintInput;
 use super::{
     DaiActivity, DaiObservationKind, DaiVerdict, accessible_customer, dai_refusal, nanos,
@@ -422,6 +423,16 @@ struct DaiDeviceFilterInput {
     /// Matches the devices counted in the `devices` of this unknown
     /// fingerprint; a fingerprint not in the list matches none.
     fingerprint: Option<DaiFingerprintInput>,
+    /// Matches a device with at least one of these tags, ignoring case and
+    /// surrounding whitespace.
+    tags: Option<Vec<String>>,
+    /// The criticalities; `NORMAL` also matches a device without one.
+    criticalities: Option<Vec<DaiCriticality>>,
+    /// Case-insensitive part of the owner; an empty one matches every device.
+    owner: Option<String>,
+    /// True selects the devices without an owner, false selects the others;
+    /// absent selects all.
+    without_owner: Option<bool>,
 }
 
 impl DaiDeviceFilterInput {
@@ -455,6 +466,12 @@ impl DaiDeviceFilterInput {
                 .map(|values| values.into_iter().map(Into::into).collect()),
             vendor: self.vendor,
             type_unknown: self.classification_unknown,
+            tags: self.tags,
+            criticalities: self
+                .criticalities
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            owner: self.owner,
+            without_owner: self.without_owner,
         })
     }
 }
@@ -595,6 +612,21 @@ impl DaiDevice {
             .latest_binding
             .as_ref()
             .map(|inner| DaiBindingSpanEntry { inner })
+    }
+
+    /// The tags an operator set, ordered ignoring case.
+    async fn tags(&self) -> &[String] {
+        &self.inner.tags
+    }
+
+    /// The person in charge an operator set.
+    async fn owner(&self) -> Option<&str> {
+        self.inner.owner.as_deref()
+    }
+
+    /// Null if no operator set one, which is not the same as `NORMAL`.
+    async fn criticality(&self) -> Option<DaiCriticality> {
+        self.inner.criticality.map(Into::into)
     }
 }
 
@@ -877,6 +909,21 @@ impl DaiDeviceDetails {
     /// The operator memo; empty for none.
     async fn memo(&self) -> &str {
         &self.inner.memo
+    }
+
+    /// The tags an operator set, ordered ignoring case.
+    async fn tags(&self) -> &[String] {
+        &self.inner.tags
+    }
+
+    /// The person in charge an operator set.
+    async fn owner(&self) -> Option<&str> {
+        self.inner.owner.as_deref()
+    }
+
+    /// Null if no operator set one, which is not the same as `NORMAL`.
+    async fn criticality(&self) -> Option<DaiCriticality> {
+        self.inner.criticality.map(Into::into)
     }
 
     /// The device version, incremented by every substantive change.
