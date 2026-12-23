@@ -85,3 +85,45 @@ fn remove_criticality(message: &mut String) {
         *message = format!("{place}expected type \"{name}\"");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asserts that the wrapper of `T` has the names of `T`, and that it
+    /// parses `value` and gives it back as `T` does.
+    fn assert_same_as_wrapped<T: InputType>(value: &Value) {
+        assert_eq!(Unechoed::<T>::type_name(), T::type_name());
+        assert_eq!(
+            Unechoed::<T>::qualified_type_name(),
+            T::qualified_type_name()
+        );
+        assert_eq!(
+            Unechoed::<T>::create_type_info(&mut Registry::default()),
+            T::create_type_info(&mut Registry::default())
+        );
+
+        let Ok(plain) = T::parse(Some(value.clone())) else {
+            panic!("{value} is a value of the type");
+        };
+        let Ok(unechoed) = Unechoed::<T>::parse(Some(value.clone())) else {
+            panic!("{value} is a value of the wrapped type");
+        };
+        assert_eq!(unechoed.to_value(), plain.to_value());
+        assert_eq!(
+            unechoed.as_raw_value().is_some(),
+            plain.as_raw_value().is_some()
+        );
+    }
+
+    #[test]
+    fn the_wrapper_is_its_type_in_everything_but_the_parse_error() {
+        let text = Value::from("Kim");
+        assert_same_as_wrapped::<String>(&text);
+        assert_same_as_wrapped::<Vec<String>>(&Value::List(vec![text.clone()]));
+        // An optional type has no `!`, and a null value has no raw value.
+        assert_same_as_wrapped::<Option<String>>(&text);
+        assert_same_as_wrapped::<Option<String>>(&Value::Null);
+        assert_same_as_wrapped::<DaiCriticality>(&Value::from("LOW"));
+    }
+}
