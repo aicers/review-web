@@ -1,9 +1,9 @@
 //! Who may call each device identification query and mutation: the roles,
 //! the customer scope and the deletion guard.
 
-use review_database::Role;
+use review_database::{Role, Store};
 
-use super::{CUSTOMER, OTHER, run_as, sensor};
+use super::{CUSTOMER, OTHER, run_as, sensor, wall_clock};
 use crate::graphql::TestSchema;
 use crate::graphql::customer_deletion_guard::test_support::{
     assert_locked, assert_not_locked, put_running_job,
@@ -29,6 +29,28 @@ fn queries(customer: u32) -> Vec<String> {
         ),
         format!(
             r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ tags owner criticality }} }}"#
+        ),
+        format!(r#"{{ daiChecks(customerId: "{customer}") {{ revision checks {{ kind }} }} }}"#),
+        format!(
+            r#"{{ daiCheckMatches(customerId: "{customer}", check: EOL_OS, first: 1) {{ totalCount nodes {{ device {{ deviceId name currentAddresses {{ site ip }} }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiCoverage(customerId: "{customer}") {{ alertPercent sites {{ site alertSince days {{ date }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiCoverageSubnets(customerId: "{customer}", site: "nosuchst") {{ network counts {{ percent }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevices(customerId: "{customer}", filter: {{ checks: [EOL_OS] }}) {{ nodes {{ checks }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ device {{ checks }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ checks changes {{ version }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ coverageAlertPercent }} }}"#
         ),
         format!(r#"{{ daiAccounts(customerId: "{customer}") {{ totalCount }} }}"#),
         format!(
@@ -100,6 +122,14 @@ fn mutations(customer: u32) -> Vec<String> {
             }}) {{ revision observationKinds {{ kind enabled enabledAt }} }} }}"#
         ),
         format!(
+            r#"mutation {{ updateDaiCheckSettings(customerId: "{customer}", revision: "0", input: {{
+                eolOs: {{ enabled: true, gradeFloor: MEDIUM }},
+                endpointMissing: {{ enabled: false, days: 7, gradeFloor: MEDIUM }},
+                criticalWithoutOwner: {{ enabled: true }},
+                mobileInServerRange: {{ enabled: false, ranges: [], gradeFloor: MEDIUM }}
+            }}) {{ revision checks {{ kind }} }} }}"#
+        ),
+        format!(
             r#"mutation {{ createDaiSite(customerId: "{customer}", name: "North", sensors: []) {{ token }} }}"#
         ),
         format!(
@@ -152,6 +182,12 @@ fn mutations(customer: u32) -> Vec<String> {
             r#"mutation {{ dismissDaiSharedIpCandidate(customerId: "{customer}", site: "nosuchst", ip: "10.0.0.1") }}"#
         ),
     ]
+}
+
+/// Returns the revision of the check settings of [`CUSTOMER`].
+fn check_revision(store: &Store) -> u64 {
+    let checks = store.dai_checks(CUSTOMER, wall_clock()).unwrap();
+    checks.settings.revision
 }
 
 fn is_forbidden(res: &async_graphql::Response) -> bool {
@@ -213,6 +249,7 @@ async fn every_mutation_refuses_the_manager_and_the_monitor() {
     }
     let store = schema.store();
     assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 0);
+    assert_eq!(check_revision(&store), 0);
     assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
     assert_eq!(store.dai_ignored_ranges(CUSTOMER).unwrap(), Vec::new());
 }
@@ -232,6 +269,7 @@ async fn every_mutation_works_for_both_administrator_roles() {
         // The mutations that need no stored device or site took effect.
         let store = schema.store();
         assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 1);
+        assert_eq!(check_revision(&store), 1);
         assert!(
             store
                 .dai_sites(CUSTOMER)
@@ -275,6 +313,7 @@ async fn a_caller_scoped_to_other_customers_is_forbidden_everywhere() {
 
     let store = schema.store();
     assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 0);
+    assert_eq!(check_revision(&store), 0);
     assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
     assert_eq!(store.dai_ignored_ranges(CUSTOMER).unwrap(), Vec::new());
 }
@@ -315,6 +354,7 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
     {
         let store = schema.store();
         assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 0);
+        assert_eq!(check_revision(&store), 0);
         assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
         assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 0);
         assert_eq!(store.dai_shared_ips(CUSTOMER).unwrap().revision, 0);
@@ -333,6 +373,7 @@ async fn every_mutation_waits_for_the_dai_writes_lock() {
     let schema = TestSchema::new().await;
     for mutation in mutations(CUSTOMER) {
         let before = schema.store().dai_settings(CUSTOMER).unwrap().revision;
+        let checks_before = check_revision(&schema.store());
         let guard = schema.hold_dai_writes_lock().await;
         let schema = &schema;
         let mutation = mutation.as_str();
@@ -346,6 +387,7 @@ async fn every_mutation_waits_for_the_dai_writes_lock() {
                 before,
                 "{mutation}"
             );
+            assert_eq!(check_revision(&schema.store()), checks_before, "{mutation}");
             drop(guard);
         });
         assert_eq!(schema.dai_writes_lock_users(), 0, "{mutation}");
@@ -353,6 +395,7 @@ async fn every_mutation_waits_for_the_dai_writes_lock() {
     // The writes ran once the lock was free.
     let store = schema.store();
     assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 1);
+    assert_eq!(check_revision(&store), 1);
     assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 1);
 }
 

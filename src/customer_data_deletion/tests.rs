@@ -1141,6 +1141,8 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
                 evidence_aging_secs: 180 * 86_400,
                 kerberos_preauth_realms: Vec::new(),
                 coverage_alert_percent: None,
+                history_retention_days: None,
+                host_kinds: None,
             },
         )
         .unwrap();

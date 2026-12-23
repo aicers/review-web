@@ -19,6 +19,7 @@ use review_database::{
     DaiTimeRange,
 };
 
+use super::check::DaiCheckKind;
 use super::classification::{
     DaiClassificationMarks, DaiClassificationVocabulary, DaiDeviceClassification, DaiDeviceRole,
     DaiDeviceType, DaiOperatorClassification, DaiOsFamily, DaiSoftwareProduct,
@@ -338,7 +339,7 @@ impl DaiDeviceQuery {
         Ok(store
             .dai_device(customer_id, device, now)
             .map_err(dai_refusal)?
-            .map(|inner| DaiDeviceDetails { inner }))
+            .map(|inner| DaiDeviceDetails { customer_id, inner }))
     }
 
     /// Searches the customer's devices and IP device rows for `text`.
@@ -434,6 +435,10 @@ struct DaiDeviceFilterInput {
     /// True selects the devices without an owner, false selects the others;
     /// absent selects all.
     without_owner: Option<bool>,
+    /// Matches a device that matches at least one of these checks as of their
+    /// last evaluation; an empty list matches none. A check that is off is
+    /// matched by no device.
+    checks: Option<Vec<DaiCheckKind>>,
 }
 
 impl DaiDeviceFilterInput {
@@ -473,6 +478,11 @@ impl DaiDeviceFilterInput {
                 .map(|values| values.0.into_iter().map(Into::into).collect()),
             owner: self.owner.map(|owner| owner.0),
             without_owner: self.without_owner,
+            checks: self
+                .checks
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            // Not in the GraphQL API; every device matches.
+            open_conflict: None,
         })
     }
 }
@@ -628,6 +638,12 @@ impl DaiDevice {
     /// Null if no operator set one, which is not the same as `NORMAL`.
     async fn criticality(&self) -> Option<DaiCriticality> {
         self.inner.criticality.map(Into::into)
+    }
+
+    /// The checks the device matches as of their last evaluation, in the
+    /// order of `DaiCheckKind`, without those that are off.
+    async fn checks(&self) -> Vec<DaiCheckKind> {
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 }
 
@@ -825,6 +841,7 @@ enum DaiSoftwareSource {
 
 /// A device in detail.
 struct DaiDeviceDetails {
+    customer_id: u32,
     inner: DaiDeviceDetail,
 }
 
@@ -927,6 +944,12 @@ impl DaiDeviceDetails {
         self.inner.criticality.map(Into::into)
     }
 
+    /// The checks the device matches as of their last evaluation, in the
+    /// order of `DaiCheckKind`, without those that are off.
+    async fn checks(&self) -> Vec<DaiCheckKind> {
+        self.inner.checks.iter().copied().map(Into::into).collect()
+    }
+
     /// The device version, incremented by every substantive change.
     async fn version(&self) -> StringNumber<u64> {
         StringNumber(self.inner.version)
@@ -998,13 +1021,29 @@ impl DaiDeviceDetails {
             .collect()
     }
 
-    /// The change history, in version order.
-    async fn changes(&self) -> Vec<DaiChangeEntry<'_>> {
-        self.inner
-            .changes
-            .iter()
+    /// The change history recorded under the current device id, in version
+    /// order. It leaves out that of devices merged into this one.
+    async fn changes(&self, ctx: &Context<'_>) -> Result<Vec<DaiChangeEntry>> {
+        let everything = DaiPageRequest {
+            from: None,
+            direction: DaiPageDirection::Forward,
+            limit: usize::MAX,
+        };
+        let store = crate::graphql::get_store(ctx)?;
+        let mut changes = store
+            .dai_device_changes(self.customer_id, self.inner.device, &everything)
+            .map_err(dai_refusal)?
+            .rows;
+        // The rest of the detail was read before; a later change is not part
+        // of it.
+        changes.retain(|change| {
+            change.device == self.inner.device && change.version <= self.inner.version
+        });
+        changes.sort_unstable_by_key(|change| change.version);
+        Ok(changes
+            .into_iter()
             .map(|inner| DaiChangeEntry { inner })
-            .collect()
+            .collect())
     }
 
     /// The old ids aliased to the device, ordered by time and then id.
@@ -1019,10 +1058,10 @@ impl DaiDeviceDetails {
 
 /// An IP address at a site.
 #[derive(SimpleObject)]
-struct DaiSiteIp {
+pub(super) struct DaiSiteIp {
     /// The site token.
-    site: String,
-    ip: String,
+    pub(super) site: String,
+    pub(super) ip: String,
 }
 
 /// A strong identifier of a device.
@@ -1103,7 +1142,9 @@ impl DaiIpHistoryEntry<'_> {
 
     /// The kind of the observation that started the binding.
     async fn evidence_kind(&self) -> Option<DaiObservationKind> {
-        self.inner.evidence_kind.map(Into::into)
+        self.inner
+            .evidence_kind
+            .and_then(|kind| kind.try_into().ok())
     }
 }
 
@@ -1177,12 +1218,12 @@ impl DaiSoftwareEntry<'_> {
 }
 
 /// An entry of a device's change history.
-struct DaiChangeEntry<'a> {
-    inner: &'a DaiDeviceChange,
+struct DaiChangeEntry {
+    inner: DaiDeviceChange,
 }
 
 #[Object(name = "DaiDeviceChange")]
-impl DaiChangeEntry<'_> {
+impl DaiChangeEntry {
     /// The device version the change made.
     async fn version(&self) -> StringNumber<u64> {
         StringNumber(self.inner.version)
@@ -1244,7 +1285,9 @@ impl DaiChangeEntry<'_> {
     /// The observation kind of a change an observation made.
     async fn observation_kind(&self) -> Option<DaiObservationKind> {
         match self.inner.source {
-            review_database::DaiChangeSource::Observation(kind) => kind.map(Into::into),
+            review_database::DaiChangeSource::Observation(kind) => {
+                kind.and_then(|kind| kind.try_into().ok())
+            }
             _ => None,
         }
     }
@@ -1430,8 +1473,10 @@ mod pack_change_tests {
     struct ChangeQuery(DaiDeviceChange);
     #[Object]
     impl ChangeQuery {
-        async fn change(&self) -> DaiChangeEntry<'_> {
-            DaiChangeEntry { inner: &self.0 }
+        async fn change(&self) -> DaiChangeEntry {
+            DaiChangeEntry {
+                inner: self.0.clone(),
+            }
         }
     }
 
@@ -1452,6 +1497,7 @@ mod pack_change_tests {
             Source::Observation(None),
         ] {
             let inner = DaiDeviceChange {
+                device: uuid::Uuid::nil(),
                 version: 1,
                 kind: review_database::DaiChangeKind::Changed,
                 related_device: None,

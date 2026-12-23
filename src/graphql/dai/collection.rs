@@ -310,13 +310,15 @@ impl DaiSiteCollectionEntry<'_> {
 
     /// The sensor and kind pairs of the site left out of the evidence gap
     /// because their first send has not finished.
-    async fn unsent_pairs(&self) -> Vec<DaiSensorKind> {
+    async fn unsent_pairs(&self) -> Result<Vec<DaiSensorKind>> {
         self.inner
             .unsent_pairs
             .iter()
-            .map(|(sensor, kind)| DaiSensorKind {
-                sensor: sensor.clone(),
-                kind: (*kind).into(),
+            .map(|(sensor, kind)| {
+                Ok(DaiSensorKind {
+                    sensor: sensor.clone(),
+                    kind: (*kind).try_into()?,
+                })
             })
             .collect()
     }
@@ -336,8 +338,8 @@ struct DaiReceiptEntry<'a> {
 
 #[Object(name = "DaiKindReceipt")]
 impl DaiReceiptEntry<'_> {
-    async fn kind(&self) -> DaiObservationKind {
-        self.inner.kind.into()
+    async fn kind(&self) -> Result<DaiObservationKind> {
+        Ok(self.inner.kind.try_into()?)
     }
 
     /// The latest time a send carrying observations of the kind finished for
@@ -390,8 +392,8 @@ struct DaiCursorEntry<'a> {
 
 #[Object(name = "DaiCursorLag")]
 impl DaiCursorEntry<'_> {
-    async fn kind(&self) -> DaiObservationKind {
-        self.inner.kind.into()
+    async fn kind(&self) -> Result<DaiObservationKind> {
+        Ok(self.inner.kind.try_into()?)
     }
 
     /// The slot boundary up to which every slot of the kind is stored.
@@ -416,8 +418,8 @@ impl DaiCatchupGapEntry<'_> {
         &self.inner.sensor
     }
 
-    async fn kind(&self) -> DaiObservationKind {
-        self.inner.kind.into()
+    async fn kind(&self) -> Result<DaiObservationKind> {
+        Ok(self.inner.kind.try_into()?)
     }
 
     async fn start(&self) -> Timestamp {

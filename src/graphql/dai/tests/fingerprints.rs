@@ -81,6 +81,8 @@ pub(super) fn fingerprinting(store: &Store, sensor: &str) -> Agent {
                 evidence_aging_secs: 86_400,
                 kerberos_preauth_realms: vec![],
                 coverage_alert_percent: None,
+                history_retention_days: None,
+                host_kinds: None,
             },
         )
         .unwrap();

@@ -585,6 +585,8 @@ fn set_enabled(store: &Store, enabled: bool) {
                 evidence_aging_secs: stored.evidence_aging_secs,
                 kerberos_preauth_realms: stored.kerberos_preauth_realms,
                 coverage_alert_percent: None,
+                history_retention_days: None,
+                host_kinds: None,
             },
         )
         .unwrap();
@@ -829,7 +831,7 @@ async fn arp_pair_is_reported_as_binding_evidence() {
     );
 }
 
-fn radius(time: i64, addr: &str, user: &str, device: Option<u8>) -> super::Seen {
+pub(super) fn radius(time: i64, addr: &str, user: &str, device: Option<u8>) -> super::Seen {
     super::Seen {
         first: time,
         last: time,
