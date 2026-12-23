@@ -12764,8 +12764,11 @@ type Query {
 	counted over the 24 hours up to the request.
 	
 	At most 256 networks are returned, the lowest coverage first, then the
-	larger `base`, then by network. A network with a `base` of 0 is left
-	out. A site the customer does not have gives an empty list.
+	larger `base`, then by network. A network whose addresses are all
+	`accountOnly` or `shared` has no coverage and comes after those that
+	have one. An address declared shared after it was last seen, and
+	resolved to a device then, is not counted in such a network. A site
+	the customer does not have gives an empty list.
 	"""
 	daiCoverageSubnets(		customerId: ID!,
 		"""

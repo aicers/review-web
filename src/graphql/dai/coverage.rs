@@ -4,11 +4,25 @@
 //! The embedding application runs the evaluations that store the counts of a
 //! day and move the alert; nothing here does.
 
+use std::{
+    collections::{BTreeMap, HashSet},
+    net::IpAddr,
+};
+
 use async_graphql::{Context, Object, Result, SimpleObject, StringNumber, types::ID};
+use ipnet::IpNet;
 use review_database as db;
 
 use super::{accessible_customer, dai_refusal, request_time, timestamp, utc_date};
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
+
+/// How long after its last sighting an IP is active, in nanoseconds: 24
+/// hours.
+const ACTIVE_AGE: i64 = 24 * 60 * 60 * 1_000_000_000;
+/// The prefix length of an `IPv4` network of a site.
+const V4_SUBNET_LEN: u8 = 24;
+/// The prefix length of an `IPv6` network of a site.
+const V6_SUBNET_LEN: u8 = 64;
 
 #[derive(Default)]
 pub(super) struct DaiCoverageQuery;
@@ -48,8 +62,11 @@ impl DaiCoverageQuery {
     /// counted over the 24 hours up to the request.
     ///
     /// At most 256 networks are returned, the lowest coverage first, then the
-    /// larger `base`, then by network. A network with a `base` of 0 is left
-    /// out. A site the customer does not have gives an empty list.
+    /// larger `base`, then by network. A network whose addresses are all
+    /// `accountOnly` or `shared` has no coverage and comes after those that
+    /// have one. An address declared shared after it was last seen, and
+    /// resolved to a device then, is not counted in such a network. A site
+    /// the customer does not have gives an empty list.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -63,8 +80,7 @@ impl DaiCoverageQuery {
         let customer_id = accessible_customer(ctx, &customer_id)?;
         let now = request_time(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        Ok(store
-            .dai_coverage_subnets(customer_id, &site, now)
+        Ok(site_subnets(&store, customer_id, &site, now)
             .map_err(dai_refusal)?
             .into_iter()
             .map(|subnet| DaiCoverageSubnet {
@@ -73,6 +89,93 @@ impl DaiCoverageQuery {
             })
             .collect())
     }
+}
+
+/// Returns the coverage of the networks of the customer's `site` at `now`:
+/// those the store returns, then those without a base, by network.
+///
+/// The store leaves out a network whose active IPs are all shared or account
+/// only. Its list is complete otherwise unless it is full, and then those
+/// networks, which come last, have no place in it anyway. So every active IP
+/// in a network the store does not name is shared or account only, and the
+/// declarations tell which.
+///
+/// The active IPs come from the IP device rows, which are those without a
+/// device binding at their last seen time. An account-only IP has none, and
+/// neither has a shared one seen since its declaration, which closes the
+/// binding. One not seen since may have had one, and no read of the store
+/// tells that it is active.
+///
+/// Each read has its own database snapshot. The store's networks are read
+/// after the IPs, so that an IP that comes to count in the base meanwhile is
+/// in one of them, and the site last, since the activity of a removed site
+/// stays for a while.
+fn site_subnets(
+    store: &db::Store,
+    customer_id: u32,
+    site: &str,
+    now: i64,
+) -> anyhow::Result<Vec<db::DaiSubnetCoverage>> {
+    let shared: HashSet<IpAddr> = store
+        .dai_shared_ips(customer_id)?
+        .entries
+        .into_iter()
+        .filter(|entry| entry.site == site && entry.declared_at <= now)
+        .map(|entry| entry.ip)
+        .collect();
+    let unbound = store.dai_ip_only_devices(
+        customer_id,
+        &db::DaiIpDeviceFilter {
+            sites: Some(vec![site.to_string()]),
+            network: None,
+            seen: Some(db::DaiTimeRange {
+                from: now.saturating_sub(ACTIVE_AGE),
+                to: now,
+            }),
+        },
+        &db::DaiPageRequest {
+            from: None,
+            direction: db::DaiPageDirection::Forward,
+            limit: usize::MAX,
+        },
+        now,
+    )?;
+    let mut subnets = store.dai_coverage_subnets(customer_id, site, now)?;
+    if subnets.len() >= db::DAI_COVERAGE_MAX_SUBNETS || store.dai_site(customer_id, site)?.is_none()
+    {
+        return Ok(subnets);
+    }
+
+    let with_base: HashSet<IpNet> = subnets.iter().map(|subnet| subnet.network).collect();
+    let mut without_base: BTreeMap<IpNet, db::DaiCoverageCounts> = BTreeMap::new();
+    for row in unbound.rows {
+        let network = subnet_of(row.ip)?;
+        if with_base.contains(&network) {
+            continue;
+        }
+        let counts = without_base.entry(network).or_default();
+        if shared.contains(&row.ip) {
+            counts.shared += 1;
+        } else {
+            counts.account_only += 1;
+        }
+    }
+    subnets.extend(
+        without_base
+            .into_iter()
+            .map(|(network, counts)| db::DaiSubnetCoverage { network, counts }),
+    );
+    subnets.truncate(db::DAI_COVERAGE_MAX_SUBNETS);
+    Ok(subnets)
+}
+
+/// Returns the network the coverage of `ip` counts in.
+fn subnet_of(ip: IpAddr) -> anyhow::Result<IpNet> {
+    let len = match ip {
+        IpAddr::V4(_) => V4_SUBNET_LEN,
+        IpAddr::V6(_) => V6_SUBNET_LEN,
+    };
+    Ok(IpNet::new(ip, len)?.trunc())
 }
 
 /// The coverage of a customer's sites.

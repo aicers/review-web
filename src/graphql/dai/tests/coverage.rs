@@ -145,19 +145,7 @@ fn observe_each_kind(store: &Store, agent: &mut Agent, site: &str) {
             }],
         )
         .unwrap();
-    store
-        .replace_dai_shared_ips(
-            CUSTOMER,
-            0,
-            &[DaiSharedIpEntry {
-                site: site.to_string(),
-                ip: ip("10.0.0.6"),
-                memo: String::new(),
-                owner_device: None,
-            }],
-            agent.at(4),
-        )
-        .unwrap();
+    share(store, site, &["10.0.0.6"], agent.at(4));
 }
 
 #[tokio::test]
@@ -198,7 +186,7 @@ async fn each_active_address_counts_by_what_it_resolves_to() {
         json!({ "daiCoverage": { "alertPercent": 50, "sites": sites } })
     );
 
-    // The lowest coverage first; one with no base is left out.
+    // The lowest coverage first, and one without a base last.
     assert_eq!(
         data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
         json!([
@@ -212,6 +200,7 @@ async fn each_active_address_counts_by_what_it_resolves_to() {
             { "network": "fd00::/64", "counts": counts(&json!({
                 "percent": 100, "base": "1", "resolved": "1", "dhcpv6": "1",
             })) },
+            { "network": "10.0.2.0/24", "counts": counts(&json!({ "accountOnly": "1" })) },
         ])
     );
     for other in [empty.as_str(), "nosuchst"] {
@@ -230,6 +219,155 @@ async fn each_active_address_counts_by_what_it_resolves_to() {
     assert_eq!(
         site_at(&schema, &site, last_seen + DAY + 1).await["counts"],
         counts(&json!({}))
+    );
+    let networks = data_at(&schema, &subnets(&site), last_seen + DAY).await;
+    assert_eq!(
+        networks["daiCoverageSubnets"][3],
+        json!({ "network": "10.0.2.0/24", "counts": counts(&json!({ "accountOnly": "1" })) })
+    );
+    assert_eq!(
+        data_at(&schema, &subnets(&site), last_seen + DAY + 1).await["daiCoverageSubnets"],
+        json!([])
+    );
+}
+
+/// Declares `addrs` of `site` shared at `time`, and nothing else.
+fn share(store: &Store, site: &str, addrs: &[&str], time: i64) {
+    let entries: Vec<_> = addrs
+        .iter()
+        .map(|addr| DaiSharedIpEntry {
+            site: site.to_string(),
+            ip: ip(addr),
+            memo: String::new(),
+            owner_device: None,
+        })
+        .collect();
+    let revision = store.dai_shared_ips(CUSTOMER).unwrap().revision;
+    store
+        .replace_dai_shared_ips(CUSTOMER, revision, &entries, time)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn networks_without_a_base_come_last_with_their_shared_and_account_only_addresses() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let other = {
+        let store = schema.store();
+        let time = agent.at(1);
+        let mut observations = vec![
+            radius(time, "10.0.3.1", "alice", None),
+            radius(time, "10.0.3.2", "bob", None),
+            radius(time, "fd00:0:0:1::1", "carol", None),
+            // Bound to a device until it is declared shared, and seen after.
+            ack(time, "10.0.2.1", 1),
+            // Bound, and not seen since its declaration.
+            ack(time, "10.0.4.1", 2),
+        ];
+        observations.extend(
+            [
+                "10.0.3.1",
+                "10.0.3.2",
+                "10.0.3.3",
+                "10.0.2.1",
+                "fd00:0:0:1::1",
+                "fd00:0:0:1::2",
+                "10.0.9.1",
+            ]
+            .map(|addr| activity(agent.at(2), agent.at(4), addr)),
+        );
+        observations.push(activity(agent.at(1), agent.at(2), "10.0.4.1"));
+        agent.send(&store, observations);
+        agent.reach(
+            &store,
+            &[Kind::DhcpLease, Kind::RadiusSession, Kind::IpActivity],
+            agent.at(10),
+        );
+        apply_all(&store);
+        share(
+            &store,
+            &site,
+            // Nothing was seen at 10.0.8.1.
+            &[
+                "10.0.2.1",
+                "10.0.3.3",
+                "10.0.4.1",
+                "10.0.8.1",
+                "fd00:0:0:1::2",
+            ],
+            agent.at(3),
+        );
+        store.create_dai_site(CUSTOMER, "Other", &[]).unwrap()
+    };
+    let now = agent.at(5);
+    assert_eq!(
+        site_at(&schema, &site, now).await["counts"],
+        counts(&json!({
+            "percent": 0, "base": "1", "unresolved": "1", "accountOnly": "3", "shared": "4",
+        }))
+    );
+    // 10.0.4.1 counts in the site only.
+    assert_eq!(
+        data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
+        json!([
+            { "network": "10.0.9.0/24", "counts": counts(&json!({
+                "percent": 0, "base": "1", "unresolved": "1",
+            })) },
+            { "network": "10.0.2.0/24", "counts": counts(&json!({ "shared": "1" })) },
+            { "network": "10.0.3.0/24", "counts": counts(&json!({
+                "accountOnly": "2", "shared": "1",
+            })) },
+            { "network": "fd00:0:0:1::/64", "counts": counts(&json!({
+                "accountOnly": "1", "shared": "1",
+            })) },
+        ])
+    );
+    assert_eq!(
+        data_at(&schema, &subnets(&other), now).await["daiCoverageSubnets"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn at_most_256_networks_are_returned_and_those_without_a_base_give_way() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let now = agent.at(5);
+    let unresolved = |agent: &Agent, n: usize| {
+        activity(
+            agent.at(2),
+            agent.at(3),
+            &format!("10.1.{}.1", u8::try_from(n).unwrap()),
+        )
+    };
+    let pool = ["10.0.1.1", "10.0.2.1"];
+    let mut seen: Vec<_> = (0..255).map(|n| unresolved(&agent, n)).collect();
+    seen.extend(pool.map(|addr| activity(agent.at(2), agent.at(3), addr)));
+    seen.extend(pool.map(|addr| radius(agent.at(1), addr, "alice", None)));
+    agent.send(&schema.store(), seen);
+    apply_all(&schema.store());
+    let last = |found: Value| {
+        let networks = found["daiCoverageSubnets"].as_array().unwrap().clone();
+        assert_eq!(networks.len(), 256);
+        networks[255].clone()
+    };
+    assert_eq!(
+        last(data_at(&schema, &subnets(&site), now).await),
+        json!({ "network": "10.0.1.0/24", "counts": counts(&json!({ "accountOnly": "1" })) })
+    );
+
+    let more = Seen {
+        first: agent.at(5),
+        last: agent.at(5),
+        ..unresolved(&agent, 255)
+    };
+    agent.send(&schema.store(), vec![more]);
+    apply_all(&schema.store());
+    assert_eq!(
+        last(data_at(&schema, &subnets(&site), now).await),
+        json!({ "network": "10.1.255.0/24", "counts": counts(&json!({
+            "percent": 0, "base": "1", "unresolved": "1",
+        })) })
     );
 }
 
