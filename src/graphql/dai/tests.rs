@@ -12,9 +12,11 @@
 mod access;
 mod accounts;
 mod active_query;
+mod checks;
 mod classification;
 mod collection;
 mod context;
+mod coverage;
 mod devices;
 mod fingerprints;
 mod operator;
@@ -234,6 +236,8 @@ pub(super) fn enable(store: &Store, customer: u32) {
                 evidence_aging_secs: 180 * 86_400,
                 kerberos_preauth_realms: vec![REALM.to_string()],
                 coverage_alert_percent: None,
+                history_retention_days: None,
+                host_kinds: None,
             },
         )
         .unwrap();
@@ -471,9 +475,38 @@ pub(super) fn default_site(store: &Store, customer: u32) -> String {
 /// waiting. A row's key ends with its effective time, an `i64` written
 /// big-endian with its sign bit flipped; its value is left as it is.
 pub(super) async fn after(schema: TestSchema, elapsed: i64) -> TestSchema {
-    const STATES_DIRECTORY: &str = "states.db";
     const SENSOR_SITES: &str = "dai sensor sites";
     const SIGN_BIT: u64 = 1 << 63;
+
+    edited(schema, |db| {
+        let sensor_sites = db.cf_handle(SENSOR_SITES).unwrap();
+        let rows: Vec<RawRow> = db
+            .iterator_cf(sensor_sites, rocksdb::IteratorMode::Start)
+            .map(Result::unwrap)
+            .collect();
+        for (key, _) in &rows {
+            db.delete_cf(sensor_sites, key).unwrap();
+        }
+        for (key, value) in rows {
+            let (prefix, time) = key.split_at(key.len() - 8);
+            let time = u64::from_be_bytes(time.try_into().unwrap()) ^ SIGN_BIT;
+            let time = i64::from_be_bytes(time.to_be_bytes()) - elapsed;
+            let time = u64::from_be_bytes(time.to_be_bytes()) ^ SIGN_BIT;
+            let mut moved = prefix.to_vec();
+            moved.extend_from_slice(&time.to_be_bytes());
+            db.put_cf(sensor_sites, moved, value).unwrap();
+        }
+    })
+    .await
+}
+
+/// Closes the store of `schema`, changes its database by `edit`, and opens
+/// it again.
+pub(super) async fn edited(
+    schema: TestSchema,
+    edit: impl FnOnce(&rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>),
+) -> TestSchema {
+    const STATES_DIRECTORY: &str = "states.db";
 
     let TestSchema {
         dir,
@@ -495,23 +528,7 @@ pub(super) async fn after(schema: TestSchema, elapsed: i64) -> TestSchema {
             column_families,
         )
         .unwrap();
-        let sensor_sites = db.cf_handle(SENSOR_SITES).unwrap();
-        let rows: Vec<RawRow> = db
-            .iterator_cf(sensor_sites, rocksdb::IteratorMode::Start)
-            .map(Result::unwrap)
-            .collect();
-        for (key, _) in &rows {
-            db.delete_cf(sensor_sites, key).unwrap();
-        }
-        for (key, value) in rows {
-            let (prefix, time) = key.split_at(key.len() - 8);
-            let time = u64::from_be_bytes(time.try_into().unwrap()) ^ SIGN_BIT;
-            let time = i64::from_be_bytes(time.to_be_bytes()) - elapsed;
-            let time = u64::from_be_bytes(time.to_be_bytes()) ^ SIGN_BIT;
-            let mut moved = prefix.to_vec();
-            moved.extend_from_slice(&time.to_be_bytes());
-            db.put_cf(sensor_sites, moved, value).unwrap();
-        }
+        edit(&db);
     }
     TestSchema::new_in(
         std::sync::Arc::new(crate::graphql::MockAgentManager {}),
@@ -592,11 +609,28 @@ fn new_observation_kinds_convert_both_ways_and_keep_their_graphql_names() {
             "DHCPV6_LEASE",
         ),
     ] {
-        assert_eq!(super::DaiObservationKind::from(kind), gql);
+        assert_eq!(super::DaiObservationKind::try_from(kind).unwrap(), gql);
         assert_eq!(Kind::from(gql), kind);
         assert_eq!(
             gql.to_value(),
             async_graphql::Value::Enum(async_graphql::Name::new(name))
+        );
+    }
+}
+
+#[test]
+fn the_kinds_of_host_evidence_are_not_in_the_api() {
+    for kind in [
+        Kind::DcLog,
+        Kind::WindowsLogon,
+        Kind::LinuxLogon,
+        Kind::HostState,
+        Kind::EndpointReport,
+    ] {
+        let error = super::DaiObservationKind::try_from(kind).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("the API has no observation kind {kind:?}")
         );
     }
 }

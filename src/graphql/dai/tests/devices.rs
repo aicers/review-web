@@ -600,6 +600,70 @@ async fn the_detail_follows_an_old_id_and_marks_services_not_seen() {
     assert!(error.message.contains("desk-01"), "{}", error.message);
 }
 
+#[tokio::test]
+async fn changes_are_those_of_the_device_itself_in_version_order() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    let (first, second) = {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(agent.at(1), "10.0.0.1", 1),
+                ack(agent.at(1), "10.0.0.2", 2),
+                // The later of the changes of the first device by time, but
+                // not by version.
+                named_ack(agent.at(50), "10.0.0.1", 1, "desk-01"),
+                named_ack(agent.at(50), "10.0.0.2", 2, "desk-02"),
+            ],
+        );
+        agent.reach(&store, &[Kind::DhcpLease], agent.at(60));
+        apply_all(&store);
+        (device_of_mac(&store, 1), device_of_mac(&store, 2))
+    };
+    let query = |device: &str| {
+        format!(
+            r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{device}") {{
+                version changes {{ version kind relatedDeviceId time source observationKind }}
+            }} }}"#
+        )
+    };
+    let before = data_at(&schema, &query(&first), agent.at(55)).await;
+    let absorbed = data_at(&schema, &query(&second), agent.at(55)).await;
+    assert!(
+        absorbed["daiDevice"]["changes"].as_array().unwrap().len() > 1,
+        "{absorbed}"
+    );
+    data(
+        &schema,
+        &format!(
+            r#"mutation {{ mergeDaiDevices(customerId: "{CUSTOMER}", survivor: "{first}", others: ["{second}"]) }}"#
+        ),
+    )
+    .await;
+
+    // An old id gives the same as the current one.
+    for asked in [&first, &second] {
+        let value = data_at(&schema, &query(asked), agent.at(55)).await;
+        let device = &value["daiDevice"];
+        let changes = device["changes"].as_array().unwrap();
+        let (merge, kept) = changes.split_last().unwrap();
+        assert_eq!(kept, before["daiDevice"]["changes"].as_array().unwrap());
+        assert_eq!(merge["kind"], "MERGED");
+        assert_eq!(merge["source"], "OPERATOR");
+        assert_eq!(merge["version"], device["version"]);
+        let versions: Vec<u64> = changes
+            .iter()
+            .map(|change| change["version"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert!(versions.is_sorted(), "{versions:?}");
+        let time = |change: &Value| -> jiff::Timestamp {
+            change["time"].as_str().unwrap().parse().unwrap()
+        };
+        assert!(time(merge) < time(kept.last().unwrap()), "{value}");
+    }
+}
+
 fn search(text: &str) -> String {
     format!(
         r#"{{ daiSearch(customerId: "{CUSTOMER}", text: {text:?}) {{
@@ -736,6 +800,8 @@ async fn detail_exposes_fingerprints_attributes_and_each_name_source() {
                     evidence_aging_secs: 86_400,
                     kerberos_preauth_realms: vec![],
                     coverage_alert_percent: None,
+                    history_retention_days: None,
+                    host_kinds: None,
                 },
             )
             .unwrap();

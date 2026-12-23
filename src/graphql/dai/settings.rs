@@ -1,7 +1,7 @@
 //! The device identification settings of each customer.
 
 use async_graphql::{Context, InputObject, Object, Result, SimpleObject, StringNumber, types::ID};
-use review_database::{DaiSettings, DaiSettingsUpdate};
+use review_database::{DaiConfigError, DaiSettings, DaiSettingsUpdate};
 
 use super::{DaiObservationKind, accessible_customer, dai_refusal, timestamp};
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
@@ -16,7 +16,8 @@ impl DaiSettingsQuery {
     ///
     /// A customer whose settings were never written reads as disabled, never
     /// enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
-    /// days of evidence aging, no realm and both revisions 0. The nine
+    /// days of evidence aging, no realm, a coverage alert below 50 percent
+    /// and both revisions 0. The nine
     /// settable observation kinds are enabled except `SYN_FINGERPRINT`, all
     /// with null `enabledAt`. One id the caller is not a member of refuses
     /// the whole call with `Forbidden`.
@@ -51,12 +52,14 @@ pub(super) struct DaiSettingsMutation;
 impl DaiSettingsMutation {
     /// Replaces every settable device identification setting of the customer
     /// with `input`, given the stored settings `revision`, and returns the
-    /// stored settings with the new revision.
+    /// stored settings with the new revision. Only `coverageAlertPercent`
+    /// keeps its stored value when it is left out or null.
     ///
     /// The customer is left with a stored default site. Turning
     /// `deviceAccountIdentification` on records the time of the write as the
     /// last-enabled time; turning it off keeps it. A multiplier or a time of
-    /// 0, or an empty realm name, is refused. A `revision` other than the
+    /// 0, an empty realm name, or a `coverageAlertPercent` outside 0 to 100,
+    /// is refused and changes nothing. A `revision` other than the
     /// stored one is refused with the error code `STALE_REVISION`, whose
     /// `storedRevision` extension holds the stored revision.
     ///
@@ -79,6 +82,13 @@ impl DaiSettingsMutation {
     ) -> Result<DaiCustomerSettings> {
         let (customer_id, _lock, _send, store) =
             super::writable_customer_gated(ctx, &customer_id).await?;
+        let coverage_alert_percent = input
+            .coverage_alert_percent
+            .map(u8::try_from)
+            .transpose()
+            .map_err(|_| DaiConfigError::InvalidSettings {
+                field: "coverage_alert_percent",
+            })?;
         let update = DaiSettingsUpdate {
             observation_kinds: input
                 .observation_kinds
@@ -90,8 +100,10 @@ impl DaiSettingsMutation {
             no_lease_inactivity_secs: input.no_lease_inactivity_secs.0,
             evidence_aging_secs: input.evidence_aging_secs.0,
             kerberos_preauth_realms: input.kerberos_preauth_realms,
-            // Not in the GraphQL API; the stored threshold stays.
-            coverage_alert_percent: None,
+            coverage_alert_percent,
+            // Not in the GraphQL API; the stored values stay.
+            history_retention_days: None,
+            host_kinds: None,
         };
         let inner = store
             .set_dai_settings(customer_id, revision.0, &update)
@@ -148,16 +160,25 @@ impl DaiCustomerSettings {
     }
 
     /// The nine settable observation kinds, in kind number order.
-    async fn observation_kinds(&self) -> Vec<DaiObservationKindSetting> {
+    async fn observation_kinds(&self) -> Result<Vec<DaiObservationKindSetting>> {
         self.inner
             .observation_kinds
             .iter()
-            .map(|setting| DaiObservationKindSetting {
-                kind: setting.kind.into(),
-                enabled: setting.enabled,
-                enabled_at: setting.enabled_at.map(timestamp),
+            .map(|setting| {
+                Ok(DaiObservationKindSetting {
+                    kind: setting.kind.try_into()?,
+                    enabled: setting.enabled,
+                    enabled_at: setting.enabled_at.map(timestamp),
+                })
             })
             .collect()
+    }
+
+    /// The percent below which the coverage of a site is low, 0 to 100: 50
+    /// for a customer that never set it. 0 turns the coverage alert off. See
+    /// `daiCoverage` for when the alert opens and closes.
+    async fn coverage_alert_percent(&self) -> u8 {
+        self.inner.coverage_alert_percent
     }
 
     /// The settings revision, incremented by every settings write.
@@ -191,6 +212,16 @@ struct DaiCustomerSettingsInput {
     /// The Kerberos realms confirmed to enforce pre-authentication; each
     /// non-empty.
     kerberos_preauth_realms: Vec<String>,
+    /// The percent below which the coverage of a site is low, 0 to 100; 0
+    /// turns the coverage alert off. Left out or null, the stored value
+    /// stays.
+    ///
+    /// Changing it forgets the coverage alerts and the evaluations counted so
+    /// far, and so does turning device identification on. If the coverage is
+    /// still low, the alert opens again only after three new evaluations.
+    // Wider than its limits, so that every number outside them gets the same
+    // refusal.
+    coverage_alert_percent: Option<i64>,
 }
 
 /// The collection setting of one new observation kind.

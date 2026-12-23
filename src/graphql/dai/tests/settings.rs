@@ -1,5 +1,6 @@
 //! The device identification settings of a customer.
 
+use review_protocol::types::DaiObservationKind as Kind;
 use serde_json::json;
 
 use super::{CUSTOMER, OTHER, code, data, extension, refused, sensor, wall_clock};
@@ -7,7 +8,7 @@ use crate::graphql::TestSchema;
 
 const FIELDS: &str = "customerId deviceAccountIdentification lastEnabledTime \
     inactivityMultiplier noLeaseInactivitySecs evidenceAgingSecs kerberosPreauthRealms \
-    revision relayRevision observationKinds { kind enabled enabledAt }";
+    coverageAlertPercent revision relayRevision observationKinds { kind enabled enabledAt }";
 
 fn update(revision: u64, enabled: bool, realms: &str) -> String {
     format!(
@@ -40,6 +41,7 @@ async fn settings_never_written_read_as_the_defaults_in_order() {
             "noLeaseInactivitySecs": "86400",
             "evidenceAgingSecs": "15552000",
             "kerberosPreauthRealms": [],
+            "coverageAlertPercent": 50,
             "revision": "0",
             "relayRevision": "0",
             "observationKinds": [
@@ -273,14 +275,11 @@ async fn invalid_kind_lists_do_not_write_settings_or_revision() {
     }
 }
 
-#[tokio::test]
-async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
-    const PERCENT: u8 = 35;
-    let schema = TestSchema::new().await;
-    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
-    assert_ne!(stored.coverage_alert_percent, PERCENT);
-    schema
-        .store()
+/// Writes the default settings of [`CUSTOMER`] with `coverage_alert_percent`,
+/// 200 days of history and only one host kind on.
+fn store_settings_of_the_store(store: &review_database::Store, coverage_alert_percent: u8) {
+    let stored = store.dai_settings(CUSTOMER).unwrap();
+    store
         .set_dai_settings(
             CUSTOMER,
             stored.revision,
@@ -291,14 +290,73 @@ async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
                 no_lease_inactivity_secs: stored.no_lease_inactivity_secs,
                 evidence_aging_secs: stored.evidence_aging_secs,
                 kerberos_preauth_realms: Vec::new(),
-                coverage_alert_percent: Some(PERCENT),
+                coverage_alert_percent: Some(coverage_alert_percent),
+                history_retention_days: Some(200),
+                host_kinds: Some(vec![Kind::DcLog]),
             },
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
+    let schema = TestSchema::new().await;
+    store_settings_of_the_store(&schema.store(), 35);
+    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
 
     data(&schema, &update(1, true, r#"["CORP.EXAMPLE"]"#)).await;
     let updated = schema.store().dai_settings(CUSTOMER).unwrap();
     assert_eq!(updated.revision, 2);
     assert_eq!(updated.inactivity_multiplier, 3);
-    assert_eq!(updated.coverage_alert_percent, PERCENT);
+    assert_eq!(updated.history_retention_days, 200);
+    assert_eq!(updated.host_kinds, stored.host_kinds);
+    assert_eq!(updated.enabled_host_kinds(), [Kind::DcLog]);
+}
+
+fn with_percent(revision: u64, percent: &str) -> String {
+    update(revision, true, "[]").replace(
+        "observationKinds: []",
+        &format!("observationKinds: [], coverageAlertPercent: {percent}"),
+    )
+}
+
+#[tokio::test]
+async fn the_coverage_alert_percent_is_kept_unless_given_and_is_0_to_100() {
+    let schema = TestSchema::new().await;
+    let percent = |value: &serde_json::Value| {
+        value["updateDaiCustomerSettings"]["coverageAlertPercent"].clone()
+    };
+    store_settings_of_the_store(&schema.store(), 35);
+
+    // Left out, null, and a variable that is declared but not sent.
+    let value = data(&schema, &update(1, true, "[]")).await;
+    assert_eq!(percent(&value), json!(35));
+    let value = data(&schema, &with_percent(2, "null")).await;
+    assert_eq!(percent(&value), json!(35));
+    let unsent = with_percent(3, "$percent").replace("mutation {", "mutation($percent: Int) {");
+    let value = data(&schema, &unsent).await;
+    assert_eq!(percent(&value), json!(35));
+
+    let mut revision = 4;
+    for accepted in [0, 100, 1] {
+        let value = data(&schema, &with_percent(revision, &accepted.to_string())).await;
+        assert_eq!(percent(&value), json!(accepted));
+        let read = data(&schema, &settings_query(&[CUSTOMER])).await;
+        assert_eq!(
+            read["daiCustomerSettings"][0],
+            value["updateDaiCustomerSettings"]
+        );
+        revision += 1;
+    }
+
+    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
+    for outside in ["-1", "101", "256", "300", "-9999999999"] {
+        let error = refused(&schema, &with_percent(revision, outside)).await;
+        assert_eq!(
+            error.message,
+            "the DAI setting coverage_alert_percent is out of range, empty or repeats a value",
+            "{outside}"
+        );
+        assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
+    }
 }

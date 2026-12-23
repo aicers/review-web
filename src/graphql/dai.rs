@@ -1,10 +1,12 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
 //! customer, point-in-time resolve, the device list and the IP device rows,
 //! the device detail and search, the operator device operations, the tags,
-//! owner, criticality and memo operators give devices, the collection status
-//! and the candidate unregistered ranges, account reads and edits, device
-//! machine account marks and `NetBIOS` realm mappings, the unknown
-//! fingerprints with their labels and export, and the shared-IP candidates.
+//! owner, criticality and memo operators give devices, the checks with their
+//! settings and matches, the share of active IPs that resolve to a device,
+//! the collection status and the candidate unregistered ranges, account reads
+//! and edits, device machine account marks and `NetBIOS` realm mappings, the
+//! unknown fingerprints with their labels and export, and the shared-IP
+//! candidates.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -22,9 +24,11 @@
 
 mod account;
 mod active_query;
+mod check;
 mod classification;
 mod collection;
 mod context;
+mod coverage;
 mod device;
 mod fingerprint;
 mod netbios;
@@ -49,6 +53,7 @@ use async_graphql::{
     types::ID,
 };
 use review_database::{DaiConfigError, DaiDeviceError, DaiResolveError, Store};
+use review_protocol::types::DaiObservationKind as ObservationKind;
 
 pub(super) use self::unechoed::UnechoedCriticalityExtension;
 use super::customer_access::check_customer_membership;
@@ -90,6 +95,8 @@ pub(super) struct DaiQuery(
     resolve::DaiResolveQuery,
     device::DaiDeviceQuery,
     context::DaiContextQuery,
+    check::DaiCheckQuery,
+    coverage::DaiCoverageQuery,
     account::DaiAccountQuery,
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
@@ -105,6 +112,7 @@ pub(super) struct DaiMutation(
     site::DaiSiteMutation,
     operator::DaiOperatorMutation,
     context::DaiContextMutation,
+    check::DaiCheckMutation,
     account::DaiAccountMutation,
     netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
@@ -113,7 +121,6 @@ pub(super) struct DaiMutation(
 
 /// The kind of a DAI observation.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_protocol::types::DaiObservationKind")]
 enum DaiObservationKind {
     DhcpLease,
     DhcpServer,
@@ -133,6 +140,67 @@ enum DaiObservationKind {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+}
+
+/// A kind of evidence the API does not have: one taken from the records of
+/// endpoints, which no observation of a sensor has.
+#[derive(Debug, thiserror::Error)]
+#[error("the API has no observation kind {0:?}")]
+struct UnlistedObservationKind(ObservationKind);
+
+impl TryFrom<ObservationKind> for DaiObservationKind {
+    type Error = UnlistedObservationKind;
+
+    fn try_from(kind: ObservationKind) -> Result<Self, Self::Error> {
+        Ok(match kind {
+            ObservationKind::DhcpLease => Self::DhcpLease,
+            ObservationKind::DhcpServer => Self::DhcpServer,
+            ObservationKind::Kerberos => Self::Kerberos,
+            ObservationKind::Ntlm => Self::Ntlm,
+            ObservationKind::Service => Self::Service,
+            ObservationKind::SoftwareString => Self::SoftwareString,
+            ObservationKind::DnsName => Self::DnsName,
+            ObservationKind::IpActivity => Self::IpActivity,
+            ObservationKind::DhcpFingerprint => Self::DhcpFingerprint,
+            ObservationKind::AccountString => Self::AccountString,
+            ObservationKind::MdnsAdvert => Self::MdnsAdvert,
+            ObservationKind::ArpPair => Self::ArpPair,
+            ObservationKind::SynFingerprint => Self::SynFingerprint,
+            ObservationKind::RadiusSession => Self::RadiusSession,
+            ObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
+            ObservationKind::SsdpAdvert => Self::SsdpAdvert,
+            ObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+            ObservationKind::DcLog
+            | ObservationKind::WindowsLogon
+            | ObservationKind::LinuxLogon
+            | ObservationKind::HostState
+            | ObservationKind::EndpointReport => return Err(UnlistedObservationKind(kind)),
+        })
+    }
+}
+
+impl From<DaiObservationKind> for ObservationKind {
+    fn from(kind: DaiObservationKind) -> Self {
+        match kind {
+            DaiObservationKind::DhcpLease => Self::DhcpLease,
+            DaiObservationKind::DhcpServer => Self::DhcpServer,
+            DaiObservationKind::Kerberos => Self::Kerberos,
+            DaiObservationKind::Ntlm => Self::Ntlm,
+            DaiObservationKind::Service => Self::Service,
+            DaiObservationKind::SoftwareString => Self::SoftwareString,
+            DaiObservationKind::DnsName => Self::DnsName,
+            DaiObservationKind::IpActivity => Self::IpActivity,
+            DaiObservationKind::DhcpFingerprint => Self::DhcpFingerprint,
+            DaiObservationKind::AccountString => Self::AccountString,
+            DaiObservationKind::MdnsAdvert => Self::MdnsAdvert,
+            DaiObservationKind::ArpPair => Self::ArpPair,
+            DaiObservationKind::SynFingerprint => Self::SynFingerprint,
+            DaiObservationKind::RadiusSession => Self::RadiusSession,
+            DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
+            DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
+            DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+        }
+    }
 }
 
 /// The operator's verdict on a device.
@@ -415,24 +483,7 @@ where
 /// passing every other error through with its context.
 fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     let error = match error.downcast::<review_database::DaiActiveQueryError>() {
-        Ok(review_database::DaiActiveQueryError::StaleRevision { stored }) => {
-            return stale_revision(stored);
-        }
-        Ok(review_database::DaiActiveQueryError::RangesOverlap { ranges }) => {
-            return async_graphql::Error::new("active query ranges overlap").extend_with(
-                |_, extensions| {
-                    extensions.set("code", ACTIVE_QUERY_RANGES_OVERLAP);
-                    extensions.set(
-                        "ranges",
-                        ranges
-                            .into_iter()
-                            .map(|range| range.to_string())
-                            .collect::<Vec<_>>(),
-                    );
-                },
-            );
-        }
-        Ok(refusal) => return refusal.to_string().into(),
+        Ok(refusal) => return active_query_refusal(refusal),
         Err(error) => error,
     };
     let error = match error.downcast::<review_database::DaiAccountError>() {
@@ -440,6 +491,10 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
             return stale_revision(stored);
         }
         Ok(refusal) => return refusal.to_string().into(),
+        Err(error) => error,
+    };
+    let error = match error.downcast::<review_database::DaiCheckError>() {
+        Ok(refusal) => return check::check_refusal(&refusal),
         Err(error) => error,
     };
     let error = match error.downcast::<DaiConfigError>() {
@@ -511,6 +566,27 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     match error.downcast::<DaiResolveError>() {
         Ok(refusal) => refusal.to_string().into(),
         Err(error) => format!("{error:#}").into(),
+    }
+}
+
+/// Returns the error of a refused write of active query settings.
+fn active_query_refusal(refusal: review_database::DaiActiveQueryError) -> async_graphql::Error {
+    match refusal {
+        review_database::DaiActiveQueryError::StaleRevision { stored } => stale_revision(stored),
+        review_database::DaiActiveQueryError::RangesOverlap { ranges } => coded(
+            "active query ranges overlap".to_string(),
+            ACTIVE_QUERY_RANGES_OVERLAP,
+        )
+        .extend_with(|_, extensions| {
+            extensions.set(
+                "ranges",
+                ranges
+                    .into_iter()
+                    .map(|range| range.to_string())
+                    .collect::<Vec<_>>(),
+            );
+        }),
+        refusal => refusal.to_string().into(),
     }
 }
 

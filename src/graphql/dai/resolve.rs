@@ -11,7 +11,8 @@ use review_database::{
 use super::account::DaiAccountKind;
 use super::classification::DaiResolvedClassification;
 use super::{
-    DaiObservationKind, accessible_customer, dai_refusal, nanos, parse_ip, request_time, timestamp,
+    DaiObservationKind, ObservationKind, UnlistedObservationKind, accessible_customer, dai_refusal,
+    nanos, parse_ip, request_time, timestamp,
 };
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
@@ -179,7 +180,9 @@ enum DaiResolveItemErrorCode {
     SiteAndSensors,
     /// The sensors do not agree on one site at the time or over the window.
     SiteAmbiguous,
-    /// The item has no site token and the customer has no site at all.
+    /// The item has no site token and no site can be chosen for it: the
+    /// customer has no site at all, or is multi-site and `sensors` holds an
+    /// endpoint id whose site is not known.
     NoSite,
     /// The window's `from` is after its `to`.
     InvertedWindow,
@@ -268,32 +271,32 @@ enum DaiEvidenceSource {
     OperatorFixedIp,
 }
 
-impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
-    fn from(source: review_database::DaiEvidenceSource) -> Self {
-        use review_protocol::types::DaiObservationKind as Kind;
+impl TryFrom<review_database::DaiEvidenceSource> for DaiEvidenceSource {
+    type Error = UnlistedObservationKind;
 
-        match source {
+    fn try_from(source: review_database::DaiEvidenceSource) -> Result<Self, Self::Error> {
+        Ok(match source {
             review_database::DaiEvidenceSource::OperatorFixedIp => Self::OperatorFixedIp,
-            review_database::DaiEvidenceSource::Observation(kind) => match kind {
-                Kind::DhcpLease => Self::DhcpLease,
-                Kind::DhcpServer => Self::DhcpServer,
-                Kind::Kerberos => Self::Kerberos,
-                Kind::Ntlm => Self::Ntlm,
-                Kind::Service => Self::Service,
-                Kind::SoftwareString => Self::SoftwareString,
-                Kind::DnsName => Self::DnsName,
-                Kind::IpActivity => Self::IpActivity,
-                Kind::DhcpFingerprint => Self::DhcpFingerprint,
-                Kind::AccountString => Self::AccountString,
-                Kind::MdnsAdvert => Self::MdnsAdvert,
-                Kind::ArpPair => Self::ArpPair,
-                Kind::SynFingerprint => Self::SynFingerprint,
-                Kind::RadiusSession => Self::RadiusSession,
-                Kind::NbnsLlmnrName => Self::NbnsLlmnrName,
-                Kind::SsdpAdvert => Self::SsdpAdvert,
-                Kind::Dhcpv6Lease => Self::Dhcpv6Lease,
+            review_database::DaiEvidenceSource::Observation(kind) => match kind.try_into()? {
+                DaiObservationKind::DhcpLease => Self::DhcpLease,
+                DaiObservationKind::DhcpServer => Self::DhcpServer,
+                DaiObservationKind::Kerberos => Self::Kerberos,
+                DaiObservationKind::Ntlm => Self::Ntlm,
+                DaiObservationKind::Service => Self::Service,
+                DaiObservationKind::SoftwareString => Self::SoftwareString,
+                DaiObservationKind::DnsName => Self::DnsName,
+                DaiObservationKind::IpActivity => Self::IpActivity,
+                DaiObservationKind::DhcpFingerprint => Self::DhcpFingerprint,
+                DaiObservationKind::AccountString => Self::AccountString,
+                DaiObservationKind::MdnsAdvert => Self::MdnsAdvert,
+                DaiObservationKind::ArpPair => Self::ArpPair,
+                DaiObservationKind::SynFingerprint => Self::SynFingerprint,
+                DaiObservationKind::RadiusSession => Self::RadiusSession,
+                DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
+                DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
+                DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
             },
-        }
+        })
     }
 }
 
@@ -406,11 +409,11 @@ impl DaiResolveSubject {
 
     /// The distinct sources of the bindings and the fixed IP that decided
     /// the answer; empty for an IP subject.
-    async fn evidence_sources(&self) -> Vec<DaiEvidenceSource> {
+    async fn evidence_sources(&self) -> Result<Vec<DaiEvidenceSource>> {
         self.inner
             .evidence_sources
             .iter()
-            .map(|source| (*source).into())
+            .map(|source| Ok((*source).try_into()?))
             .collect()
     }
 
@@ -569,7 +572,9 @@ impl DaiResolveBinding<'_> {
 
     /// The kind of the observation that started the binding.
     async fn evidence_kind(&self) -> Option<DaiObservationKind> {
-        self.inner.evidence_kind.map(Into::into)
+        self.inner
+            .evidence_kind
+            .and_then(|kind| kind.try_into().ok())
     }
 
     /// Up to 10 evidence rows at the address last seen within the binding
@@ -591,8 +596,8 @@ struct DaiResolveEvidence<'a> {
 
 #[Object(name = "DaiEvidenceRef")]
 impl DaiResolveEvidence<'_> {
-    async fn kind(&self) -> DaiObservationKind {
-        self.inner.kind.into()
+    async fn kind(&self) -> Result<DaiObservationKind> {
+        Ok(self.inner.kind.try_into()?)
     }
 
     async fn time(&self) -> Timestamp {
@@ -633,7 +638,7 @@ impl From<&DaiGapCause> for DaiEvidenceGapCause {
                 Self::AfterComparedTime(DaiAfterComparedTime {
                     sensor: sensor.clone(),
                     value,
-                    kind: kind.map(Into::into),
+                    kind,
                     time: *time,
                 })
             }
@@ -644,7 +649,7 @@ impl From<&DaiGapCause> for DaiEvidenceGapCause {
                 end,
             } => Self::SkippedByCatchup(DaiSkippedByCatchup {
                 sensor: sensor.clone(),
-                kind: (*kind).into(),
+                kind: *kind,
                 start: *start,
                 end: *end,
             }),
@@ -671,7 +676,7 @@ enum DaiComparedValueKind {
 struct DaiAfterComparedTime {
     sensor: String,
     value: DaiComparedValueKind,
-    kind: Option<DaiObservationKind>,
+    kind: Option<ObservationKind>,
     time: i64,
 }
 
@@ -690,7 +695,7 @@ impl DaiAfterComparedTime {
     /// The observation kind of a cursor or an earliest pending slot; null
     /// for the other values.
     async fn kind(&self) -> Option<DaiObservationKind> {
-        self.kind
+        self.kind.and_then(|kind| kind.try_into().ok())
     }
 
     /// The compared time.
@@ -703,7 +708,7 @@ impl DaiAfterComparedTime {
 /// kind skipped by the catch-up limit, `[start, end)`.
 struct DaiSkippedByCatchup {
     sensor: String,
-    kind: DaiObservationKind,
+    kind: ObservationKind,
     start: i64,
     end: i64,
 }
@@ -714,8 +719,8 @@ impl DaiSkippedByCatchup {
         &self.sensor
     }
 
-    async fn kind(&self) -> DaiObservationKind {
-        self.kind
+    async fn kind(&self) -> Result<DaiObservationKind> {
+        Ok(self.kind.try_into()?)
     }
 
     async fn start(&self) -> Timestamp {
@@ -758,15 +763,17 @@ mod tests {
         ];
         for (kind, source) in pairs {
             let mapped =
-                DaiEvidenceSource::from(review_database::DaiEvidenceSource::Observation(kind));
+                DaiEvidenceSource::try_from(review_database::DaiEvidenceSource::Observation(kind))
+                    .unwrap();
             assert!(mapped == source);
             assert_eq!(
                 mapped.to_value(),
-                super::super::DaiObservationKind::from(kind).to_value()
+                DaiObservationKind::try_from(kind).unwrap().to_value()
             );
         }
         assert!(
-            DaiEvidenceSource::from(review_database::DaiEvidenceSource::OperatorFixedIp)
+            DaiEvidenceSource::try_from(review_database::DaiEvidenceSource::OperatorFixedIp)
+                .unwrap()
                 == DaiEvidenceSource::OperatorFixedIp
         );
     }
