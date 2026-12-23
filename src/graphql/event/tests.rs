@@ -7308,6 +7308,7 @@ mod endpoint_customer_scope {
                     last_connected_at: 1,
                     connected: true,
                 },
+                false,
             )
             .unwrap();
     }

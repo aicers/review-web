@@ -1,5 +1,6 @@
 //! The device identification settings of a customer.
 
+use review_protocol::types::DaiObservationKind as Kind;
 use serde_json::json;
 
 use super::{CUSTOMER, OTHER, code, data, extension, refused, sensor, wall_clock};
@@ -276,9 +277,13 @@ async fn invalid_kind_lists_do_not_write_settings_or_revision() {
 #[tokio::test]
 async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
     const PERCENT: u8 = 35;
+    const RETENTION_DAYS: u32 = 200;
+    const HOST_KIND: Kind = Kind::HostState;
     let schema = TestSchema::new().await;
     let stored = schema.store().dai_settings(CUSTOMER).unwrap();
     assert_ne!(stored.coverage_alert_percent, PERCENT);
+    assert_ne!(stored.history_retention_days, RETENTION_DAYS);
+    assert_ne!(stored.enabled_host_kinds(), [HOST_KIND]);
     schema
         .store()
         .set_dai_settings(
@@ -292,6 +297,8 @@ async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
                 evidence_aging_secs: stored.evidence_aging_secs,
                 kerberos_preauth_realms: Vec::new(),
                 coverage_alert_percent: Some(PERCENT),
+                history_retention_days: Some(RETENTION_DAYS),
+                host_kinds: Some(vec![HOST_KIND]),
             },
         )
         .unwrap();
@@ -301,4 +308,6 @@ async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
     assert_eq!(updated.revision, 2);
     assert_eq!(updated.inactivity_multiplier, 3);
     assert_eq!(updated.coverage_alert_percent, PERCENT);
+    assert_eq!(updated.history_retention_days, RETENTION_DAYS);
+    assert_eq!(updated.enabled_host_kinds(), [HOST_KIND]);
 }

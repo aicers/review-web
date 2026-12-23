@@ -90,8 +90,10 @@ impl DaiSettingsMutation {
             no_lease_inactivity_secs: input.no_lease_inactivity_secs.0,
             evidence_aging_secs: input.evidence_aging_secs.0,
             kerberos_preauth_realms: input.kerberos_preauth_realms,
-            // Not in the GraphQL API; the stored threshold stays.
+            // Not in the GraphQL API; the stored values stay.
             coverage_alert_percent: None,
+            history_retention_days: None,
+            host_kinds: None,
         };
         let inner = store
             .set_dai_settings(customer_id, revision.0, &update)
@@ -148,14 +150,16 @@ impl DaiCustomerSettings {
     }
 
     /// The nine settable observation kinds, in kind number order.
-    async fn observation_kinds(&self) -> Vec<DaiObservationKindSetting> {
+    async fn observation_kinds(&self) -> Result<Vec<DaiObservationKindSetting>> {
         self.inner
             .observation_kinds
             .iter()
-            .map(|setting| DaiObservationKindSetting {
-                kind: setting.kind.into(),
-                enabled: setting.enabled,
-                enabled_at: setting.enabled_at.map(timestamp),
+            .map(|setting| {
+                Ok(DaiObservationKindSetting {
+                    kind: setting.kind.try_into()?,
+                    enabled: setting.enabled,
+                    enabled_at: setting.enabled_at.map(timestamp),
+                })
             })
             .collect()
     }

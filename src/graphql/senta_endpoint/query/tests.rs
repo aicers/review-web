@@ -156,6 +156,7 @@ fn enroll(store: &Store, endpoint_id: u128, customer_id: u32, standing: &str, co
                 last_connected_at: at(20 + offset),
                 connected,
             },
+            false,
         )
         .unwrap();
 }
@@ -1608,6 +1609,7 @@ async fn commands_expose_only_the_current_customers_stored_shell_closes() {
                 uuid(attempt_id),
                 "new.result.jws",
                 &endpoint,
+                false,
             )
             .unwrap();
     }

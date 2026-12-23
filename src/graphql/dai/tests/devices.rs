@@ -736,6 +736,8 @@ async fn detail_exposes_fingerprints_attributes_and_each_name_source() {
                     evidence_aging_secs: 86_400,
                     kerberos_preauth_realms: vec![],
                     coverage_alert_percent: None,
+                    history_retention_days: None,
+                    host_kinds: None,
                 },
             )
             .unwrap();

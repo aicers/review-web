@@ -13,10 +13,10 @@ use async_graphql::{
 use ipnet::IpNet;
 use review_database::{
     DAI_DEVICES_BY_ID_MAX_IDS, DaiBindingSpan, DaiCurrentIp, DaiDeviceAlias, DaiDeviceBinding,
-    DaiDeviceChange, DaiDeviceDetail, DaiDeviceFilter, DaiDeviceIdentifier, DaiDeviceListRow,
-    DaiDeviceName, DaiDevicesByIdError, DaiFieldChange, DaiIpDeviceFilter, DaiIpDeviceRow, DaiPage,
-    DaiPageDirection, DaiPageRequest, DaiSearchMatch, DaiSearchTarget, DaiService, DaiSoftware,
-    DaiTimeRange,
+    DaiDeviceChange, DaiDeviceChangeKey, DaiDeviceDetail, DaiDeviceFilter, DaiDeviceIdentifier,
+    DaiDeviceListRow, DaiDeviceName, DaiDevicesByIdError, DaiFieldChange, DaiIpDeviceFilter,
+    DaiIpDeviceRow, DaiPage, DaiPageDirection, DaiPageRequest, DaiSearchMatch, DaiSearchTarget,
+    DaiService, DaiSoftware, DaiTimeRange,
 };
 
 use super::classification::{
@@ -132,6 +132,24 @@ fn ip_device_key(cursor: &[u8]) -> Result<(String, IpAddr)> {
         .ok_or("invalid cursor")?;
     let ip = ip.parse().map_err(|_| "invalid cursor")?;
     Ok((site.to_string(), ip))
+}
+
+/// Returns the cursor of the change history entry at `key`.
+fn change_cursor(key: &DaiDeviceChangeKey) -> Vec<u8> {
+    serde_json::to_vec(&(key.time, key.device.to_string(), key.version))
+        .expect("a tuple of numbers and a text serializes")
+}
+
+/// Returns the position a change history cursor holds.
+fn change_key(cursor: &[u8]) -> Result<DaiDeviceChangeKey> {
+    let (time, device, version): (i64, String, u64) =
+        serde_json::from_slice(cursor).map_err(|_| "invalid cursor")?;
+    let device = device.parse().map_err(|_| "invalid cursor")?;
+    Ok(DaiDeviceChangeKey {
+        time,
+        device,
+        version,
+    })
 }
 
 #[derive(Default)]
@@ -341,6 +359,53 @@ impl DaiDeviceQuery {
             .map(|inner| DaiDeviceDetails { inner }))
     }
 
+    /// The change history of the device `deviceId` names, newest first, with
+    /// the entries of every device that was merged into it.
+    ///
+    /// An old id, one a merge made an alias, is followed to the current
+    /// device, and an id that names no device of the customer gives an empty
+    /// connection; a malformed one is refused. A cursor stays valid when the
+    /// device is merged into another between two pages.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_device_changes(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        device_id: ID,
+        after: Option<String>,
+        first: Option<i32>,
+    ) -> Result<Connection<OpaqueCursor<Vec<u8>>, DaiChangeEntry, DaiTotalCount, EmptyFields>> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        // The error does not repeat the text, which may be a device name.
+        let device = device_id
+            .trim()
+            .parse()
+            .map_err(|_| "deviceId is not a device id")?;
+        query_with_constraints(
+            after,
+            None,
+            first,
+            None,
+            |after, before, first, last| async move {
+                let request = PageRequest::new(after, before, first, last);
+                let from = request.from.as_deref().map(change_key).transpose()?;
+                let store = crate::graphql::get_store(ctx)?;
+                let page = store
+                    .dai_device_changes(customer_id, device, &request.with_key(from))
+                    .map_err(dai_refusal)?;
+                Ok::<_, async_graphql::Error>(request.connection(
+                    page,
+                    |change| change_cursor(&change.key()),
+                    |inner| DaiChangeEntry { inner },
+                ))
+            },
+        )
+        .await
+    }
+
     /// Searches the customer's devices and IP device rows for `text`.
     ///
     /// `text` matches an IP address (the devices bound or fixed to it, and
@@ -434,6 +499,10 @@ struct DaiDeviceFilterInput {
     /// True selects the devices without an owner, false selects the others;
     /// absent selects all.
     without_owner: Option<bool>,
+    /// True selects the devices named in at least one conflict whose state is
+    /// `OPEN`, whether they hold the identifier or claimed it, false selects
+    /// the others; absent selects all.
+    open_conflict: Option<bool>,
 }
 
 impl DaiDeviceFilterInput {
@@ -473,6 +542,9 @@ impl DaiDeviceFilterInput {
                 .map(|values| values.0.into_iter().map(Into::into).collect()),
             owner: self.owner.map(|owner| owner.0),
             without_owner: self.without_owner,
+            open_conflict: self.open_conflict,
+            // Not in the GraphQL API; every device matches.
+            checks: None,
         })
     }
 }
@@ -715,8 +787,7 @@ impl DaiIpDevice {
 }
 
 /// The kind of a strong identifier of a device.
-#[derive(Clone, Copy, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiIdentifierKind")]
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
 pub(super) enum DaiIdentifierKind {
     /// A MAC address, as lowercase colon-separated hex.
     Mac,
@@ -724,6 +795,39 @@ pub(super) enum DaiIdentifierKind {
     OperatorAssetId,
     /// A machine account, as `<CNAME>@<REALM>` ASCII-uppercased.
     MachineAccount,
+}
+
+/// A kind of identifier the API does not have: one that the endpoint on a
+/// device reports.
+#[derive(Debug, thiserror::Error)]
+#[error("the API has no identifier kind {0:?}")]
+pub(super) struct UnlistedIdentifierKind(review_database::DaiIdentifierKind);
+
+impl TryFrom<review_database::DaiIdentifierKind> for DaiIdentifierKind {
+    type Error = UnlistedIdentifierKind;
+
+    fn try_from(kind: review_database::DaiIdentifierKind) -> Result<Self, Self::Error> {
+        Ok(match kind {
+            review_database::DaiIdentifierKind::Mac => Self::Mac,
+            review_database::DaiIdentifierKind::OperatorAssetId => Self::OperatorAssetId,
+            review_database::DaiIdentifierKind::MachineAccount => Self::MachineAccount,
+            review_database::DaiIdentifierKind::EndpointId
+            | review_database::DaiIdentifierKind::MachineIdHash
+            | review_database::DaiIdentifierKind::Smbios => {
+                return Err(UnlistedIdentifierKind(kind));
+            }
+        })
+    }
+}
+
+impl From<DaiIdentifierKind> for review_database::DaiIdentifierKind {
+    fn from(kind: DaiIdentifierKind) -> Self {
+        match kind {
+            DaiIdentifierKind::Mac => Self::Mac,
+            DaiIdentifierKind::OperatorAssetId => Self::OperatorAssetId,
+            DaiIdentifierKind::MachineAccount => Self::MachineAccount,
+        }
+    }
 }
 
 /// The source of a device name, ranked lowest first: DNS query, DNS canonical,
@@ -864,12 +968,16 @@ impl DaiDeviceDetails {
     }
 
     /// The strong identifiers the device holds, machine accounts included,
-    /// in the order they were added.
+    /// in the order they were added. Those the endpoint on the device
+    /// reports are left out.
     async fn identifiers(&self) -> Vec<DaiIdentifierEntry<'_>> {
         self.inner
             .identifiers
             .iter()
-            .map(|inner| DaiIdentifierEntry { inner })
+            .filter_map(|inner| {
+                let kind = inner.identifier.kind.try_into().ok()?;
+                Some(DaiIdentifierEntry { kind, inner })
+            })
             .collect()
     }
 
@@ -998,15 +1106,6 @@ impl DaiDeviceDetails {
             .collect()
     }
 
-    /// The change history, in version order.
-    async fn changes(&self) -> Vec<DaiChangeEntry<'_>> {
-        self.inner
-            .changes
-            .iter()
-            .map(|inner| DaiChangeEntry { inner })
-            .collect()
-    }
-
     /// The old ids aliased to the device, ordered by time and then id.
     async fn aliases(&self) -> Vec<DaiAliasEntry<'_>> {
         self.inner
@@ -1019,14 +1118,15 @@ impl DaiDeviceDetails {
 
 /// An IP address at a site.
 #[derive(SimpleObject)]
-struct DaiSiteIp {
+pub(super) struct DaiSiteIp {
     /// The site token.
-    site: String,
-    ip: String,
+    pub(super) site: String,
+    pub(super) ip: String,
 }
 
 /// A strong identifier of a device.
 struct DaiIdentifierEntry<'a> {
+    kind: DaiIdentifierKind,
     inner: &'a DaiDeviceIdentifier,
 }
 
@@ -1038,7 +1138,7 @@ impl DaiIdentifierEntry<'_> {
         self.inner.account.map(|id| ID(id.to_string()))
     }
     async fn kind(&self) -> DaiIdentifierKind {
-        self.inner.identifier.kind.into()
+        self.kind
     }
 
     /// The value, in the form its kind describes.
@@ -1103,7 +1203,9 @@ impl DaiIpHistoryEntry<'_> {
 
     /// The kind of the observation that started the binding.
     async fn evidence_kind(&self) -> Option<DaiObservationKind> {
-        self.inner.evidence_kind.map(Into::into)
+        self.inner
+            .evidence_kind
+            .and_then(|kind| kind.try_into().ok())
     }
 }
 
@@ -1177,13 +1279,19 @@ impl DaiSoftwareEntry<'_> {
 }
 
 /// An entry of a device's change history.
-struct DaiChangeEntry<'a> {
-    inner: &'a DaiDeviceChange,
+struct DaiChangeEntry {
+    inner: DaiDeviceChange,
 }
 
 #[Object(name = "DaiDeviceChange")]
-impl DaiChangeEntry<'_> {
-    /// The device version the change made.
+impl DaiChangeEntry {
+    /// The id the entry was recorded under. For an entry of a device that was
+    /// merged into the one asked for, it is the old id of that device.
+    async fn device_id(&self) -> ID {
+        ID(self.inner.device.to_string())
+    }
+
+    /// The version the change made of the device it was recorded under.
     async fn version(&self) -> StringNumber<u64> {
         StringNumber(self.inner.version)
     }
@@ -1213,8 +1321,8 @@ impl DaiChangeEntry<'_> {
     }
 
     /// What made the change.
-    async fn source(&self) -> DaiChangeSource {
-        match self.inner.source {
+    async fn source(&self) -> Result<DaiChangeSource> {
+        Ok(match self.inner.source {
             review_database::DaiChangeSource::Observation(_) => DaiChangeSource::Observation,
             review_database::DaiChangeSource::Import => DaiChangeSource::Import,
             review_database::DaiChangeSource::Operator => DaiChangeSource::Operator,
@@ -1222,7 +1330,11 @@ impl DaiChangeEntry<'_> {
             review_database::DaiChangeSource::RuleRecompute { .. } => {
                 DaiChangeSource::RuleRecompute
             }
-        }
+            // Only the processing of endpoint reports makes such a change.
+            review_database::DaiChangeSource::Automatic => {
+                return Err("the API has no change source Automatic".into());
+            }
+        })
     }
 
     async fn from_pack_version(&self) -> Option<String> {
@@ -1244,7 +1356,9 @@ impl DaiChangeEntry<'_> {
     /// The observation kind of a change an observation made.
     async fn observation_kind(&self) -> Option<DaiObservationKind> {
         match self.inner.source {
-            review_database::DaiChangeSource::Observation(kind) => kind.map(Into::into),
+            review_database::DaiChangeSource::Observation(kind) => {
+                kind.and_then(|kind| kind.try_into().ok())
+            }
             _ => None,
         }
     }
@@ -1430,9 +1544,46 @@ mod pack_change_tests {
     struct ChangeQuery(DaiDeviceChange);
     #[Object]
     impl ChangeQuery {
-        async fn change(&self) -> DaiChangeEntry<'_> {
-            DaiChangeEntry { inner: &self.0 }
+        async fn change(&self) -> DaiChangeEntry {
+            DaiChangeEntry {
+                inner: self.0.clone(),
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_an_endpoint_has_no_observation_kind_or_is_an_error() {
+        use review_database::DaiChangeSource as Source;
+        let schema = |source| {
+            async_graphql::Schema::build(
+                ChangeQuery(DaiDeviceChange {
+                    device: uuid::Uuid::nil(),
+                    version: 1,
+                    kind: review_database::DaiChangeKind::Changed,
+                    related_device: None,
+                    fields: vec![],
+                    time: 0,
+                    source,
+                }),
+                async_graphql::EmptyMutation,
+                async_graphql::EmptySubscription,
+            )
+            .finish()
+        };
+        let query = "{ change { source observationKind } }";
+        let kind = review_protocol::types::DaiObservationKind::EndpointReport;
+        let response = schema(Source::Observation(Some(kind))).execute(query).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            serde_json::json!({ "change": { "source": "OBSERVATION", "observationKind": null } })
+        );
+        let response = schema(Source::Automatic).execute(query).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(
+            response.errors[0].message,
+            "the API has no change source Automatic"
+        );
     }
 
     #[tokio::test]
@@ -1452,6 +1603,7 @@ mod pack_change_tests {
             Source::Observation(None),
         ] {
             let inner = DaiDeviceChange {
+                device: uuid::Uuid::nil(),
                 version: 1,
                 kind: review_database::DaiChangeKind::Changed,
                 related_device: None,
