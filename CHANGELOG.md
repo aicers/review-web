@@ -4,6 +4,17 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.86.0](https://github.com/aicers/review-web/compare/0.85.0...0.86.0) - 2026-12-23
+
+### Added
+
+- *(dai)* expose duplicate device candidates with dismissal, the history retention period, criticality and checks in resolve answers, device names in search, and earlier owners of identifiers ([#1465](https://github.com/aicers/review-web/pull/1465))
+- *(dai)* [**breaking**] expose device changes, identifier conflicts and name lookups ([#1462](https://github.com/aicers/review-web/pull/1462))
+
+### Other
+
+- *(dai)* state which devices ENDPOINT_MISSING judges and that a check turned off and on again shows its earlier matches ([#1464](https://github.com/aicers/review-web/pull/1464))
+
 ## [0.85.0](https://github.com/aicers/review-web/compare/0.84.0...0.85.0) - 2026-12-23
 
 ### Added
