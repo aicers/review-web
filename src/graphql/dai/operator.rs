@@ -13,6 +13,7 @@ use review_database::{
 use super::classification::DaiOperatorClassificationInput;
 use super::context::DaiMergeContextInput;
 use super::device::DaiIdentifierKind;
+use super::unechoed::Unechoed;
 use super::{
     DaiActivity, DaiVerdict, dai_refusal, parse_device_id, parse_ip, request_time,
     writable_customer,
@@ -163,7 +164,7 @@ impl DaiOperatorMutation {
         customer_id: ID,
         survivor: ID,
         others: Vec<ID>,
-        context: Option<DaiMergeContextInput>,
+        context: Option<Unechoed<DaiMergeContextInput>>,
     ) -> Result<ID> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
         let survivor = parse_device_id(&survivor)?;
@@ -171,7 +172,7 @@ impl DaiOperatorMutation {
             .iter()
             .map(|other| parse_device_id(other))
             .collect::<Result<Vec<_>>>()?;
-        let choices = context.map_or_default(Into::into);
+        let choices = context.map_or_default(|context| context.0.into());
         let survivor = store
             .merge_dai_devices(customer_id, survivor, &others, &choices)
             .map_err(dai_refusal)?;
@@ -497,17 +498,17 @@ struct DaiImportRowInput {
     /// The fixed IPs.
     fixed_ips: Vec<DaiFixedIpInput>,
     /// The note; null keeps the stored one, and an empty one clears it.
-    note: Option<String>,
+    note: Option<Unechoed<String>>,
     /// The tags, separated by semicolons, blank ones being ignored: at most
     /// 20 of at most 64 characters each. Null keeps the stored ones; a text
     /// without a tag clears them.
-    tags: Option<String>,
+    tags: Option<Unechoed<String>>,
     /// The person in charge, at most 128 characters without the surrounding
     /// whitespace; null keeps the stored one, and an empty one clears it.
-    owner: Option<String>,
+    owner: Option<Unechoed<String>>,
     /// `critical`, `normal` or `low`, ignoring case and surrounding
     /// whitespace; null keeps the stored one, and an empty one clears it.
-    criticality: Option<String>,
+    criticality: Option<Unechoed<String>>,
 }
 
 impl DaiImportRowInput {
@@ -550,12 +551,13 @@ impl DaiImportRowInput {
             };
             fixed_ips.push((site, ip));
         }
-        let criticality = parse_criticality(self.criticality.as_deref()).ok_or_else(|| {
-            refuse(
-                DaiImportErrorReason::InvalidCriticality,
-                "the criticality is not critical, normal or low".to_string(),
-            )
-        })?;
+        let criticality = parse_criticality(self.criticality.as_ref().map(|text| text.0.as_str()))
+            .ok_or_else(|| {
+                refuse(
+                    DaiImportErrorReason::InvalidCriticality,
+                    "the criticality is not critical, normal or low".to_string(),
+                )
+            })?;
         let row = DaiImportRow {
             asset_id: self.asset_id,
             name: self.name,
@@ -563,10 +565,10 @@ impl DaiImportRowInput {
             fixed_ips,
             tags: self
                 .tags
-                .map(|tags| tags.split(TAG_SEPARATOR).map(str::to_string).collect()),
-            owner: self.owner,
+                .map(|tags| tags.0.split(TAG_SEPARATOR).map(str::to_string).collect()),
+            owner: self.owner.map(|owner| owner.0),
             criticality,
-            memo: self.note,
+            memo: self.note.map(|note| note.0),
             machine_account: self.machine_account,
         };
         Ok((row, at_unstored))

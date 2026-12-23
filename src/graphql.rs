@@ -243,6 +243,7 @@ fn build_schema(
     .data(dai_writes_lock)
     .data(dai::ProductVersion(product_version))
     .extension(install_state::LatestBuildMemoExtension)
+    .extension(dai::UnechoedCriticalityExtension)
     .extension(MaintenanceExtension::new(maintenance_gate));
     if let Some(ip_locator) = ip_locator {
         builder = builder.data(ip_locator);

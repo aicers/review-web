@@ -1076,6 +1076,165 @@ async fn a_row_over_a_limit_or_of_an_unknown_criticality_is_refused_between_two_
     }
 }
 
+/// Returns the operations that take the operator context, `INPUT` being the
+/// input object, with the type and the name of the criticality in it.
+fn context_operations(ids: &[String]) -> [(&'static str, String, &'static str, &'static str); 4] {
+    [
+        (
+            "mutation",
+            format!(
+                r#"setDaiDeviceContext(customerId: "{CUSTOMER}", deviceId: "{}", version: "1", input: INPUT)"#,
+                ids[0]
+            ),
+            "DaiDeviceContextInput!",
+            "criticality",
+        ),
+        (
+            "mutation",
+            format!(
+                r#"updateDaiDeviceContexts(customerId: "{CUSTOMER}", deviceIds: ["{}"], input: INPUT)"#,
+                ids[0]
+            ),
+            "DaiDeviceContextsInput!",
+            "criticality",
+        ),
+        (
+            "mutation",
+            format!(
+                r#"mergeDaiDevices(customerId: "{CUSTOMER}", survivor: "{}", others: ["{}"], context: INPUT)"#,
+                ids[0], ids[1]
+            ),
+            "DaiMergeContextInput",
+            "criticality",
+        ),
+        (
+            "query",
+            format!(
+                r#"daiDevices(customerId: "{CUSTOMER}", filter: INPUT, first: 10) {{ totalCount }}"#
+            ),
+            "DaiDeviceFilterInput",
+            "criticalities",
+        ),
+    ]
+}
+
+/// Asserts that `request` is refused without a word of `ask Kim`, and
+/// returns the message.
+async fn refused_unechoed(schema: &TestSchema, request: Request) -> String {
+    let query = request.query.clone();
+    let request =
+        schema.request_with_context(request, RoleGuard::Role(Role::SystemAdministrator), None);
+    let res = schema.schema.execute(request).await;
+    assert_eq!(res.errors.len(), 1, "{query}: {res:?}");
+    let error = refusal(res);
+    let text = serde_json::to_string(&error).unwrap();
+    assert!(!text.contains("Kim"), "{query}: {text}");
+    error.message
+}
+
+#[tokio::test]
+async fn an_unknown_criticality_is_refused_without_repeating_it() {
+    let schema = TestSchema::new().await;
+    let ids = observed(&schema, 2);
+    let before = [read(&schema, &ids[0]).await, read(&schema, &ids[1]).await];
+    let variables = |value: Value| Variables::from_json(value);
+
+    for (kind, field, input_type, name) in context_operations(&ids) {
+        let with = |input: &str| field.replace("INPUT", input);
+        let value_type = match name {
+            "criticality" => "DaiCriticality",
+            _ => "[DaiCriticality!]",
+        };
+        let requests = [
+            // A literal, as a string and as an enum value.
+            Request::new(format!(
+                r"{kind} {{ {} }}",
+                with(&format!(r#"{{ {name}: "ask Kim" }}"#))
+            )),
+            Request::new(format!(
+                "{kind} {{ {} }}",
+                with(&format!("{{ {name}: ASK_Kim }}"))
+            )),
+            // A variable: the input object and the value alone.
+            Request::new(format!(
+                "{kind}($input: {input_type}) {{ {} }}",
+                with("$input")
+            ))
+            .variables(variables(json!({ "input": { name: "ask Kim" } }))),
+            Request::new(format!(
+                "{kind}($value: {value_type}) {{ {} }}",
+                with(&format!("{{ {name}: $value }}"))
+            ))
+            .variables(variables(json!({ "value": "ask \"Kim\"" }))),
+        ];
+        for request in requests {
+            let message = refused_unechoed(&schema, request).await;
+            assert!(
+                message.starts_with("Invalid value for argument ")
+                    && message.contains(name)
+                    && message.ends_with(r#", expected type "DaiCriticality""#),
+                "{message}"
+            );
+        }
+
+        // The library checks the default of a variable on its own, and
+        // reports both the default and the argument that uses it.
+        let request = Request::new(format!(
+            r#"{kind}($value: {value_type} = "ask Kim") {{ {} }}"#,
+            with(&format!("{{ {name}: $value }}"))
+        ));
+        let request =
+            schema.request_with_context(request, RoleGuard::Role(Role::SystemAdministrator), None);
+        let errors = schema.schema.execute(request).await.errors;
+        assert_ne!(errors.len(), 0);
+        let text = serde_json::to_string(&errors).unwrap();
+        assert!(!text.contains("Kim"), "{text}");
+    }
+    assert_eq!(read(&schema, &ids[0]).await, before[0]);
+    assert_eq!(read(&schema, &ids[1]).await, before[1]);
+}
+
+/// A variable that is declared but not sent makes the library skip the
+/// validation of the argument that uses it, so the resolver's parsing of the
+/// argument is what refuses the value.
+#[tokio::test]
+async fn a_value_the_validation_skips_is_refused_without_repeating_it() {
+    let schema = TestSchema::new().await;
+    let ids = observed(&schema, 2);
+    let before = [read(&schema, &ids[0]).await, read(&schema, &ids[1]).await];
+
+    for (kind, field, input_type, name) in context_operations(&ids) {
+        let tags = match input_type {
+            "DaiDeviceContextsInput!" => "addTags",
+            _ => "tags",
+        };
+        for input in [
+            format!(r#"{{ owner: $unsent, {name}: "ask Kim" }}"#),
+            format!("{{ owner: $unsent, {name}: ASK_Kim }}"),
+            format!(r#"{{ owner: $unsent, {tags}: [{{ name: "Kim" }}] }}"#),
+            format!("{{ {tags}: [$unsent], owner: Kim }}"),
+        ] {
+            let request = Request::new(format!(
+                "{kind}($unsent: String) {{ {} }}",
+                field.replace("INPUT", &input)
+            ));
+            let message = refused_unechoed(&schema, request).await;
+            assert!(message.starts_with("Failed to parse "), "{message}");
+        }
+    }
+    for column in ["tags", "owner", "criticality", "note"] {
+        let request = Request::new(format!(
+            r#"mutation($unsent: String) {{ importDaiDevices(customerId: "{CUSTOMER}", rows: [
+                {{ assetId: "A-1", name: $unsent, macs: [], fixedIps: [], {column}: Kim }}
+            ]) {{ outcome }} }}"#
+        ));
+        let message = refused_unechoed(&schema, request).await;
+        assert!(message.starts_with("Failed to parse "), "{message}");
+    }
+    assert_eq!(read(&schema, &ids[0]).await, before[0]);
+    assert_eq!(read(&schema, &ids[1]).await, before[1]);
+}
+
 /// Returns an import of the device `A-1`, with the fields `columns`, fixing
 /// an IP without a site to it.
 fn import_fixing_an_ip(columns: &str) -> String {

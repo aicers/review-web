@@ -25,6 +25,7 @@ use super::classification::{
 };
 use super::context::DaiCriticality;
 use super::fingerprint::DaiFingerprintInput;
+use super::unechoed::Unechoed;
 use super::{
     DaiActivity, DaiObservationKind, DaiVerdict, accessible_customer, dai_refusal, nanos,
     parse_device_id, request_time, timestamp,
@@ -425,11 +426,11 @@ struct DaiDeviceFilterInput {
     fingerprint: Option<DaiFingerprintInput>,
     /// Matches a device with at least one of these tags, ignoring case and
     /// surrounding whitespace.
-    tags: Option<Vec<String>>,
+    tags: Option<Unechoed<Vec<String>>>,
     /// The criticalities; `NORMAL` also matches a device without one.
-    criticalities: Option<Vec<DaiCriticality>>,
+    criticalities: Option<Unechoed<Vec<DaiCriticality>>>,
     /// Case-insensitive part of the owner; an empty one matches every device.
-    owner: Option<String>,
+    owner: Option<Unechoed<String>>,
     /// True selects the devices without an owner, false selects the others;
     /// absent selects all.
     without_owner: Option<bool>,
@@ -466,11 +467,11 @@ impl DaiDeviceFilterInput {
                 .map(|values| values.into_iter().map(Into::into).collect()),
             vendor: self.vendor,
             type_unknown: self.classification_unknown,
-            tags: self.tags,
+            tags: self.tags.map(|tags| tags.0),
             criticalities: self
                 .criticalities
-                .map(|values| values.into_iter().map(Into::into).collect()),
-            owner: self.owner,
+                .map(|values| values.0.into_iter().map(Into::into).collect()),
+            owner: self.owner.map(|owner| owner.0),
             without_owner: self.without_owner,
         })
     }

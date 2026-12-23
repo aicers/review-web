@@ -35,6 +35,7 @@ mod settings;
 mod site;
 #[cfg(test)]
 mod tests;
+mod unechoed;
 
 use std::{
     fmt::Display,
@@ -49,6 +50,7 @@ use async_graphql::{
 };
 use review_database::{DaiConfigError, DaiDeviceError, DaiResolveError, Store};
 
+pub(super) use self::unechoed::UnechoedCriticalityExtension;
 use super::customer_access::check_customer_membership;
 use super::customer_deletion_guard;
 use super::customer_network::{parse_customer_id, stale_revision, stale_version};

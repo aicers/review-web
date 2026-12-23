@@ -16,6 +16,7 @@ use review_database::{
 };
 use uuid::Uuid;
 
+use super::unechoed::Unechoed;
 use super::{accessible_customer, coded, dai_refusal, parse_device_id, writable_customer};
 use crate::graphql::{Role, RoleGuard};
 
@@ -113,12 +114,12 @@ impl DaiContextMutation {
         customer_id: ID,
         device_id: ID,
         version: StringNumber<u64>,
-        input: DaiDeviceContextInput,
+        input: Unechoed<DaiDeviceContextInput>,
     ) -> Result<StringNumber<u64>> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
         let device = parse_device_id(&device_id)?;
         let version = store
-            .set_dai_device_context(customer_id, device, version.0, &input.into())
+            .set_dai_device_context(customer_id, device, version.0, &input.0.into())
             .map_err(dai_refusal)?;
         Ok(StringNumber(version))
     }
@@ -148,7 +149,7 @@ impl DaiContextMutation {
         ctx: &Context<'_>,
         customer_id: ID,
         device_ids: Vec<ID>,
-        input: DaiDeviceContextsInput,
+        input: Unechoed<DaiDeviceContextsInput>,
     ) -> Result<bool> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
         let devices = device_ids
@@ -156,7 +157,7 @@ impl DaiContextMutation {
             .map(|device| parse_device_id(device))
             .collect::<Result<Vec<Uuid>>>()?;
         store
-            .edit_dai_device_contexts(customer_id, &devices, &input.into())
+            .edit_dai_device_contexts(customer_id, &devices, &input.0.into())
             .map_err(|error| bulk_refusal(error, &devices, &device_ids))?;
         Ok(true)
     }
