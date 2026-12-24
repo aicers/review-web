@@ -6,8 +6,8 @@ use review_database::event::{Direction, EventFilter};
 use review_database::{IndexedTable, Iterable, StoredDetectionEvent};
 
 use super::{
-    EventListFilterInput, earliest, empty_time_range, from_filter_input, latest, readable_event,
-    timestamp_nanos,
+    EventConditions, EventListFilterInput, earliest, empty_time_range, from_filter_input, latest,
+    readable_event, timestamp_nanos,
 };
 use crate::graphql::{Role, RoleGuard, filter::DetectionModel};
 
@@ -296,7 +296,7 @@ impl EventGroupQuery {
             if event_nanos >= end_nanos {
                 break;
             }
-            if event.matches(&event_filter)?.0 {
+            if event_filter.matches(&event)? {
                 let offset = event_nanos
                     .checked_sub(start_nanos)
                     .ok_or("eventFrequencySeries bucket offset overflow")?;
@@ -331,6 +331,17 @@ fn detection_model_name(model: DetectionModel) -> &'static str {
         .map_or("", |item| item.name)
 }
 
+/// Returns whether `filter` has text conditions and does not select `event`.
+///
+/// The counting functions of review-database evaluate the other conditions
+/// themselves, so an event is checked here only when there is text to search.
+fn excluded_by_text(
+    filter: &EventConditions,
+    event: &StoredDetectionEvent,
+) -> anyhow::Result<bool> {
+    Ok(filter.text.is_some() && !filter.matches(event)?)
+}
+
 async fn count_events<T>(
     ctx: &Context<'_>,
     filter: &EventListFilterInput,
@@ -356,7 +367,10 @@ async fn count_events<T>(
         if key > end {
             break;
         }
-        count(&event, &mut counter, &filter)?;
+        if excluded_by_text(&filter, &event)? {
+            continue;
+        }
+        count(&event, &mut counter, &filter.stored)?;
     }
 
     let mut counter = counter.into_iter().collect::<Vec<_>>();
@@ -399,7 +413,10 @@ async fn count_events_by_network(
         if key > end {
             break;
         }
-        event.count_network(&mut counter, &networks, &filter)?;
+        if excluded_by_text(&filter, &event)? {
+            continue;
+        }
+        event.count_network(&mut counter, &networks, &filter.stored)?;
     }
 
     let mut counter = counter.into_iter().collect::<Vec<_>>();

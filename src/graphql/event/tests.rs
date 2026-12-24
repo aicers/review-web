@@ -5776,6 +5776,8 @@ mod detection_event {
     mod endpoint_verdict;
 }
 
+mod text_conditions;
+
 /// The conditions of `EventListFilterInput`.
 mod filter_conditions {
     use std::collections::BTreeSet;
