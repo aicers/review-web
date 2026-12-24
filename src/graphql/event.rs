@@ -8,6 +8,7 @@ mod group;
 // it too, so the guard cannot block them.
 #[allow(clippy::await_holding_lock)]
 mod tests;
+mod text;
 
 use std::cmp;
 
@@ -29,6 +30,7 @@ use self::arrival::DetectionEventArrivalPage;
 use self::detection::DetectionEvent;
 pub(super) use self::detection::{EndpointRole, ThreatRole};
 pub(super) use self::group::EventGroupQuery;
+use self::text::TextConditions;
 use super::{
     Role, RoleGuard,
     customer::HostNetworkGroupInput,
@@ -253,15 +255,74 @@ struct EventListFilterInput {
     directions: Option<Vec<FlowKind>>,
     source: Option<String>,
     destination: Option<String>,
+    /// Selects an event about a single raw event when some text field of the
+    /// raw event's body contains one of the listed values. Case is ignored,
+    /// values are compared as given, without trimming, and each string is
+    /// searched on its own. An event about a subject, such as a port scan,
+    /// never matches. An empty list selects nothing, and an empty string
+    /// matches nothing.
+    ///
+    /// The text fields are all string fields and lists of strings, including
+    /// those of nested records, of the endpoint header, of the evidence record
+    /// of an `EndpointVerdictBody` and of DNS record data, but not DNS TXT
+    /// data. Numbers, addresses, UUIDs, times, byte fields and enumerated
+    /// values are not searched, even where the API returns them as strings,
+    /// such as `reason` of `EndpointVerdictBody`.
+    ///
+    /// Fields that can carry credentials are never searched, wherever the
+    /// record occurs, also as the evidence record of an `EndpointVerdictBody`:
+    /// `uri`, `referer`, `password`, `cookie` and `body` of `HttpBody`;
+    /// `password` of `FtpBody`; `argument` of `LdapBody`; `commandLine` and
+    /// `parentCommandLine` of `ProcessCreateBody`; `details` of
+    /// `RegistryValueSetBody`; `contents` of `FileCreateStreamHashBody`;
+    /// `contentName` and `contentText` of `AmsiBody`; `userDataXml` of
+    /// `WindowsEventLogBody` and the `value` of each of its `eventData`; and
+    /// the `value` of each log field, as in `JournaldBody`, `AuditdBody` and
+    /// the `properties` of `EtwBody`.
+    ///
+    /// A client that hides some values from its users must not offer them this
+    /// condition, since the result shows whether a value is present.
     keywords: Option<Vec<String>>,
     /// Selects only an event whose sensor is set and belongs to one of the
     /// listed nodes.
     sensors: Option<Vec<ID>>,
+    /// Not supported: a detection event carries no operating system id to
+    /// compare with. A query that gives a value other than null, even an empty
+    /// list, fails.
     os: Option<Vec<ID>>,
+    /// Not supported: a detection event carries no device id to compare with. A
+    /// query that gives a value other than null, even an empty list, fails.
     devices: Option<Vec<ID>>,
+    /// Selects an event about a single raw event when one of the listed values
+    /// equals a host name of the raw event's body: `host` of `HttpBody`, with
+    /// or without its trailing `:` and port number, `hostname` of `NtlmBody`,
+    /// or `hostname` of the endpoint header of a host event. Case is ignored,
+    /// and values are compared as given, without trimming. An event about a
+    /// subject, such as a port scan, never matches. An empty list selects
+    /// nothing, and an empty string matches nothing.
+    ///
+    /// A client that hides some values from its users must not offer them this
+    /// condition, since the result shows whether a value is present.
     hostnames: Option<Vec<String>>,
+    /// Not supported: a detection event carries no user id to compare with. A
+    /// query that gives a value other than null, even an empty list, fails.
     user_ids: Option<Vec<String>>,
+    /// Selects an event about a single raw event when one of the listed values
+    /// equals a user name of the raw event's body: `username` of `HttpBody` or
+    /// `NtlmBody`, `user` of `FtpBody`, or `user` of a Sysmon record, whether
+    /// it is the body itself or the evidence record of an
+    /// `EndpointVerdictBody`. A value without a backslash also matches the part
+    /// after the last backslash, so `alice` matches `CORP\alice`. Case is
+    /// ignored, and values are compared as given, without trimming. An event
+    /// about a subject, such as a port scan, never matches. An empty list
+    /// selects nothing, and an empty string matches nothing.
+    ///
+    /// A client that hides some values from its users must not offer them this
+    /// condition, since the result shows whether a value is present.
     user_names: Option<Vec<String>>,
+    /// Not supported: a detection event carries no user department to compare
+    /// with. A query that gives a value other than null, even an empty list,
+    /// fails.
     user_departments: Option<Vec<String>>,
     /// Filters by the two-letter country codes recorded on events. `"ZZ"`
     /// selects events whose country could not be determined, and `"XX"`
@@ -318,10 +379,30 @@ impl<'a> From<&'a database::event::TriageScore> for TriageScore<'a> {
     }
 }
 
+/// The conditions of an [`EventListFilterInput`].
+struct EventConditions {
+    /// The conditions review-database evaluates.
+    stored: EventFilter,
+    /// The conditions on the text of the raw event body, if any is given.
+    text: Option<TextConditions>,
+}
+
+impl EventConditions {
+    /// Returns whether `event` meets every condition.
+    fn matches(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
+        // The text is searched last, only in an event the rest selects.
+        Ok(event.matches(&self.stored)?.0
+            && self
+                .text
+                .as_ref()
+                .is_none_or(|text| text.matches(event.event())))
+    }
+}
+
 struct EventTotalCount {
     start: Option<jiff::Timestamp>,
     end: Option<jiff::Timestamp>,
-    filter: EventFilter,
+    filter: EventConditions,
 }
 
 #[Object]
@@ -348,7 +429,7 @@ impl EventTotalCount {
             if key > last {
                 break;
             }
-            if event.matches(&self.filter)?.0 {
+            if self.filter.matches(&event)? {
                 count += 1;
             }
         }
@@ -356,11 +437,32 @@ impl EventTotalCount {
     }
 }
 
+/// Refuses a filter that gives a condition a detection event has nothing to
+/// compare with, naming each such field.
+fn refuse_unsupported_conditions(input: &EventListFilterInput) -> anyhow::Result<()> {
+    let given: Vec<_> = [
+        ("userIds", input.user_ids.is_some()),
+        ("userDepartments", input.user_departments.is_some()),
+        ("os", input.os.is_some()),
+        ("devices", input.devices.is_some()),
+    ]
+    .into_iter()
+    .filter(|&(_, given)| given)
+    .map(|(field, _)| format!("`{field}`"))
+    .collect();
+    if !given.is_empty() {
+        bail!("not supported in an event filter: {}", given.join(", "));
+    }
+    Ok(())
+}
+
 fn from_filter_input(
     ctx: &Context<'_>,
     store: &Store,
     input: &EventListFilterInput,
-) -> anyhow::Result<EventFilter> {
+) -> anyhow::Result<EventConditions> {
+    refuse_unsupported_conditions(input)?;
+
     let networks = if let Some(endpoints_input) = &input.endpoints {
         let map = store.network_map();
         Some(convert_endpoint_input(&map, endpoints_input)?)
@@ -448,7 +550,7 @@ fn from_filter_input(
         None => None,
     };
 
-    Ok(EventFilter::new(
+    let stored = EventFilter::new(
         networks,
         directions
             .map(|(kinds, group)| (kinds.into_iter().map(Into::into).collect::<Vec<_>>(), group)),
@@ -466,7 +568,13 @@ fn from_filter_input(
         input.score_min,
         input.score_max,
         None,
-    ))
+    );
+    let text = TextConditions::new(
+        input.keywords.as_deref(),
+        input.hostnames.as_deref(),
+        input.user_names.as_deref(),
+    );
+    Ok(EventConditions { stored, text })
 }
 
 fn convert_endpoint_input(
@@ -830,7 +938,7 @@ fn iter_to_events(
     to: i128,
     cond: fn(cmp::Ordering) -> bool,
     len: usize,
-    filter: &EventFilter,
+    filter: &EventConditions,
 ) -> anyhow::Result<(Vec<(i128, DetectionEvent)>, bool)> {
     let mut events = Vec::new();
     let mut exceeded = false;
@@ -841,7 +949,7 @@ fn iter_to_events(
         if !(cond)(key.cmp(&to)) {
             break;
         }
-        if !event.matches(filter)?.0 {
+        if !filter.matches(&event)? {
             continue;
         }
         events.push((key, DetectionEvent::new(key, event)));

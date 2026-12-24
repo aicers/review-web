@@ -931,6 +931,59 @@ fn detection_models_cross_as_the_detection_model_enum() {
     );
 }
 
+/// The filter conditions on text state what they look at and what they leave
+/// out, and the conditions that cannot work say that they are not supported.
+#[test]
+fn event_filter_describes_its_text_and_unsupported_conditions() {
+    let sdl = rendered_sdl();
+    let input = definition(&sdl, "input EventListFilterInput {");
+    let description = |field: &str| {
+        let (before, _) = input
+            .split_once(&format!("\n\t{field}: ["))
+            .unwrap_or_else(|| panic!("{field}: {REGENERATE}"));
+        let before = before
+            .strip_suffix("\"\"\"")
+            .unwrap_or_else(|| panic!("{field} has no description: {REGENERATE}"));
+        let (_, text) = before
+            .rsplit_once("\"\"\"")
+            .expect("a description opens with quotes");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+
+    for field in ["keywords", "hostnames", "userNames"] {
+        let text = description(field);
+        for rule in [
+            "about a single raw event",
+            "Case is ignored",
+            "without trimming",
+            "An event about a subject, such as a port scan, never matches.",
+            "An empty list selects nothing, and an empty string matches nothing.",
+            "must not offer them this condition",
+        ] {
+            assert!(text.contains(rule), "{field} {rule:?}: {text}");
+        }
+    }
+    let keywords = description("keywords");
+    for excluded in [
+        "`uri`, `referer`, `password`, `cookie` and `body` of `HttpBody`",
+        "`password` of `FtpBody`",
+        "`argument` of `LdapBody`",
+        "`commandLine` and `parentCommandLine` of `ProcessCreateBody`",
+        "`details` of `RegistryValueSetBody`",
+        "`contents` of `FileCreateStreamHashBody`",
+        "`contentName` and `contentText` of `AmsiBody`",
+        "`userDataXml` of `WindowsEventLogBody` and the `value` of each of its `eventData`",
+        "the `value` of each log field",
+    ] {
+        assert!(keywords.contains(excluded), "{excluded}: {keywords}");
+    }
+    assert!(description("userNames").contains("`alice` matches `CORP\\alice`"));
+    for field in ["userIds", "userDepartments", "os", "devices"] {
+        let text = description(field);
+        assert!(text.starts_with("Not supported"), "{field}: {text}");
+    }
+}
+
 /// The detection event API has one object type, and the shapes it replaced
 /// are gone without a compatibility layer.
 #[test]
