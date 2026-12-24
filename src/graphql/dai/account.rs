@@ -1,17 +1,32 @@
 //! Account lists, detail, logons and operator account edits.
 
+use std::sync::{Arc, OnceLock};
+
 use async_graphql::{
     Context, Enum, InputObject, Object, Result, SimpleObject, StringNumber,
     connection::{Connection, EmptyFields, OpaqueCursor},
     types::ID,
 };
+use uuid::Uuid;
 
 use super::device::{DaiTotalCount, PageRequest, cursor_text};
+use super::name::{CurrentDevices, DaiDeviceRef};
+use super::privilege::{DaiAccountPrivilege, DaiOperatorPrivilege};
 use super::{accessible_customer, dai_refusal, request_time, timestamp, writable_customer};
 use crate::graphql::{Role, RoleGuard, query_with_constraints, timestamp::Timestamp};
-fn account_id(id: &str) -> Result<uuid::Uuid> {
+
+/// Parses `id` as an account id. The error does not repeat the text, which may
+/// be the name of an account.
+pub(super) fn parse_account_id(id: &str) -> Result<Uuid> {
     id.trim().parse().map_err(|_| "invalid account id".into())
 }
+
+/// Returns the subject `text` of a logon, or `None` for the empty text the
+/// store has for a logon without one.
+pub(super) fn subject(text: &str) -> Option<&str> {
+    (!text.is_empty()).then_some(text)
+}
+
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiAccountKind")]
 pub(super) enum DaiAccountKind {
@@ -41,6 +56,7 @@ impl From<DaiAccountKindInput> for review_database::DaiAccountKind {
 #[derive(InputObject)]
 struct DaiAccountFilterInput {
     kinds: Option<Vec<DaiAccountKind>>,
+    /// The effective privilege, as `DaiAccountPrivilege.effective`.
     privileged: Option<bool>,
     name_part: Option<String>,
 }
@@ -80,7 +96,7 @@ impl DaiAccountQuery {
             let from = request
                 .from
                 .as_deref()
-                .map(|c| account_id(cursor_text(c)?))
+                .map(|c| parse_account_id(cursor_text(c)?))
                 .transpose()?;
             let store = crate::graphql::get_store(ctx)?;
             let page = store
@@ -91,10 +107,11 @@ impl DaiAccountQuery {
                     now,
                 )
                 .map_err(dai_refusal)?;
+            let local_devices = LocalDevices::new(customer, &page.rows);
             Ok::<_, async_graphql::Error>(request.connection(
                 page,
                 |r| r.account.to_string().into_bytes(),
-                |inner| DaiAccount { inner },
+                |inner| DaiAccount::new(inner, &local_devices),
             ))
         })
         .await
@@ -110,13 +127,14 @@ impl DaiAccountQuery {
         account_id: ID,
     ) -> Result<Option<DaiAccountDetail>> {
         let customer = accessible_customer(ctx, &customer_id)?;
-        let id = self::account_id(&account_id)?;
+        let id = parse_account_id(&account_id)?;
         let now = request_time(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .dai_account(customer, id, now)
             .map_err(dai_refusal)?
             .map(|inner| DaiAccountDetail {
+                local_devices: LocalDevices::new(customer, [&inner.row]),
                 inner,
                 customer,
                 now,
@@ -145,16 +163,18 @@ impl DaiAccountQuery {
         let asked: Vec<_> = account_ids
             .into_iter()
             .map(|id| {
-                let parsed = account_id(&id).ok();
+                let parsed = parse_account_id(&id).ok();
                 (id, parsed)
             })
             .collect();
         let valid: Vec<_> = asked.iter().filter_map(|(_, id)| *id).collect();
         let store = crate::graphql::get_store(ctx)?;
-        let mut rows = store
+        let rows = store
             .dai_accounts_by_id(customer, &valid, now)
-            .map_err(dai_refusal)?
-            .into_iter();
+            .map_err(dai_refusal)?;
+        let local_devices =
+            LocalDevices::new(customer, rows.iter().filter_map(|(_, row)| row.as_ref()));
+        let mut rows = rows.into_iter();
         asked
             .into_iter()
             .map(|(asked_id, id)| {
@@ -162,7 +182,7 @@ impl DaiAccountQuery {
                     rows.next()
                         .ok_or("review-database answered fewer ids than it was given")?
                         .1
-                        .map(|inner| DaiAccount { inner })
+                        .map(|inner| DaiAccount::new(inner, &local_devices))
                 } else {
                     None
                 };
@@ -178,8 +198,77 @@ struct DaiAccountLookup {
 }
 struct DaiAccount {
     inner: review_database::DaiAccountListRow,
+    local_devices: Arc<LocalDevices>,
 }
+impl DaiAccount {
+    fn new(inner: review_database::DaiAccountListRow, local_devices: &Arc<LocalDevices>) -> Self {
+        Self {
+            inner,
+            local_devices: Arc::clone(local_devices),
+        }
+    }
+}
+
+/// The devices of the local accounts one resolver returns, read together when
+/// `localDevice` is first resolved, so that a request that does not select the
+/// field does not read them.
+struct LocalDevices {
+    customer: u32,
+    ids: Vec<Uuid>,
+    read: OnceLock<CurrentDevices>,
+}
+
+impl LocalDevices {
+    /// Returns those of the accounts `rows` of `customer`, not read yet.
+    fn new<'a>(
+        customer: u32,
+        rows: impl IntoIterator<Item = &'a review_database::DaiAccountListRow>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            customer,
+            ids: rows
+                .into_iter()
+                .filter_map(|row| row.local?.device)
+                .collect(),
+            read: OnceLock::new(),
+        })
+    }
+
+    /// Returns the device of the endpoint of the account `row`, one of those
+    /// this was made for.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database operation fails.
+    fn of(
+        &self,
+        ctx: &Context<'_>,
+        row: &review_database::DaiAccountListRow,
+    ) -> Result<Option<DaiDeviceRef>> {
+        let Some(device) = row.local.and_then(|local| local.device) else {
+            return Ok(None);
+        };
+        if let Some(devices) = self.read.get() {
+            return Ok(Some(devices.reference(device)));
+        }
+        #[cfg(test)]
+        if let Some(reads) = ctx.data_opt::<LocalDeviceReads>() {
+            reads.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let now = request_time(ctx)?;
+        let store = crate::graphql::get_store(ctx)?;
+        let devices = CurrentDevices::read(&store, self.customer, self.ids.iter().copied(), now)?;
+        Ok(Some(self.read.get_or_init(|| devices).reference(device)))
+    }
+}
+
+/// Counts how often a request reads the devices of local accounts.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct LocalDeviceReads(pub(super) Arc<std::sync::atomic::AtomicUsize>);
+
 struct DaiAccountDetail {
+    local_devices: Arc<LocalDevices>,
     inner: review_database::DaiAccountDetail,
     customer: u32,
     now: i64,
@@ -196,8 +285,21 @@ impl DaiAccount {
             .map(|v| ID(v.to_string()))
             .collect()
     }
+    /// The canonical name, or the plain name of an account that exists only on
+    /// one host. Each host can have an account of that name, so a client should
+    /// show `localDevice` with it.
     async fn name(&self) -> &str {
         &self.inner.name
+    }
+    /// The id of the endpoint of the host the account exists on; null for an
+    /// account that is not local to one host.
+    async fn local_endpoint_id(&self) -> Option<ID> {
+        self.inner.local.map(|local| ID(local.endpoint.to_string()))
+    }
+    /// The current device of the endpoint `localEndpointId`; null if it has
+    /// none, or for an account that is not local to one host.
+    async fn local_device(&self, ctx: &Context<'_>) -> Result<Option<DaiDeviceRef>> {
+        self.local_devices.of(ctx, &self.inner)
     }
     async fn kind(&self) -> DaiAccountKind {
         self.inner.kind.into()
@@ -205,8 +307,14 @@ impl DaiAccount {
     async fn kind_source(&self) -> DaiAccountKindSource {
         self.inner.kind_source.into()
     }
+    /// The same as `privilege.effective`.
     async fn privileged(&self) -> bool {
         self.inner.privileged
+    }
+    /// Whether the account is privileged, and why. An administrator of a single
+    /// host is not privileged by that.
+    async fn privilege(&self) -> DaiAccountPrivilege {
+        (&self.inner).into()
     }
     async fn machine_device_id(&self) -> Option<ID> {
         self.inner.machine_device.map(|v| ID(v.to_string()))
@@ -234,8 +342,24 @@ impl DaiAccountDetail {
             .map(|v| ID(v.to_string()))
             .collect()
     }
+    /// The canonical name, or the plain name of an account that exists only on
+    /// one host. Each host can have an account of that name, so a client should
+    /// show `localDevice` with it.
     async fn name(&self) -> &str {
         &self.inner.row.name
+    }
+    /// The id of the endpoint of the host the account exists on; null for an
+    /// account that is not local to one host.
+    async fn local_endpoint_id(&self) -> Option<ID> {
+        self.inner
+            .row
+            .local
+            .map(|local| ID(local.endpoint.to_string()))
+    }
+    /// The current device of the endpoint `localEndpointId`; null if it has
+    /// none, or for an account that is not local to one host.
+    async fn local_device(&self, ctx: &Context<'_>) -> Result<Option<DaiDeviceRef>> {
+        self.local_devices.of(ctx, &self.inner.row)
     }
     async fn kind(&self) -> DaiAccountKind {
         self.inner.row.kind.into()
@@ -243,8 +367,14 @@ impl DaiAccountDetail {
     async fn kind_source(&self) -> DaiAccountKindSource {
         self.inner.row.kind_source.into()
     }
+    /// The same as `privilege.effective`.
     async fn privileged(&self) -> bool {
         self.inner.row.privileged
+    }
+    /// Whether the account is privileged, and why. An administrator of a single
+    /// host is not privileged by that.
+    async fn privilege(&self) -> DaiAccountPrivilege {
+        (&self.inner.row).into()
     }
     async fn machine_device_id(&self) -> Option<ID> {
         self.inner.row.machine_device.map(|v| ID(v.to_string()))
@@ -366,6 +496,8 @@ impl DaiDeviceAccountSession<'_> {
         self.0.end_estimated
     }
 }
+/// What a logon was counted by. The values up to `FTP` are what sensors saw on
+/// the network, those from `WINDOWS_CONSOLE` on what hosts recorded themselves.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 enum DaiLogonProtocol {
     Kerberos,
@@ -374,6 +506,22 @@ enum DaiLogonProtocol {
     Ldap,
     Http,
     Ftp,
+    /// A logon at a Windows host.
+    WindowsConsole,
+    /// A remote desktop logon to a Windows host.
+    WindowsRemote,
+    /// A network logon to a Windows host, such as to a file share.
+    WindowsNetwork,
+    /// An SSH logon to a Linux host.
+    Ssh,
+    /// A logon at a Linux host.
+    LinuxConsole,
+    /// A use of `sudo` on a Linux host.
+    Sudo,
+    /// A Kerberos ticket in the log of a domain controller. Sensors can count
+    /// the same authentication under `KERBEROS`, so the two must not be added
+    /// up.
+    KerberosDc,
 }
 struct DaiLogon(review_database::DaiLogon);
 #[Object]
@@ -381,11 +529,13 @@ impl DaiLogon {
     async fn date(&self) -> Result<String> {
         super::collection::date_text(self.0.key.date)
     }
-    async fn source_subject(&self) -> &str {
-        &self.0.key.source
+    /// The subject the account logged on from; null for a logon without a
+    /// source.
+    async fn source_subject(&self) -> Option<&str> {
+        subject(&self.0.key.source)
     }
     async fn target_subject(&self) -> Option<&str> {
-        (!self.0.key.target.is_empty()).then_some(self.0.key.target.as_str())
+        subject(&self.0.key.target)
     }
     async fn protocol(&self) -> Result<DaiLogonProtocol> {
         match self.0.key.protocol {
@@ -395,6 +545,13 @@ impl DaiLogon {
             3 => Ok(DaiLogonProtocol::Ldap),
             4 => Ok(DaiLogonProtocol::Http),
             5 => Ok(DaiLogonProtocol::Ftp),
+            6 => Ok(DaiLogonProtocol::WindowsConsole),
+            7 => Ok(DaiLogonProtocol::WindowsRemote),
+            8 => Ok(DaiLogonProtocol::WindowsNetwork),
+            9 => Ok(DaiLogonProtocol::Ssh),
+            10 => Ok(DaiLogonProtocol::LinuxConsole),
+            11 => Ok(DaiLogonProtocol::Sudo),
+            12 => Ok(DaiLogonProtocol::KerberosDc),
             n => Err(format!("unknown logon protocol {n}").into()),
         }
     }
@@ -420,7 +577,9 @@ pub(super) struct DaiAccountMutation;
 #[Object]
 impl DaiAccountMutation {
     /// Edits kind or privilege given the stored revision and returns the stored row.
-    /// Requires at least one edit. Machine account kinds cannot be edited.
+    /// Requires at least one edit; a null or absent one keeps what is stored.
+    /// Machine account kinds cannot be edited. A change of the privileged groups of
+    /// the account raises the revision too.
     /// Refused while customer data deletion is in progress.
     #[graphql(
         guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
@@ -432,18 +591,27 @@ impl DaiAccountMutation {
         account_id: ID,
         revision: StringNumber<u64>,
         kind: Option<DaiAccountKindInput>,
-        privileged: Option<bool>,
+        #[graphql(
+            desc = "The operator's decision on the privilege. `UNSET` removes it, so that the groups of the account decide again."
+        )]
+        privilege: Option<DaiOperatorPrivilege>,
     ) -> Result<DaiAccount> {
         let (customer, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        let id = self::account_id(&account_id)?;
-        if kind.is_none() && privileged.is_none() {
-            return Err("at least one of kind and privileged is required".into());
+        let id = parse_account_id(&account_id)?;
+        if kind.is_none() && privilege.is_none() {
+            return Err("at least one of kind and privilege is required".into());
         }
-        Ok(DaiAccount {
-            inner: store
-                .update_dai_account(customer, id, revision.0, kind.map(Into::into), privileged)
-                .map_err(dai_refusal)?,
-        })
+        let row = store
+            .update_dai_account(
+                customer,
+                id,
+                revision.0,
+                kind.map(Into::into),
+                privilege.map(Into::into),
+            )
+            .map_err(dai_refusal)?;
+        let local_devices = LocalDevices::new(customer, [&row]);
+        Ok(DaiAccount::new(row, &local_devices))
     }
     /// Sets the device's only machine account, trimmed and ASCII-uppercased.
     /// The store requires NAME$@REALM, with a single name component of at least
@@ -518,9 +686,23 @@ mod tests {
 
     #[tokio::test]
     async fn protocol_numbers_empty_target_and_counts() {
-        for (number, name) in ["KERBEROS", "NTLM", "RDP", "LDAP", "HTTP", "FTP"]
-            .iter()
-            .enumerate()
+        for (number, name) in [
+            "KERBEROS",
+            "NTLM",
+            "RDP",
+            "LDAP",
+            "HTTP",
+            "FTP",
+            "WINDOWS_CONSOLE",
+            "WINDOWS_REMOTE",
+            "WINDOWS_NETWORK",
+            "SSH",
+            "LINUX_CONSOLE",
+            "SUDO",
+            "KERBEROS_DC",
+        ]
+        .iter()
+        .enumerate()
         {
             let schema = Schema::build(
                 Query(u8::try_from(number).unwrap()),
@@ -538,12 +720,17 @@ mod tests {
             assert_eq!(value["logon"]["failure"], "2");
             assert_eq!(value["logon"]["unknown"], "3");
         }
-        let schema = Schema::build(Query(255), EmptyMutation, EmptySubscription).finish();
-        let response = schema.execute("{ logon { protocol } }").await;
-        assert_eq!(response.errors.len(), 1);
-        assert_eq!(response.errors[0].message, "unknown logon protocol 255");
-        assert_eq!(response.errors[0].extensions, None);
-        let text = serde_json::to_string(&response.errors).unwrap();
-        assert!(!text.contains("source-id"));
+        for number in [13, 255] {
+            let schema = Schema::build(Query(number), EmptyMutation, EmptySubscription).finish();
+            let response = schema.execute("{ logon { protocol } }").await;
+            assert_eq!(response.errors.len(), 1);
+            assert_eq!(
+                response.errors[0].message,
+                format!("unknown logon protocol {number}")
+            );
+            assert_eq!(response.errors[0].extensions, None);
+            let text = serde_json::to_string(&response.errors).unwrap();
+            assert!(!text.contains("source-id"));
+        }
     }
 }

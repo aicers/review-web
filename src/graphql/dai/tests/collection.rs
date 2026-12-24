@@ -8,8 +8,11 @@ use review_protocol::types::{
 use serde_json::{Value, json};
 
 use super::devices::collecting;
+use super::endpoints::{controller, office, ticket};
+use super::logons::record;
 use super::{
-    CUSTOMER, DAY, MINUTE, NS, ack, apply_all, data_at, default_site, refused, rfc3339, wall_clock,
+    CUSTOMER, DAY, HOUR, MINUTE, NS, ack, apply_all, data_at, default_site, refused, rfc3339,
+    wall_clock,
 };
 use crate::graphql::TestSchema;
 
@@ -118,6 +121,40 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
     assert_eq!(status["candidateRanges"], json!("0"));
 }
 
+#[tokio::test]
+async fn a_range_that_only_endpoints_tell_of_is_a_candidate_with_its_evidence() {
+    let schema = TestSchema::new().await;
+    let (agent, site) = office(&schema);
+    // At noon, so that each ticket is of a date of its own.
+    let first = agent.at(0) - agent.at(0).rem_euclid(DAY) + DAY + 12 * HOUR;
+    {
+        let store = schema.store();
+        controller(&store, CUSTOMER, 1, first, "corp.example");
+        for day in 0..3 {
+            let time = first + day * DAY;
+            record(&store, [ticket(1, time, "alice", "203.0.113.9")], time);
+        }
+    }
+    let query = format!(
+        r#"{{ daiRangeCandidates(customerId: "{CUSTOMER}") {{
+            range seenAddrs values {{ evidence count }} firstDate lastDate sites
+        }} }}"#
+    );
+    let first_date = date_of(first);
+    assert_eq!(
+        data_at(&schema, &query, first + 3 * DAY).await["daiRangeCandidates"],
+        json!([{
+            "range": "203.0.113.0/24", "seenAddrs": "1",
+            "values": [
+                { "evidence": "SENSOR", "count": "0" }, { "evidence": "DC_LOG", "count": "3" },
+                { "evidence": "LOGON", "count": "0" }, { "evidence": "HOST_STATE", "count": "0" },
+            ],
+            "firstDate": date_text(first_date), "lastDate": date_text(first_date + 2),
+            "sites": [site],
+        }])
+    );
+}
+
 /// Stores, for `sensor`, the range days of the three dates before the date
 /// of `now`, each counting `blocks`.
 fn range_days(store: &Store, sensor: &str, customer: u32, blocks: &[&str], now: i64) {
@@ -184,7 +221,10 @@ async fn an_ignored_range_leaves_the_candidates_until_it_is_unignored() {
             "range": range,
             "seenAddrs": "5",
             "seenAddrsAtLeast": false,
-            "values": [{ "evidence": "SENSOR", "count": "3" }],
+            "values": [
+                { "evidence": "SENSOR", "count": "3" }, { "evidence": "DC_LOG", "count": "0" },
+                { "evidence": "LOGON", "count": "0" }, { "evidence": "HOST_STATE", "count": "0" },
+            ],
             "firstDate": date_text(today - 3),
             "lastDate": date_text(today - 1),
             "sites": [site],

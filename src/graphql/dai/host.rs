@@ -228,12 +228,7 @@ impl DaiHostCollection {
             kinds,
             extractor: status.extractor.map(Into::into),
             oldest_pending_slot: status.earliest_unapplied.map(timestamp),
-            gaps: gaps
-                .into_iter()
-                .rev()
-                .take(MAX_GAPS)
-                .map(Into::into)
-                .collect(),
+            gaps: latest_gaps(gaps),
             endpoint_addresses_without_site: status
                 .unknown_site_endpoint_networks
                 .into_iter()
@@ -266,6 +261,16 @@ impl DaiHostCollection {
                 .collect::<Result<_>>()?,
         })
     }
+}
+
+/// Returns those of `gaps`, given earliest start first, that start last, latest
+/// start first and at most [`MAX_GAPS`].
+pub(super) fn latest_gaps(gaps: Vec<db::DaiHostGap>) -> Vec<DaiHostGap> {
+    gaps.into_iter()
+        .rev()
+        .take(MAX_GAPS)
+        .map(Into::into)
+        .collect()
 }
 
 /// The agent that sends the evidence of a customer's endpoints, one at a time.
@@ -327,7 +332,7 @@ enum DaiHostGapCause {
 
 /// A time whose records may be missing, for all endpoints together.
 #[derive(SimpleObject)]
-struct DaiHostGap {
+pub(super) struct DaiHostGap {
     start: Timestamp,
     /// The end, itself included.
     end: Timestamp,

@@ -1,5 +1,5 @@
 //! The collection status of device identification and the candidate
-//! unregistered internal ranges.
+//! unregistered ranges.
 
 use async_graphql::{Context, Enum, Object, Result, SimpleObject, StringNumber, types::ID};
 use ipnet::IpNet;
@@ -43,8 +43,8 @@ impl DaiCollectionQuery {
         Ok(DaiCollection { inner })
     }
 
-    /// The customer's candidate unregistered internal ranges now, the
-    /// ignored ones left out.
+    /// The customer's candidate unregistered ranges now, the ignored ones left
+    /// out.
     ///
     /// A candidate is accepted by adding it to the customer's networks with
     /// `replaceCustomerNetworks`.
@@ -432,34 +432,42 @@ impl DaiCatchupGapEntry<'_> {
 
 /// The evidence a range count comes from.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_protocol::types::DaiRangeEvidence")]
+#[graphql(remote = "review_database::DaiRangeCandidateEvidence")]
 enum DaiRangeEvidence {
     /// The sensor's own records.
     Sensor,
+    /// The clients of the Kerberos tickets in the log of a domain controller.
+    DcLog,
+    /// The addresses of the range from which somebody logged on to an endpoint.
+    Logon,
+    /// The addresses in the interface tables of servers.
+    HostState,
 }
 
 /// The number of values of a candidate range from one evidence.
 #[derive(SimpleObject)]
 struct DaiRangeEvidenceCount {
     evidence: DaiRangeEvidence,
-    /// The number of (sensor, date) values of the range in the window.
+    /// For `SENSOR` the number of (sensor, date) values of the range in the
+    /// window, for any other evidence the number of dates.
     count: StringNumber<u64>,
 }
 
-/// A candidate unregistered internal range of a customer.
+/// A candidate unregistered range of a customer.
 struct DaiRangeCandidateEntry {
     inner: DaiRangeCandidate,
 }
 
 #[Object(name = "DaiRangeCandidate")]
 impl DaiRangeCandidateEntry {
-    /// The range, as a network address.
+    /// The range, as a network address. A public one is listed only by the
+    /// evidence `DC_LOG` or `HOST_STATE`.
     async fn range(&self) -> String {
         self.inner.range.to_string()
     }
 
-    /// The largest number of distinct addresses one sensor saw in the range
-    /// on one date of the window.
+    /// The largest number of distinct addresses that one sensor, or one other
+    /// evidence, has in the range on one date of the window.
     async fn seen_addrs(&self) -> StringNumber<u64> {
         StringNumber(self.inner.seen_addrs)
     }
@@ -469,8 +477,7 @@ impl DaiRangeCandidateEntry {
         self.inner.seen_addrs_at_least
     }
 
-    /// The number of values of the range per evidence; every evidence is
-    /// listed.
+    /// How much of each evidence there is; every evidence is listed.
     async fn values(&self) -> Vec<DaiRangeEvidenceCount> {
         self.inner
             .values
@@ -492,7 +499,8 @@ impl DaiRangeCandidateEntry {
         date_text(self.inner.last_date)
     }
 
-    /// The tokens of the sites the contributing sensors were in, sorted.
+    /// The tokens of the sites the contributing sensors were in and of those
+    /// decided for the addresses of the other evidence, sorted.
     async fn sites(&self) -> &[String] {
         &self.inner.sites
     }

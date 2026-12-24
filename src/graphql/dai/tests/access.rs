@@ -132,6 +132,28 @@ fn queries(customer: u32) -> Vec<String> {
         format!(
             r#"{{ daiDevices(customerId: "{customer}", filter: {{ openConflict: true }}) {{ totalCount }} }}"#
         ),
+        format!(
+            r#"{{ daiLogonSessions(customerId: "{customer}", deviceId: "{DEVICE}", from: "2026-11-26T00:00:00Z", to: "2026-11-27T00:00:00Z") {{ totalCount gapCount gaps {{ cause }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiLogonSessions(customerId: "{customer}", accountId: "{DEVICE}", from: "2026-11-26T00:00:00Z", to: "2026-11-27T00:00:00Z") {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceNetworkLogons(customerId: "{customer}", deviceId: "{DEVICE}") {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiAccountChanges(customerId: "{customer}", accountId: "{DEVICE}") {{ totalCount }} }}"#
+        ),
+        format!(r#"{{ daiPrivilegedDomains(customerId: "{customer}") {{ domainSid }} }}"#),
+        format!(
+            r#"{{ daiAccounts(customerId: "{customer}", filter: {{ privileged: true }}) {{ nodes {{ privilege {{ effective groups {{ sid }} }} localEndpointId localDevice {{ deviceId }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiAccount(customerId: "{customer}", accountId: "{DEVICE}") {{ privilege {{ operator }} localEndpointId localDevice {{ deviceId }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiAccountsById(customerId: "{customer}", accountIds: ["{DEVICE}"]) {{ account {{ privilege {{ effective }} localDevice {{ name }} }} }} }}"#
+        ),
     ]
 }
 
@@ -146,7 +168,7 @@ fn administrator_queries(customer: u32) -> Vec<String> {
 fn mutations(customer: u32) -> Vec<String> {
     vec![
         format!(
-            r#"mutation {{ updateDaiAccount(customerId: "{customer}", accountId: "{DEVICE}", revision: "0", privileged: true) {{ accountId }} }}"#
+            r#"mutation {{ updateDaiAccount(customerId: "{customer}", accountId: "{DEVICE}", revision: "0", privilege: PRIVILEGED) {{ accountId }} }}"#
         ),
         format!(
             r#"mutation {{ setDaiDeviceMachineAccount(customerId: "{customer}", deviceId: "{DEVICE}", version: "0", account: "PC$@CORP.EXAMPLE") }}"#
@@ -502,6 +524,16 @@ async fn a_new_field_checks_the_customer_before_its_other_arguments() {
         format!(
             r#"mutation {{ setDaiDomainController(customerId: "{CUSTOMER}", endpointId: "printer", denied: true) }}"#
         ),
+        format!(
+            r#"{{ daiLogonSessions(customerId: "{CUSTOMER}", deviceId: "printer", accountId: "printer", from: "2026-11-27T00:00:00Z", to: "2026-11-26T00:00:00Z", first: 101) {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceNetworkLogons(customerId: "{CUSTOMER}", deviceId: "printer", first: 101) {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiAccountChanges(customerId: "{CUSTOMER}", accountId: "printer", first: 101) {{ totalCount }} }}"#
+        ),
+        format!(r#"{{ daiPrivilegedDomains(customerId: "{CUSTOMER}") {{ domainSid }} }}"#),
     ] {
         let res = run_as(&schema, &query, Role::SecurityAdministrator, &[OTHER]).await;
         assert_eq!(res.errors.len(), 1, "{query}: {:?}", res.errors);
