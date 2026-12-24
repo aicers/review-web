@@ -71,7 +71,7 @@ fn nothing_but(given: &Value) -> Value {
 
 /// Turns device identification of `customer` on or off, with `kinds` as its
 /// only host kinds.
-fn switch(store: &Store, customer: u32, on: bool, kinds: &[Kind]) {
+pub(super) fn switch(store: &Store, customer: u32, on: bool, kinds: &[Kind]) {
     let stored = store.dai_settings(customer).unwrap();
     store
         .set_dai_settings(

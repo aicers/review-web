@@ -5,15 +5,17 @@
 use async_graphql::connection::{CursorType, OpaqueCursor};
 use review_database::Store;
 use review_protocol::types::{
-    DaiHostGroupRow, DaiHostObservation, DaiHostObservationBody, DaiHostTicket, HostAccountName,
+    DaiHostGroupRow, DaiHostObservation, DaiHostObservationBody, DaiHostTicket,
+    DaiObservationKind as Kind, HostAccountName,
 };
 use serde_json::{Value, json};
 
 use super::accounts::assert_refusal;
 use super::endpoints::{DOMAIN_SID, id, office, os_table};
+use super::host::switch;
 use super::logons::{Logon, group_table, log_on, record};
 use super::names::account_named;
-use super::{Agent, CUSTOMER, MINUTE, data, data_at, edited, refused, rfc3339};
+use super::{Agent, CUSTOMER, MINUTE, data, data_at, edited, refused, rfc3339, wall_clock};
 use crate::graphql::TestSchema;
 
 /// The SID of another domain.
@@ -486,6 +488,53 @@ async fn domains_count_each_member_once_and_the_privileged_groups_not_at_all() {
             row(OTHER_SID, None, None, "1", "0")
         );
     }
+}
+
+#[tokio::test]
+async fn a_baseline_is_that_of_the_time_the_collection_is_on() {
+    let schema = TestSchema::new().await;
+    office(&schema);
+    // The settings are saved at the time of the clock, and only a table
+    // confirmed since then counts.
+    let time = wall_clock();
+    let members = [sid(1100)];
+    let groups = [(ADMINISTRATORS, &members[..])];
+    let row = |baseline: Option<i64>| {
+        json!([{
+            "domainSid": DOMAIN_SID, "dnsName": "CORP.EXAMPLE",
+            "baseline": baseline.map(rfc3339), "members": "1", "groupMembers": "0",
+        }])
+    };
+    let all = [
+        Kind::DcLog,
+        Kind::WindowsLogon,
+        Kind::LinuxLogon,
+        Kind::HostState,
+    ];
+    let without_host_state = &all[..3];
+    domain_controller(&schema.store(), 1, time, &groups);
+    named(&schema.store(), 1, ("corp.example", "alice"), 1100, time);
+    assert_eq!(domains(&schema).await, row(Some(time)));
+
+    // The log of the domain controllers alone keeps the members, and turning
+    // the tables on again brings no baseline by itself.
+    for kinds in [without_host_state, &all] {
+        switch(&schema.store(), CUSTOMER, true, kinds);
+        assert_eq!(domains(&schema).await, row(None));
+    }
+    // The next complete table does.
+    let later = wall_clock();
+    domain_controller(&schema.store(), 1, later, &groups);
+    assert_eq!(domains(&schema).await, row(Some(later)));
+
+    // The same holds for device identification as a whole.
+    for on in [false, true] {
+        switch(&schema.store(), CUSTOMER, on, &all);
+        assert_eq!(domains(&schema).await, row(None));
+    }
+    let last = wall_clock();
+    domain_controller(&schema.store(), 1, last, &groups);
+    assert_eq!(domains(&schema).await, row(Some(last)));
 }
 
 // ---- History ----

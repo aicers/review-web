@@ -134,8 +134,10 @@ struct DaiPrivilegedDomain {
     domain_sid: String,
     /// The DNS name of the domain, in upper case; null if it is not known.
     dns_name: Option<String>,
-    /// When the first complete group table of the domain arrived since the
-    /// collection of host state was last turned on; null if none has.
+    /// When the first complete group table of the domain arrived since device
+    /// identification and the collection of host state were last both turned
+    /// on; null if none has. Turning either off clears it, also while the
+    /// members stay.
     baseline: Option<Timestamp>,
     /// The number of current members of the privileged groups. A member of
     /// several of them counts once.

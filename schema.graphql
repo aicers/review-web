@@ -5809,8 +5809,10 @@ type DaiPrivilegedDomain {
 	"""
 	dnsName: String
 	"""
-	When the first complete group table of the domain arrived since the
-	collection of host state was last turned on; null if none has.
+	When the first complete group table of the domain arrived since device
+	identification and the collection of host state were last both turned
+	on; null if none has. Turning either off clears it, also while the
+	members stay.
 	"""
 	baseline: DateTime
 	"""
@@ -5880,13 +5882,12 @@ type DaiPrivilegedGroupId {
 
 type DaiRangeCandidate {
 	"""
-	The range, as a network address. A public one is listed only by the
-	evidence `DC_LOG` or `HOST_STATE`.
+	The range, as a network address.
 	"""
 	range: String!
 	"""
-	The largest number of distinct addresses that one sensor, or one other
-	evidence, has in the range on one date of the window.
+	The largest number of distinct addresses one sensor saw in the range
+	on one date of the window.
 	"""
 	seenAddrs: StringNumber!
 	"""
@@ -5894,7 +5895,8 @@ type DaiRangeCandidate {
 	"""
 	seenAddrsAtLeast: Boolean!
 	"""
-	How much of each evidence there is; every evidence is listed.
+	The number of values of the range per evidence; every evidence is
+	listed.
 	"""
 	values: [DaiRangeEvidenceCount!]!
 	"""
@@ -5906,8 +5908,7 @@ type DaiRangeCandidate {
 	"""
 	lastDate: String!
 	"""
-	The tokens of the sites the contributing sensors were in and of those
-	decided for the addresses of the other evidence, sorted.
+	The tokens of the sites the contributing sensors were in, sorted.
 	"""
 	sites: [String!]!
 	"""
@@ -5924,18 +5925,6 @@ enum DaiRangeEvidence {
 	The sensor's own records.
 	"""
 	SENSOR
-	"""
-	The clients of the Kerberos tickets in the log of a domain controller.
-	"""
-	DC_LOG
-	"""
-	The addresses of the range from which somebody logged on to an endpoint.
-	"""
-	LOGON
-	"""
-	The addresses in the interface tables of servers.
-	"""
-	HOST_STATE
 }
 
 """
@@ -5944,8 +5933,7 @@ The number of values of a candidate range from one evidence.
 type DaiRangeEvidenceCount {
 	evidence: DaiRangeEvidence!
 	"""
-	For `SENSOR` the number of (sensor, date) values of the range in the
-	window, for any other evidence the number of dates.
+	The number of (sensor, date) values of the range in the window.
 	"""
 	count: StringNumber!
 }
@@ -14882,8 +14870,12 @@ type Query {
 	"""
 	daiCollectionStatus(customerId: ID!): DaiCollectionStatus!
 	"""
-	The customer's candidate unregistered ranges now, the ignored ones left
-	out.
+	The customer's candidate unregistered internal ranges now, the
+	ignored ones left out.
+	
+	Only ranges that sensors saw are listed. If endpoints reported addresses
+	of such a range too, its `seenAddrs`, `seenAddrsAtLeast`, `firstDate`,
+	`lastDate` and `sites` cover these as well.
 	
 	A candidate is accepted by adding it to the customer's networks with
 	`replaceCustomerNetworks`.
