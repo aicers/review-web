@@ -343,6 +343,34 @@ async fn each_kind_counts_its_endpoints_of_the_last_24_hours() {
 }
 
 #[tokio::test]
+async fn an_account_that_exists_only_on_one_host_has_its_plain_name() {
+    let schema = TestSchema::new().await;
+    let time = slot_start();
+    {
+        let store = schema.store();
+        enable(&store, CUSTOMER);
+        enroll(&store, CUSTOMER, &[1, 2]);
+        let logons = [1, 2]
+            .map(|n| {
+                let mut logon = logon(n, time, DaiHostOsFamily::Linux, "root", None);
+                if let DaiHostObservationBody::Logon { account, .. } = &mut logon.body {
+                    account.domain = None;
+                }
+                logon
+            })
+            .to_vec();
+        send(&store, CUSTOMER, Kind::LinuxLogon, logons, time);
+        apply_host(&store, CUSTOMER, time);
+    }
+    let query = format!(r#"{{ daiAccounts(customerId: "{CUSTOMER}") {{ nodes {{ name }} }} }}"#);
+    // One account for each host, neither named after its endpoint.
+    assert_eq!(
+        data_at(&schema, &query, time).await["daiAccounts"]["nodes"],
+        json!([{ "name": "ROOT" }, { "name": "ROOT" }])
+    );
+}
+
+#[tokio::test]
 async fn gaps_of_the_last_30_days_are_listed_latest_start_first() {
     let schema = TestSchema::new().await;
     let now = slot_start();

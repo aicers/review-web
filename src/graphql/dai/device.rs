@@ -900,7 +900,7 @@ enum DaiNameSource {
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiOrigin")]
 enum DaiOrigin {
-    /// Created by an observation.
+    /// Created by an observation, or by what an endpoint reported.
     Observation,
     /// Created by an operator import.
     Import,

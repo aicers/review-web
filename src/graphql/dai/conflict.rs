@@ -45,7 +45,9 @@ impl DaiConflictQuery {
     /// The customer's identifier conflicts, the latest `lastSeen` first.
     ///
     /// A conflict arises when a device claims an identifier that another one
-    /// holds. The holder keeps the identifier.
+    /// holds, or when two endpoints in use at the same time have the same
+    /// hardware identifier, as those of a cloned host do. The holder keeps the
+    /// identifier.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -219,17 +221,21 @@ impl DaiConflict {
     }
 
     /// The device that holds the identifier and every device that claimed
-    /// it, as they are now.
+    /// it, as they are now. For a `MACHINE_ID_HASH` or `SMBIOS`, the devices of
+    /// the endpoints that share it: only one if an operator put these
+    /// endpoints on one device.
     async fn devices(&self) -> &[DaiDeviceRef] {
         &self.devices
     }
 
-    /// The earliest time an observation of the conflict was seen.
+    /// The earliest time an observation or an endpoint's report showed the
+    /// conflict.
     async fn first_seen(&self) -> Timestamp {
         timestamp(self.inner.first_seen)
     }
 
-    /// The latest time an observation of the conflict was seen.
+    /// The latest time an observation or an endpoint's report showed the
+    /// conflict.
     async fn last_seen(&self) -> Timestamp {
         timestamp(self.inner.last_seen)
     }

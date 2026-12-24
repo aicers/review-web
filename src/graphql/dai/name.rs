@@ -167,7 +167,8 @@ struct DaiAccountNameLookup {
     asked_id: ID,
     /// The current account id; null for an unknown or malformed id.
     account_id: Option<ID>,
-    /// The canonical name; null for an unknown or malformed id.
+    /// The canonical name, or the plain name of an account that exists only on
+    /// one host; null for an unknown or malformed id.
     name: Option<String>,
 }
 
@@ -190,7 +191,8 @@ pub(super) struct DaiDeviceRef {
 pub(super) struct DaiAccountRef {
     /// The current account id.
     account_id: ID,
-    /// The canonical name; null only for an account that no longer exists.
+    /// The canonical name, or the plain name of an account that exists only on
+    /// one host; null only for an account that no longer exists.
     name: Option<String>,
 }
 

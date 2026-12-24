@@ -1686,7 +1686,8 @@ type DaiAccountNameLookup {
 	"""
 	accountId: ID
 	"""
-	The canonical name; null for an unknown or malformed id.
+	The canonical name, or the plain name of an account that exists only on
+	one host; null for an unknown or malformed id.
 	"""
 	name: String
 }
@@ -1701,7 +1702,8 @@ type DaiAccountRef {
 	"""
 	accountId: ID!
 	"""
-	The canonical name; null only for an account that no longer exists.
+	The canonical name, or the plain name of an account that exists only on
+	one host; null only for an account that no longer exists.
 	"""
 	name: String
 }
@@ -2720,15 +2722,19 @@ type DaiConflict {
 	identifierValue: String!
 	"""
 	The device that holds the identifier and every device that claimed
-	it, as they are now.
+	it, as they are now. For a `MACHINE_ID_HASH` or `SMBIOS`, the devices of
+	the endpoints that share it: only one if an operator put these
+	endpoints on one device.
 	"""
 	devices: [DaiDeviceRef!]!
 	"""
-	The earliest time an observation of the conflict was seen.
+	The earliest time an observation or an endpoint's report showed the
+	conflict.
 	"""
 	firstSeen: DateTime!
 	"""
-	The latest time an observation of the conflict was seen.
+	The latest time an observation or an endpoint's report showed the
+	conflict.
 	"""
 	lastSeen: DateTime!
 	state: DaiConflictState!
@@ -4141,9 +4147,9 @@ type DaiFeedChange {
 	"""
 	recordedAt: DateTime!
 	"""
-	The time of the observation that made the change, which is old for a
-	late one. For `CHECK_MATCHED`, `COVERAGE_LOW` and `COVERAGE_RECOVERED`
-	it is `recordedAt`.
+	The time of the observation, or of what an endpoint reported, that made
+	the change, which is old for a late one. For `CHECK_MATCHED`,
+	`COVERAGE_LOW` and `COVERAGE_RECOVERED` it is `recordedAt`.
 	"""
 	observedAt: DateTime!
 	kind: DaiFeedChangeKind!
@@ -4230,15 +4236,19 @@ enum DaiFeedChangeKind {
 	"""
 	NEW_DEVICE
 	"""
-	The type of a device changed from one value to another.
+	The type of a device changed from one value to another. Not reported if
+	an endpoint reported exactly one of the two, as when an endpoint is
+	installed on the device: that is no change of the device.
 	"""
 	DEVICE_TYPE_CHANGED
 	"""
-	The OS family of a device changed from one value to another.
+	The OS family of a device changed from one value to another, with the
+	same exception as `DEVICE_TYPE_CHANGED`.
 	"""
 	OS_CHANGED
 	"""
-	The roles of a device changed.
+	The roles of a device changed. The roles an endpoint reports are left
+	out when the device begins or ceases to have such a report.
 	"""
 	ROLES_CHANGED
 	"""
@@ -5243,7 +5253,7 @@ How a device came to be.
 """
 enum DaiOrigin {
 	"""
-	Created by an observation.
+	Created by an observation, or by what an endpoint reported.
 	"""
 	OBSERVATION
 	"""
@@ -11521,7 +11531,8 @@ type Mutation {
 	is set. Added and removed roles are united; the survivor wins a clash.
 	The survivor becomes the owner of the shared IPs the others owned.
 	An identifier conflict that names one of the others names the survivor
-	instead, and is deleted if that leaves it one device.
+	instead, and is deleted if that leaves it one device, unless it named
+	only one before.
 	
 	The duplicate candidate of the merged devices is deleted. Other pairs
 	of an absorbed device go to the survivor; where two become one, a
@@ -14085,7 +14096,9 @@ type Query {
 	The customer's identifier conflicts, the latest `lastSeen` first.
 	
 	A conflict arises when a device claims an identifier that another one
-	holds. The holder keeps the identifier.
+	holds, or when two endpoints in use at the same time have the same
+	hardware identifier, as those of a cloned host do. The holder keeps the
+	identifier.
 	"""
 	daiConflicts(		customerId: ID!,
 		"""

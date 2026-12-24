@@ -35,11 +35,15 @@ enum DaiChangeOrder {
 enum DaiFeedChangeKind {
     /// An observation created a device.
     NewDevice,
-    /// The type of a device changed from one value to another.
+    /// The type of a device changed from one value to another. Not reported if
+    /// an endpoint reported exactly one of the two, as when an endpoint is
+    /// installed on the device: that is no change of the device.
     DeviceTypeChanged,
-    /// The OS family of a device changed from one value to another.
+    /// The OS family of a device changed from one value to another, with the
+    /// same exception as `DEVICE_TYPE_CHANGED`.
     OsChanged,
-    /// The roles of a device changed.
+    /// The roles of a device changed. The roles an endpoint reports are left
+    /// out when the device begins or ceases to have such a report.
     RolesChanged,
     /// A device offers a service it was not seen offering before.
     ServiceNew,
@@ -196,9 +200,9 @@ struct DaiFeedChange {
     seq: StringNumber<u64>,
     /// When the change was recorded.
     recorded_at: Timestamp,
-    /// The time of the observation that made the change, which is old for a
-    /// late one. For `CHECK_MATCHED`, `COVERAGE_LOW` and `COVERAGE_RECOVERED`
-    /// it is `recordedAt`.
+    /// The time of the observation, or of what an endpoint reported, that made
+    /// the change, which is old for a late one. For `CHECK_MATCHED`,
+    /// `COVERAGE_LOW` and `COVERAGE_RECOVERED` it is `recordedAt`.
     observed_at: Timestamp,
     kind: DaiFeedChangeKind,
     /// The devices of the change, as they are now: several only for

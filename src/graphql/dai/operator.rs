@@ -144,7 +144,8 @@ impl DaiOperatorMutation {
     /// is set. Added and removed roles are united; the survivor wins a clash.
     /// The survivor becomes the owner of the shared IPs the others owned.
     /// An identifier conflict that names one of the others names the survivor
-    /// instead, and is deleted if that leaves it one device.
+    /// instead, and is deleted if that leaves it one device, unless it named
+    /// only one before.
     ///
     /// The duplicate candidate of the merged devices is deleted. Other pairs
     /// of an absorbed device go to the survivor; where two become one, a
