@@ -1639,6 +1639,11 @@ enum DaiAccountEvidenceSource {
 	RADIUS_SESSION
 	KERBEROS
 	NTLM
+	"""
+	A Kerberos ticket in the log of a domain controller, issued to a client
+	at the address.
+	"""
+	DC_KERBEROS
 }
 
 input DaiAccountFilterInput {
@@ -1876,6 +1881,29 @@ enum DaiAliasReason {
 	IMPORTED
 }
 
+"""
+The state of the audit policy of an endpoint, which decides what logons it
+records.
+"""
+enum DaiAuditPolicy {
+	"""
+	The endpoint applied the audit policy.
+	"""
+	APPLIED
+	"""
+	A Windows group policy manages the audit policy.
+	"""
+	GPO_MANAGED
+	"""
+	The audit policy is off, so the endpoint may record no logons.
+	"""
+	OFF
+	"""
+	Any other state.
+	"""
+	OTHER
+}
+
 type DaiBindingSpan {
 	site: String!
 	ip: String!
@@ -1968,7 +1996,7 @@ What made a device change.
 """
 enum DaiChangeSource {
 	"""
-	An observation, of `observationKind`.
+	An observation, or what an endpoint reported, of `observationKind`.
 	"""
 	OBSERVATION
 	"""
@@ -1987,6 +2015,10 @@ enum DaiChangeSource {
 	The applied classification pack changed.
 	"""
 	RULE_RECOMPUTE
+	"""
+	Made without an operator, such as an automatic merge of two devices.
+	"""
+	AUTOMATIC
 }
 
 """
@@ -2207,7 +2239,8 @@ enum DaiCheckNotJudgedReason {
 	
 	The evidence check asks for observations of the last 30 days that
 	support the operating system, and keeps out devices that were
-	upgraded since. A value an operator set needs no check. A device that
+	upgraded since. A value an operator set needs no check, and neither
+	does one an endpoint reported within the last 30 days. A device that
 	already matches by the same name and version does not stop matching
 	only because its evidence is old.
 	"""
@@ -2352,6 +2385,10 @@ enum DaiClassificationOrigin {
 	PACK
 	DEVICE_OPERATOR
 	FINGERPRINT_OPERATOR
+	"""
+	A value an endpoint of the device reports about its host.
+	"""
+	SELF_REPORT
 }
 
 """
@@ -2674,8 +2711,7 @@ type DaiConflict {
 	"""
 	version: StringNumber!
 	"""
-	The kind of the identifier. It is an error for one that
-	`DaiIdentifierKind` does not have, which only an endpoint reports.
+	The kind of the identifier.
 	"""
 	identifierKind: DaiIdentifierKind!
 	"""
@@ -2779,8 +2815,8 @@ type DaiCoverage {
 """
 The active IP addresses of a site or a network, those seen within 24
 hours, by what they resolve to. Each is in exactly one of `dhcp`,
-`dhcpv6`, `arp`, `radius`, `fixedIp`, `unresolved`, `accountOnly` and
-`shared`.
+`dhcpv6`, `arp`, `radius`, `endpoint`, `fixedIp`, `unresolved`,
+`accountOnly` and `shared`.
 """
 type DaiCoverageCounts {
 	"""
@@ -2795,7 +2831,7 @@ type DaiCoverageCounts {
 	base: StringNumber!
 	"""
 	The addresses that resolve to a device: the sum of `dhcp`, `dhcpv6`,
-	`arp`, `radius` and `fixedIp`.
+	`arp`, `radius`, `endpoint` and `fixedIp`.
 	"""
 	resolved: StringNumber!
 	"""
@@ -2814,6 +2850,10 @@ type DaiCoverageCounts {
 	Resolved by a RADIUS session.
 	"""
 	radius: StringNumber!
+	"""
+	Resolved by the report of an endpoint that has the address.
+	"""
+	endpoint: StringNumber!
 	"""
 	Resolved only because an operator fixed the address to a device.
 	"""
@@ -2934,6 +2974,12 @@ type DaiCustomerSettings {
 	"""
 	observationKinds: [DaiObservationKindSetting!]!
 	"""
+	The four kinds of evidence endpoints send, in the order of
+	`DaiHostObservationKind`. All four are on for a customer that never set
+	them.
+	"""
+	hostObservationKinds: [DaiHostObservationKindSetting!]!
+	"""
 	The percent below which the coverage of a site is low, 0 to 100: 50
 	for a customer that never set it. 0 turns the coverage alert off. See
 	`daiCoverage` for when the alert opens and closes.
@@ -2962,7 +3008,8 @@ The settable device identification settings of a customer.
 input DaiCustomerSettingsInput {
 	"""
 	The new observation kinds to enable; omitted new kinds are disabled.
-	Always-on kinds and duplicates are refused.
+	Always-on kinds, `DC_LOG`, `WINDOWS_LOGON`, `LINUX_LOGON`,
+	`HOST_STATE` and `ENDPOINT_REPORT`, and duplicates are refused.
 	"""
 	observationKinds: [DaiObservationKind!]!
 	"""
@@ -3007,6 +3054,12 @@ input DaiCustomerSettingsInput {
 	which cannot be undone. A longer one brings nothing back.
 	"""
 	historyRetentionDays: Int
+	"""
+	The kinds of evidence from endpoints to have on; the others are turned
+	off, so an empty list turns all four off. Left out or null, the stored
+	values stay. A kind given twice is refused.
+	"""
+	hostObservationKinds: [DaiHostObservationKind!]
 }
 
 """
@@ -3036,12 +3089,14 @@ type DaiDecidingBinding {
 	"""
 	endEstimated: Boolean!
 	"""
-	The kind of the observation that started the binding.
+	The kind of the observation that started the binding,
+	`ENDPOINT_REPORT` if an endpoint of the device reported the address.
 	"""
 	evidenceKind: DaiObservationKind
 	"""
 	Up to 10 evidence rows at the address last seen within the binding
-	and at or before the time (within the window), newest first.
+	and at or before the time (within the window), newest first. The
+	reports of endpoints are not among them.
 	"""
 	evidence: [DaiEvidenceRef!]!
 }
@@ -3161,7 +3216,8 @@ type DaiDeviceBinding {
 	"""
 	endEstimated: Boolean!
 	"""
-	The kind of the observation that started the binding.
+	The kind of the observation that started the binding,
+	`ENDPOINT_REPORT` if an endpoint of the device reported the address.
 	"""
 	evidenceKind: DaiObservationKind
 }
@@ -3193,7 +3249,8 @@ type DaiDeviceChange {
 	fromPackVersion: String
 	toPackVersion: String
 	"""
-	The observation kind of a change an observation made.
+	The observation kind of a change an observation, or what an endpoint
+	reported, made.
 	"""
 	observationKind: DaiObservationKind
 }
@@ -3349,9 +3406,8 @@ type DaiDeviceDetail {
 	"""
 	aliasFollowed: Boolean!
 	"""
-	The strong identifiers the device holds, machine accounts included,
-	in the order they were added. Those the endpoint on the device
-	reports are left out.
+	The strong identifiers the device holds, machine accounts and those
+	its endpoints report included, in the order they were added.
 	"""
 	identifiers: [DaiDeviceIdentifier!]!
 	"""
@@ -3723,9 +3779,61 @@ type DaiDhcpv6PrefixAttribute {
 }
 
 """
+An endpoint that is or once was a confirmed domain controller, that is
+denied, or whose domain controller records were used while `HOST_STATE` was
+off.
+"""
+type DaiDomainController {
+	endpointId: ID!
+	"""
+	Whether it is a confirmed domain controller now. That needs
+	`HOST_STATE` on and an operating system table of the last 30 days in
+	which the endpoint says so itself. A denied endpoint is never
+	confirmed.
+	"""
+	confirmed: Boolean!
+	"""
+	Whether an operator marked it as not a domain controller with
+	`setDaiDomainController`.
+	"""
+	denied: Boolean!
+	"""
+	When it was first confirmed, which never changes once set; null if it
+	never was. A client can mark a new domain controller by it.
+	"""
+	firstConfirmedAt: DateTime
+	"""
+	The time of its latest domain controller record, which can lag by up to
+	an hour; null if there is none.
+	"""
+	lastRecordTime: DateTime
+	"""
+	The audit policy in its latest status report; null without a report.
+	"""
+	auditPolicy: DaiAuditPolicy
+	"""
+	The SID of the domain it states; null if it states none or is not
+	confirmed now.
+	"""
+	domainSid: String
+	"""
+	The DNS name of the domain it states, in upper case; null if it states
+	none or is not confirmed now.
+	"""
+	domainName: String
+	"""
+	Whether another name is stored for the domain it states, which can mean
+	that the endpoint only poses as a domain controller. False if it states
+	no domain or is not confirmed now.
+	"""
+	domainNameDiffers: Boolean!
+}
+
+"""
 Two devices of a customer that may be the same one.
 
-`evidence` is as of the last daily search for pairs. The names, the
+`evidence` is as of the last daily search for pairs, or of the endpoint
+report that raised the pair or added to it since. The names, the
 fingerprints, the identifiers and `seenTogether` are as of the request, so
 a listed pair may have nothing in common any more.
 """
@@ -3739,12 +3847,13 @@ type DaiDuplicateCandidate {
 	"""
 	second: DaiDuplicateDevice!
 	"""
-	What suggested the pair at the last daily search, in the order of
-	`DaiDuplicateEvidence`.
+	What suggested the pair at the last daily search or an endpoint report
+	since, in the order of `DaiDuplicateEvidence`.
 	"""
 	evidence: [DaiDuplicateEvidence!]!
 	"""
-	The time of the search that first found the pair.
+	The time of the search, or of the processing of an endpoint's report,
+	that first found the pair.
 	"""
 	firstRaised: DateTime!
 	state: DaiDuplicateCandidateState!
@@ -3823,8 +3932,8 @@ A device of a duplicate candidate.
 type DaiDuplicateDevice {
 	device: DaiDeviceRef!
 	"""
-	The strong identifiers the device holds now: its MACs, machine
-	accounts and operator asset id, in the order they were added.
+	The strong identifiers the device holds now, those its endpoints
+	report included, in the order they were added.
 	"""
 	identifiers: [DaiDuplicateIdentifier!]!
 }
@@ -3844,6 +3953,12 @@ enum DaiDuplicateEvidence {
 	`SAME_NAME`.
 	"""
 	SAME_FINGERPRINT
+	"""
+	An endpoint of one device reported a MAC that the other device holds,
+	but not all conditions for merging the two automatically are met. The
+	devices need not share a name.
+	"""
+	SAME_ENDPOINT
 }
 
 """
@@ -3902,6 +4017,18 @@ type DaiEarlierOwner {
 }
 
 """
+An endpoint's count on a UTC date.
+"""
+type DaiEndpointDateCount {
+	"""
+	The UTC date, as `YYYY-MM-DD`.
+	"""
+	date: String!
+	endpointId: ID!
+	count: StringNumber!
+}
+
+"""
 The settings of the check `ENDPOINT_MISSING`.
 """
 input DaiEndpointMissingCheckInput {
@@ -3935,8 +4062,9 @@ type DaiEvidenceRef {
 }
 
 """
-What decided a resolve answer: the kind of the observation that started
-a binding, or the device an operator fixed at the address.
+What decided a resolve answer: the kind of the observation or the endpoint
+report that started a binding, or the device an operator fixed at the
+address.
 """
 enum DaiEvidenceSource {
 	DHCP_LEASE
@@ -3956,6 +4084,27 @@ enum DaiEvidenceSource {
 	NBNS_LLMNR_NAME
 	SSDP_ADVERT
 	DHCPV6_LEASE
+	"""
+	The records of a domain controller's log.
+	"""
+	DC_LOG
+	"""
+	The logons and logoffs a Windows endpoint recorded.
+	"""
+	WINDOWS_LOGON
+	"""
+	The logons and logoffs a Linux endpoint recorded, and its uses of
+	`sudo`.
+	"""
+	LINUX_LOGON
+	"""
+	The tables of an endpoint's state.
+	"""
+	HOST_STATE
+	"""
+	An endpoint of the device reported the address as its own.
+	"""
+	ENDPOINT_REPORT
 	"""
 	The device an operator fixed at the address.
 	"""
@@ -4043,9 +4192,7 @@ type DaiFeedChange {
 	"""
 	version: String
 	"""
-	For `CONFLICT_OPENED`: the kind of the identifier in dispute; null
-	also there for one that `DaiIdentifierKind` does not have, which only
-	an endpoint reports.
+	For `CONFLICT_OPENED`: the kind of the identifier in dispute.
 	"""
 	identifierKind: DaiIdentifierKind
 	"""
@@ -4241,6 +4388,185 @@ A cause of an evidence gap.
 union DaiGapCause = DaiAfterComparedTime | DaiSkippedByCatchup
 
 """
+The state of the collection of a customer's evidence from endpoints.
+"""
+type DaiHostCollection {
+	"""
+	The agent that sends the evidence of the customer's endpoints. Null if
+	the customer has device identification or all four
+	`hostObservationKinds` off, or if no agent has taken the role yet.
+	"""
+	extractor: DaiHostExtractor
+	"""
+	The four kinds, in the order of `DaiHostObservationKind`.
+	"""
+	kinds: [DaiHostKindCollection!]!
+	"""
+	The start of the oldest 5-minute slot with observations that are not
+	applied yet; null if there are none.
+	"""
+	oldestPendingSlot: DateTime
+	"""
+	The times whose records may be missing, for all endpoints together:
+	those that overlap the last 30 days, latest start first, at most 100.
+	"""
+	gaps: [DaiHostGap!]!
+	"""
+	The networks of the addresses that endpoints reported as their own in
+	the last 24 hours and whose site could not be decided: the most
+	addresses first, at most 100 networks.
+	
+	Such an address is not used as evidence. A row of the network-to-site
+	table gives its network a site, but does not reduce the counts at once:
+	an address leaves them after 24 hours.
+	"""
+	endpointAddressesWithoutSite: [DaiNetworkAddressCount!]!
+	"""
+	The same of the addresses named in servers' records, such as that of
+	the client of a logon.
+	"""
+	clientAddressesWithoutSite: [DaiNetworkAddressCount!]!
+	"""
+	The number of pairs of devices waiting to be merged automatically.
+	"""
+	queuedMerges: StringNumber!
+	"""
+	The number of endpoints that reported in the last 24 hours and belong
+	to no device because they never sent an interface table.
+	"""
+	endpointsWithoutInterfaceTable: StringNumber!
+	"""
+	The number of Windows endpoints that reported in the last 24 hours that
+	their audit policy is off. Such a host may write no logon records at
+	all.
+	"""
+	auditPolicyOffEndpoints: StringNumber!
+	"""
+	Every endpoint that is or once was a confirmed domain controller, that
+	is denied, or whose domain controller records were used while
+	`HOST_STATE` was off, ordered by endpoint id.
+	"""
+	domainControllers: [DaiDomainController!]!
+	"""
+	The logons not counted because their endpoint had no device, per UTC
+	date.
+	"""
+	logonsWithoutDevice: [DaiDateCount!]!
+	"""
+	The number of account creations an endpoint's daily account cap refused
+	on each UTC date, in date then endpoint id order. These are not distinct
+	accounts: repeated refusals for the same name count each time.
+	"""
+	accountCapExceeded: [DaiEndpointDateCount!]!
+}
+
+"""
+The agent that sends the evidence of a customer's endpoints, one at a time.
+"""
+type DaiHostExtractor {
+	"""
+	The name of the agent.
+	"""
+	agent: String!
+	"""
+	When the last status was received, which is that of the agent before
+	until a new one sends its own; null if none ever was.
+	"""
+	statusReceivedAt: DateTime
+	"""
+	Since when the agent has received records without a break, as of the
+	last status; null while it is not extracting.
+	"""
+	extractingSince: DateTime
+	"""
+	Everything the agent received up to this time is stored; null until a
+	status of an extracting agent was received.
+	"""
+	storedUntil: DateTime
+}
+
+"""
+A time whose records may be missing, for all endpoints together.
+"""
+type DaiHostGap {
+	start: DateTime!
+	"""
+	The end, itself included.
+	"""
+	end: DateTime!
+	cause: DaiHostGapCause!
+}
+
+"""
+Why the records of a time may be missing.
+"""
+enum DaiHostGapCause {
+	"""
+	The agent did not receive the records.
+	"""
+	INTERRUPTED
+	"""
+	The agent discarded the records because its queue was full.
+	"""
+	DROPPED
+}
+
+"""
+The recent evidence of a kind.
+"""
+type DaiHostKindCollection {
+	kind: DaiHostObservationKind!
+	"""
+	The number of endpoints with a record of the kind received in the last
+	24 hours; for `HOST_STATE`, of those with a table sent or confirmed in
+	that time.
+	"""
+	endpoints: StringNumber!
+	"""
+	The time of the last record of the kind in the last status of the
+	agent; null if there is none.
+	"""
+	lastRecordTime: DateTime
+}
+
+"""
+A kind of the evidence endpoints send.
+"""
+enum DaiHostObservationKind {
+	"""
+	The records of a domain controller's log, such as the Kerberos tickets
+	it issued.
+	"""
+	DC_LOG
+	"""
+	The logons and logoffs a Windows endpoint recorded.
+	"""
+	WINDOWS_LOGON
+	"""
+	The logons and logoffs a Linux endpoint recorded, and its uses of
+	`sudo`.
+	"""
+	LINUX_LOGON
+	"""
+	The tables of an endpoint's state, such as its operating system and
+	its network interfaces.
+	"""
+	HOST_STATE
+}
+
+"""
+The collection setting of a kind of evidence from endpoints.
+"""
+type DaiHostObservationKindSetting {
+	kind: DaiHostObservationKind!
+	enabled: Boolean!
+	"""
+	When collection was enabled; null while off or without a stored time.
+	"""
+	enabledAt: DateTime
+}
+
+"""
 A strong identifier of a device to move.
 """
 input DaiIdentifierInput {
@@ -4267,6 +4593,21 @@ enum DaiIdentifierKind {
 	A machine account, as `<CNAME>@<REALM>` ASCII-uppercased.
 	"""
 	MACHINE_ACCOUNT
+	"""
+	The id of an endpoint on the device, as lowercase hyphenated hex.
+	"""
+	ENDPOINT_ID
+	"""
+	The hash of the machine id an endpoint on the device reported, as
+	lowercase hex.
+	"""
+	MACHINE_ID_HASH
+	"""
+	The SMBIOS UUID an endpoint on the device reported, as lowercase
+	hyphenated hex, followed by `/` and the serial number if that is
+	usable.
+	"""
+	SMBIOS
 }
 
 type DaiIgnoredRange {
@@ -4647,7 +4988,7 @@ input DaiMobileInServerRangeCheckInput {
 
 """
 The source of a device name, ranked lowest first: DNS query, DNS canonical,
-DNS PTR, NBNS, LLMNR, mDNS, DHCP, operator.
+DNS PTR, NBNS, LLMNR, mDNS, DHCP, host, operator.
 """
 enum DaiNameSource {
 	"""
@@ -4678,6 +5019,10 @@ enum DaiNameSource {
 	A DHCP hostname.
 	"""
 	DHCP
+	"""
+	The host name an endpoint on the device reported.
+	"""
+	HOST
 	"""
 	A name an operator set.
 	"""
@@ -4724,7 +5069,79 @@ type DaiNetbiosRealms {
 }
 
 """
-The kind of a DAI observation.
+The number of addresses of a network.
+"""
+type DaiNetworkAddressCount {
+	"""
+	A /24 IPv4 or a /64 IPv6 network.
+	"""
+	network: String!
+	"""
+	The number of its distinct addresses.
+	"""
+	addresses: StringNumber!
+}
+
+"""
+A row of a network-to-site table: the site of the addresses of `network`.
+"""
+type DaiNetworkSite {
+	"""
+	The network, in CIDR notation, without host bits.
+	"""
+	network: String!
+	"""
+	The id of the endpoint for whose reports and records alone the row
+	counts; null for a row that counts for every endpoint without a
+	matching row of its own.
+	"""
+	server: ID
+	"""
+	The token of the site.
+	"""
+	site: String!
+}
+
+"""
+A row of a network-to-site table to store.
+"""
+input DaiNetworkSiteInput {
+	"""
+	The network, IPv4 or IPv6, in CIDR notation, such as `10.1.0.0/16`.
+	Host bits are cleared. An address without a prefix length is refused.
+	"""
+	network: String!
+	"""
+	The id of the endpoint for whose reports and records alone the row
+	counts; null or left out for a row that counts for every endpoint
+	without a matching row of its own.
+	"""
+	server: ID
+	"""
+	The token of one of the customer's sites.
+	"""
+	site: String!
+}
+
+"""
+A customer's network-to-site table: the sites of the addresses that
+endpoints report or that appear in servers' records.
+"""
+type DaiNetworkSites {
+	"""
+	The revision of the table, incremented by every replacement of it and
+	by nothing else; 0 for a customer that never stored one.
+	"""
+	revision: StringNumber!
+	"""
+	The rows, ordered by network, IPv4 before IPv6, and within a network
+	the one without a `server` first.
+	"""
+	rows: [DaiNetworkSite!]!
+}
+
+"""
+The kind of a DAI observation, or of what endpoints report.
 """
 enum DaiObservationKind {
 	DHCP_LEASE
@@ -4744,6 +5161,29 @@ enum DaiObservationKind {
 	NBNS_LLMNR_NAME
 	SSDP_ADVERT
 	DHCPV6_LEASE
+	"""
+	The records of a domain controller's log, such as the Kerberos tickets
+	it issued.
+	"""
+	DC_LOG
+	"""
+	The logons and logoffs a Windows endpoint recorded.
+	"""
+	WINDOWS_LOGON
+	"""
+	The logons and logoffs a Linux endpoint recorded, and its uses of
+	`sudo`.
+	"""
+	LINUX_LOGON
+	"""
+	The tables of an endpoint's state, such as its operating system and
+	its network interfaces.
+	"""
+	HOST_STATE
+	"""
+	The status report of an endpoint, with its own addresses.
+	"""
+	ENDPOINT_REPORT
 }
 
 """
@@ -4975,13 +5415,15 @@ type DaiResolveAnswer {
 	multiSite: Boolean!
 	"""
 	At most 16 accounts, newest evidence first; null unless `withAccounts`.
-	For a device answer, includes the address's account bindings, the device's
-	account sessions and Kerberos and NTLM logons at the address while the
-	device was bound there. For an IP subject, includes the address's account
-	bindings and logons at times with no device bound there. At a declared
-	shared address, includes account bindings only. An ambiguous answer has
-	an empty list. Logons are read over [t − 10 hours, t] for a time and
-	[from − 10 hours, to] for a window.
+	For a device answer, includes the address's account bindings, the
+	device's account sessions and Kerberos and NTLM logons at the address
+	while the device was bound there. Kerberos tickets in the log of a
+	domain controller count as logons at the address of their client. For
+	an IP subject, includes the address's account bindings and logons at
+	times with no device bound there. At a declared shared address,
+	includes account bindings only. An ambiguous answer has an empty list.
+	Logons are read over [t − 10 hours, t] for a time and [from − 10 hours,
+	to] for a window.
 	"""
 	accounts: [DaiResolvedAccount!]
 	"""
@@ -5147,7 +5589,8 @@ type DaiResolvedAccount {
 
 """
 Current reliable values: medium/high pack values and values of origin
-`DEVICE_OPERATOR` or `FINGERPRINT_OPERATOR`, never low pack values or conflicts.
+`DEVICE_OPERATOR`, `FINGERPRINT_OPERATOR` or `SELF_REPORT`, never low pack
+values or conflicts.
 """
 type DaiResolvedClassification {
 	deviceType: DaiDeviceType
@@ -10891,9 +11334,9 @@ type Mutation {
 	"""
 	Replaces every settable device identification setting of the customer
 	with `input`, given the stored settings `revision`, and returns the
-	stored settings with the new revision. Only `coverageAlertPercent` and
-	`historyRetentionDays` keep their stored values when they are left out
-	or null.
+	stored settings with the new revision. Only `coverageAlertPercent`,
+	`historyRetentionDays` and `hostObservationKinds` keep their stored
+	values when they are left out or null.
 	
 	The customer is left with a stored default site. Turning
 	`deviceAccountIdentification` on records the time of the write as the
@@ -10904,8 +11347,10 @@ type Mutation {
 	stored one is refused with the error code `STALE_REVISION`, whose
 	`storedRevision` extension holds the stored revision.
 	
-	Only the nine new observation kinds are settable. Always-on kinds and
-	duplicates in `observationKinds` are refused without writing anything.
+	Only the nine new observation kinds are settable by
+	`observationKinds`. Always-on kinds, the kinds of what endpoints report
+	and duplicates in it are refused without writing anything, and so are
+	duplicates in `hostObservationKinds`.
 	Turning a kind on starts collection at the time of the write; the time
 	it was off is never filled in. A kind left on keeps its `enabledAt`,
 	including null; turning it off clears `enabledAt`.
@@ -10948,8 +11393,9 @@ type Mutation {
 	Removes the customer's site `token`, and returns the token.
 	
 	The default site, a site that lists sensors, a site the relay site
-	table names, a site a shared IP names, and a site a sensor is still
-	assigned to, in effect or scheduled, cannot be removed.
+	table names, a site a row of the network-to-site table names, a site a
+	shared IP names, and a site a sensor is still assigned to, in effect or
+	scheduled, cannot be removed.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -11001,6 +11447,34 @@ type Mutation {
 	"""
 	replaceDaiRelaySites(customerId: ID!, revision: StringNumber!, entries: [DaiRelaySiteInput!]!): StringNumber!
 	"""
+	Replaces the customer's whole network-to-site table with `rows`, given
+	the stored `revision` of the table, and returns the new revision. The
+	revision is the table's own, apart from those of the settings and the
+	relay site table.
+	
+	The table decides the site of an address that an endpoint reports or
+	that appears in a server's record. A customer with one site in use does
+	not need it. The rows whose `server` is the endpoint or the server in
+	question come before the rows without a `server`, and in each group the
+	longest matching prefix decides.
+	
+	The table has no history: a change affects what is decided from then
+	on.
+	
+	A `revision` other than the stored one is refused with the error code
+	`STALE_REVISION`, whose `storedRevision` extension holds the stored
+	revision. Also refused are more than 1,000 rows, two rows with the same
+	`network` and the same `server` or both without one, a `site` that is
+	not one of the customer's sites, a `server` that is not an endpoint of
+	the customer, a malformed `network` or `server`, and an empty table for
+	a customer without a stored site. A customer whose settings were saved
+	once has a stored site. A refusal changes nothing.
+	
+	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
+	the customer is unfinished.
+	"""
+	replaceDaiNetworkSites(customerId: ID!, revision: StringNumber!, rows: [DaiNetworkSiteInput!]!): StringNumber!
+	"""
 	Replaces the entire device override, or removes it with an empty input.
 	Only System Administrators and Security Administrators belonging to the customer may call it.
 	Values are passed unchanged; duplicate roles count once. Old device ids are followed.
@@ -11014,19 +11488,20 @@ type Mutation {
 	Imports operator device rows, and returns one result per row, in
 	input order.
 	
-	Rows apply in order, each seeing the earlier ones. A row whose asset
-	id a device holds replaces that device's name, MACs and fixed IPs with
-	the row's (`UPDATED`); else a row whose MACs belong to one observed
-	device without an asset id attaches the asset id to it, then sets the
-	values (`ATTACHED`); else a new device holding the asset id is created
+	Rows apply in order, each seeing the earlier ones. A row whose asset id
+	a device holds replaces that device's name, MACs and fixed IPs with the
+	row's (`UPDATED`); else a row whose MACs belong to one observed device
+	without an asset id attaches the asset id to it, then sets the values
+	(`ATTACHED`); else a new device holding the asset id is created
 	(`CREATED`). The tags, owner, criticality and note of the device are
-	kept where the row has none or null, cleared where it has an empty
-	one, and else replaced. A refused row (`ERROR`) writes nothing, and
-	the other rows are written. A fixed IP without `site` is at the
-	customer's one site in use; for a multi-site customer it is a row
-	error. A row that changes the holder of a machine account deletes the
-	identifier conflict over that account. More than 10,000 rows refuse the
-	whole call, and nothing is written.
+	kept where the row has none or null, cleared where it has an empty one,
+	and else replaced. A MAC the row does not have stays on the device if
+	one of its endpoints reported it in the last 30 days. A refused row
+	(`ERROR`) writes nothing, and the other rows are written. A fixed IP
+	without `site` is at the customer's one site in use; for a multi-site
+	customer it is a row error. A row that changes the holder of a machine
+	account deletes the identifier conflict over that account. More than
+	10,000 rows refuse the whole call, and nothing is written.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -11073,12 +11548,17 @@ type Mutation {
 	bindings whose evidence identifier is one of them, to a new device,
 	and returns the new device's id.
 	
-	Choosing no identifier, every identifier of the device, or one it
-	does not hold, is refused. An old id is followed to the current
-	device. The override stays on the original device, and so do the
-	ownership of its shared IPs and its tags, owner, criticality and memo.
-	The identifier conflicts over the machine accounts that move are
-	deleted.
+	An `ENDPOINT_ID` can be chosen to move an endpoint. The hardware
+	identifiers of the endpoint, `MACHINE_ID_HASH` and `SMBIOS`, go with
+	it, unless another endpoint that stays has them too.
+	
+	Choosing no identifier, one the device does not hold, or identifiers
+	that, with those that go along, are all the device holds, is refused.
+	An old id is followed to the current device. The two devices are never
+	merged automatically from then on. The override stays on the original
+	device, and so do the ownership of its shared IPs and its tags, owner,
+	criticality and memo. The identifier conflicts over the machine
+	accounts and the hardware identifiers that move are deleted.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -11254,6 +11734,26 @@ type Mutation {
 	the customer is unfinished.
 	"""
 	unignoreDaiRangeCandidate(customerId: ID!, range: String!): Boolean!
+	"""
+	Marks the endpoint `endpointId` as not a domain controller, or, with
+	`denied: false`, takes the mark back, and returns `true`, also if
+	nothing changes.
+	
+	The domain controller records of a denied endpoint have no effect from
+	then on. The accounts made from earlier ones stay. Records that had no
+	effect are not applied later, also not after the mark is taken back.
+	
+	An id that names no endpoint of the customer, a malformed one included,
+	is refused with `UNKNOWN_DAI_ENDPOINT`. Refused with
+	`CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the customer
+	is unfinished.
+	"""
+	setDaiDomainController(		customerId: ID!,		endpointId: ID!,
+		"""
+		True marks the endpoint as not a domain controller; false takes the mark back.
+		"""
+		denied: Boolean!
+	): Boolean!
 	"""
 	Sets the label of the customer's fingerprint, replacing the whole
 	previous label, and returns `true` once every device with the
@@ -13400,10 +13900,11 @@ type Query {
 	A customer whose settings were never written reads as disabled, never
 	enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
 	days of evidence aging, no realm, a coverage alert below 50 percent,
-	180 days of history and both revisions 0. The nine
-	settable observation kinds are enabled except `SYN_FINGERPRINT`, all
-	with null `enabledAt`. One id the caller is not a member of refuses
-	the whole call with `Forbidden`.
+	180 days of history and both revisions 0. The nine settable observation
+	kinds are enabled except `SYN_FINGERPRINT`, all with null `enabledAt`.
+	The four `hostObservationKinds` are all on, with null `enabledAt`, also
+	for a customer that saved other settings but never these. One id the
+	caller is not a member of refuses the whole call with `Forbidden`.
 	"""
 	daiCustomerSettings(customerIds: [ID!]!): [DaiCustomerSettings!]!
 	"""
@@ -13433,6 +13934,20 @@ type Query {
 	The customer's DHCP relay site table and its revision.
 	"""
 	daiRelaySites(customerId: ID!): DaiRelaySites!
+	"""
+	The customer's network-to-site table and its revision. A customer that
+	never stored one has revision 0 and no rows.
+	
+	The table decides the site of an address that an endpoint reports or
+	that appears in a server's record. A customer with one site in use does
+	not need it. The rows whose `server` is the endpoint or the server in
+	question come before the rows without a `server`, and in each group the
+	longest matching prefix decides.
+	
+	The table has no history: a change affects what is decided from then
+	on.
+	"""
+	daiNetworkSites(customerId: ID!): DaiNetworkSites!
 	"""
 	Resolves each of `items` to the subject its IP address names at its
 	site, at its time or over its window, and returns one outcome per
@@ -13688,6 +14203,11 @@ type Query {
 	"""
 	daiIgnoredRanges(customerId: ID!): [DaiIgnoredRange!]!
 	"""
+	The state of the collection of the customer's evidence from endpoints,
+	and its domain controllers, as of the request.
+	"""
+	daiHostCollection(customerId: ID!): DaiHostCollection!
+	"""
 	The customer's unknown fingerprints: the DHCP and SYN fingerprints
 	of its devices that the applied classification pack does not match,
 	and every labelled fingerprint, also one the pack matches or no
@@ -13725,8 +14245,12 @@ type Query {
 	valid when its pair is dismissed or gone.
 	
 	The pairs are searched for about once a day, and at most 1,000 open
-	ones are kept per customer. Devices are never merged automatically:
-	merge the two with `mergeDaiDevices`, or dismiss the pair with
+	ones are kept per customer. A pair whose evidence is `SAME_ENDPOINT`
+	can also appear between two searches, and need not share a name.
+	
+	Two devices are merged automatically only when an endpoint shows that
+	they are one. A listed pair waits for an operator: merge the two with
+	`mergeDaiDevices`, or dismiss the pair with
 	`dismissDaiDuplicateCandidate`.
 	"""
 	daiDuplicateCandidates(customerId: ID!, includeDismissed: Boolean! = false, after: String, first: Int): DaiDuplicateCandidateConnection!

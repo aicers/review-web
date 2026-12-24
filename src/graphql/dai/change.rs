@@ -225,9 +225,7 @@ struct DaiFeedChange {
     product: Option<String>,
     /// For `SOFTWARE_VERSION_NEW`: the version of the product.
     version: Option<String>,
-    /// For `CONFLICT_OPENED`: the kind of the identifier in dispute; null
-    /// also there for one that `DaiIdentifierKind` does not have, which only
-    /// an endpoint reports.
+    /// For `CONFLICT_OPENED`: the kind of the identifier in dispute.
     identifier_kind: Option<DaiIdentifierKind>,
     /// For `CONFLICT_OPENED`: the id `daiConflicts` lists the conflict with
     /// while it exists.
@@ -339,8 +337,7 @@ impl DaiFeedChange {
                 identifier_kind,
                 devices,
             } => Self {
-                // Null for a kind the API does not have.
-                identifier_kind: identifier_kind.try_into().ok(),
+                identifier_kind: Some(identifier_kind.into()),
                 conflict_id: Some(ID(conflict.to_string())),
                 ..change(DaiFeedChangeKind::ConflictOpened, devices)
             },

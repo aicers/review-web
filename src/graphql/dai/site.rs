@@ -1,10 +1,14 @@
-//! The device identification sites and the DHCP relay site table of each
-//! customer.
+//! The device identification sites, the DHCP relay site table and the
+//! network-to-site table of each customer.
 
 use std::collections::BTreeSet;
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, StringNumber, types::ID};
+use async_graphql::{
+    Context, Enum, InputObject, Object, Result, SimpleObject, StringNumber, types::ID,
+};
+use ipnet::IpNet;
 use review_database::{DaiRelaySite, Store};
+use uuid::Uuid;
 
 use super::classification::DaiOsFamily;
 use super::{
@@ -129,6 +133,35 @@ impl DaiSiteQuery {
             entries: table.entries.into_iter().map(Into::into).collect(),
         })
     }
+
+    /// The customer's network-to-site table and its revision. A customer that
+    /// never stored one has revision 0 and no rows.
+    ///
+    /// The table decides the site of an address that an endpoint reports or
+    /// that appears in a server's record. A customer with one site in use does
+    /// not need it. The rows whose `server` is the endpoint or the server in
+    /// question come before the rows without a `server`, and in each group the
+    /// longest matching prefix decides.
+    ///
+    /// The table has no history: a change affects what is decided from then
+    /// on.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_network_sites(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+    ) -> Result<DaiNetworkSites> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        let store = crate::graphql::get_store(ctx)?;
+        let table = store.dai_network_sites(customer_id).map_err(dai_refusal)?;
+        Ok(DaiNetworkSites {
+            revision: StringNumber(table.revision),
+            rows: table.rows.into_iter().map(Into::into).collect(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -196,8 +229,9 @@ impl DaiSiteMutation {
     /// Removes the customer's site `token`, and returns the token.
     ///
     /// The default site, a site that lists sensors, a site the relay site
-    /// table names, a site a shared IP names, and a site a sensor is still
-    /// assigned to, in effect or scheduled, cannot be removed.
+    /// table names, a site a row of the network-to-site table names, a site a
+    /// shared IP names, and a site a sensor is still assigned to, in effect or
+    /// scheduled, cannot be removed.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -328,6 +362,51 @@ impl DaiSiteMutation {
             .map_err(dai_refusal)?;
         Ok(StringNumber(revision))
     }
+
+    /// Replaces the customer's whole network-to-site table with `rows`, given
+    /// the stored `revision` of the table, and returns the new revision. The
+    /// revision is the table's own, apart from those of the settings and the
+    /// relay site table.
+    ///
+    /// The table decides the site of an address that an endpoint reports or
+    /// that appears in a server's record. A customer with one site in use does
+    /// not need it. The rows whose `server` is the endpoint or the server in
+    /// question come before the rows without a `server`, and in each group the
+    /// longest matching prefix decides.
+    ///
+    /// The table has no history: a change affects what is decided from then
+    /// on.
+    ///
+    /// A `revision` other than the stored one is refused with the error code
+    /// `STALE_REVISION`, whose `storedRevision` extension holds the stored
+    /// revision. Also refused are more than 1,000 rows, two rows with the same
+    /// `network` and the same `server` or both without one, a `site` that is
+    /// not one of the customer's sites, a `server` that is not an endpoint of
+    /// the customer, a malformed `network` or `server`, and an empty table for
+    /// a customer without a stored site. A customer whose settings were saved
+    /// once has a stored site. A refusal changes nothing.
+    ///
+    /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
+    /// the customer is unfinished.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn replace_dai_network_sites(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        revision: StringNumber<u64>,
+        rows: Vec<DaiNetworkSiteInput>,
+    ) -> Result<StringNumber<u64>> {
+        let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let rows = rows
+            .into_iter()
+            .map(DaiNetworkSiteInput::parse)
+            .collect::<Result<Vec<_>, String>>()?;
+        store
+            .replace_dai_network_sites(customer_id, revision.0, &rows)
+            .map(StringNumber)
+            .map_err(dai_refusal)
+    }
 }
 
 /// Returns the customer's stored site `token`, which is not the default
@@ -438,6 +517,82 @@ struct DaiRelaySiteInput {
     giaddr: String,
     /// The token of one of the customer's sites.
     site: String,
+}
+
+/// A customer's network-to-site table: the sites of the addresses that
+/// endpoints report or that appear in servers' records.
+#[derive(SimpleObject)]
+struct DaiNetworkSites {
+    /// The revision of the table, incremented by every replacement of it and
+    /// by nothing else; 0 for a customer that never stored one.
+    revision: StringNumber<u64>,
+    /// The rows, ordered by network, IPv4 before IPv6, and within a network
+    /// the one without a `server` first.
+    rows: Vec<DaiNetworkSite>,
+}
+
+/// A row of a network-to-site table: the site of the addresses of `network`.
+#[derive(SimpleObject)]
+struct DaiNetworkSite {
+    /// The network, in CIDR notation, without host bits.
+    network: String,
+    /// The id of the endpoint for whose reports and records alone the row
+    /// counts; null for a row that counts for every endpoint without a
+    /// matching row of its own.
+    server: Option<ID>,
+    /// The token of the site.
+    site: String,
+}
+
+impl From<review_database::DaiNetworkSite> for DaiNetworkSite {
+    fn from(row: review_database::DaiNetworkSite) -> Self {
+        Self {
+            network: row.network.to_string(),
+            server: row.server.map(|server| ID(server.to_string())),
+            site: row.site,
+        }
+    }
+}
+
+/// A row of a network-to-site table to store.
+#[derive(InputObject)]
+struct DaiNetworkSiteInput {
+    /// The network, IPv4 or IPv6, in CIDR notation, such as `10.1.0.0/16`.
+    /// Host bits are cleared. An address without a prefix length is refused.
+    network: String,
+    /// The id of the endpoint for whose reports and records alone the row
+    /// counts; null or left out for a row that counts for every endpoint
+    /// without a matching row of its own.
+    server: Option<ID>,
+    /// The token of one of the customer's sites.
+    site: String,
+}
+
+impl DaiNetworkSiteInput {
+    fn parse(self) -> Result<review_database::DaiNetworkSite, String> {
+        let network: IpNet = self.network.trim().parse().map_err(|_| {
+            format!(
+                "network {:?} is not a network in CIDR notation",
+                self.network
+            )
+        })?;
+        let server = self
+            .server
+            .map(|server| {
+                server.trim().parse::<Uuid>().map_err(|_| {
+                    format!(
+                        "server {:?} of network {network} is not an endpoint id",
+                        server.as_str()
+                    )
+                })
+            })
+            .transpose()?;
+        Ok(review_database::DaiNetworkSite {
+            network,
+            server,
+            site: self.site,
+        })
+    }
 }
 
 /// The customer's declared shared addresses and their revision.

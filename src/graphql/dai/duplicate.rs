@@ -38,6 +38,7 @@ enum DaiDuplicateCandidateState {
 /// What suggests that two devices are the same one.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiDuplicateEvidence")]
+#[allow(clippy::enum_variant_names)] // The names are those of review-database.
 enum DaiDuplicateEvidence {
     /// Both devices have the same name from DHCP, mDNS or NBNS, ignoring case
     /// and a trailing `.local` of an mDNS name, that at most three devices of
@@ -46,6 +47,10 @@ enum DaiDuplicateEvidence {
     /// The two also have the same DHCP fingerprint. Only given in addition to
     /// `SAME_NAME`.
     SameFingerprint,
+    /// An endpoint of one device reported a MAC that the other device holds,
+    /// but not all conditions for merging the two automatically are met. The
+    /// devices need not share a name.
+    SameEndpoint,
 }
 
 #[derive(Default)]
@@ -62,8 +67,12 @@ impl DaiDuplicateQuery {
     /// valid when its pair is dismissed or gone.
     ///
     /// The pairs are searched for about once a day, and at most 1,000 open
-    /// ones are kept per customer. Devices are never merged automatically:
-    /// merge the two with `mergeDaiDevices`, or dismiss the pair with
+    /// ones are kept per customer. A pair whose evidence is `SAME_ENDPOINT`
+    /// can also appear between two searches, and need not share a name.
+    ///
+    /// Two devices are merged automatically only when an endpoint shows that
+    /// they are one. A listed pair waits for an operator: merge the two with
+    /// `mergeDaiDevices`, or dismiss the pair with
     /// `dismissDaiDuplicateCandidate`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
@@ -218,7 +227,8 @@ impl DaiDuplicateCandidate {
 
 /// Two devices of a customer that may be the same one.
 ///
-/// `evidence` is as of the last daily search for pairs. The names, the
+/// `evidence` is as of the last daily search for pairs, or of the endpoint
+/// report that raised the pair or added to it since. The names, the
 /// fingerprints, the identifiers and `seenTogether` are as of the request, so
 /// a listed pair may have nothing in common any more.
 #[Object]
@@ -233,13 +243,14 @@ impl DaiDuplicateCandidate {
         &self.second
     }
 
-    /// What suggested the pair at the last daily search, in the order of
-    /// `DaiDuplicateEvidence`.
+    /// What suggested the pair at the last daily search or an endpoint report
+    /// since, in the order of `DaiDuplicateEvidence`.
     async fn evidence(&self) -> Vec<DaiDuplicateEvidence> {
         self.evidence.iter().copied().map(Into::into).collect()
     }
 
-    /// The time of the search that first found the pair.
+    /// The time of the search, or of the processing of an endpoint's report,
+    /// that first found the pair.
     async fn first_raised(&self) -> Timestamp {
         timestamp(self.first_raised)
     }
@@ -285,8 +296,8 @@ impl DaiDuplicateCandidate {
 #[derive(SimpleObject)]
 struct DaiDuplicateDevice {
     device: DaiDeviceRef,
-    /// The strong identifiers the device holds now: its MACs, machine
-    /// accounts and operator asset id, in the order they were added.
+    /// The strong identifiers the device holds now, those its endpoints
+    /// report included, in the order they were added.
     identifiers: Vec<DaiDuplicateIdentifier>,
 }
 
@@ -294,7 +305,7 @@ impl DaiDuplicateDevice {
     fn new(inner: db::DaiDuplicateDevice, gone: &GoneDevices) -> Self {
         Self {
             device: gone.reference(inner.device),
-            identifiers: DaiDuplicateIdentifier::list(inner.identifiers),
+            identifiers: inner.identifiers.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -307,18 +318,12 @@ struct DaiDuplicateIdentifier {
     value: String,
 }
 
-impl DaiDuplicateIdentifier {
-    /// Returns those of `identifiers` whose kind the API has, in their order.
-    fn list(identifiers: impl IntoIterator<Item = db::DaiIdentifier>) -> Vec<Self> {
-        identifiers
-            .into_iter()
-            .filter_map(|identifier| {
-                Some(Self {
-                    kind: identifier.kind.try_into().ok()?,
-                    value: identifier.value,
-                })
-            })
-            .collect()
+impl From<db::DaiIdentifier> for DaiDuplicateIdentifier {
+    fn from(identifier: db::DaiIdentifier) -> Self {
+        Self {
+            kind: identifier.kind.into(),
+            value: identifier.value,
+        }
     }
 }
 
@@ -337,33 +342,5 @@ impl DaiDuplicateSharedName {
     /// The names of the candidate's `second` device that count as this one.
     async fn second(&self) -> Vec<DaiNameEntry<'_>> {
         self.0.second.iter().map(DaiNameEntry::new).collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifiers_of_endpoints_are_left_out() {
-        use review_database::DaiIdentifierKind as Kind;
-        let identifiers = [
-            Kind::EndpointId,
-            Kind::Mac,
-            Kind::MachineIdHash,
-            Kind::OperatorAssetId,
-            Kind::Smbios,
-            Kind::MachineAccount,
-        ]
-        .map(|kind| db::DaiIdentifier {
-            kind,
-            value: format!("{kind:?}"),
-        });
-        let listed = DaiDuplicateIdentifier::list(identifiers);
-        let values: Vec<&str> = listed
-            .iter()
-            .map(|identifier| identifier.value.as_str())
-            .collect();
-        assert_eq!(values, ["Mac", "OperatorAssetId", "MachineAccount"]);
     }
 }

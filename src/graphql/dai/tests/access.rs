@@ -72,6 +72,18 @@ fn queries(customer: u32) -> Vec<String> {
         format!(
             r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ coverageAlertPercent }} }}"#
         ),
+        format!(
+            r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ hostObservationKinds {{ kind enabled enabledAt }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiNetworkSites(customerId: "{customer}") {{ revision rows {{ network server site }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiHostCollection(customerId: "{customer}") {{ extractor {{ agent }} kinds {{ kind }} domainControllers {{ endpointId domainName }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiCoverage(customerId: "{customer}") {{ sites {{ counts {{ endpoint }} }} }} }}"#
+        ),
         format!(r#"{{ daiAccounts(customerId: "{customer}") {{ totalCount }} }}"#),
         format!(
             r#"{{ daiAccount(customerId: "{customer}", accountId: "{DEVICE}") {{ accountId }} }}"#
@@ -220,6 +232,12 @@ fn mutations(customer: u32) -> Vec<String> {
         format!(
             r#"mutation {{ dismissDaiDuplicateCandidate(customerId: "{customer}", deviceIds: ["{DEVICE}", "{OTHER_DEVICE}"]) }}"#
         ),
+        format!(
+            r#"mutation {{ replaceDaiNetworkSites(customerId: "{customer}", revision: "0", rows: []) }}"#
+        ),
+        format!(
+            r#"mutation {{ setDaiDomainController(customerId: "{customer}", endpointId: "{DEVICE}", denied: true) }}"#
+        ),
     ]
 }
 
@@ -318,6 +336,7 @@ async fn every_mutation_works_for_both_administrator_roles() {
         );
         assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 1);
         assert_eq!(store.dai_shared_ips(CUSTOMER).unwrap().revision, 1);
+        assert_eq!(store.dai_network_sites(CUSTOMER).unwrap().revision, 1);
     }
 }
 
@@ -398,6 +417,7 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
         assert_eq!(store.dai_sites(CUSTOMER).unwrap(), Vec::new());
         assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 0);
         assert_eq!(store.dai_shared_ips(CUSTOMER).unwrap().revision, 0);
+        assert_eq!(store.dai_network_sites(CUSTOMER).unwrap().revision, 0);
         assert_eq!(store.dai_ignored_ranges(CUSTOMER).unwrap(), Vec::new());
     }
 
@@ -437,6 +457,7 @@ async fn every_mutation_waits_for_the_dai_writes_lock() {
     assert_eq!(store.dai_settings(CUSTOMER).unwrap().revision, 1);
     assert_eq!(check_revision(&store), 1);
     assert_eq!(store.dai_relay_sites(CUSTOMER).unwrap().revision, 1);
+    assert_eq!(store.dai_network_sites(CUSTOMER).unwrap().revision, 1);
 }
 
 #[tokio::test]
@@ -474,6 +495,12 @@ async fn a_new_field_checks_the_customer_before_its_other_arguments() {
         ),
         format!(
             r#"mutation {{ setDaiConflictState(customerId: "{CUSTOMER}", conflictId: "printer", version: "1", state: OPEN) }}"#
+        ),
+        format!(
+            r#"mutation {{ replaceDaiNetworkSites(customerId: "{CUSTOMER}", revision: "0", rows: [{{ network: "printer", site: "" }}]) }}"#
+        ),
+        format!(
+            r#"mutation {{ setDaiDomainController(customerId: "{CUSTOMER}", endpointId: "printer", denied: true) }}"#
         ),
     ] {
         let res = run_as(&schema, &query, Role::SecurityAdministrator, &[OTHER]).await;

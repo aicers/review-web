@@ -22,9 +22,12 @@ mod coverage;
 mod devices;
 mod duplicates;
 mod earlier;
+mod endpoints;
 mod fingerprints;
 mod history;
+mod host;
 mod names;
+mod network_sites;
 mod operator;
 mod policy;
 mod resolve;
@@ -614,8 +617,29 @@ fn new_observation_kinds_convert_both_ways_and_keep_their_graphql_names() {
             super::DaiObservationKind::Dhcpv6Lease,
             "DHCPV6_LEASE",
         ),
+        (Kind::DcLog, super::DaiObservationKind::DcLog, "DC_LOG"),
+        (
+            Kind::WindowsLogon,
+            super::DaiObservationKind::WindowsLogon,
+            "WINDOWS_LOGON",
+        ),
+        (
+            Kind::LinuxLogon,
+            super::DaiObservationKind::LinuxLogon,
+            "LINUX_LOGON",
+        ),
+        (
+            Kind::HostState,
+            super::DaiObservationKind::HostState,
+            "HOST_STATE",
+        ),
+        (
+            Kind::EndpointReport,
+            super::DaiObservationKind::EndpointReport,
+            "ENDPOINT_REPORT",
+        ),
     ] {
-        assert_eq!(super::DaiObservationKind::try_from(kind).unwrap(), gql);
+        assert_eq!(super::DaiObservationKind::from(kind), gql);
         assert_eq!(Kind::from(gql), kind);
         assert_eq!(
             gql.to_value(),
@@ -625,40 +649,40 @@ fn new_observation_kinds_convert_both_ways_and_keep_their_graphql_names() {
 }
 
 #[test]
-fn the_kinds_of_host_evidence_are_not_in_the_api() {
-    for kind in [
-        Kind::DcLog,
-        Kind::WindowsLogon,
-        Kind::LinuxLogon,
-        Kind::HostState,
-        Kind::EndpointReport,
-    ] {
-        let error = super::DaiObservationKind::try_from(kind).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!("the API has no observation kind {kind:?}")
-        );
-    }
-}
-
-#[test]
-fn identifier_kinds_convert_both_ways_except_those_an_endpoint_reports() {
+fn identifier_kinds_convert_both_ways_and_keep_their_graphql_names() {
+    use async_graphql::InputType;
     use review_database::DaiIdentifierKind as Stored;
 
     use super::device::DaiIdentifierKind;
-    for (stored, gql) in [
-        (Stored::Mac, DaiIdentifierKind::Mac),
-        (Stored::OperatorAssetId, DaiIdentifierKind::OperatorAssetId),
-        (Stored::MachineAccount, DaiIdentifierKind::MachineAccount),
+    for (stored, gql, name) in [
+        (Stored::Mac, DaiIdentifierKind::Mac, "MAC"),
+        (
+            Stored::OperatorAssetId,
+            DaiIdentifierKind::OperatorAssetId,
+            "OPERATOR_ASSET_ID",
+        ),
+        (
+            Stored::MachineAccount,
+            DaiIdentifierKind::MachineAccount,
+            "MACHINE_ACCOUNT",
+        ),
+        (
+            Stored::EndpointId,
+            DaiIdentifierKind::EndpointId,
+            "ENDPOINT_ID",
+        ),
+        (
+            Stored::MachineIdHash,
+            DaiIdentifierKind::MachineIdHash,
+            "MACHINE_ID_HASH",
+        ),
+        (Stored::Smbios, DaiIdentifierKind::Smbios, "SMBIOS"),
     ] {
-        assert_eq!(DaiIdentifierKind::try_from(stored).unwrap(), gql);
+        assert_eq!(DaiIdentifierKind::from(stored), gql);
         assert_eq!(Stored::from(gql), stored);
-    }
-    for stored in [Stored::EndpointId, Stored::MachineIdHash, Stored::Smbios] {
-        let error = DaiIdentifierKind::try_from(stored).unwrap_err();
         assert_eq!(
-            error.to_string(),
-            format!("the API has no identifier kind {stored:?}")
+            gql.to_value(),
+            async_graphql::Value::Enum(async_graphql::Name::new(name))
         );
     }
 }

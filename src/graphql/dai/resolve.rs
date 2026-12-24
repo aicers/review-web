@@ -13,8 +13,8 @@ use super::check::DaiCheckKind;
 use super::classification::DaiResolvedClassification;
 use super::context::DaiCriticality;
 use super::{
-    DaiObservationKind, ObservationKind, UnlistedObservationKind, accessible_customer, dai_refusal,
-    nanos, parse_ip, request_time, timestamp,
+    DaiObservationKind, ObservationKind, accessible_customer, dai_refusal, nanos, parse_ip,
+    request_time, timestamp,
 };
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
@@ -247,8 +247,9 @@ enum DaiSubjectKind {
     EvidenceGap,
 }
 
-/// What decided a resolve answer: the kind of the observation that started
-/// a binding, or the device an operator fixed at the address.
+/// What decided a resolve answer: the kind of the observation or the endpoint
+/// report that started a binding, or the device an operator fixed at the
+/// address.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 enum DaiEvidenceSource {
     DhcpLease,
@@ -269,17 +270,26 @@ enum DaiEvidenceSource {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    /// The records of a domain controller's log.
+    DcLog,
+    /// The logons and logoffs a Windows endpoint recorded.
+    WindowsLogon,
+    /// The logons and logoffs a Linux endpoint recorded, and its uses of
+    /// `sudo`.
+    LinuxLogon,
+    /// The tables of an endpoint's state.
+    HostState,
+    /// An endpoint of the device reported the address as its own.
+    EndpointReport,
     /// The device an operator fixed at the address.
     OperatorFixedIp,
 }
 
-impl TryFrom<review_database::DaiEvidenceSource> for DaiEvidenceSource {
-    type Error = UnlistedObservationKind;
-
-    fn try_from(source: review_database::DaiEvidenceSource) -> Result<Self, Self::Error> {
-        Ok(match source {
+impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
+    fn from(source: review_database::DaiEvidenceSource) -> Self {
+        match source {
             review_database::DaiEvidenceSource::OperatorFixedIp => Self::OperatorFixedIp,
-            review_database::DaiEvidenceSource::Observation(kind) => match kind.try_into()? {
+            review_database::DaiEvidenceSource::Observation(kind) => match kind.into() {
                 DaiObservationKind::DhcpLease => Self::DhcpLease,
                 DaiObservationKind::DhcpServer => Self::DhcpServer,
                 DaiObservationKind::Kerberos => Self::Kerberos,
@@ -297,8 +307,13 @@ impl TryFrom<review_database::DaiEvidenceSource> for DaiEvidenceSource {
                 DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
                 DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
                 DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+                DaiObservationKind::DcLog => Self::DcLog,
+                DaiObservationKind::WindowsLogon => Self::WindowsLogon,
+                DaiObservationKind::LinuxLogon => Self::LinuxLogon,
+                DaiObservationKind::HostState => Self::HostState,
+                DaiObservationKind::EndpointReport => Self::EndpointReport,
             },
-        })
+        }
     }
 }
 
@@ -347,13 +362,15 @@ impl DaiResolveSubject {
     }
 
     /// At most 16 accounts, newest evidence first; null unless `withAccounts`.
-    /// For a device answer, includes the address's account bindings, the device's
-    /// account sessions and Kerberos and NTLM logons at the address while the
-    /// device was bound there. For an IP subject, includes the address's account
-    /// bindings and logons at times with no device bound there. At a declared
-    /// shared address, includes account bindings only. An ambiguous answer has
-    /// an empty list. Logons are read over [t − 10 hours, t] for a time and
-    /// [from − 10 hours, to] for a window.
+    /// For a device answer, includes the address's account bindings, the
+    /// device's account sessions and Kerberos and NTLM logons at the address
+    /// while the device was bound there. Kerberos tickets in the log of a
+    /// domain controller count as logons at the address of their client. For
+    /// an IP subject, includes the address's account bindings and logons at
+    /// times with no device bound there. At a declared shared address,
+    /// includes account bindings only. An ambiguous answer has an empty list.
+    /// Logons are read over [t − 10 hours, t] for a time and [from − 10 hours,
+    /// to] for a window.
     async fn accounts(&self) -> Option<Vec<DaiResolvedAccount<'_>>> {
         self.inner
             .accounts
@@ -428,11 +445,12 @@ impl DaiResolveSubject {
 
     /// The distinct sources of the bindings and the fixed IP that decided
     /// the answer; empty for an IP subject.
-    async fn evidence_sources(&self) -> Result<Vec<DaiEvidenceSource>> {
+    async fn evidence_sources(&self) -> Vec<DaiEvidenceSource> {
         self.inner
             .evidence_sources
             .iter()
-            .map(|source| Ok((*source).try_into()?))
+            .copied()
+            .map(Into::into)
             .collect()
     }
 
@@ -480,6 +498,9 @@ enum DaiAccountEvidenceSource {
     RadiusSession,
     Kerberos,
     Ntlm,
+    /// A Kerberos ticket in the log of a domain controller, issued to a client
+    /// at the address.
+    DcKerberos,
 }
 
 /// An account associated with the resolved subject.
@@ -589,15 +610,15 @@ impl DaiResolveBinding<'_> {
         self.inner.end_estimated
     }
 
-    /// The kind of the observation that started the binding.
+    /// The kind of the observation that started the binding,
+    /// `ENDPOINT_REPORT` if an endpoint of the device reported the address.
     async fn evidence_kind(&self) -> Option<DaiObservationKind> {
-        self.inner
-            .evidence_kind
-            .and_then(|kind| kind.try_into().ok())
+        self.inner.evidence_kind.map(Into::into)
     }
 
     /// Up to 10 evidence rows at the address last seen within the binding
-    /// and at or before the time (within the window), newest first.
+    /// and at or before the time (within the window), newest first. The
+    /// reports of endpoints are not among them.
     async fn evidence(&self) -> Vec<DaiResolveEvidence<'_>> {
         self.inner
             .evidence
@@ -615,8 +636,8 @@ struct DaiResolveEvidence<'a> {
 
 #[Object(name = "DaiEvidenceRef")]
 impl DaiResolveEvidence<'_> {
-    async fn kind(&self) -> Result<DaiObservationKind> {
-        Ok(self.inner.kind.try_into()?)
+    async fn kind(&self) -> DaiObservationKind {
+        self.inner.kind.into()
     }
 
     async fn time(&self) -> Timestamp {
@@ -714,7 +735,7 @@ impl DaiAfterComparedTime {
     /// The observation kind of a cursor or an earliest pending slot; null
     /// for the other values.
     async fn kind(&self) -> Option<DaiObservationKind> {
-        self.kind.and_then(|kind| kind.try_into().ok())
+        self.kind.map(Into::into)
     }
 
     /// The compared time.
@@ -738,8 +759,8 @@ impl DaiSkippedByCatchup {
         &self.sensor
     }
 
-    async fn kind(&self) -> Result<DaiObservationKind> {
-        Ok(self.kind.try_into()?)
+    async fn kind(&self) -> DaiObservationKind {
+        self.kind.into()
     }
 
     async fn start(&self) -> Timestamp {
@@ -779,20 +800,20 @@ mod tests {
             (Kind::SsdpAdvert, DaiEvidenceSource::SsdpAdvert),
             (Kind::Dhcpv6Lease, DaiEvidenceSource::Dhcpv6Lease),
             (Kind::IpActivity, DaiEvidenceSource::IpActivity),
+            (Kind::DcLog, DaiEvidenceSource::DcLog),
+            (Kind::WindowsLogon, DaiEvidenceSource::WindowsLogon),
+            (Kind::LinuxLogon, DaiEvidenceSource::LinuxLogon),
+            (Kind::HostState, DaiEvidenceSource::HostState),
+            (Kind::EndpointReport, DaiEvidenceSource::EndpointReport),
         ];
         for (kind, source) in pairs {
             let mapped =
-                DaiEvidenceSource::try_from(review_database::DaiEvidenceSource::Observation(kind))
-                    .unwrap();
+                DaiEvidenceSource::from(review_database::DaiEvidenceSource::Observation(kind));
             assert!(mapped == source);
-            assert_eq!(
-                mapped.to_value(),
-                DaiObservationKind::try_from(kind).unwrap().to_value()
-            );
+            assert_eq!(mapped.to_value(), DaiObservationKind::from(kind).to_value());
         }
         assert!(
-            DaiEvidenceSource::try_from(review_database::DaiEvidenceSource::OperatorFixedIp)
-                .unwrap()
+            DaiEvidenceSource::from(review_database::DaiEvidenceSource::OperatorFixedIp)
                 == DaiEvidenceSource::OperatorFixedIp
         );
     }

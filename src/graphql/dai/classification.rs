@@ -163,6 +163,8 @@ pub(super) enum DaiClassificationOrigin {
     Pack,
     DeviceOperator,
     FingerprintOperator,
+    /// A value an endpoint of the device reports about its host.
+    SelfReport,
 }
 
 impl From<db::DaiInferenceOrigin> for DaiClassificationOrigin {
@@ -171,6 +173,7 @@ impl From<db::DaiInferenceOrigin> for DaiClassificationOrigin {
             db::DaiInferenceOrigin::Pack => Self::Pack,
             db::DaiInferenceOrigin::DeviceOperator => Self::DeviceOperator,
             db::DaiInferenceOrigin::FingerprintOperator => Self::FingerprintOperator,
+            db::DaiInferenceOrigin::SelfReport => Self::SelfReport,
         }
     }
 }
@@ -181,6 +184,7 @@ impl From<DaiClassificationOrigin> for db::DaiInferenceOrigin {
             DaiClassificationOrigin::Pack => Self::Pack,
             DaiClassificationOrigin::DeviceOperator => Self::DeviceOperator,
             DaiClassificationOrigin::FingerprintOperator => Self::FingerprintOperator,
+            DaiClassificationOrigin::SelfReport => Self::SelfReport,
         }
     }
 }
@@ -515,7 +519,8 @@ impl From<&db::ClassificationTables> for DaiClassificationVocabulary {
 }
 
 /// Current reliable values: medium/high pack values and values of origin
-/// `DEVICE_OPERATOR` or `FINGERPRINT_OPERATOR`, never low pack values or conflicts.
+/// `DEVICE_OPERATOR`, `FINGERPRINT_OPERATOR` or `SELF_REPORT`, never low pack
+/// values or conflicts.
 #[derive(SimpleObject)]
 pub(super) struct DaiResolvedClassification {
     device_type: Option<DaiDeviceType>,
@@ -682,6 +687,12 @@ mod tests {
             db::DaiInferenceOrigin::FingerprintOperator
         );
         assert_eq!(value.to_value().to_string(), "FINGERPRINT_OPERATOR");
+        let value = DaiClassificationOrigin::from(db::DaiInferenceOrigin::SelfReport);
+        assert_eq!(
+            db::DaiInferenceOrigin::from(value),
+            db::DaiInferenceOrigin::SelfReport
+        );
+        assert_eq!(value.to_value().to_string(), "SELF_REPORT");
         let value = DaiClassificationInput::from(db::DaiInputKind::Oui);
         assert_eq!(db::DaiInputKind::from(value), db::DaiInputKind::Oui);
         assert_eq!(value.to_value().to_string(), "OUI");
@@ -840,6 +851,7 @@ mod tests {
         let product = DaiSoftwareProduct::from(&db::DaiSoftwareProduct {
             name: "google:chrome".into(),
             display: "Chrome".into(),
+            host_versions: Vec::new(),
             versions: [Some("2"), Some("1"), None]
                 .into_iter()
                 .map(|v| db::DaiSoftwareProductVersion {

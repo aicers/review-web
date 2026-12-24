@@ -157,8 +157,8 @@ struct DaiCoverageSubnet {
 
 /// The active IP addresses of a site or a network, those seen within 24
 /// hours, by what they resolve to. Each is in exactly one of `dhcp`,
-/// `dhcpv6`, `arp`, `radius`, `fixedIp`, `unresolved`, `accountOnly` and
-/// `shared`.
+/// `dhcpv6`, `arp`, `radius`, `endpoint`, `fixedIp`, `unresolved`,
+/// `accountOnly` and `shared`.
 #[derive(SimpleObject)]
 struct DaiCoverageCounts {
     /// The coverage: `resolved` of `base`, as a percent rounded down; null if
@@ -168,7 +168,7 @@ struct DaiCoverageCounts {
     /// device.
     base: StringNumber<u64>,
     /// The addresses that resolve to a device: the sum of `dhcp`, `dhcpv6`,
-    /// `arp`, `radius` and `fixedIp`.
+    /// `arp`, `radius`, `endpoint` and `fixedIp`.
     resolved: StringNumber<u64>,
     /// Resolved by a DHCP lease.
     dhcp: StringNumber<u64>,
@@ -178,6 +178,8 @@ struct DaiCoverageCounts {
     arp: StringNumber<u64>,
     /// Resolved by a RADIUS session.
     radius: StringNumber<u64>,
+    /// Resolved by the report of an endpoint that has the address.
+    endpoint: StringNumber<u64>,
     /// Resolved only because an operator fixed the address to a device.
     fixed_ip: StringNumber<u64>,
     /// Resolved to neither a device nor an account.
@@ -200,6 +202,7 @@ impl From<db::DaiCoverageCounts> for DaiCoverageCounts {
             dhcpv6: StringNumber(counts.dhcpv6),
             arp: StringNumber(counts.arp),
             radius: StringNumber(counts.radius),
+            endpoint: StringNumber(counts.endpoint_report),
             fixed_ip: StringNumber(counts.fixed),
             unresolved: StringNumber(counts.unresolved),
             account_only: StringNumber(counts.account_only),

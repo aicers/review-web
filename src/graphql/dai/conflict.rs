@@ -208,10 +208,9 @@ impl DaiConflict {
         StringNumber(self.inner.version)
     }
 
-    /// The kind of the identifier. It is an error for one that
-    /// `DaiIdentifierKind` does not have, which only an endpoint reports.
-    async fn identifier_kind(&self) -> Result<DaiIdentifierKind> {
-        Ok(self.inner.identifier.kind.try_into()?)
+    /// The kind of the identifier.
+    async fn identifier_kind(&self) -> DaiIdentifierKind {
+        self.inner.identifier.kind.into()
     }
 
     /// The value in dispute, in the form its kind describes.

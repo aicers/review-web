@@ -1,10 +1,11 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
-//! customer, point-in-time resolve, the device list and the IP device rows,
-//! the device detail and search, the operator device operations, the tags,
-//! owner, criticality and memo operators give devices, the change feed, the
-//! identifier conflicts with their states, the current names of devices and
-//! accounts, the checks with their settings and matches, the share of active
-//! IPs that resolve to a device, the collection status and the candidate
+//! customer, the network-to-site table, point-in-time resolve, the device list
+//! and the IP device rows, the device detail and search, the operator device
+//! operations, the tags, owner, criticality and memo operators give devices,
+//! the change feed, the identifier conflicts with their states, the current
+//! names of devices and accounts, the checks with their settings and matches,
+//! the share of active IPs that resolve to a device, the collection status,
+//! that of the host evidence with its domain controllers and the candidate
 //! unregistered ranges, account reads and edits, device machine account marks
 //! and `NetBIOS` realm mappings, the unknown fingerprints with their labels
 //! and export, the shared-IP candidates, and the pairs of devices that may be
@@ -36,6 +37,7 @@ mod coverage;
 mod device;
 mod duplicate;
 mod fingerprint;
+mod host;
 mod name;
 mod netbios;
 mod operator;
@@ -111,6 +113,7 @@ pub(super) struct DaiQuery(
     account::DaiAccountQuery,
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
+    host::DaiHostQuery,
     fingerprint::DaiFingerprintQuery,
     duplicate::DaiDuplicateQuery,
 );
@@ -129,11 +132,12 @@ pub(super) struct DaiMutation(
     account::DaiAccountMutation,
     netbios::DaiNetbiosMutation,
     collection::DaiCollectionMutation,
+    host::DaiHostMutation,
     fingerprint::DaiFingerprintMutation,
     duplicate::DaiDuplicateMutation,
 );
 
-/// The kind of a DAI observation.
+/// The kind of a DAI observation, or of what endpoints report.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
 enum DaiObservationKind {
     DhcpLease,
@@ -154,19 +158,24 @@ enum DaiObservationKind {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    /// The records of a domain controller's log, such as the Kerberos tickets
+    /// it issued.
+    DcLog,
+    /// The logons and logoffs a Windows endpoint recorded.
+    WindowsLogon,
+    /// The logons and logoffs a Linux endpoint recorded, and its uses of
+    /// `sudo`.
+    LinuxLogon,
+    /// The tables of an endpoint's state, such as its operating system and
+    /// its network interfaces.
+    HostState,
+    /// The status report of an endpoint, with its own addresses.
+    EndpointReport,
 }
 
-/// A kind of evidence the API does not have: one taken from the records of
-/// endpoints, which no observation of a sensor has.
-#[derive(Debug, thiserror::Error)]
-#[error("the API has no observation kind {0:?}")]
-struct UnlistedObservationKind(ObservationKind);
-
-impl TryFrom<ObservationKind> for DaiObservationKind {
-    type Error = UnlistedObservationKind;
-
-    fn try_from(kind: ObservationKind) -> Result<Self, Self::Error> {
-        Ok(match kind {
+impl From<ObservationKind> for DaiObservationKind {
+    fn from(kind: ObservationKind) -> Self {
+        match kind {
             ObservationKind::DhcpLease => Self::DhcpLease,
             ObservationKind::DhcpServer => Self::DhcpServer,
             ObservationKind::Kerberos => Self::Kerberos,
@@ -184,12 +193,12 @@ impl TryFrom<ObservationKind> for DaiObservationKind {
             ObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
             ObservationKind::SsdpAdvert => Self::SsdpAdvert,
             ObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
-            ObservationKind::DcLog
-            | ObservationKind::WindowsLogon
-            | ObservationKind::LinuxLogon
-            | ObservationKind::HostState
-            | ObservationKind::EndpointReport => return Err(UnlistedObservationKind(kind)),
-        })
+            ObservationKind::DcLog => Self::DcLog,
+            ObservationKind::WindowsLogon => Self::WindowsLogon,
+            ObservationKind::LinuxLogon => Self::LinuxLogon,
+            ObservationKind::HostState => Self::HostState,
+            ObservationKind::EndpointReport => Self::EndpointReport,
+        }
     }
 }
 
@@ -213,6 +222,11 @@ impl From<DaiObservationKind> for ObservationKind {
             DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
             DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
             DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+            DaiObservationKind::DcLog => Self::DcLog,
+            DaiObservationKind::WindowsLogon => Self::WindowsLogon,
+            DaiObservationKind::LinuxLogon => Self::LinuxLogon,
+            DaiObservationKind::HostState => Self::HostState,
+            DaiObservationKind::EndpointReport => Self::EndpointReport,
         }
     }
 }
@@ -512,19 +526,7 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
         Err(error) => error,
     };
     let error = match error.downcast::<DaiConfigError>() {
-        Ok(DaiConfigError::InvalidSettings {
-            field: "observation_kinds",
-        }) => {
-            return "invalid observationKinds".into();
-        }
-        Ok(DaiConfigError::StaleRevision { stored }) => return stale_revision(stored),
-        Ok(refusal) => {
-            return if let DaiConfigError::PolicyWouldSpanSites { policies } = &refusal {
-                site_change_breaks_policy(refusal.to_string(), policies)
-            } else {
-                refusal.to_string().into()
-            };
-        }
+        Ok(refusal) => return config_refusal(&refusal),
         Err(error) => error,
     };
     let error = match error.downcast::<DaiDeviceError>() {
@@ -590,6 +592,25 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     match error.downcast::<DaiResolveError>() {
         Ok(refusal) => refusal.to_string().into(),
         Err(error) => format!("{error:#}").into(),
+    }
+}
+
+/// Returns the error of a refused write of the settings, the sites or their
+/// tables, or of the mark of a domain controller.
+fn config_refusal(refusal: &DaiConfigError) -> async_graphql::Error {
+    match refusal {
+        DaiConfigError::InvalidSettings {
+            field: "observation_kinds",
+        } => "invalid observationKinds".into(),
+        DaiConfigError::InvalidSettings {
+            field: "host_kinds",
+        } => "invalid hostObservationKinds".into(),
+        DaiConfigError::StaleRevision { stored } => stale_revision(*stored),
+        DaiConfigError::UnknownEndpoint { .. } => host::unknown_endpoint(),
+        DaiConfigError::PolicyWouldSpanSites { policies } => {
+            site_change_breaks_policy(refusal.to_string(), policies)
+        }
+        refusal => refusal.to_string().into(),
     }
 }
 
