@@ -244,8 +244,13 @@ async fn the_extractor_is_returned_with_what_its_last_status_says() {
         .record_dai_host_extractor(CUSTOMER, "agent@node2.example")
         .unwrap();
     let extractor = collected(&schema, CUSTOMER, now + 3 * MINUTE).await["extractor"].clone();
-    assert_eq!(extractor["agent"], "agent@node2.example");
-    assert_eq!(extractor["statusReceivedAt"], rfc3339(now + 2 * MINUTE));
+    assert_eq!(
+        extractor,
+        json!({
+            "agent": "agent@node2.example", "statusReceivedAt": rfc3339(now + 2 * MINUTE),
+            "extractingSince": rfc3339(now - HOUR), "storedUntil": rfc3339(now + MINUTE),
+        })
+    );
 
     // Off, there is none, and on again none until an agent takes the role.
     for (on, kinds) in [(false, HOST_KINDS.as_slice()), (true, &[])] {
@@ -267,6 +272,65 @@ async fn the_extractor_is_returned_with_what_its_last_status_says() {
             without_status
         );
     }
+}
+
+#[tokio::test]
+async fn a_status_without_a_kind_keeps_the_last_record_time_of_the_kind() {
+    let schema = TestSchema::new().await;
+    let now = slot_start();
+    enable(&schema.store(), CUSTOMER);
+    let send_status = |agent: &str, since: Option<i64>, times: &[(Kind, i64)], received: i64| {
+        let mut status = agent_status(CUSTOMER, since, received);
+        status.last_record_time = times
+            .iter()
+            .map(|&(kind, time)| DaiHostRecordTime { kind, time })
+            .collect();
+        schema
+            .store()
+            .store_dai_host_status(agent, &status, received)
+            .unwrap();
+    };
+    let kinds = |times: [Option<i64>; 4]| {
+        let names = ["DC_LOG", "WINDOWS_LOGON", "LINUX_LOGON", "HOST_STATE"];
+        let row = |(kind, time): (&str, Option<i64>)| json!({ "kind": kind, "endpoints": "0", "lastRecordTime": time.map(rfc3339) });
+        Value::from_iter(names.into_iter().zip(times).map(row))
+    };
+
+    let since = Some(now - HOUR);
+    let first = [(Kind::DcLog, now - 5), (Kind::WindowsLogon, now - 4)];
+    send_status(AGENT, since, &first, now);
+    let value = collected(&schema, CUSTOMER, now).await;
+    assert_eq!(
+        value["kinds"],
+        kinds([Some(now - 5), Some(now - 4), None, None])
+    );
+
+    // The next status names only one of the two kinds.
+    let second = now + MINUTE;
+    send_status(AGENT, since, &[(Kind::WindowsLogon, now + 1)], second);
+    let value = collected(&schema, CUSTOMER, second).await;
+    assert_eq!(value["extractor"]["statusReceivedAt"], rfc3339(second));
+    assert_eq!(
+        value["kinds"],
+        kinds([Some(now - 5), Some(now + 1), None, None])
+    );
+
+    // One of another agent that is not extracting names none, and leaves
+    // `storedUntil` too.
+    let third = now + 2 * MINUTE;
+    send_status("agent@node2.example", None, &[], third);
+    let value = collected(&schema, CUSTOMER, third).await;
+    assert_eq!(
+        value["extractor"],
+        json!({
+            "agent": "agent@node2.example", "statusReceivedAt": rfc3339(third),
+            "extractingSince": null, "storedUntil": rfc3339(second),
+        })
+    );
+    assert_eq!(
+        value["kinds"],
+        kinds([Some(now - 5), Some(now + 1), None, None])
+    );
 }
 
 #[tokio::test]

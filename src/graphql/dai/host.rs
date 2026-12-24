@@ -277,10 +277,15 @@ struct DaiHostExtractor {
     /// until a new one sends its own; null if none ever was.
     status_received_at: Option<Timestamp>,
     /// Since when the agent has received records without a break, as of the
-    /// last status; null while it is not extracting.
+    /// last status; null while it is not extracting. After another agent took
+    /// the role, this is still the value of the agent before until the new one
+    /// sends its first status.
     extracting_since: Option<Timestamp>,
     /// Everything the agent received up to this time is stored; null until a
-    /// status of an extracting agent was received.
+    /// status of an extracting agent was received. A status of an agent that is
+    /// not extracting leaves it as it is. After another agent took the role,
+    /// this is still the value of the agent before until the new one sends a
+    /// status while it is extracting.
     stored_until: Option<Timestamp>,
 }
 
@@ -303,8 +308,10 @@ struct DaiHostKindCollection {
     /// 24 hours; for `HOST_STATE`, of those with a table sent or confirmed in
     /// that time.
     endpoints: StringNumber<usize>,
-    /// The time of the last record of the kind in the last status of the
-    /// agent; null if there is none.
+    /// The time of the last record of the kind, from the latest status that
+    /// gave one: a later status without a time for the kind, also one of
+    /// another agent, leaves it as it is. Null if no status gave one since
+    /// the collection of evidence from endpoints was last turned on.
     last_record_time: Option<Timestamp>,
 }
 
