@@ -93,7 +93,8 @@ enum DaiCheckNotJudgedReason {
     ///
     /// The evidence check asks for observations of the last 30 days that
     /// support the operating system, and keeps out devices that were
-    /// upgraded since. A value an operator set needs no check. A device that
+    /// upgraded since. A value an operator set needs no check, and neither
+    /// does one an endpoint reported within the last 30 days. A device that
     /// already matches by the same name and version does not stop matching
     /// only because its evidence is old.
     VersionUnknown,

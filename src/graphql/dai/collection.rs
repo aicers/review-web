@@ -247,7 +247,7 @@ impl DaiCollection {
 
 /// A count of a UTC date.
 #[derive(SimpleObject)]
-struct DaiDateCount {
+pub(super) struct DaiDateCount {
     /// The UTC date, as `YYYY-MM-DD`.
     date: String,
     count: StringNumber<u64>,
@@ -262,7 +262,7 @@ struct DaiServerDateCount {
     count: StringNumber<u64>,
 }
 
-fn daily(counts: &[DaiDailyCount]) -> Result<Vec<DaiDateCount>> {
+pub(super) fn daily(counts: &[DaiDailyCount]) -> Result<Vec<DaiDateCount>> {
     counts
         .iter()
         .map(|count| {
@@ -310,15 +310,13 @@ impl DaiSiteCollectionEntry<'_> {
 
     /// The sensor and kind pairs of the site left out of the evidence gap
     /// because their first send has not finished.
-    async fn unsent_pairs(&self) -> Result<Vec<DaiSensorKind>> {
+    async fn unsent_pairs(&self) -> Vec<DaiSensorKind> {
         self.inner
             .unsent_pairs
             .iter()
-            .map(|(sensor, kind)| {
-                Ok(DaiSensorKind {
-                    sensor: sensor.clone(),
-                    kind: (*kind).try_into()?,
-                })
+            .map(|(sensor, kind)| DaiSensorKind {
+                sensor: sensor.clone(),
+                kind: (*kind).into(),
             })
             .collect()
     }
@@ -338,8 +336,8 @@ struct DaiReceiptEntry<'a> {
 
 #[Object(name = "DaiKindReceipt")]
 impl DaiReceiptEntry<'_> {
-    async fn kind(&self) -> Result<DaiObservationKind> {
-        Ok(self.inner.kind.try_into()?)
+    async fn kind(&self) -> DaiObservationKind {
+        self.inner.kind.into()
     }
 
     /// The latest time a send carrying observations of the kind finished for
@@ -392,8 +390,8 @@ struct DaiCursorEntry<'a> {
 
 #[Object(name = "DaiCursorLag")]
 impl DaiCursorEntry<'_> {
-    async fn kind(&self) -> Result<DaiObservationKind> {
-        Ok(self.inner.kind.try_into()?)
+    async fn kind(&self) -> DaiObservationKind {
+        self.inner.kind.into()
     }
 
     /// The slot boundary up to which every slot of the kind is stored.
@@ -418,8 +416,8 @@ impl DaiCatchupGapEntry<'_> {
         &self.inner.sensor
     }
 
-    async fn kind(&self) -> Result<DaiObservationKind> {
-        Ok(self.inner.kind.try_into()?)
+    async fn kind(&self) -> DaiObservationKind {
+        self.inner.kind.into()
     }
 
     async fn start(&self) -> Timestamp {

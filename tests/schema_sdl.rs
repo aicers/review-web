@@ -1908,6 +1908,139 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
     );
 }
 
+/// The host observation settings, the network-to-site table and the host
+/// collection cross with the names and the nullability a client relies on.
+#[test]
+#[allow(clippy::too_many_lines)] // One entry for each type and enum of the API.
+fn dai_host_observation_api_keeps_its_signatures() {
+    let sdl = rendered_sdl();
+    for (header, expected) in [
+        (
+            "type DaiHostObservationKindSetting {",
+            &[
+                "kind: DaiHostObservationKind!",
+                "enabled: Boolean!",
+                "enabledAt: DateTime",
+            ][..],
+        ),
+        (
+            "type DaiNetworkSites {",
+            &["revision: StringNumber!", "rows: [DaiNetworkSite!]!"],
+        ),
+        (
+            "type DaiNetworkSite {",
+            &["network: String!", "server: ID", "site: String!"],
+        ),
+        (
+            "input DaiNetworkSiteInput {",
+            &["network: String!", "server: ID", "site: String!"],
+        ),
+        (
+            "type DaiHostCollection {",
+            &[
+                "extractor: DaiHostExtractor",
+                "kinds: [DaiHostKindCollection!]!",
+                "oldestPendingSlot: DateTime",
+                "gaps: [DaiHostGap!]!",
+                "endpointAddressesWithoutSite: [DaiNetworkAddressCount!]!",
+                "clientAddressesWithoutSite: [DaiNetworkAddressCount!]!",
+                "queuedMerges: StringNumber!",
+                "endpointsWithoutInterfaceTable: StringNumber!",
+                "auditPolicyOffEndpoints: StringNumber!",
+                "domainControllers: [DaiDomainController!]!",
+                "logonsWithoutDevice: [DaiDateCount!]!",
+                "accountCapExceeded: [DaiEndpointDateCount!]!",
+            ],
+        ),
+        (
+            "type DaiHostExtractor {",
+            &[
+                "agent: String!",
+                "statusReceivedAt: DateTime",
+                "extractingSince: DateTime",
+                "storedUntil: DateTime",
+            ],
+        ),
+        (
+            "type DaiHostKindCollection {",
+            &[
+                "kind: DaiHostObservationKind!",
+                "endpoints: StringNumber!",
+                "lastRecordTime: DateTime",
+            ],
+        ),
+        (
+            "type DaiHostGap {",
+            &[
+                "start: DateTime!",
+                "end: DateTime!",
+                "cause: DaiHostGapCause!",
+            ],
+        ),
+        (
+            "type DaiNetworkAddressCount {",
+            &["network: String!", "addresses: StringNumber!"],
+        ),
+        (
+            "type DaiEndpointDateCount {",
+            &["date: String!", "endpointId: ID!", "count: StringNumber!"],
+        ),
+        (
+            "type DaiDomainController {",
+            &[
+                "endpointId: ID!",
+                "confirmed: Boolean!",
+                "denied: Boolean!",
+                "firstConfirmedAt: DateTime",
+                "lastRecordTime: DateTime",
+                "auditPolicy: DaiAuditPolicy",
+                "domainSid: String",
+                "domainName: String",
+                "domainNameDiffers: Boolean!",
+            ],
+        ),
+    ] {
+        let mut in_description = false;
+        let fields: Vec<_> = definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                if *line == "\"\"\"" {
+                    in_description = !in_description;
+                    return false;
+                }
+                !in_description && !line.is_empty()
+            })
+            .collect();
+        assert_eq!(fields, expected, "{header}");
+    }
+    for (name, expected) in [
+        (
+            "DaiHostObservationKind",
+            &["DC_LOG", "WINDOWS_LOGON", "LINUX_LOGON", "HOST_STATE"][..],
+        ),
+        ("DaiHostGapCause", &["INTERRUPTED", "DROPPED"]),
+        (
+            "DaiAuditPolicy",
+            &["APPLIED", "GPO_MANAGED", "OFF", "OTHER"],
+        ),
+    ] {
+        assert_eq!(enum_values(&sdl, name), expected, "{name}");
+    }
+    for signature in [
+        "daiNetworkSites(customerId: ID!): DaiNetworkSites!",
+        "daiHostCollection(customerId: ID!): DaiHostCollection!",
+        "replaceDaiNetworkSites(customerId: ID!, revision: StringNumber!, rows: [DaiNetworkSiteInput!]!): StringNumber!",
+        "hostObservationKinds: [DaiHostObservationKindSetting!]!",
+        "hostObservationKinds: [DaiHostObservationKind!]",
+    ] {
+        assert!(
+            sdl.lines().any(|line| line.trim() == signature),
+            "{signature}"
+        );
+    }
+}
+
 #[test]
 fn dai_name_sources_have_exactly_the_ranked_values() {
     assert_eq!(
@@ -1920,6 +2053,7 @@ fn dai_name_sources_have_exactly_the_ranked_values() {
             "LLMNR",
             "MDNS",
             "DHCP",
+            "HOST",
             "OPERATOR"
         ]
     );

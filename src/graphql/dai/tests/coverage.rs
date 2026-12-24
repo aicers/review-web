@@ -5,6 +5,7 @@ use review_protocol::types::{DaiDhcpv6Msg, DaiObservationBody, DaiObservationKin
 use serde_json::{Value, json};
 
 use super::devices::collecting;
+use super::endpoints::{interfaces, office, report_from};
 use super::resolve::radius;
 use super::{
     Agent, CUSTOMER, DAY, HOUR, MINUTE, SLOT, Seen, ack, activity, apply_all, data, data_at, ip,
@@ -12,7 +13,7 @@ use super::{
 };
 use crate::graphql::TestSchema;
 
-const COUNTS: &str = "counts { percent base resolved dhcp dhcpv6 arp radius fixedIp unresolved \
+const COUNTS: &str = "counts { percent base resolved dhcp dhcpv6 arp radius endpoint fixedIp unresolved \
     accountOnly shared }";
 
 fn coverage() -> String {
@@ -34,7 +35,8 @@ fn subnets(site: &str) -> String {
 fn counts(given: &Value) -> Value {
     let mut counts = json!({
         "percent": null, "base": "0", "resolved": "0", "dhcp": "0", "dhcpv6": "0", "arp": "0",
-        "radius": "0", "fixedIp": "0", "unresolved": "0", "accountOnly": "0", "shared": "0",
+        "radius": "0", "endpoint": "0", "fixedIp": "0", "unresolved": "0", "accountOnly": "0",
+        "shared": "0",
     });
     for (name, value) in given.as_object().unwrap() {
         assert!(counts.get(name).is_some(), "{name}");
@@ -228,6 +230,44 @@ async fn each_active_address_counts_by_what_it_resolves_to() {
     assert_eq!(
         data_at(&schema, &subnets(&site), last_seen + DAY + 1).await["daiCoverageSubnets"],
         json!([])
+    );
+}
+
+#[tokio::test]
+async fn an_address_resolved_by_the_report_of_an_endpoint_is_counted_as_such() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = office(&schema);
+    let now = agent.at(60);
+    {
+        let store = schema.store();
+        interfaces(&store, CUSTOMER, 1, agent.at(0), &[(9, "10.0.0.50")]);
+        report_from(&store, 1, "10.0.0.50", agent.at(5), agent.at(40));
+        agent.send(
+            &store,
+            vec![
+                ack(agent.at(32), "10.0.0.1", 1),
+                activity(agent.at(32), agent.at(33), "10.0.0.1"),
+                activity(agent.at(32), agent.at(33), "10.0.0.50"),
+                activity(agent.at(32), agent.at(33), "10.0.0.9"),
+            ],
+        );
+        apply_all(&store);
+        evaluate(&store, now);
+    }
+    let expected = counts(&json!({
+        "percent": 66, "base": "3", "resolved": "2", "dhcp": "1", "endpoint": "1",
+        "unresolved": "1",
+    }));
+    assert_eq!(
+        site_at(&schema, &site, now).await,
+        json!({
+            "site": site, "counts": expected, "alertSince": null,
+            "days": [{ "date": date(now), "counts": expected }],
+        })
+    );
+    assert_eq!(
+        data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
+        json!([{ "network": "10.0.0.0/24", "counts": expected }])
     );
 }
 

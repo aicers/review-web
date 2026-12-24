@@ -35,11 +35,15 @@ enum DaiChangeOrder {
 enum DaiFeedChangeKind {
     /// An observation created a device.
     NewDevice,
-    /// The type of a device changed from one value to another.
+    /// The type of a device changed from one value to another. Not reported if
+    /// an endpoint reported exactly one of the two, as when an endpoint is
+    /// installed on the device: that is no change of the device.
     DeviceTypeChanged,
-    /// The OS family of a device changed from one value to another.
+    /// The OS family of a device changed from one value to another, with the
+    /// same exception as `DEVICE_TYPE_CHANGED`.
     OsChanged,
-    /// The roles of a device changed.
+    /// The roles of a device changed. The roles an endpoint reports are left
+    /// out when the device begins or ceases to have such a report.
     RolesChanged,
     /// A device offers a service it was not seen offering before.
     ServiceNew,
@@ -52,7 +56,9 @@ enum DaiFeedChangeKind {
     /// An account marked privileged then was used on a device for the first
     /// time.
     PrivilegedAccountFirstDevice,
-    /// Several devices claim one identifier, or a further device joined them.
+    /// Several devices claim one identifier, or several endpoints in use at
+    /// the same time have the same hardware identifier, or a further device
+    /// joined such a conflict.
     ConflictOpened,
     /// A device matches a check that it did not match before.
     CheckMatched,
@@ -196,14 +202,14 @@ struct DaiFeedChange {
     seq: StringNumber<u64>,
     /// When the change was recorded.
     recorded_at: Timestamp,
-    /// The time of the observation that made the change, which is old for a
-    /// late one. For `CHECK_MATCHED`, `COVERAGE_LOW` and `COVERAGE_RECOVERED`
-    /// it is `recordedAt`.
+    /// The time of the observation, or of what an endpoint reported, that made
+    /// the change, which is old for a late one. For `CHECK_MATCHED`,
+    /// `COVERAGE_LOW` and `COVERAGE_RECOVERED` it is `recordedAt`.
     observed_at: Timestamp,
     kind: DaiFeedChangeKind,
     /// The devices of the change, as they are now: several only for
-    /// `CONFLICT_OPENED`, and none for `COVERAGE_LOW` and
-    /// `COVERAGE_RECOVERED`.
+    /// `CONFLICT_OPENED`, which can also have one, and none for
+    /// `COVERAGE_LOW` and `COVERAGE_RECOVERED`.
     devices: Vec<DaiDeviceRef>,
     /// For `ACCOUNT_FIRST_DEVICE` and `PRIVILEGED_ACCOUNT_FIRST_DEVICE`: the
     /// account, as it is now.
@@ -225,9 +231,7 @@ struct DaiFeedChange {
     product: Option<String>,
     /// For `SOFTWARE_VERSION_NEW`: the version of the product.
     version: Option<String>,
-    /// For `CONFLICT_OPENED`: the kind of the identifier in dispute; null
-    /// also there for one that `DaiIdentifierKind` does not have, which only
-    /// an endpoint reports.
+    /// For `CONFLICT_OPENED`: the kind of the identifier in dispute.
     identifier_kind: Option<DaiIdentifierKind>,
     /// For `CONFLICT_OPENED`: the id `daiConflicts` lists the conflict with
     /// while it exists.
@@ -339,8 +343,7 @@ impl DaiFeedChange {
                 identifier_kind,
                 devices,
             } => Self {
-                // Null for a kind the API does not have.
-                identifier_kind: identifier_kind.try_into().ok(),
+                identifier_kind: Some(identifier_kind.into()),
                 conflict_id: Some(ID(conflict.to_string())),
                 ..change(DaiFeedChangeKind::ConflictOpened, devices)
             },

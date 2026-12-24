@@ -3,6 +3,7 @@
 use async_graphql::{Context, InputObject, Object, Result, SimpleObject, StringNumber, types::ID};
 use review_database::{DaiConfigError, DaiSettings, DaiSettingsUpdate};
 
+use super::host::DaiHostObservationKind;
 use super::{DaiObservationKind, accessible_customer, dai_refusal, timestamp};
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
@@ -17,10 +18,11 @@ impl DaiSettingsQuery {
     /// A customer whose settings were never written reads as disabled, never
     /// enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
     /// days of evidence aging, no realm, a coverage alert below 50 percent,
-    /// 180 days of history and both revisions 0. The nine
-    /// settable observation kinds are enabled except `SYN_FINGERPRINT`, all
-    /// with null `enabledAt`. One id the caller is not a member of refuses
-    /// the whole call with `Forbidden`.
+    /// 180 days of history and both revisions 0. The nine settable observation
+    /// kinds are enabled except `SYN_FINGERPRINT`, all with null `enabledAt`.
+    /// The four `hostObservationKinds` are all on, with null `enabledAt`, also
+    /// for a customer that saved other settings but never these. One id the
+    /// caller is not a member of refuses the whole call with `Forbidden`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -52,9 +54,9 @@ pub(super) struct DaiSettingsMutation;
 impl DaiSettingsMutation {
     /// Replaces every settable device identification setting of the customer
     /// with `input`, given the stored settings `revision`, and returns the
-    /// stored settings with the new revision. Only `coverageAlertPercent` and
-    /// `historyRetentionDays` keep their stored values when they are left out
-    /// or null.
+    /// stored settings with the new revision. Only `coverageAlertPercent`,
+    /// `historyRetentionDays` and `hostObservationKinds` keep their stored
+    /// values when they are left out or null.
     ///
     /// The customer is left with a stored default site. Turning
     /// `deviceAccountIdentification` on records the time of the write as the
@@ -65,8 +67,10 @@ impl DaiSettingsMutation {
     /// stored one is refused with the error code `STALE_REVISION`, whose
     /// `storedRevision` extension holds the stored revision.
     ///
-    /// Only the nine new observation kinds are settable. Always-on kinds and
-    /// duplicates in `observationKinds` are refused without writing anything.
+    /// Only the nine new observation kinds are settable by
+    /// `observationKinds`. Always-on kinds, the kinds of what endpoints report
+    /// and duplicates in it are refused without writing anything, and so are
+    /// duplicates in `hostObservationKinds`.
     /// Turning a kind on starts collection at the time of the write; the time
     /// it was off is never filled in. A kind left on keeps its `enabledAt`,
     /// including null; turning it off clears `enabledAt`.
@@ -111,8 +115,9 @@ impl DaiSettingsMutation {
             kerberos_preauth_realms: input.kerberos_preauth_realms,
             coverage_alert_percent,
             history_retention_days,
-            // Not in the GraphQL API; the stored value stays.
-            host_kinds: None,
+            host_kinds: input
+                .host_observation_kinds
+                .map(|kinds| kinds.into_iter().map(Into::into).collect()),
         };
         let inner = store
             .set_dai_settings(customer_id, revision.0, &update)
@@ -169,12 +174,27 @@ impl DaiCustomerSettings {
     }
 
     /// The nine settable observation kinds, in kind number order.
-    async fn observation_kinds(&self) -> Result<Vec<DaiObservationKindSetting>> {
+    async fn observation_kinds(&self) -> Vec<DaiObservationKindSetting> {
         self.inner
             .observation_kinds
             .iter()
+            .map(|setting| DaiObservationKindSetting {
+                kind: setting.kind.into(),
+                enabled: setting.enabled,
+                enabled_at: setting.enabled_at.map(timestamp),
+            })
+            .collect()
+    }
+
+    /// The four kinds of evidence endpoints send, in the order of
+    /// `DaiHostObservationKind`. All four are on for a customer that never set
+    /// them.
+    async fn host_observation_kinds(&self) -> Result<Vec<DaiHostObservationKindSetting>> {
+        self.inner
+            .host_kinds
+            .iter()
             .map(|setting| {
-                Ok(DaiObservationKindSetting {
+                Ok(DaiHostObservationKindSetting {
                     kind: setting.kind.try_into()?,
                     enabled: setting.enabled,
                     enabled_at: setting.enabled_at.map(timestamp),
@@ -213,7 +233,8 @@ impl DaiCustomerSettings {
 #[derive(InputObject)]
 struct DaiCustomerSettingsInput {
     /// The new observation kinds to enable; omitted new kinds are disabled.
-    /// Always-on kinds and duplicates are refused.
+    /// Always-on kinds, `DC_LOG`, `WINDOWS_LOGON`, `LINUX_LOGON`,
+    /// `HOST_STATE` and `ENDPOINT_REPORT`, and duplicates are refused.
     observation_kinds: Vec<DaiObservationKind>,
     /// Whether device account identification is enabled.
     device_account_identification: bool,
@@ -246,12 +267,25 @@ struct DaiCustomerSettingsInput {
     /// which cannot be undone. A longer one brings nothing back.
     // Wider than its limits, as above.
     history_retention_days: Option<i64>,
+    /// The kinds of evidence from endpoints to have on; the others are turned
+    /// off, so an empty list turns all four off. Left out or null, the stored
+    /// values stay. A kind given twice is refused.
+    host_observation_kinds: Option<Vec<DaiHostObservationKind>>,
 }
 
 /// The collection setting of one new observation kind.
 #[derive(SimpleObject)]
 struct DaiObservationKindSetting {
     kind: DaiObservationKind,
+    enabled: bool,
+    /// When collection was enabled; null while off or without a stored time.
+    enabled_at: Option<Timestamp>,
+}
+
+/// The collection setting of a kind of evidence from endpoints.
+#[derive(SimpleObject)]
+struct DaiHostObservationKindSetting {
+    kind: DaiHostObservationKind,
     enabled: bool,
     /// When collection was enabled; null while off or without a stored time.
     enabled_at: Option<Timestamp>,

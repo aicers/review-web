@@ -8,7 +8,8 @@ use crate::graphql::TestSchema;
 
 const FIELDS: &str = "customerId deviceAccountIdentification lastEnabledTime \
     inactivityMultiplier noLeaseInactivitySecs evidenceAgingSecs kerberosPreauthRealms \
-    coverageAlertPercent historyRetentionDays revision relayRevision observationKinds { kind enabled enabledAt }";
+    coverageAlertPercent historyRetentionDays revision relayRevision \
+    observationKinds { kind enabled enabledAt } hostObservationKinds { kind enabled enabledAt }";
 
 fn update(revision: u64, enabled: bool, realms: &str) -> String {
     format!(
@@ -55,6 +56,12 @@ async fn settings_never_written_read_as_the_defaults_in_order() {
                 {"kind": "NBNS_LLMNR_NAME", "enabled": true, "enabledAt": null},
                 {"kind": "SSDP_ADVERT", "enabled": true, "enabledAt": null},
                 {"kind": "DHCPV6_LEASE", "enabled": true, "enabledAt": null}
+            ],
+            "hostObservationKinds": [
+                {"kind": "DC_LOG", "enabled": true, "enabledAt": null},
+                {"kind": "WINDOWS_LOGON", "enabled": true, "enabledAt": null},
+                {"kind": "LINUX_LOGON", "enabled": true, "enabledAt": null},
+                {"kind": "HOST_STATE", "enabled": true, "enabledAt": null}
             ],
         })
     };
@@ -269,9 +276,17 @@ async fn invalid_kind_lists_do_not_write_settings_or_revision() {
     let schema = TestSchema::new().await;
     data(&schema, &with_kinds(0, "ARP_PAIR")).await;
     let stored = schema.store().dai_settings(CUSTOMER).unwrap();
-    for list in ["DHCP_LEASE", "ARP_PAIR ARP_PAIR"] {
+    for list in [
+        "DHCP_LEASE",
+        "ARP_PAIR ARP_PAIR",
+        "DC_LOG",
+        "WINDOWS_LOGON",
+        "LINUX_LOGON",
+        "HOST_STATE",
+        "ARP_PAIR ENDPOINT_REPORT",
+    ] {
         let error = refused(&schema, &with_kinds(1, list)).await;
-        assert!(error.message.contains("observationKinds"));
+        assert_eq!(error.message, "invalid observationKinds", "{list}");
         assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
     }
 }
@@ -299,18 +314,109 @@ fn store_settings_of_the_store(store: &review_database::Store, coverage_alert_pe
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_settings_update_keeps_the_stored_settings_graphql_does_not_have() {
-    let schema = TestSchema::new().await;
-    store_settings_of_the_store(&schema.store(), 35);
-    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
+fn with_host_kinds(revision: u64, kinds: &str) -> String {
+    update(revision, true, "[]").replace(
+        "observationKinds: []",
+        &format!("observationKinds: [], hostObservationKinds: {kinds}"),
+    )
+}
 
-    data(&schema, &update(1, true, r#"["CORP.EXAMPLE"]"#)).await;
-    let updated = schema.store().dai_settings(CUSTOMER).unwrap();
-    assert_eq!(updated.revision, 2);
-    assert_eq!(updated.inactivity_multiplier, 3);
-    assert_eq!(updated.host_kinds, stored.host_kinds);
-    assert_eq!(updated.enabled_host_kinds(), [Kind::DcLog]);
+/// Returns the names of the host kinds that are on in the answer `value` of a
+/// save, asserting that all four are listed in order.
+fn host_kinds_on(value: &serde_json::Value) -> Vec<&str> {
+    let rows = value["updateDaiCustomerSettings"]["hostObservationKinds"]
+        .as_array()
+        .unwrap();
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["DC_LOG", "WINDOWS_LOGON", "LINUX_LOGON", "HOST_STATE"]
+    );
+    names
+        .into_iter()
+        .zip(rows)
+        .filter_map(|(name, row)| (row["enabled"] == true).then_some(name))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_host_kinds_are_kept_unless_given_and_are_then_exactly_those_given() {
+    let schema = TestSchema::new().await;
+    // Never set, all four stay on.
+    let value = data(&schema, &update(0, true, "[]")).await;
+    let all = ["DC_LOG", "WINDOWS_LOGON", "LINUX_LOGON", "HOST_STATE"];
+    assert_eq!(host_kinds_on(&value), all);
+
+    let mut revision = 1;
+    for (given, on) in [
+        ("[LINUX_LOGON]", &["LINUX_LOGON"][..]),
+        ("[]", &[]),
+        ("[HOST_STATE, LINUX_LOGON, DC_LOG, WINDOWS_LOGON]", &all),
+        ("[HOST_STATE, DC_LOG]", &["DC_LOG", "HOST_STATE"]),
+    ] {
+        let value = data(&schema, &with_host_kinds(revision, given)).await;
+        assert_eq!(host_kinds_on(&value), on, "{given}");
+        let rows = value["updateDaiCustomerSettings"]["hostObservationKinds"].clone();
+        // Left out, null, and a variable that is declared but not sent.
+        for kept in [
+            update(revision + 1, true, "[]"),
+            with_host_kinds(revision + 2, "null"),
+            with_host_kinds(revision + 3, "$kinds").replace(
+                "mutation {",
+                "mutation($kinds: [DaiHostObservationKind!]) {",
+            ),
+        ] {
+            let value = data(&schema, &kept).await;
+            assert_eq!(
+                value["updateDaiCustomerSettings"]["hostObservationKinds"], rows,
+                "{kept}"
+            );
+        }
+        revision += 4;
+    }
+    let read = data(&schema, &settings_query(&[CUSTOMER, OTHER])).await;
+    let on = |customer: usize| {
+        let rows = read["daiCustomerSettings"][customer]["hostObservationKinds"].clone();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["enabled"] == true)
+            .count()
+    };
+    assert_eq!((on(0), on(1)), (2, 4));
+
+    let stored = schema.store().dai_settings(CUSTOMER).unwrap();
+    let error = refused(&schema, &with_host_kinds(revision, "[DC_LOG, DC_LOG]")).await;
+    assert_eq!(error.message, "invalid hostObservationKinds");
+    assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
+}
+
+#[tokio::test]
+async fn a_host_kind_turned_off_and_on_again_has_the_time_of_that() {
+    let schema = TestSchema::new().await;
+    let enabled_at = |value: &serde_json::Value, kind: usize| {
+        value["updateDaiCustomerSettings"]["hostObservationKinds"][kind]["enabledAt"].clone()
+    };
+    let value = data(&schema, &with_host_kinds(0, "[WINDOWS_LOGON]")).await;
+    for kind in 0..4 {
+        assert_eq!(enabled_at(&value, kind), json!(null));
+    }
+    let before = wall_clock();
+    let value = data(&schema, &with_host_kinds(1, "[DC_LOG, WINDOWS_LOGON]")).await;
+    let after = wall_clock();
+    let first = enabled_at(&value, 0);
+    let time: jiff::Timestamp = first.as_str().unwrap().parse().unwrap();
+    assert!((before..=after).contains(&i64::try_from(time.as_nanosecond()).unwrap()));
+    assert_eq!(enabled_at(&value, 1), json!(null));
+
+    // A kind left on keeps its time, and one turned off loses it.
+    let value = data(&schema, &with_host_kinds(2, "[DC_LOG]")).await;
+    assert_eq!(enabled_at(&value, 0), first);
+    let value = data(&schema, &with_host_kinds(3, "[]")).await;
+    assert_eq!(enabled_at(&value, 0), json!(null));
 }
 
 fn with_percent(revision: u64, percent: &str) -> String {

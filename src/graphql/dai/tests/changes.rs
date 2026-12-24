@@ -109,6 +109,8 @@ enum IdentifierKind {
     OperatorAssetId,
     MachineAccount,
     EndpointId,
+    MachineIdHash,
+    Smbios,
 }
 
 /// Writes `changes` as the whole feed of [`CUSTOMER`]: each with its
@@ -439,8 +441,9 @@ async fn every_check_and_identifier_kind_has_its_name() {
         (IdentifierKind::Mac, json!("MAC")),
         (IdentifierKind::OperatorAssetId, json!("OPERATOR_ASSET_ID")),
         (IdentifierKind::MachineAccount, json!("MACHINE_ACCOUNT")),
-        // One the API does not have.
-        (IdentifierKind::EndpointId, Value::Null),
+        (IdentifierKind::EndpointId, json!("ENDPOINT_ID")),
+        (IdentifierKind::MachineIdHash, json!("MACHINE_ID_HASH")),
+        (IdentifierKind::Smbios, json!("SMBIOS")),
     ];
     let checks = [
         (DaiDeviceCheck::EolOs, "EOL_OS"),

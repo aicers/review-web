@@ -56,19 +56,20 @@ impl DaiOperatorMutation {
     /// Imports operator device rows, and returns one result per row, in
     /// input order.
     ///
-    /// Rows apply in order, each seeing the earlier ones. A row whose asset
-    /// id a device holds replaces that device's name, MACs and fixed IPs with
-    /// the row's (`UPDATED`); else a row whose MACs belong to one observed
-    /// device without an asset id attaches the asset id to it, then sets the
-    /// values (`ATTACHED`); else a new device holding the asset id is created
+    /// Rows apply in order, each seeing the earlier ones. A row whose asset id
+    /// a device holds replaces that device's name, MACs and fixed IPs with the
+    /// row's (`UPDATED`); else a row whose MACs belong to one observed device
+    /// without an asset id attaches the asset id to it, then sets the values
+    /// (`ATTACHED`); else a new device holding the asset id is created
     /// (`CREATED`). The tags, owner, criticality and note of the device are
-    /// kept where the row has none or null, cleared where it has an empty
-    /// one, and else replaced. A refused row (`ERROR`) writes nothing, and
-    /// the other rows are written. A fixed IP without `site` is at the
-    /// customer's one site in use; for a multi-site customer it is a row
-    /// error. A row that changes the holder of a machine account deletes the
-    /// identifier conflict over that account. More than 10,000 rows refuse the
-    /// whole call, and nothing is written.
+    /// kept where the row has none or null, cleared where it has an empty one,
+    /// and else replaced. A MAC the row does not have stays on the device if
+    /// one of its endpoints reported it in the last 30 days. A refused row
+    /// (`ERROR`) writes nothing, and the other rows are written. A fixed IP
+    /// without `site` is at the customer's one site in use; for a multi-site
+    /// customer it is a row error. A row that changes the holder of a machine
+    /// account deletes the identifier conflict over that account. More than
+    /// 10,000 rows refuse the whole call, and nothing is written.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -143,7 +144,8 @@ impl DaiOperatorMutation {
     /// is set. Added and removed roles are united; the survivor wins a clash.
     /// The survivor becomes the owner of the shared IPs the others owned.
     /// An identifier conflict that names one of the others names the survivor
-    /// instead, and is deleted if that leaves it one device.
+    /// instead, and is deleted if that leaves it one device, unless it named
+    /// only one before.
     ///
     /// The duplicate candidate of the merged devices is deleted. Other pairs
     /// of an absorbed device go to the survivor; where two become one, a
@@ -190,12 +192,17 @@ impl DaiOperatorMutation {
     /// bindings whose evidence identifier is one of them, to a new device,
     /// and returns the new device's id.
     ///
-    /// Choosing no identifier, every identifier of the device, or one it
-    /// does not hold, is refused. An old id is followed to the current
-    /// device. The override stays on the original device, and so do the
-    /// ownership of its shared IPs and its tags, owner, criticality and memo.
-    /// The identifier conflicts over the machine accounts that move are
-    /// deleted.
+    /// An `ENDPOINT_ID` can be chosen to move an endpoint. The hardware
+    /// identifiers of the endpoint, `MACHINE_ID_HASH` and `SMBIOS`, go with
+    /// it, unless another endpoint that stays has them too.
+    ///
+    /// Choosing no identifier, one the device does not hold, or identifiers
+    /// that, with those that go along, are all the device holds, is refused.
+    /// An old id is followed to the current device. The two devices are never
+    /// merged automatically from then on. The override stays on the original
+    /// device, and so do the ownership of its shared IPs and its tags, owner,
+    /// criticality and memo. The identifier conflicts over the machine
+    /// accounts and the hardware identifiers that move are deleted.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.

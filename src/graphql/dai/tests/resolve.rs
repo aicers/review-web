@@ -895,6 +895,7 @@ fn expected_accounts(accounts: &[review_database::DaiResolvedAccount]) -> Value 
         "privileged": row.privileged,
         "evidenceSources": row.evidence_sources.iter().map(|s| match s {
             Source::RadiusSession => "RADIUS_SESSION", Source::Kerberos => "KERBEROS", Source::Ntlm => "NTLM",
+            Source::DcKerberos => "DC_KERBEROS",
         }).collect::<Vec<_>>(),
     })).collect::<Vec<_>>())
 }
