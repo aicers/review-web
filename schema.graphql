@@ -7285,12 +7285,13 @@ input EventListFilterInput {
 	
 	The text fields are all string fields and lists of strings, including
 	those of nested records, of the endpoint header, of the evidence record
-	of an `EndpointVerdict` and of DNS record data, but not DNS TXT data.
-	Numbers, addresses, times, byte fields and enumerated values are not
-	searched.
+	of an `EndpointVerdictBody` and of DNS record data, but not DNS TXT
+	data. Numbers, addresses, UUIDs, times, byte fields and enumerated
+	values are not searched, even where the API returns them as strings,
+	such as `reason` of `EndpointVerdictBody`.
 	
 	Fields that can carry credentials are never searched, wherever the
-	record occurs, also as the evidence record of an `EndpointVerdict`:
+	record occurs, also as the evidence record of an `EndpointVerdictBody`:
 	`uri`, `referer`, `password`, `cookie` and `body` of `HttpBody`;
 	`password` of `FtpBody`; `argument` of `LdapBody`; `commandLine` and
 	`parentCommandLine` of `ProcessCreateBody`; `details` of
@@ -7342,12 +7343,12 @@ input EventListFilterInput {
 	Selects an event about a single raw event when one of the listed values
 	equals a user name of the raw event's body: `username` of `HttpBody` or
 	`NtlmBody`, `user` of `FtpBody`, or `user` of a Sysmon record, whether
-	it is the body itself or the evidence record of an `EndpointVerdict`. A
-	value without a backslash also matches the part after the last
-	backslash, so `alice` matches `CORP\alice`. Case is ignored, and values
-	are compared as given, without trimming. An event about a subject, such
-	as a port scan, never matches. An empty list selects nothing, and an
-	empty string matches nothing.
+	it is the body itself or the evidence record of an
+	`EndpointVerdictBody`. A value without a backslash also matches the part
+	after the last backslash, so `alice` matches `CORP\alice`. Case is
+	ignored, and values are compared as given, without trimming. An event
+	about a subject, such as a port scan, never matches. An empty list
+	selects nothing, and an empty string matches nothing.
 	
 	A client that hides some values from its users must not offer them this
 	condition, since the result shows whether a value is present.
