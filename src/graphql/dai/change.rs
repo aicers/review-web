@@ -56,7 +56,9 @@ enum DaiFeedChangeKind {
     /// An account marked privileged then was used on a device for the first
     /// time.
     PrivilegedAccountFirstDevice,
-    /// Several devices claim one identifier, or a further device joined them.
+    /// Several devices claim one identifier, or several endpoints in use at
+    /// the same time have the same hardware identifier, or a further device
+    /// joined such a conflict.
     ConflictOpened,
     /// A device matches a check that it did not match before.
     CheckMatched,
@@ -206,8 +208,8 @@ struct DaiFeedChange {
     observed_at: Timestamp,
     kind: DaiFeedChangeKind,
     /// The devices of the change, as they are now: several only for
-    /// `CONFLICT_OPENED`, and none for `COVERAGE_LOW` and
-    /// `COVERAGE_RECOVERED`.
+    /// `CONFLICT_OPENED`, which can also have one, and none for
+    /// `COVERAGE_LOW` and `COVERAGE_RECOVERED`.
     devices: Vec<DaiDeviceRef>,
     /// For `ACCOUNT_FIRST_DEVICE` and `PRIVILEGED_ACCOUNT_FIRST_DEVICE`: the
     /// account, as it is now.

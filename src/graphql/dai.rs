@@ -235,7 +235,7 @@ impl From<DaiObservationKind> for ObservationKind {
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiVerdict")]
 enum DaiVerdict {
-    /// Seen by observation only.
+    /// Shown by observations or endpoints only.
     Observed,
     /// Confirmed by an operator.
     Confirmed,

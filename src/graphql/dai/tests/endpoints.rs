@@ -355,7 +355,7 @@ fn detail(device: &str) -> String {
     format!(
         r#"{{ daiDevice(customerId: "{CUSTOMER}", deviceId: "{device}") {{
             identifiers {{ kind value }} earlierIdentifiers {{ kind value }}
-            representativeName names {{ value source }}
+            representativeName names {{ value source }} verdict firstSeen lastSeen
             classification {{ deviceType {{ value grade origin }} roles {{ role origin }} }}
             ipHistory {{ ip evidenceKind }}
         }} }}"#
@@ -421,6 +421,10 @@ async fn a_device_shows_what_its_endpoint_reported() {
         assert!(listed.contains(&expected), "{expected} in {listed:?}");
     }
     assert_eq!(device_value["representativeName"], "host-1");
+    // No observation has applied to it, but its endpoint shows it.
+    assert_eq!(device_value["verdict"], "OBSERVED");
+    assert_eq!(device_value["firstSeen"], rfc3339(t(0)));
+    assert_eq!(device_value["lastSeen"], rfc3339(t(5)));
     assert_eq!(
         device_value["names"],
         json!([{ "value": "host-1", "source": "HOST" }])

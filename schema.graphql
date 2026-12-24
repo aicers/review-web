@@ -3139,11 +3139,11 @@ type DaiDevice {
 	activity: DaiActivity!
 	representativeName: String
 	"""
-	Null for a device no observation has applied to.
+	Null for a device that no observation and no endpoint has shown yet.
 	"""
 	firstSeen: DateTime
 	"""
-	Null for a device no observation has applied to.
+	Null for a device that no observation and no endpoint has shown yet.
 	"""
 	lastSeen: DateTime
 	"""
@@ -3465,11 +3465,11 @@ type DaiDeviceDetail {
 	"""
 	version: StringNumber!
 	"""
-	Null for a device no observation has applied to.
+	Null for a device that no observation and no endpoint has shown yet.
 	"""
 	firstSeen: DateTime
 	"""
-	Null for a device no observation has applied to.
+	Null for a device that no observation and no endpoint has shown yet.
 	"""
 	lastSeen: DateTime
 	"""
@@ -4155,8 +4155,8 @@ type DaiFeedChange {
 	kind: DaiFeedChangeKind!
 	"""
 	The devices of the change, as they are now: several only for
-	`CONFLICT_OPENED`, and none for `COVERAGE_LOW` and
-	`COVERAGE_RECOVERED`.
+	`CONFLICT_OPENED`, which can also have one, and none for
+	`COVERAGE_LOW` and `COVERAGE_RECOVERED`.
 	"""
 	devices: [DaiDeviceRef!]!
 	"""
@@ -4271,7 +4271,9 @@ enum DaiFeedChangeKind {
 	"""
 	PRIVILEGED_ACCOUNT_FIRST_DEVICE
 	"""
-	Several devices claim one identifier, or a further device joined them.
+	Several devices claim one identifier, or several endpoints in use at
+	the same time have the same hardware identifier, or a further device
+	joined such a conflict.
 	"""
 	CONFLICT_OPENED
 	"""
@@ -6170,7 +6172,7 @@ The operator's verdict on a device.
 """
 enum DaiVerdict {
 	"""
-	Seen by observation only.
+	Shown by observations or endpoints only.
 	"""
 	OBSERVED
 	"""

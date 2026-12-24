@@ -666,12 +666,12 @@ impl DaiDevice {
         self.inner.representative_name.as_deref()
     }
 
-    /// Null for a device no observation has applied to.
+    /// Null for a device that no observation and no endpoint has shown yet.
     async fn first_seen(&self) -> Option<Timestamp> {
         self.inner.first_seen.map(timestamp)
     }
 
-    /// Null for a device no observation has applied to.
+    /// Null for a device that no observation and no endpoint has shown yet.
     async fn last_seen(&self) -> Option<Timestamp> {
         self.inner.last_seen.map(timestamp)
     }
@@ -1112,12 +1112,12 @@ impl DaiDeviceDetails {
         StringNumber(self.inner.version)
     }
 
-    /// Null for a device no observation has applied to.
+    /// Null for a device that no observation and no endpoint has shown yet.
     async fn first_seen(&self) -> Option<Timestamp> {
         self.inner.first_seen.map(timestamp)
     }
 
-    /// Null for a device no observation has applied to.
+    /// Null for a device that no observation and no endpoint has shown yet.
     async fn last_seen(&self) -> Option<Timestamp> {
         self.inner.last_seen.map(timestamp)
     }
