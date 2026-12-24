@@ -1658,6 +1658,12 @@ impl DaiSearchIpDevice {
     }
 }
 
+/// An account a search matched.
+#[derive(SimpleObject)]
+struct DaiSearchAccount {
+    account_id: ID,
+}
+
 #[cfg(test)]
 mod listed_tests {
     use super::*;
@@ -1789,10 +1795,4 @@ mod listed_tests {
             }
         }
     }
-}
-
-/// An account a search matched.
-#[derive(SimpleObject)]
-struct DaiSearchAccount {
-    account_id: ID,
 }
