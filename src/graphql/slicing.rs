@@ -49,5 +49,5 @@ fn has_previous(is_first: bool, len: usize, edge_count: usize) -> bool {
 /// [spec]:
 /// https://relay.dev/graphql/connections.htm#sec-undefined.PageInfo.Fields
 fn has_next(is_first: bool, len: usize, edge_count: usize) -> bool {
-    if is_first { edge_count > len } else { false }
+    is_first && edge_count > len
 }
