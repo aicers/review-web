@@ -18,9 +18,16 @@ use std::{
     io,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
+use anyhow::Context;
 use async_graphql::Data;
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{
@@ -47,7 +54,11 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer},
 };
 use serde_json::json;
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::{
+    sync::{Notify, oneshot},
+    task::JoinHandle,
+    time::Instant,
+};
 use tower::Service;
 use tracing::{error, warn};
 
@@ -69,6 +80,8 @@ const ERR_MISSING_AUTHORIZATION: &str = "Missing Authorization";
 const GRAPHQL_WS_PROTOCOL: &str = "graphql-transport-ws";
 const WS_UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 const ERR_WS_UNAUTHORIZED: &str = "Unauthorized";
+/// How long a shutdown waits for open requests and for a reload under way.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 /// The default maximum request-body size, in bytes, for the package-upload
 /// route: 2 GiB.
@@ -176,6 +189,13 @@ pub struct ServerConfig {
     /// hostname equal to it, ignoring ASCII case and a trailing dot, or, when
     /// the OS hostname is a single label, one whose first label it is.
     pub manager_node_hostname: Option<String>,
+    /// Tells the running server, through [`Notify::notify_waiters`], that the
+    /// certificate, the key or the CA certificates have changed.
+    ///
+    /// The server reads the files again and uses them for every handshake from
+    /// then on. Open connections and their requests go on. If the files are
+    /// unusable, the server logs an error and keeps the configuration it has
+    /// until the next signal.
     pub tls_reload_handle: Arc<Notify>,
     pub ca_certs: Vec<PathBuf>,
     /// The rustls crypto provider every TLS configuration of the HTTPS server
@@ -281,7 +301,7 @@ where
     A: AgentManager + 'static,
     O: HostOnboarder + 'static,
 {
-    use axum_server::Handle;
+    use axum_server::{Handle, tls_rustls::RustlsConfig};
     use tracing::info;
 
     let agent_manager: SharedAgentManager = Arc::new(agent_manager);
@@ -304,78 +324,119 @@ where
     let web_srv_shutdown_handle = Arc::new(Notify::new());
     let shutdown_handle = web_srv_shutdown_handle.clone();
     let server: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
-        loop {
-            let router =
-                Router::new().route("/graphql", get(graphql_ws_handler).post(graphql_handler));
-            let router = router.merge(ingress::router());
-            let router = router
-                .layer(Extension(schema.clone()))
-                .layer(Extension(store.clone()))
-                .layer(Extension(Arc::clone(&agent_manager)))
-                .layer(Extension(DaiClassificationPackLimit(
-                    config.dai_classification_pack_max_bytes,
-                )))
-                .layer(Extension(SignatureSourceLimit(
-                    config.signature_source_max_bytes,
-                )))
-                .layer(Extension(IndicatorListLimit(
-                    config.indicator_list_max_bytes,
-                )))
-                .layer(Extension(config.package_store.clone()))
-                .layer(Extension(PackageUploadLimit(
-                    config.package_upload_max_bytes,
-                )))
-                .layer(Extension(config.trust_manager.clone()))
-                .layer(Extension(TrustGenerationLimit(
-                    config.trust_generation_max_bytes,
-                )));
-            let router = router.layer(Extension(config.authenticator.clone()));
+        // Both waiters live across the turns of the loop below, so a signal
+        // that arrives while the loop is busy is not lost. The reload waiter is
+        // armed before the files are read for the first time.
+        let mut wait_shutdown = pin!(web_srv_shutdown_handle.notified());
+        let mut tls_reload = pin!(config.tls_reload_handle.notified());
+        tls_reload.as_mut().enable();
 
-            let handle = Handle::new();
-            let notify_shutdown = Arc::new(Notify::new());
-            let shutdown_completed = Arc::new(Notify::new());
-            let tls_config = build_tls_config(
-                config.cert_manager.as_ref(),
-                &config.ca_certs,
-                &config.crypto_provider,
-            )?;
+        let router = Router::new().route("/graphql", get(graphql_ws_handler).post(graphql_handler));
+        let router = router.merge(ingress::router());
+        let router = router
+            .layer(Extension(schema))
+            .layer(Extension(store))
+            .layer(Extension(agent_manager))
+            .layer(Extension(DaiClassificationPackLimit(
+                config.dai_classification_pack_max_bytes,
+            )))
+            .layer(Extension(SignatureSourceLimit(
+                config.signature_source_max_bytes,
+            )))
+            .layer(Extension(IndicatorListLimit(
+                config.indicator_list_max_bytes,
+            )))
+            .layer(Extension(config.package_store))
+            .layer(Extension(PackageUploadLimit(
+                config.package_upload_max_bytes,
+            )))
+            .layer(Extension(config.trust_manager))
+            .layer(Extension(TrustGenerationLimit(
+                config.trust_generation_max_bytes,
+            )));
+        let router = router.layer(Extension(config.authenticator));
 
-            let wait_shutdown = notify_shutdown.clone();
-            let completed = shutdown_completed.clone();
-            tokio::spawn(graceful_shutdown(handle.clone(), wait_shutdown));
-            tokio::spawn(async move {
-                let server = axum_server::Server::bind(config.addr)
-                    .acceptor(TlsPeerAcceptor::new(tls_config));
+        let handle = Handle::new();
+        let notify_shutdown = Arc::new(Notify::new());
+        let shutdown_completed = Arc::new(Notify::new());
+        let ca_certs: Arc<[PathBuf]> = config.ca_certs.into();
+        let tls_config = RustlsConfig::from_config(Arc::new(build_tls_config(
+            config.cert_manager.as_ref(),
+            &ca_certs,
+            &config.crypto_provider,
+            TlsLoad::Start,
+        )?));
 
-                if let Err(e) = server
-                    .handle(handle)
-                    .serve(router.into_make_service_with_connect_info::<SocketAddr>())
-                    .await
-                {
-                    panic!("Web server encountered an error: {e:?}");
-                }
+        let wait_notify_shutdown = notify_shutdown.clone();
+        let completed = shutdown_completed.clone();
+        tokio::spawn(graceful_shutdown(handle.clone(), wait_notify_shutdown));
+        let acceptor = TlsPeerAcceptor::new(tls_config.clone());
+        tokio::spawn(async move {
+            let server = axum_server::Server::bind(config.addr).acceptor(acceptor);
 
-                completed.notify_one();
-            });
-
-            let wait_shutdown = web_srv_shutdown_handle.notified();
-            let tls_reload = config.tls_reload_handle.notified();
-
-            tokio::select! {
-                () = wait_shutdown => {
-                    info!("Manager GraphQL web server is stopping");
-                    notify_shutdown.notify_one();
-                    shutdown_completed.notified().await;
-                    web_srv_shutdown_handle.notify_one();
-                    return Ok(());
-                },
-                () = tls_reload => {
-                    info!("Restarting Web server to reload certificates");
-                    notify_shutdown.notify_one();
-                    shutdown_completed.notified().await;
-                },
+            if let Err(e) = server
+                .handle(handle)
+                .serve(router.into_make_service_with_connect_info::<SocketAddr>())
+                .await
+            {
+                panic!("Web server encountered an error: {e:?}");
             }
+
+            completed.notify_one();
+        });
+
+        let unfinished_reload = loop {
+            tokio::select! {
+                biased;
+                () = &mut wait_shutdown => break None,
+                () = &mut tls_reload => (),
+            }
+            // Armed again before the files are read: a signal from here on may
+            // announce files this reload no longer sees, so it leads to another.
+            tls_reload.set(config.tls_reload_handle.notified());
+            tls_reload.as_mut().enable();
+
+            let mut reload = TlsReload::start(
+                Arc::clone(&config.cert_manager),
+                Arc::clone(&ca_certs),
+                Arc::clone(&config.crypto_provider),
+            );
+            let reloaded = tokio::select! {
+                biased;
+                () = &mut wait_shutdown => break Some(reload),
+                reloaded = reload.finished() => reloaded,
+            };
+            match reloaded {
+                Ok(new_config) => {
+                    // Read by `TlsPeerAcceptor` at every handshake. The listener
+                    // and the open connections are not touched.
+                    tls_config.reload_from_config(Arc::new(new_config));
+                    info!("The web server now uses the new certificate");
+                }
+                Err(e) => error!(
+                    "Failed to reload the certificate; the web server keeps using the previous \
+                     one: {e:#}"
+                ),
+            }
+        };
+
+        info!("Manager GraphQL web server is stopping");
+        let deadline = Instant::now() + SHUTDOWN_LIMIT;
+        if let Some(reload) = &unfinished_reload {
+            reload.cancel();
         }
+        notify_shutdown.notify_one();
+        shutdown_completed.notified().await;
+        if let Some(reload) = unfinished_reload
+            && !reload.stop(deadline).await
+        {
+            warn!(
+                "A certificate reload is still blocked at shutdown; its thread ends once the \
+                 file it waits for is available, or with the process"
+            );
+        }
+        web_srv_shutdown_handle.notify_one();
+        Ok(())
     });
 
     info!("Manager GraphQL web server is starting");
@@ -499,10 +560,8 @@ fn log_failed_handshake(peer: Option<SocketAddr>, e: io::Error) -> io::Error {
 }
 
 async fn graceful_shutdown(handle: axum_server::Handle<SocketAddr>, notify: Arc<Notify>) {
-    use std::time::Duration;
-
     notify.notified().await;
-    handle.graceful_shutdown(Some(Duration::from_secs(1)));
+    handle.graceful_shutdown(Some(SHUTDOWN_LIMIT));
 }
 
 async fn graphql_handler(
@@ -794,18 +853,155 @@ impl From<http::Error> for Error {
     }
 }
 
-fn read_certificate_from_path<P: AsRef<Path>>(
-    path: P,
-) -> Result<Vec<CertificateDer<'static>>, anyhow::Error> {
-    let cert = read(&path)?;
-    let certs = rustls_pemfile::certs(&mut &*cert).collect::<Result<_, _>>()?;
+/// What a TLS configuration is built for.
+#[derive(Clone, Copy)]
+enum TlsLoad<'a> {
+    /// The start of the server, which has no other configuration to use.
+    Start,
+    /// A reload, which leaves the configuration in use in place if it fails,
+    /// and which ends before the next file once the flag is set.
+    Reload(&'a AtomicBool),
+}
+
+impl TlsLoad<'_> {
+    fn ensure_not_cancelled(self) -> anyhow::Result<()> {
+        if let Self::Reload(cancelled) = self {
+            anyhow::ensure!(
+                !cancelled.load(Ordering::Relaxed),
+                "the reload was cancelled"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A reload under way, which builds a TLS configuration on a thread of its own.
+///
+/// It is not a `spawn_blocking` task because nothing can interrupt a read that
+/// is blocked, and a runtime waits for its blocking tasks when it shuts down,
+/// for as long as they take. Dropping the reload cancels it.
+struct TlsReload {
+    cancelled: Arc<AtomicBool>,
+    /// Closed when the thread has done its work, also if it panicked.
+    ended: oneshot::Receiver<()>,
+    /// `None` once joined. An error if the thread could not be started.
+    thread: Option<io::Result<thread::JoinHandle<anyhow::Result<rustls::ServerConfig>>>>,
+}
+
+impl TlsReload {
+    /// Starts to read the files. Must be called within a Tokio runtime.
+    fn start(
+        cert_manager: Arc<dyn CertManager>,
+        ca_certs: Arc<[PathBuf]>,
+        provider: Arc<CryptoProvider>,
+    ) -> Self {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (ending, ended) = oneshot::channel();
+        let runtime = tokio::runtime::Handle::current();
+        let thread = thread::Builder::new()
+            .name("tls-reload".to_string())
+            .spawn({
+                let cancelled = Arc::clone(&cancelled);
+                move || {
+                    let _ending: oneshot::Sender<()> = ending;
+                    // The application's `CertManager` may use the runtime.
+                    let _runtime = runtime.enter();
+                    build_tls_config(
+                        cert_manager.as_ref(),
+                        &ca_certs,
+                        &provider,
+                        TlsLoad::Reload(&cancelled),
+                    )
+                }
+            });
+        Self {
+            cancelled,
+            ended,
+            thread: Some(thread),
+        }
+    }
+
+    /// Tells the thread to end before it reads another file.
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Waits until the thread has ended, and returns the new configuration.
+    async fn finished(&mut self) -> anyhow::Result<rustls::ServerConfig> {
+        // Always an error: the thread sends nothing and only drops the sender.
+        let _ = (&mut self.ended).await;
+        self.thread
+            .take()
+            .context("the reload has already ended")?
+            .context("cannot start a thread for the reload")?
+            // Doesn't block: the thread has nothing left to do.
+            .join()
+            .map_err(|_| anyhow::anyhow!("the reload panicked"))?
+    }
+
+    /// Cancels the reload and waits until its thread has ended, but not beyond
+    /// `deadline`. Returns whether it has ended.
+    async fn stop(mut self, deadline: Instant) -> bool {
+        self.cancel();
+        // What the reload came to no longer matters.
+        tokio::time::timeout_at(deadline, self.finished())
+            .await
+            .is_ok()
+    }
+}
+
+impl Drop for TlsReload {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Reads a file that belongs to the TLS configuration.
+fn read_tls_file(path: &Path) -> anyhow::Result<Vec<u8>> {
+    read(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+/// Returns the certificates in `pem`, the content of the file at `path`.
+fn parse_certificates(path: &Path, pem: &[u8]) -> anyhow::Result<Vec<CertificateDer<'static>>> {
+    rustls_pemfile::certs(&mut &*pem)
+        .collect::<Result<_, _>>()
+        // The parser's error is dropped because it can quote a whole line of
+        // the file, and the file may hold a private key too.
+        .map_err(|_| anyhow::anyhow!("{} is not valid PEM", path.display()))
+}
+
+/// Reads the certificate chain the server presents.
+fn read_certificate_chain(path: &Path) -> anyhow::Result<Vec<CertificateDer<'static>>> {
+    let certs = parse_certificates(path, &read_tls_file(path)?)?;
+    anyhow::ensure!(
+        !certs.is_empty(),
+        "no certificate found in {}",
+        path.display()
+    );
     Ok(certs)
 }
 
-fn read_private_key_from_path<P: AsRef<Path>>(
-    path: P,
-) -> Result<PrivateKeyDer<'static>, anyhow::Error> {
-    let key = read(&path)?;
+/// Reads the CA certificates in the file at `path`.
+///
+/// An empty file holds none, which is how a CA in a file of its own is removed.
+/// Other content without a certificate is an error on a reload: it would remove
+/// the CA from the running server without a word. The start accepts it.
+fn read_ca_certificates(
+    path: &Path,
+    load: TlsLoad<'_>,
+) -> anyhow::Result<Vec<CertificateDer<'static>>> {
+    let pem = read_tls_file(path)?;
+    let certs = parse_certificates(path, &pem)?;
+    anyhow::ensure!(
+        matches!(load, TlsLoad::Start) || !certs.is_empty() || pem.trim_ascii().is_empty(),
+        "no CA certificate found in {}",
+        path.display()
+    );
+    Ok(certs)
+}
+
+fn read_private_key_from_path(path: &Path) -> Result<PrivateKeyDer<'static>, anyhow::Error> {
+    let key = read_tls_file(path)?;
     let mut key_reader = &*key;
 
     // Try to read various private key formats
@@ -832,10 +1028,7 @@ fn read_private_key_from_path<P: AsRef<Path>>(
         return Ok(PrivateKeyDer::Sec1(key));
     }
 
-    anyhow::bail!(
-        "No supported private key found in {}",
-        path.as_ref().display()
-    )
+    anyhow::bail!("no supported private key found in {}", path.display())
 }
 
 /// Builds the TLS configuration of the HTTPS server from the certificate and
@@ -845,17 +1038,16 @@ fn build_tls_config(
     cert_manager: &dyn CertManager,
     ca_certs: &[PathBuf],
     provider: &Arc<CryptoProvider>,
-) -> anyhow::Result<axum_server::tls_rustls::RustlsConfig> {
+    load: TlsLoad<'_>,
+) -> anyhow::Result<rustls::ServerConfig> {
     let (cert_path, key_path) = (cert_manager.cert_path()?, cert_manager.key_path()?);
-    let server_config = build_mtls_server_config(
+    build_mtls_server_config(
         cert_path.as_path(),
         key_path.as_path(),
         ca_certs,
         Arc::clone(provider),
-    )?;
-    Ok(axum_server::tls_rustls::RustlsConfig::from_config(
-        Arc::new(server_config),
-    ))
+        load,
+    )
 }
 
 fn build_mtls_server_config(
@@ -863,15 +1055,20 @@ fn build_mtls_server_config(
     key_path: &Path,
     ca_certs: &[PathBuf],
     provider: Arc<CryptoProvider>,
+    load: TlsLoad<'_>,
 ) -> Result<rustls::ServerConfig, anyhow::Error> {
-    let cert_chain = read_certificate_from_path(cert_path)?;
+    load.ensure_not_cancelled()?;
+    let cert_chain = read_certificate_chain(cert_path)?;
+    load.ensure_not_cancelled()?;
     let key = read_private_key_from_path(key_path)?;
 
     let mut root_store = RootCertStore::empty();
     for root in ca_certs {
-        let certs = read_certificate_from_path(root)?;
-        for cert in certs {
-            root_store.add(cert)?;
+        load.ensure_not_cancelled()?;
+        for cert in read_ca_certificates(root, load)? {
+            root_store
+                .add(cert)
+                .with_context(|| format!("unusable CA certificate in {}", root.display()))?;
         }
     }
 
@@ -885,7 +1082,14 @@ fn build_mtls_server_config(
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(client_verifier)
-        .with_single_cert(cert_chain, key)?;
+        .with_single_cert(cert_chain, key)
+        .with_context(|| {
+            format!(
+                "cannot use the certificate in {} with the key in {}",
+                cert_path.display(),
+                key_path.display()
+            )
+        })?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec(), b"http/1.0".to_vec()];
     Ok(config)
 }
@@ -934,7 +1138,10 @@ pub(crate) use warn_with_caller;
 #[cfg(test)]
 mod tests {
 
-    use std::{io::Write, sync::Mutex, time::Duration};
+    use std::{
+        io::Write,
+        sync::{Mutex, mpsc},
+    };
 
     use async_graphql::{ErrorExtensionValues, ServerError};
     use axum_server::{accept::Accept, tls_rustls::RustlsConfig};
@@ -1089,6 +1296,7 @@ mod tests {
             StubCertManager {
                 cert_path: self.dir.path().join("server.pem"),
                 key_path: self.dir.path().join("server.key"),
+                before_paths: Box::new(|| ()),
             }
         }
 
@@ -1129,10 +1337,14 @@ mod tests {
     struct StubCertManager {
         cert_path: PathBuf,
         key_path: PathBuf,
+        /// Runs before the certificate's path, which is asked for first, is
+        /// returned.
+        before_paths: Box<dyn Fn() + Send + Sync>,
     }
 
     impl CertManager for StubCertManager {
         fn cert_path(&self) -> Result<PathBuf, anyhow::Error> {
+            (self.before_paths)();
             Ok(self.cert_path.clone())
         }
 
@@ -1194,7 +1406,13 @@ mod tests {
     }
 
     fn hybrid_server(pki: &Pki) -> RustlsConfig {
-        build_tls_config(&pki.cert_manager(), &pki.ca_certs(), &hybrid_only()).unwrap()
+        rustls_config(pki, &hybrid_only(), TlsLoad::Start)
+    }
+
+    fn rustls_config(pki: &Pki, provider: &Arc<CryptoProvider>, load: TlsLoad<'_>) -> RustlsConfig {
+        let config =
+            build_tls_config(&pki.cert_manager(), &pki.ca_certs(), provider, load).unwrap();
+        RustlsConfig::from_config(Arc::new(config))
     }
 
     #[tokio::test]
@@ -1294,16 +1512,113 @@ mod tests {
     async fn a_rebuilt_configuration_keeps_the_provider() {
         let pki = Pki::new();
         let provider = hybrid_only();
-        let cert_manager = pki.cert_manager();
 
         let first = pki.renew_server_cert();
-        let config = build_tls_config(&cert_manager, &pki.ca_certs(), &provider).unwrap();
+        let config = rustls_config(&pki, &provider, TlsLoad::Start);
         assert_serves(&pki, config, &first).await;
 
         let second = pki.renew_server_cert();
         assert_ne!(first, second);
-        let config = build_tls_config(&cert_manager, &pki.ca_certs(), &provider).unwrap();
+        let config = rustls_config(&pki, &provider, TlsLoad::Reload(&AtomicBool::new(false)));
         assert_serves(&pki, config, &second).await;
+    }
+
+    #[test]
+    fn only_a_reload_refuses_a_ca_file_without_a_certificate() {
+        let pki = Pki::new();
+        let path = pki.dir.path().join("second-ca.pem");
+        let cancelled = AtomicBool::new(false);
+        let reload = TlsLoad::Reload(&cancelled);
+        let read = |content: &str, load: TlsLoad<'_>| {
+            std::fs::write(&path, content).unwrap();
+            read_ca_certificates(&path, load)
+        };
+
+        assert_eq!(read("not a CA", TlsLoad::Start).unwrap().len(), 0);
+        let e = read("not a CA", reload).unwrap_err().to_string();
+        assert!(e.starts_with("no CA certificate found in "), "{e}");
+        assert_eq!(read("\n", TlsLoad::Start).unwrap().len(), 0);
+        assert_eq!(read("\n", reload).unwrap().len(), 0);
+    }
+
+    /// Starts a reload and waits until it is blocked. It goes on when the
+    /// sender is used or dropped, and holds the certificate manager until its
+    /// thread ends.
+    async fn blocked_reload(pki: &Pki) -> (TlsReload, Arc<StubCertManager>, mpsc::Sender<()>) {
+        let begun = Arc::new(Notify::new());
+        let (release, released) = mpsc::channel();
+        let released = Mutex::new(released);
+        let manager = Arc::new(StubCertManager {
+            before_paths: Box::new({
+                let begun = Arc::clone(&begun);
+                move || {
+                    begun.notify_one();
+                    let _ = released.lock().unwrap().recv();
+                }
+            }),
+            ..pki.cert_manager()
+        });
+        let reload = TlsReload::start(manager.clone(), pki.ca_certs().into(), hybrid_only());
+        begun.notified().await;
+        (reload, manager, release)
+    }
+
+    #[tokio::test]
+    async fn a_panicking_reload_is_an_error() {
+        let pki = Pki::new();
+        let manager = Arc::new(StubCertManager {
+            before_paths: Box::new(|| panic!("a panic the test expects")),
+            ..pki.cert_manager()
+        });
+        let mut reload = TlsReload::start(manager, pki.ca_certs().into(), hybrid_only());
+
+        let e = reload.finished().await.unwrap_err();
+        assert_eq!(e.to_string(), "the reload panicked");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_reload_ends_before_the_next_file() {
+        let pki = Pki::new();
+        let (mut reload, manager, release) = blocked_reload(&pki).await;
+        // Would be the error if the reload went on to read the files.
+        std::fs::remove_file(pki.dir.path().join("server.pem")).unwrap();
+
+        reload.cancel();
+        release.send(()).unwrap();
+        let e = reload.finished().await.unwrap_err();
+        assert_eq!(e.to_string(), "the reload was cancelled");
+        assert_eq!(Arc::strong_count(&manager), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_reload_is_cancelled() {
+        let pki = Pki::new();
+        let (reload, _manager, _release) = blocked_reload(&pki).await;
+        let cancelled = Arc::clone(&reload.cancelled);
+
+        assert!(!cancelled.load(Ordering::Relaxed));
+        drop(reload);
+        assert!(cancelled.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_reload_has_ended() {
+        let pki = Pki::new();
+        let (reload, manager, release) = blocked_reload(&pki).await;
+
+        release.send(()).unwrap();
+        assert!(reload.stop(Instant::now() + Duration::from_secs(60)).await);
+        assert_eq!(Arc::strong_count(&manager), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_a_blocked_reload_ends_at_the_deadline() {
+        let pki = Pki::new();
+        let (reload, _manager, _release) = blocked_reload(&pki).await;
+
+        let deadline = Instant::now() + SHUTDOWN_LIMIT;
+        assert!(!reload.stop(deadline).await);
+        assert!(Instant::now() >= deadline);
     }
 
     #[tokio::test(start_paused = true)]

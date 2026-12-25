@@ -1,4 +1,6 @@
 mod mtls_integration {
+    mod tls_reload;
+
     use std::{
         collections::BTreeSet,
         net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -684,12 +686,13 @@ mod mtls_integration {
         url: String,
         upload_url: String,
         shutdown: Arc<tokio::sync::Notify>,
+        tls_reload: Arc<tokio::sync::Notify>,
         ca_cert: Certificate,
         issuer: Issuer<'static, KeyPair>,
         maintenance_gate: MaintenanceGate,
         detection_arrivals: tokio::sync::watch::Sender<review_web::DetectionArrivalTable>,
         document_root: tempfile::TempDir,
-        _cert_dir: tempfile::TempDir,
+        cert_dir: tempfile::TempDir,
         _store_dir: tempfile::TempDir,
         _backup_dir: tempfile::TempDir,
     }
@@ -729,6 +732,14 @@ mod mtls_integration {
     fn start_test_server_with_onboarder(
         onboarder: impl HostOnboarder + 'static,
     ) -> anyhow::Result<TestServer> {
+        start_configured_test_server(onboarder, |_| Ok(()))
+    }
+
+    /// Starts a test server whose configuration `configure` may change first.
+    fn start_configured_test_server(
+        onboarder: impl HostOnboarder + 'static,
+        configure: impl FnOnce(&mut ServerConfig) -> anyhow::Result<()>,
+    ) -> anyhow::Result<TestServer> {
         INSTALL_CRYPTO_PROVIDER.call_once(|| {
             rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
@@ -758,8 +769,9 @@ mod mtls_integration {
             Store::new(store_dir.path(), backup_dir.path(), None).context("create store")?;
         let store = Arc::new(RwLock::new(store));
         let maintenance_gate = MaintenanceGate::new();
+        let tls_reload = Arc::new(tokio::sync::Notify::new());
 
-        let config = ServerConfig {
+        let mut config = ServerConfig {
             dai_classification_pack_max_bytes: DAI_CLASSIFICATION_PACK_MAX_BYTES,
             signature_source_max_bytes: review_web::DEFAULT_SIGNATURE_SOURCE_MAX_BYTES,
             indicator_list_max_bytes: review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
@@ -769,7 +781,7 @@ mod mtls_integration {
                 key_path: server_key_path,
             }),
             manager_node_hostname: None,
-            tls_reload_handle: Arc::new(tokio::sync::Notify::new()),
+            tls_reload_handle: Arc::clone(&tls_reload),
             ca_certs: vec![ca_path],
             crypto_provider: hybrid_only(),
             authenticator: Arc::new(StubAuthenticator),
@@ -782,6 +794,7 @@ mod mtls_integration {
             active_query_send_gate: review_web::active_query::ActiveQuerySendGate::default(),
             product_version: "0.0.0-test".to_string(),
         };
+        configure(&mut config)?;
 
         let (detection_arrivals, receiver) =
             tokio::sync::watch::channel(review_web::DetectionArrivalTable::default());
@@ -802,12 +815,13 @@ mod mtls_integration {
             url: format!("https://{addr_ip}:{port}/graphql"),
             upload_url: format!("https://{addr_ip}:{port}{PACKAGE_UPLOAD_PATH}"),
             shutdown,
+            tls_reload,
             ca_cert,
             issuer,
             maintenance_gate,
             detection_arrivals,
             document_root: temp_root,
-            _cert_dir: cert_dir,
+            cert_dir,
             _store_dir: store_dir,
             _backup_dir: backup_dir,
         })
