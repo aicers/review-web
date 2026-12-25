@@ -2294,18 +2294,21 @@ type DaiCheck {
 	False for `EOL_OS` while no classification pack is applied or the
 	applied one has no end-of-support dates, and for `ENDPOINT_MISSING`
 	while the customer has no endpoint IP history of the last 30 days.
-	Always true for the other two.
+	False for `PRIVILEGED_GROUP_ADDED` while no confirmed domain controller
+	sent a group table or log records within the last 30 days. Always true
+	for the other two.
 	"""
 	hasSource: Boolean!
 	"""
 	The lowest grade at which an inferred classification value counts,
 	`MEDIUM` by default. A value an operator set always counts. Null for
-	`CRITICAL_WITHOUT_OWNER`.
+	`CRITICAL_WITHOUT_OWNER` and `PRIVILEGED_GROUP_ADDED`.
 	"""
 	gradeFloor: DaiCheckGradeFloor
 	"""
 	For `ENDPOINT_MISSING`: the number of days without an endpoint after
-	which a device matches, 1 to 30 and 7 by default.
+	which a device matches. For `PRIVILEGED_GROUP_ADDED`: the number of days
+	after its addition in which a member matches. 1 to 30 and 7 by default.
 	"""
 	days: Int
 	"""
@@ -2322,21 +2325,40 @@ type DaiCheck {
 }
 
 """
+Who added a member to a privileged group, as the domain controller logged
+it.
+"""
+type DaiCheckActor {
+	"""
+	The account name, without its domain; empty if only the SID was logged.
+	"""
+	name: String!
+	"""
+	The domain of the account; null if none was logged.
+	"""
+	domain: String
+	"""
+	The SID of the account; null if none was logged, or if it is that of the
+	member, which is not given.
+	"""
+	sid: String
+}
+
+"""
 What the last finished evaluation of a check found. The counts are as of
 then.
 """
 type DaiCheckEvaluation {
 	finishedAt: DateTime!
 	"""
-	The number of devices that matched.
+	The number of devices that matched. For `PRIVILEGED_GROUP_ADDED`, that
+	of the members, each counted once, however many groups it was added to.
 	"""
 	matched: StringNumber!
 	"""
 	The devices the check could not judge: one entry for each reason the
-	check has, also if its count is 0.
-	
-	For `ENDPOINT_MISSING`, a device that an endpoint tells may be the same
-	machine as another one is not judged either, and is not counted here.
+	check has, also if its count is 0. Empty for a check without a reason,
+	such as `PRIVILEGED_GROUP_ADDED`.
 	"""
 	notJudged: [DaiCheckNotJudged!]!
 }
@@ -2351,9 +2373,27 @@ enum DaiCheckGradeFloor {
 }
 
 """
-A check the devices of a customer are judged by.
+A privileged group of a domain.
+"""
+type DaiCheckGroup {
+	"""
+	The SID of the domain. It tells groups such as Administrators apart,
+	which have the same SID in every domain.
+	"""
+	domainSid: String!
+	"""
+	The SID of the group.
+	"""
+	sid: String!
+	"""
+	The name of the group; null if no domain controller gave one.
+	"""
+	name: String
+}
 
-Only active devices that are not ignored are judged.
+"""
+A check of a customer. All but `PRIVILEGED_GROUP_ADDED` judge its devices,
+and only the active ones that are not ignored.
 """
 enum DaiCheckKind {
 	"""
@@ -2382,8 +2422,14 @@ enum DaiCheckKind {
 	nor is counted in `notJudged`, so the absence of a match does not mean
 	that an endpoint was seen on it.
 	
-	It can miss a device whose private address was also reported by an
-	endpoint elsewhere, such as a PC at home.
+	A device has an endpoint if one tied to it reported within the last
+	`days` days. An address counts only where an endpoint that is not tied
+	to any device reported it while the device held it. A device for which
+	this cannot be decided does not match and is counted in `notJudged`.
+	
+	It can miss a device whose private address was also reported elsewhere,
+	such as by a PC at home, but only by an endpoint that is not tied to a
+	device.
 	"""
 	ENDPOINT_MISSING
 	"""
@@ -2397,17 +2443,36 @@ enum DaiCheckKind {
 	`gradeFloor`.
 	"""
 	MOBILE_IN_SERVER_RANGE
+	"""
+	Matches each member added to a privileged group of a domain within the
+	last `days` days. On by default; its threshold is `days`.
+	
+	The privileged groups are Domain Admins, Schema Admins and Enterprise
+	Admins, and Administrators and Backup Operators of the domain
+	controllers. It judges no device: no device lists it in its `checks`,
+	and the `checks` filter of the devices matches none for it.
+	
+	Members that were in the group before it was first seen never match. A
+	member that is removed and added again is a new match. A member can be a
+	group itself; the accounts in that group are not listed.
+	"""
+	PRIVILEGED_GROUP_ADDED
 }
 
 """
-A device that matches a check. A field that does not belong to the check
-is null.
+A device that matches a check or, for `PRIVILEGED_GROUP_ADDED`, a member
+that was added to a privileged group. A field that does not belong to the
+check is null.
 """
 type DaiCheckMatch {
-	device: DaiDeviceRef!
+	"""
+	The device; null only for `PRIVILEGED_GROUP_ADDED`.
+	"""
+	device: DaiDeviceRef
 	"""
 	The time of the evaluation that first found the match. A device that
-	stopped matching and matches again starts over.
+	stopped matching and matches again starts over, and so does a member
+	that was removed and added again.
 	"""
 	firstMatched: DateTime!
 	"""
@@ -2441,6 +2506,30 @@ type DaiCheckMatch {
 	For `MOBILE_IN_SERVER_RANGE`: the range that holds `address`.
 	"""
 	network: String
+	"""
+	For `PRIVILEGED_GROUP_ADDED`: the account of the member, as it is now;
+	null if it is not known.
+	"""
+	account: DaiAccountRef
+	"""
+	For `PRIVILEGED_GROUP_ADDED`: the group the member was added to.
+	"""
+	group: DaiCheckGroup
+	"""
+	For `PRIVILEGED_GROUP_ADDED`: when the member was added to `group`.
+	"""
+	addedAt: DateTime
+	"""
+	For `PRIVILEGED_GROUP_ADDED`: who added the member, as the domain
+	controller logged it; null if it is not known, for example when only a
+	group table showed the addition.
+	"""
+	changedBy: DaiCheckActor
+	"""
+	For `PRIVILEGED_GROUP_ADDED`: whether the member is itself known to be a
+	group. The accounts in such a group are not listed.
+	"""
+	memberIsGroup: Boolean
 }
 
 type DaiCheckMatchConnection {
@@ -2509,11 +2598,18 @@ enum DaiCheckNotJudgedReason {
 	"""
 	VERSION_UNKNOWN
 	"""
-	For `ENDPOINT_MISSING`: an endpoint was seen at the device's IP, but
-	the IP was active at several sites, so the endpoint may be at another
-	one.
+	For `ENDPOINT_MISSING`: an endpoint without a device reported an
+	address of the device that was active at several sites, or an endpoint
+	of another device reported one and the site of that report is not
+	known. So the endpoint may have been at another site.
 	"""
 	SITE_AMBIGUOUS
+	"""
+	For `ENDPOINT_MISSING`: the device is about to be merged automatically
+	with another one, or is in an open duplicate candidate with
+	`SAME_ENDPOINT`, so an endpoint of the other device may be its own.
+	"""
+	ENDPOINT_UNDECIDED
 }
 
 """
@@ -2545,17 +2641,22 @@ input DaiCheckRangeInput {
 }
 
 """
-The settings of all four checks.
+The settings of the five checks.
 """
 input DaiCheckSettingsInput {
 	eolOs: DaiEolOsCheckInput!
 	endpointMissing: DaiEndpointMissingCheckInput!
 	criticalWithoutOwner: DaiCriticalWithoutOwnerCheckInput!
 	mobileInServerRange: DaiMobileInServerRangeCheckInput!
+	"""
+	Left out or null, the stored settings of `PRIVILEGED_GROUP_ADDED` stay as
+	they are.
+	"""
+	privilegedGroupAdded: DaiPrivilegedGroupAddedCheckInput
 }
 
 """
-The checks of a customer's devices.
+The checks of a customer.
 """
 type DaiChecks {
 	"""
@@ -2564,7 +2665,7 @@ type DaiChecks {
 	"""
 	revision: StringNumber!
 	"""
-	All four checks, in the order of `DaiCheckKind`.
+	All five checks, in the order of `DaiCheckKind`.
 	"""
 	checks: [DaiCheck!]!
 }
@@ -3888,7 +3989,8 @@ input DaiDeviceFilterInput {
 	"""
 	Matches a device that matches at least one of these checks as of their
 	last evaluation; an empty list matches none. A check that is off is
-	matched by no device.
+	matched by no device, and neither is `PRIVILEGED_GROUP_ADDED`, which is
+	not about devices.
 	"""
 	checks: [DaiCheckKind!]
 	"""
@@ -4547,12 +4649,15 @@ type DaiFeedChange {
 	"""
 	The devices of the change, as they are now: several only for
 	`CONFLICT_OPENED`, which can also have one, and none for
-	`COVERAGE_LOW` and `COVERAGE_RECOVERED`.
+	`COVERAGE_LOW`, `COVERAGE_RECOVERED` and a `CHECK_MATCHED` whose `check`
+	is `PRIVILEGED_GROUP_ADDED`.
 	"""
 	devices: [DaiDeviceRef!]!
 	"""
 	For `ACCOUNT_FIRST_DEVICE` and `PRIVILEGED_ACCOUNT_FIRST_DEVICE`: the
-	account, as it is now.
+	account, as it is now. For `CHECK_MATCHED` with `PRIVILEGED_GROUP_ADDED`:
+	the account of the member, as it is now; null if it was not known when
+	the change was recorded.
 	"""
 	account: DaiAccountRef
 	"""
@@ -4598,7 +4703,7 @@ type DaiFeedChange {
 	"""
 	conflictId: ID
 	"""
-	For `CHECK_MATCHED`: the check the device matches.
+	For `CHECK_MATCHED`: the check that the device or the member matches.
 	"""
 	check: DaiCheckKind
 	"""
@@ -4615,6 +4720,21 @@ type DaiFeedChange {
 	the coverage was low.
 	"""
 	threshold: Int
+	"""
+	For `CHECK_MATCHED` with `PRIVILEGED_GROUP_ADDED`: the SID of the group
+	the member was added to.
+	"""
+	groupSid: String
+	"""
+	For `SERVICE_NEW`: whether an endpoint detection reported the same port
+	and protocol as newly opened at most 24 hours before or after
+	`observedAt`, on an endpoint the device had then or has now.
+	
+	This is decided at each read and can become true later, because the
+	detection often arrives after the change. A client that notifies of new
+	services should read the change again just before it does.
+	"""
+	coveredByDetection: Boolean
 }
 
 """
@@ -4668,7 +4788,9 @@ enum DaiFeedChangeKind {
 	"""
 	CONFLICT_OPENED
 	"""
-	A device matches a check that it did not match before.
+	A device matches a check that it did not match before or, for
+	`PRIVILEGED_GROUP_ADDED`, a member was added to a privileged group. There
+	is one change for each group.
 	"""
 	CHECK_MATCHED
 	"""
@@ -6246,6 +6368,18 @@ type DaiPrivilegedGroup {
 }
 
 """
+The settings of the check `PRIVILEGED_GROUP_ADDED`.
+"""
+input DaiPrivilegedGroupAddedCheckInput {
+	enabled: Boolean!
+	"""
+	The number of days after its addition in which a member matches, 1 to
+	30.
+	"""
+	days: Int!
+}
+
+"""
 What identifies a privileged group of a domain.
 """
 type DaiPrivilegedGroupId {
@@ -6266,8 +6400,8 @@ type DaiRangeCandidate {
 	"""
 	range: String!
 	"""
-	The largest number of distinct addresses one sensor saw in the range
-	on one date of the window.
+	The largest number of distinct addresses in the range on one date of the
+	window, of one sensor or of one kind of host evidence.
 	"""
 	seenAddrs: StringNumber!
 	"""
@@ -6275,22 +6409,34 @@ type DaiRangeCandidate {
 	"""
 	seenAddrsAtLeast: Boolean!
 	"""
-	The number of values of the range per evidence; every evidence is
-	listed.
+	How much evidence of each kind the range has: always the four kinds, in
+	the order of `DaiRangeEvidence`, also those with a `count` of 0.
 	"""
 	values: [DaiRangeEvidenceCount!]!
 	"""
-	The first UTC date of the window with a value, as `YYYY-MM-DD`.
+	The first UTC date of the window with any evidence, as `YYYY-MM-DD`.
 	"""
 	firstDate: String!
 	"""
-	The last UTC date of the window with a value, as `YYYY-MM-DD`.
+	The last UTC date of the window with any evidence, as `YYYY-MM-DD`.
 	"""
 	lastDate: String!
 	"""
-	The tokens of the sites the contributing sensors were in, sorted.
+	The tokens of the sites of the evidence, sorted: those the contributing
+	sensors were in, and those decided for the addresses of host evidence. An
+	address whose site could not be decided adds none, not even the default
+	site; see `siteUnknown`.
 	"""
 	sites: [String!]!
+	"""
+	Whether the site of at least one address from host evidence could not be
+	decided. `sites` can have entries at the same time.
+	
+	The network-to-site table decides the sites of such addresses. This can
+	stay true after the table was completed (`replaceDaiNetworkSites`), until
+	the earlier dates have left the window.
+	"""
+	siteUnknown: Boolean!
 	"""
 	Whether the range lies within `100.64.0.0/10`.
 	"""
@@ -6298,22 +6444,37 @@ type DaiRangeCandidate {
 }
 
 """
-The evidence a range count comes from.
+The kind of evidence that shows that a customer uses a range. All but
+`SENSOR` are host evidence, which endpoints report.
 """
 enum DaiRangeEvidence {
 	"""
-	The sensor's own records.
+	Addresses seen by a sensor.
 	"""
 	SENSOR
+	"""
+	Addresses of clients in the logs of domain controllers.
+	"""
+	DC_LOG
+	"""
+	Remote addresses of successful logons to Windows and Linux hosts.
+	"""
+	LOGON
+	"""
+	A server's own addresses.
+	"""
+	HOST_STATE
 }
 
 """
-The number of values of a candidate range from one evidence.
+How much evidence of one kind a candidate range has.
 """
 type DaiRangeEvidenceCount {
 	evidence: DaiRangeEvidence!
 	"""
-	The number of (sensor, date) values of the range in the window.
+	For `SENSOR`, the number of (sensor, date) values of the range in the
+	window; for every other kind, the number of dates of the window it has
+	the range on.
 	"""
 	count: StringNumber!
 }
@@ -12843,9 +13004,10 @@ type Mutation {
 		version: StringNumber!,		state: DaiConflictState!
 	): Boolean!
 	"""
-	Replaces the settings of all four checks of the customer, given the
+	Replaces the settings of the five checks of the customer, given the
 	stored `revision`, and returns what `daiChecks` returns after the
-	save.
+	save. Those of `PRIVILEGED_GROUP_ADDED` stay as they are stored if
+	`privilegedGroupAdded` is left out or null.
 	
 	The new settings take effect at the next evaluation, except that a
 	check turned off shows no matches and no `evaluation` from the save
@@ -15403,22 +15565,33 @@ type Query {
 		accountIds: [ID!]!
 	): DaiNames!
 	"""
-	The four checks of the customer's devices, with their settings and
-	what their last evaluation found.
+	The five checks of the customer, with their settings and what their
+	last evaluation found.
 	
 	A customer that never saved settings has the defaults and revision
 	`"0"`: `EOL_OS` and `CRITICAL_WITHOUT_OWNER` are on,
 	`ENDPOINT_MISSING` is off with 7 days, `MOBILE_IN_SERVER_RANGE` is off
-	without a range, and every `gradeFloor` is `MEDIUM`.
+	without a range, `PRIVILEGED_GROUP_ADDED` is on with 7 days, and every
+	`gradeFloor` is `MEDIUM`.
 	
-	The checks are evaluated about once an hour. Only active devices that
-	are not ignored are judged. A device a check cannot judge does not
-	match it, and is counted in `notJudged`.
+	The checks are evaluated about once an hour. All but
+	`PRIVILEGED_GROUP_ADDED`, which is about the members of privileged
+	groups, judge the active devices that are not ignored. A device a check
+	cannot judge does not match it, and is counted in `notJudged`.
 	"""
 	daiChecks(customerId: ID!): DaiChecks!
 	"""
-	The customer's devices that match `check` as of its last evaluation,
-	the latest `firstMatched` first, then by device id.
+	What matches `check` as of its last evaluation, the latest
+	`firstMatched` first: the customer's devices, then by device id, or, for
+	`PRIVILEGED_GROUP_ADDED`, the members added to privileged groups, then by
+	domain and group.
+	
+	For `PRIVILEGED_GROUP_ADDED` there is one entry for each group a member
+	was added to, and `totalCount` counts these entries, while `matched` of
+	the `evaluation` counts each member once. Members that were in the group
+	before it was first seen never match, a member removed and added again
+	is a new match, and accounts in a group which is a member are not
+	listed.
 	
 	Pages go forward only, with at most 100 matches each. A cursor stays
 	valid when its match has ended. A check that is off has no matches
@@ -15548,12 +15721,17 @@ type Query {
 	"""
 	daiCollectionStatus(customerId: ID!): DaiCollectionStatus!
 	"""
-	The customer's candidate unregistered internal ranges now, the
-	ignored ones left out.
+	The customer's candidate unregistered ranges now, the ignored ones left
+	out: ranges that sensors saw or endpoints reported addresses of, but
+	that are not in the customer's networks.
 	
-	Only ranges that sensors saw are listed. If endpoints reported addresses
-	of such a range too, its `seenAddrs`, `seenAddrsAtLeast`, `firstDate`,
-	`lastDate` and `sites` cover these as well.
+	A range is a candidate if one kind of evidence alone has it on at least
+	3 of the last 14 complete UTC dates, the window. The fields of a
+	candidate cover all its evidence in the window, also that below this
+	threshold.
+	
+	A range of public addresses can be a candidate, but only from `DC_LOG` or
+	`HOST_STATE`. While device identification is off, only `SENSOR` counts.
 	
 	A candidate is accepted by adding it to the customer's networks with
 	`replaceCustomerNetworks`.

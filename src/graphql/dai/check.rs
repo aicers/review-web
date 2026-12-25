@@ -1,9 +1,10 @@
-//! The checks of a customer's devices: their settings, what their last
-//! evaluation found and the devices that match them.
+//! The checks of a customer: their settings, what their last evaluation found,
+//! and the devices and the members of privileged groups that match them.
 //!
 //! The embedding application runs the evaluations; nothing here does.
 //!
-//! No error and no log line here holds the name of a device.
+//! No error and no log line here holds the name of a device, an account or a
+//! group, or a SID.
 
 use async_graphql::{
     Context, Enum, ErrorExtensions, InputObject, InputType, Object, Result, SimpleObject,
@@ -13,10 +14,11 @@ use async_graphql::{
 };
 use ipnet::IpNet;
 use review_database as db;
+use review_protocol::types::HostAccountName;
 use uuid::Uuid;
 
 use super::device::{DaiSiteIp, DaiTotalCount, PageRequest, cursor_text};
-use super::name::{DaiDeviceRef, GoneDevices};
+use super::name::{DaiAccountRef, DaiDeviceRef, GoneDevices};
 use super::{accessible_customer, coded, dai_refusal, request_time, timestamp, writable_customer};
 use crate::graphql::customer_network::stale_revision;
 use crate::graphql::{Role, RoleGuard, query_with_constraints, timestamp::Timestamp};
@@ -28,10 +30,10 @@ const UNKNOWN_DAI_SITE: &str = "UNKNOWN_DAI_SITE";
 /// The refusal code of a threshold that is outside its limits or malformed.
 const INVALID_DAI_CHECK_SETTINGS: &str = "INVALID_DAI_CHECK_SETTINGS";
 
-/// A check the devices of a customer are judged by.
-///
-/// Only active devices that are not ignored are judged.
+/// A check of a customer. All but `PRIVILEGED_GROUP_ADDED` judge its devices,
+/// and only the active ones that are not ignored.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiDeviceCheck")]
 pub(super) enum DaiCheckKind {
     /// Matches a device when the end-of-support date of its operating system
     /// is today (UTC) or earlier. On by default; its threshold is
@@ -56,8 +58,14 @@ pub(super) enum DaiCheckKind {
     /// nor is counted in `notJudged`, so the absence of a match does not mean
     /// that an endpoint was seen on it.
     ///
-    /// It can miss a device whose private address was also reported by an
-    /// endpoint elsewhere, such as a PC at home.
+    /// A device has an endpoint if one tied to it reported within the last
+    /// `days` days. An address counts only where an endpoint that is not tied
+    /// to any device reported it while the device held it. A device for which
+    /// this cannot be decided does not match and is counted in `notJudged`.
+    ///
+    /// It can miss a device whose private address was also reported elsewhere,
+    /// such as by a PC at home, but only by an endpoint that is not tied to a
+    /// device.
     EndpointMissing,
     /// Matches a device whose criticality is `CRITICAL` and that has no
     /// owner. On by default; it has no threshold.
@@ -66,32 +74,18 @@ pub(super) enum DaiCheckKind {
     /// in one of `ranges`. Off by default; its thresholds are `ranges` and
     /// `gradeFloor`.
     MobileInServerRange,
-}
-
-impl DaiCheckKind {
-    /// Returns the kind of `check`, or `None` for the check of the members of
-    /// privileged groups, which judges no device and which the API does not
-    /// have.
-    pub(super) fn of(check: db::DaiDeviceCheck) -> Option<Self> {
-        match check {
-            db::DaiDeviceCheck::EolOs => Some(Self::EolOs),
-            db::DaiDeviceCheck::EndpointMissing => Some(Self::EndpointMissing),
-            db::DaiDeviceCheck::CriticalWithoutOwner => Some(Self::CriticalWithoutOwner),
-            db::DaiDeviceCheck::MobileInServerRange => Some(Self::MobileInServerRange),
-            db::DaiDeviceCheck::PrivilegedGroupAdded => None,
-        }
-    }
-}
-
-impl From<DaiCheckKind> for db::DaiDeviceCheck {
-    fn from(kind: DaiCheckKind) -> Self {
-        match kind {
-            DaiCheckKind::EolOs => Self::EolOs,
-            DaiCheckKind::EndpointMissing => Self::EndpointMissing,
-            DaiCheckKind::CriticalWithoutOwner => Self::CriticalWithoutOwner,
-            DaiCheckKind::MobileInServerRange => Self::MobileInServerRange,
-        }
-    }
+    /// Matches each member added to a privileged group of a domain within the
+    /// last `days` days. On by default; its threshold is `days`.
+    ///
+    /// The privileged groups are Domain Admins, Schema Admins and Enterprise
+    /// Admins, and Administrators and Backup Operators of the domain
+    /// controllers. It judges no device: no device lists it in its `checks`,
+    /// and the `checks` filter of the devices matches none for it.
+    ///
+    /// Members that were in the group before it was first seen never match. A
+    /// member that is removed and added again is a new match. A member can be a
+    /// group itself; the accounts in that group are not listed.
+    PrivilegedGroupAdded,
 }
 
 /// The lowest grade at which an inferred classification value counts for a
@@ -105,6 +99,7 @@ enum DaiCheckGradeFloor {
 
 /// Why a check cannot judge a device.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiNotJudgedReason")]
 enum DaiCheckNotJudgedReason {
     /// For `EOL_OS`: the device has no operating system family or name that
     /// counts. It has none at all, only one in conflict, or only one below
@@ -122,20 +117,15 @@ enum DaiCheckNotJudgedReason {
     /// already matches by the same name and version does not stop matching
     /// only because its evidence is old.
     VersionUnknown,
-    /// For `ENDPOINT_MISSING`: an endpoint was seen at the device's IP, but
-    /// the IP was active at several sites, so the endpoint may be at another
-    /// one.
+    /// For `ENDPOINT_MISSING`: an endpoint without a device reported an
+    /// address of the device that was active at several sites, or an endpoint
+    /// of another device reported one and the site of that report is not
+    /// known. So the endpoint may have been at another site.
     SiteAmbiguous,
-}
-
-impl From<DaiCheckNotJudgedReason> for db::DaiNotJudgedReason {
-    fn from(reason: DaiCheckNotJudgedReason) -> Self {
-        match reason {
-            DaiCheckNotJudgedReason::OsUnknown => Self::OsUnknown,
-            DaiCheckNotJudgedReason::VersionUnknown => Self::VersionUnknown,
-            DaiCheckNotJudgedReason::SiteAmbiguous => Self::SiteAmbiguous,
-        }
-    }
+    /// For `ENDPOINT_MISSING`: the device is about to be merged automatically
+    /// with another one, or is in an open duplicate candidate with
+    /// `SAME_ENDPOINT`, so an endpoint of the other device may be its own.
+    EndpointUndecided,
 }
 
 #[derive(Default)]
@@ -143,17 +133,19 @@ pub(super) struct DaiCheckQuery;
 
 #[Object]
 impl DaiCheckQuery {
-    /// The four checks of the customer's devices, with their settings and
-    /// what their last evaluation found.
+    /// The five checks of the customer, with their settings and what their
+    /// last evaluation found.
     ///
     /// A customer that never saved settings has the defaults and revision
     /// `"0"`: `EOL_OS` and `CRITICAL_WITHOUT_OWNER` are on,
     /// `ENDPOINT_MISSING` is off with 7 days, `MOBILE_IN_SERVER_RANGE` is off
-    /// without a range, and every `gradeFloor` is `MEDIUM`.
+    /// without a range, `PRIVILEGED_GROUP_ADDED` is on with 7 days, and every
+    /// `gradeFloor` is `MEDIUM`.
     ///
-    /// The checks are evaluated about once an hour. Only active devices that
-    /// are not ignored are judged. A device a check cannot judge does not
-    /// match it, and is counted in `notJudged`.
+    /// The checks are evaluated about once an hour. All but
+    /// `PRIVILEGED_GROUP_ADDED`, which is about the members of privileged
+    /// groups, judge the active devices that are not ignored. A device a check
+    /// cannot judge does not match it, and is counted in `notJudged`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -168,8 +160,17 @@ impl DaiCheckQuery {
             .into())
     }
 
-    /// The customer's devices that match `check` as of its last evaluation,
-    /// the latest `firstMatched` first, then by device id.
+    /// What matches `check` as of its last evaluation, the latest
+    /// `firstMatched` first: the customer's devices, then by device id, or, for
+    /// `PRIVILEGED_GROUP_ADDED`, the members added to privileged groups, then by
+    /// domain and group.
+    ///
+    /// For `PRIVILEGED_GROUP_ADDED` there is one entry for each group a member
+    /// was added to, and `totalCount` counts these entries, while `matched` of
+    /// the `evaluation` counts each member once. Members that were in the group
+    /// before it was first seen never match, a member removed and added again
+    /// is a new match, and accounts in a group which is a member are not
+    /// listed.
     ///
     /// Pages go forward only, with at most 100 matches each. A cursor stays
     /// valid when its match has ended. A check that is off has no matches
@@ -195,8 +196,19 @@ impl DaiCheckQuery {
             None,
             |after, before, first, last| async move {
                 let request = PageRequest::new(after, before, first, last);
-                let from = request.from.as_deref().map(match_key).transpose()?;
                 let store = crate::graphql::get_store(ctx)?;
+                if check == DaiCheckKind::PrivilegedGroupAdded {
+                    let from = request.from.as_deref().map(member_key).transpose()?;
+                    let page = store
+                        .dai_account_check_matches(customer_id, &request.with_key(from))
+                        .map_err(dai_refusal)?;
+                    return Ok(request.connection(
+                        page,
+                        |row| member_cursor(&row.key),
+                        DaiCheckMatch::of_member,
+                    ));
+                }
+                let from = request.from.as_deref().map(match_key).transpose()?;
                 let asked = request.with_key(from);
                 let (page, gone) = GoneDevices::read_with(
                     &store,
@@ -211,7 +223,7 @@ impl DaiCheckQuery {
                 Ok::<_, async_graphql::Error>(request.connection(
                     page,
                     |row| match_cursor(row.first_matched_at, row.device.device),
-                    |row| DaiCheckMatch::new(row, &gone),
+                    |row| DaiCheckMatch::of_device(row, &gone),
                 ))
             },
         )
@@ -224,9 +236,10 @@ pub(super) struct DaiCheckMutation;
 
 #[Object]
 impl DaiCheckMutation {
-    /// Replaces the settings of all four checks of the customer, given the
+    /// Replaces the settings of the five checks of the customer, given the
     /// stored `revision`, and returns what `daiChecks` returns after the
-    /// save.
+    /// save. Those of `PRIVILEGED_GROUP_ADDED` stay as they are stored if
+    /// `privilegedGroupAdded` is left out or null.
     ///
     /// The new settings take effect at the next evaluation, except that a
     /// check turned off shows no matches and no `evaluation` from the save
@@ -265,8 +278,8 @@ impl DaiCheckMutation {
     ) -> Result<DaiChecks> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
         let now = request_time(ctx)?;
-        // A save replaces the settings of every check, so the one the input
-        // does not have is given back as it is stored. A save in between, by
+        // A save replaces the settings of every check, so those the input
+        // leaves out are given back as they are stored. A save in between, by
         // the embedding application, makes `revision` stale.
         let stored = store.dai_checks(customer_id, now).map_err(dai_refusal)?;
         let checks = input.parse(stored.settings.checks.privileged_group_added)?;
@@ -297,13 +310,36 @@ fn match_key(cursor: &[u8]) -> Result<db::DaiCheckMatchKey> {
     })
 }
 
-/// The checks of a customer's devices.
+/// Returns the cursor of the match of a member at `key`.
+fn member_cursor(key: &db::DaiAccountMatchKey) -> Vec<u8> {
+    serde_json::to_vec(&(
+        key.first_matched_at,
+        &key.domain,
+        &key.group,
+        key.member_hash,
+    ))
+    .expect("a tuple of numbers and texts serializes")
+}
+
+/// Returns the place in the list of matches of members a cursor holds.
+fn member_key(cursor: &[u8]) -> Result<db::DaiAccountMatchKey> {
+    let (first_matched_at, domain, group, member_hash) =
+        serde_json::from_slice(cursor).map_err(|_| "invalid cursor")?;
+    Ok(db::DaiAccountMatchKey {
+        first_matched_at,
+        domain,
+        group,
+        member_hash,
+    })
+}
+
+/// The checks of a customer.
 #[derive(SimpleObject)]
 struct DaiChecks {
     /// The revision of the settings, incremented by every save; `"0"` for a
     /// customer that never saved any.
     revision: StringNumber<u64>,
-    /// All four checks, in the order of `DaiCheckKind`.
+    /// All five checks, in the order of `DaiCheckKind`.
     checks: Vec<DaiCheck>,
 }
 
@@ -315,7 +351,7 @@ impl From<db::DaiCustomerChecks> for DaiChecks {
             checks: inner
                 .statuses
                 .iter()
-                .filter_map(|status| DaiCheck::new(settings, status))
+                .map(|status| DaiCheck::new(settings, status))
                 .collect(),
         }
     }
@@ -332,14 +368,17 @@ struct DaiCheck {
     /// False for `EOL_OS` while no classification pack is applied or the
     /// applied one has no end-of-support dates, and for `ENDPOINT_MISSING`
     /// while the customer has no endpoint IP history of the last 30 days.
-    /// Always true for the other two.
+    /// False for `PRIVILEGED_GROUP_ADDED` while no confirmed domain controller
+    /// sent a group table or log records within the last 30 days. Always true
+    /// for the other two.
     has_source: bool,
     /// The lowest grade at which an inferred classification value counts,
     /// `MEDIUM` by default. A value an operator set always counts. Null for
-    /// `CRITICAL_WITHOUT_OWNER`.
+    /// `CRITICAL_WITHOUT_OWNER` and `PRIVILEGED_GROUP_ADDED`.
     grade_floor: Option<DaiCheckGradeFloor>,
     /// For `ENDPOINT_MISSING`: the number of days without an endpoint after
-    /// which a device matches, 1 to 30 and 7 by default.
+    /// which a device matches. For `PRIVILEGED_GROUP_ADDED`: the number of days
+    /// after its addition in which a member matches. 1 to 30 and 7 by default.
     days: Option<u32>,
     /// For `MOBILE_IN_SERVER_RANGE`: the ranges that hold servers, at most
     /// 100 and none by default, each once, ordered by site and network. A
@@ -351,10 +390,8 @@ struct DaiCheck {
 }
 
 impl DaiCheck {
-    /// Returns the check `status` is of, or `None` if the API does not have
-    /// it.
-    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Option<Self> {
-        let kind = DaiCheckKind::of(status.check)?;
+    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Self {
+        let kind = status.check.into();
         let (grade_floor, days, ranges) = match kind {
             DaiCheckKind::EolOs => (Some(settings.eol_os.grade_floor), None, None),
             DaiCheckKind::EndpointMissing => (
@@ -368,8 +405,11 @@ impl DaiCheck {
                 let ranges = settings.ranges.iter().map(Into::into).collect();
                 (Some(settings.grade_floor), None, Some(ranges))
             }
+            DaiCheckKind::PrivilegedGroupAdded => {
+                (None, Some(settings.privileged_group_added.days), None)
+            }
         };
-        Some(Self {
+        Self {
             kind,
             enabled: status.enabled,
             has_source: status.has_source,
@@ -380,7 +420,7 @@ impl DaiCheck {
                 .last_evaluation
                 .as_ref()
                 .map(|evaluation| DaiCheckEvaluation::new(kind, evaluation)),
-        })
+        }
     }
 }
 
@@ -407,13 +447,12 @@ impl From<&db::DaiServerRange> for DaiCheckRange {
 #[derive(SimpleObject)]
 struct DaiCheckEvaluation {
     finished_at: Timestamp,
-    /// The number of devices that matched.
+    /// The number of devices that matched. For `PRIVILEGED_GROUP_ADDED`, that
+    /// of the members, each counted once, however many groups it was added to.
     matched: StringNumber<usize>,
     /// The devices the check could not judge: one entry for each reason the
-    /// check has, also if its count is 0.
-    ///
-    /// For `ENDPOINT_MISSING`, a device that an endpoint tells may be the same
-    /// machine as another one is not judged either, and is not counted here.
+    /// check has, also if its count is 0. Empty for a check without a reason,
+    /// such as `PRIVILEGED_GROUP_ADDED`.
     not_judged: Vec<DaiCheckNotJudged>,
 }
 
@@ -446,8 +485,13 @@ fn not_judged_reasons(check: DaiCheckKind) -> &'static [DaiCheckNotJudgedReason]
             DaiCheckNotJudgedReason::OsUnknown,
             DaiCheckNotJudgedReason::VersionUnknown,
         ],
-        DaiCheckKind::EndpointMissing => &[DaiCheckNotJudgedReason::SiteAmbiguous],
-        DaiCheckKind::CriticalWithoutOwner | DaiCheckKind::MobileInServerRange => &[],
+        DaiCheckKind::EndpointMissing => &[
+            DaiCheckNotJudgedReason::SiteAmbiguous,
+            DaiCheckNotJudgedReason::EndpointUndecided,
+        ],
+        DaiCheckKind::CriticalWithoutOwner
+        | DaiCheckKind::MobileInServerRange
+        | DaiCheckKind::PrivilegedGroupAdded => &[],
     }
 }
 
@@ -458,13 +502,16 @@ struct DaiCheckNotJudged {
     devices: StringNumber<usize>,
 }
 
-/// A device that matches a check. A field that does not belong to the check
-/// is null.
+/// A device that matches a check or, for `PRIVILEGED_GROUP_ADDED`, a member
+/// that was added to a privileged group. A field that does not belong to the
+/// check is null.
 #[derive(SimpleObject)]
 struct DaiCheckMatch {
-    device: DaiDeviceRef,
+    /// The device; null only for `PRIVILEGED_GROUP_ADDED`.
+    device: Option<DaiDeviceRef>,
     /// The time of the evaluation that first found the match. A device that
-    /// stopped matching and matches again starts over.
+    /// stopped matching and matches again starts over, and so does a member
+    /// that was removed and added again.
     first_matched: Timestamp,
     /// For `EOL_OS`: the name of the operating system.
     os_name: Option<String>,
@@ -483,15 +530,28 @@ struct DaiCheckMatch {
     address: Option<DaiSiteIp>,
     /// For `MOBILE_IN_SERVER_RANGE`: the range that holds `address`.
     network: Option<String>,
+    /// For `PRIVILEGED_GROUP_ADDED`: the account of the member, as it is now;
+    /// null if it is not known.
+    account: Option<DaiAccountRef>,
+    /// For `PRIVILEGED_GROUP_ADDED`: the group the member was added to.
+    group: Option<DaiCheckGroup>,
+    /// For `PRIVILEGED_GROUP_ADDED`: when the member was added to `group`.
+    added_at: Option<Timestamp>,
+    /// For `PRIVILEGED_GROUP_ADDED`: who added the member, as the domain
+    /// controller logged it; null if it is not known, for example when only a
+    /// group table showed the addition.
+    changed_by: Option<DaiCheckActor>,
+    /// For `PRIVILEGED_GROUP_ADDED`: whether the member is itself known to be a
+    /// group. The accounts in such a group are not listed.
+    member_is_group: Option<bool>,
 }
 
 impl DaiCheckMatch {
-    /// Returns the match `inner`, of whose device `gone` tells whether it no
-    /// longer exists.
-    fn new(inner: db::DaiCheckMatch, gone: &GoneDevices) -> Self {
-        let mut found = Self {
-            device: gone.reference(inner.device),
-            first_matched: timestamp(inner.first_matched_at),
+    /// Returns a match first found at `time` with no other field.
+    fn bare(time: i64) -> Self {
+        Self {
+            device: None,
+            first_matched: timestamp(time),
             os_name: None,
             os_version: None,
             end_of_support: None,
@@ -499,6 +559,20 @@ impl DaiCheckMatch {
             checked_to: None,
             address: None,
             network: None,
+            account: None,
+            group: None,
+            added_at: None,
+            changed_by: None,
+            member_is_group: None,
+        }
+    }
+
+    /// Returns the match `inner`, of whose device `gone` tells whether it no
+    /// longer exists.
+    fn of_device(inner: db::DaiCheckMatch, gone: &GoneDevices) -> Self {
+        let mut found = Self {
+            device: Some(gone.reference(inner.device)),
+            ..Self::bare(inner.first_matched_at)
         };
         match inner.reason {
             db::DaiCheckReason::EolOs {
@@ -525,15 +599,74 @@ impl DaiCheckMatch {
         }
         found
     }
+
+    /// Returns the match `inner` of a member of a privileged group.
+    fn of_member(inner: db::DaiAccountMatch) -> Self {
+        Self {
+            account: inner.account.map(Into::into),
+            group: Some(DaiCheckGroup {
+                domain_sid: inner.key.domain,
+                sid: inner.key.group,
+                name: inner.group_name,
+            }),
+            added_at: Some(timestamp(inner.added)),
+            changed_by: inner.actor.and_then(DaiCheckActor::new),
+            member_is_group: Some(inner.is_group),
+            ..Self::bare(inner.key.first_matched_at)
+        }
+    }
 }
 
-/// The settings of all four checks.
+/// A privileged group of a domain.
+#[derive(SimpleObject)]
+struct DaiCheckGroup {
+    /// The SID of the domain. It tells groups such as Administrators apart,
+    /// which have the same SID in every domain.
+    domain_sid: String,
+    /// The SID of the group.
+    sid: String,
+    /// The name of the group; null if no domain controller gave one.
+    name: Option<String>,
+}
+
+/// Who added a member to a privileged group, as the domain controller logged
+/// it.
+#[derive(SimpleObject)]
+struct DaiCheckActor {
+    /// The account name, without its domain; empty if only the SID was logged.
+    name: String,
+    /// The domain of the account; null if none was logged.
+    domain: Option<String>,
+    /// The SID of the account; null if none was logged, or if it is that of the
+    /// member, which is not given.
+    sid: Option<String>,
+}
+
+impl DaiCheckActor {
+    /// Returns the actor `logged`, or `None` if it has neither a name nor a
+    /// SID: a record that lacks the actor gives an empty name.
+    fn new(logged: HostAccountName) -> Option<Self> {
+        if logged.name.is_empty() && logged.sid.is_none() {
+            return None;
+        }
+        Some(Self {
+            name: logged.name,
+            domain: logged.domain,
+            sid: logged.sid,
+        })
+    }
+}
+
+/// The settings of the five checks.
 #[derive(InputObject)]
 struct DaiCheckSettingsInput {
     eol_os: DaiEolOsCheckInput,
     endpoint_missing: DaiEndpointMissingCheckInput,
     critical_without_owner: DaiCriticalWithoutOwnerCheckInput,
     mobile_in_server_range: DaiMobileInServerRangeCheckInput,
+    /// Left out or null, the stored settings of `PRIVILEGED_GROUP_ADDED` stay as
+    /// they are.
+    privileged_group_added: Option<DaiPrivilegedGroupAddedCheckInput>,
 }
 
 /// The settings of the check `EOL_OS`.
@@ -575,6 +708,16 @@ struct DaiMobileInServerRangeCheckInput {
     grade_floor: DaiCheckGradeFloor,
 }
 
+/// The settings of the check `PRIVILEGED_GROUP_ADDED`.
+#[derive(InputObject)]
+struct DaiPrivilegedGroupAddedCheckInput {
+    enabled: bool,
+    /// The number of days after its addition in which a member matches, 1 to
+    /// 30.
+    // Wider than its limits, as in `DaiEndpointMissingCheckInput`.
+    days: i64,
+}
+
 /// A network of a site that holds servers.
 #[derive(InputObject)]
 struct DaiCheckRangeInput {
@@ -585,8 +728,8 @@ struct DaiCheckRangeInput {
 }
 
 impl DaiCheckSettingsInput {
-    /// Returns the settings review-database takes, with
-    /// `privileged_group_added` for the check the input does not have.
+    /// Returns the settings review-database takes, with those of
+    /// `privileged_group_added`, the stored ones, if the input leaves them out.
     ///
     /// # Errors
     ///
@@ -597,14 +740,28 @@ impl DaiCheckSettingsInput {
         self,
         privileged_group_added: db::DaiPrivilegedGroupAddedSettings,
     ) -> Result<db::DaiChecks> {
-        let days = self.endpoint_missing.days;
-        let days = u32::try_from(days).map_err(|_| {
-            invalid_settings(format!(
-                "endpointMissing.days is {days}, not {} to {}",
+        let endpoint_missing_days = parse_days(
+            self.endpoint_missing.days,
+            "endpointMissing.days",
+            (
                 db::DAI_ENDPOINT_MISSING_MIN_DAYS,
-                db::DAI_ENDPOINT_MISSING_MAX_DAYS
-            ))
-        })?;
+                db::DAI_ENDPOINT_MISSING_MAX_DAYS,
+            ),
+        )?;
+        let privileged_group_added = match self.privileged_group_added {
+            Some(input) => db::DaiPrivilegedGroupAddedSettings {
+                enabled: input.enabled,
+                days: parse_days(
+                    input.days,
+                    "privilegedGroupAdded.days",
+                    (
+                        db::DAI_PRIVILEGED_GROUP_ADDED_MIN_DAYS,
+                        db::DAI_PRIVILEGED_GROUP_ADDED_MAX_DAYS,
+                    ),
+                )?,
+            },
+            None => privileged_group_added,
+        };
         let ranges = self
             .mobile_in_server_range
             .ranges
@@ -629,7 +786,7 @@ impl DaiCheckSettingsInput {
             },
             endpoint_missing: db::DaiEndpointMissingSettings {
                 enabled: self.endpoint_missing.enabled,
-                days,
+                days: endpoint_missing_days,
                 grade_floor: self.endpoint_missing.grade_floor.into(),
             },
             critical_without_owner: db::DaiCriticalWithoutOwnerSettings {
@@ -643,6 +800,13 @@ impl DaiCheckSettingsInput {
             privileged_group_added,
         })
     }
+}
+
+/// Returns `days` as review-database takes it, naming `field` and its limits in
+/// the refusal of a number no `u32` holds. review-database checks the limits.
+fn parse_days(days: i64, field: &str, (least, most): (u32, u32)) -> Result<u32> {
+    u32::try_from(days)
+        .map_err(|_| invalid_settings(format!("{field} is {days}, not {least} to {most}")))
 }
 
 fn invalid_settings(message: String) -> async_graphql::Error {
@@ -662,9 +826,7 @@ pub(super) fn check_refusal(refusal: &db::DaiCheckError) -> async_graphql::Error
         }
         db::DaiCheckError::NoSource { check } => coded(refusal.to_string(), CHECK_SOURCE_MISSING)
             .extend_with(|_, extensions| {
-                if let Some(kind) = DaiCheckKind::of(*check) {
-                    extensions.set("check", kind.to_value());
-                }
+                extensions.set("check", DaiCheckKind::from(*check).to_value());
             }),
     }
 }

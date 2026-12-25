@@ -1,5 +1,6 @@
 //! The checks: their settings, what their evaluation found, the devices that
-//! match them, and the checks of the device reads.
+//! match them, and the checks of the device reads. The check of the members of
+//! privileged groups is in `group_checks`.
 
 use review_database::{
     DaiCriticality, DaiDeviceContextEdit, DaiImportOutcome, DaiImportRow, DaiValueChange, Store,
@@ -10,17 +11,19 @@ use uuid::Uuid;
 
 use super::classification::{apply_pack_with_eol, set};
 use super::devices::{collecting, device_of_mac};
+use super::endpoints::{id, interfaces, office, process, status};
 use super::{
-    CUSTOMER, DAY, MINUTE, ack, apply_all, code, data, data_at, default_site, edited, enable,
-    extension, ip, mac, named_ack, refused, rfc3339, wall_clock,
+    Agent, CUSTOMER, DAY, MINUTE, ack, activity, apply_all, code, data, data_at, default_site,
+    edited, enable, extension, ip, mac, named_ack, refused, rfc3339, sensor, wall_clock,
 };
 use crate::graphql::TestSchema;
 
-const KINDS: [&str; 4] = [
+pub(super) const KINDS: [&str; 5] = [
     "EOL_OS",
     "ENDPOINT_MISSING",
     "CRITICAL_WITHOUT_OWNER",
     "MOBILE_IN_SERVER_RANGE",
+    "PRIVILEGED_GROUP_ADDED",
 ];
 const CHECKS: &str = "revision checks { kind enabled hasSource gradeFloor days \
     ranges { site network } evaluation { finishedAt matched notJudged { reason devices } } }";
@@ -30,14 +33,20 @@ const ENDPOINT_OFF: &str = "endpointMissing: { enabled: false, days: 7, gradeFlo
 const OWNER_ON: &str = "criticalWithoutOwner: { enabled: true }";
 const OWNER_OFF: &str = "criticalWithoutOwner: { enabled: false }";
 const MOBILE_OFF: &str = "mobileInServerRange: { enabled: false, ranges: [], gradeFloor: MEDIUM }";
-/// The defaults, as an input.
-const DEFAULTS: [&str; 4] = [EOL_ON, ENDPOINT_OFF, OWNER_ON, MOBILE_OFF];
+/// The defaults, as an input without the check of group members.
+pub(super) const DEFAULTS: [&str; 4] = [EOL_ON, ENDPOINT_OFF, OWNER_ON, MOBILE_OFF];
 
-fn checks_query() -> String {
+pub(super) fn checks_query() -> String {
     format!(r#"{{ daiChecks(customerId: "{CUSTOMER}") {{ {CHECKS} }} }}"#)
 }
 
+/// Returns the save of `input`, which leaves out the check of group members.
 fn save(revision: u64, input: [&str; 4]) -> String {
+    save_all(revision, &input)
+}
+
+/// Returns the save of the settings of each check in `input`.
+pub(super) fn save_all(revision: u64, input: &[&str]) -> String {
     format!(
         r#"mutation {{ updateDaiCheckSettings(customerId: "{CUSTOMER}", revision: "{revision}", input: {{ {} }}) {{ {CHECKS} }} }}"#,
         input.join(", ")
@@ -59,7 +68,7 @@ fn endpoint(enabled: bool, days: i64) -> String {
     format!("endpointMissing: {{ enabled: {enabled}, days: {days}, gradeFloor: HIGH }}")
 }
 
-fn matches(check: &str, page: &str) -> String {
+pub(super) fn matches(check: &str, page: &str) -> String {
     format!(
         r#"{{ daiCheckMatches(customerId: "{CUSTOMER}", check: {check}{page}) {{
             totalCount pageInfo {{ hasPreviousPage hasNextPage }}
@@ -67,13 +76,15 @@ fn matches(check: &str, page: &str) -> String {
                 device {{ deviceId name currentAddresses {{ site ip }} }}
                 firstMatched osName osVersion endOfSupport checkedFrom checkedTo
                 address {{ site ip }} network
+                account {{ accountId name }} group {{ domainSid sid name }} addedAt
+                changedBy {{ name domain sid }} memberIsGroup
             }} }}
         }} }}"#
     )
 }
 
 /// Returns the matches of `check` at `now`, without their cursors.
-async fn matches_at(schema: &TestSchema, check: &str, now: i64) -> Vec<Value> {
+pub(super) async fn matches_at(schema: &TestSchema, check: &str, now: i64) -> Vec<Value> {
     let value = data_at(schema, &matches(check, ""), now).await;
     let found: Vec<Value> = value["daiCheckMatches"]["edges"]
         .as_array()
@@ -89,7 +100,7 @@ async fn matches_at(schema: &TestSchema, check: &str, now: i64) -> Vec<Value> {
 }
 
 /// Returns the entry of `kind` in the checks at `now`.
-async fn check_at(schema: &TestSchema, kind: &str, now: i64) -> Value {
+pub(super) async fn check_at(schema: &TestSchema, kind: &str, now: i64) -> Value {
     data_at(schema, &checks_query(), now).await["daiChecks"]["checks"]
         .as_array()
         .unwrap()
@@ -103,7 +114,7 @@ pub(super) fn evaluate(store: &Store, now: i64) {
     store.evaluate_dai_checks(CUSTOMER, now).unwrap();
 }
 
-/// Records that an endpoint of [`CUSTOMER`] reported `addr` at `time`.
+/// Records that an endpoint of [`CUSTOMER`] on no device reported `addr` at `time`.
 fn report(store: &Store, addr: &str, time: i64) {
     store
         .senta_endpoint_ip_history_map()
@@ -127,7 +138,7 @@ fn apply_eol_pack(store: &Store, n: u8) {
 
 /// Imports a device of the asset id `asset`, critical if `critical`, named
 /// `name`, and returns its id.
-fn import(store: &Store, asset: &str, critical: bool, name: Option<&str>) -> String {
+pub(super) fn import(store: &Store, asset: &str, critical: bool, name: Option<&str>) -> String {
     let outcome = store
         .import_dai_devices(
             CUSTOMER,
@@ -162,7 +173,12 @@ async fn set_owner(schema: &TestSchema, device: &str) {
 
 /// Returns the entry of a check that was not evaluated, with its thresholds
 /// taken from `thresholds`.
-fn unevaluated(kind: &str, enabled: bool, has_source: bool, thresholds: &Value) -> Value {
+pub(super) fn unevaluated(
+    kind: &str,
+    enabled: bool,
+    has_source: bool,
+    thresholds: &Value,
+) -> Value {
     json!({
         "kind": kind, "enabled": enabled, "hasSource": has_source, "evaluation": null,
         "gradeFloor": thresholds["gradeFloor"], "days": thresholds["days"],
@@ -180,6 +196,7 @@ async fn a_customer_that_never_saved_has_the_defaults() {
             unevaluated("ENDPOINT_MISSING", false, false, &json!({ "gradeFloor": "MEDIUM", "days": 7 })),
             unevaluated("CRITICAL_WITHOUT_OWNER", true, true, &json!({})),
             unevaluated("MOBILE_IN_SERVER_RANGE", false, true, &json!({ "gradeFloor": "MEDIUM", "ranges": [] })),
+            unevaluated("PRIVILEGED_GROUP_ADDED", true, false, &json!({ "days": 7 })),
         ] })
     );
     for kind in KINDS {
@@ -233,6 +250,11 @@ async fn a_save_returns_what_is_read_and_its_revision_is_the_next_one() {
             assert_eq!(check["enabled"], enabled, "{kind} {revision}");
             assert_eq!(check["hasSource"], true, "{kind}");
         }
+        // The input leaves this one out.
+        assert_eq!(
+            saved["checks"][4],
+            unevaluated(KINDS[4], true, false, &json!({ "days": 7 }))
+        );
         assert_eq!(&data(&schema, &checks_query()).await["daiChecks"], saved);
         if revision == 3 {
             assert_eq!(saved["checks"][1]["days"], 30);
@@ -243,47 +265,6 @@ async fn a_save_returns_what_is_read_and_its_revision_is_the_next_one() {
                 json!([{ "site": site, "network": "10.0.0.0/24" }])
             );
         }
-    }
-}
-
-#[tokio::test]
-async fn a_save_keeps_the_settings_of_the_check_of_group_members_which_no_read_shows() {
-    let schema = TestSchema::new().await;
-    enable(&schema.store(), CUSTOMER);
-    let now = wall_clock();
-    let stored = || {
-        let settings = schema.store().dai_checks(CUSTOMER, now).unwrap().settings;
-        settings.checks.privileged_group_added
-    };
-    let kinds = |value: &Value| {
-        let checks = value["checks"].as_array().unwrap();
-        checks
-            .iter()
-            .map(|check| check["kind"].clone())
-            .collect::<Vec<_>>()
-    };
-    let input = [EOL_OFF, ENDPOINT_OFF, OWNER_ON, MOBILE_OFF];
-    // The default, and then settings that are not.
-    for (revision, own) in [(0, None), (1, Some((false, 21)))] {
-        if let Some((enabled, days)) = own {
-            let store = schema.store();
-            let mut checks = store.dai_checks(CUSTOMER, now).unwrap().settings.checks;
-            checks.privileged_group_added.enabled = enabled;
-            checks.privileged_group_added.days = days;
-            store
-                .set_dai_check_settings(CUSTOMER, revision, &checks)
-                .unwrap();
-        }
-        let before = stored();
-        let expected = own.unwrap_or((true, 7));
-        assert_eq!((before.enabled, before.days), expected);
-        let revision = revision + u64::from(own.is_some());
-        let saved = data(&schema, &save(revision, input)).await;
-        assert_eq!(kinds(&saved["updateDaiCheckSettings"]), KINDS);
-        assert_eq!(stored(), before);
-        evaluate(&schema.store(), now);
-        let value = data_at(&schema, &checks_query(), now).await;
-        assert_eq!(kinds(&value["daiChecks"]), KINDS);
     }
 }
 
@@ -498,7 +479,10 @@ async fn an_evaluation_counts_the_devices_that_match_and_those_not_judged() {
         ("EOL_OS", nothing_judged),
         (
             "ENDPOINT_MISSING",
-            json!([{ "reason": "SITE_AMBIGUOUS", "devices": "0" }]),
+            json!([
+                { "reason": "SITE_AMBIGUOUS", "devices": "0" },
+                { "reason": "ENDPOINT_UNDECIDED", "devices": "0" },
+            ]),
         ),
         ("CRITICAL_WITHOUT_OWNER", json!([])),
         ("MOBILE_IN_SERVER_RANGE", json!([])),
@@ -543,11 +527,12 @@ async fn an_evaluation_counts_the_devices_that_match_and_those_not_judged() {
 
 /// Returns the match of `device` first found at `first`, with the fields of
 /// `given` and no other.
-fn found(device: &Value, first: i64, given: &Value) -> Value {
+pub(super) fn found(device: &Value, first: i64, given: &Value) -> Value {
     let mut row = json!({
         "device": device, "firstMatched": rfc3339(first), "osName": null, "osVersion": null,
         "endOfSupport": null, "checkedFrom": null, "checkedTo": null, "address": null,
-        "network": null,
+        "network": null, "account": null, "group": null, "addedAt": null, "changedBy": null,
+        "memberIsGroup": null,
     });
     for (name, value) in given.as_object().unwrap() {
         assert!(row.get(name).is_some(), "{name}");
@@ -677,6 +662,77 @@ async fn a_match_has_the_fields_of_its_check_and_no_other() {
         matches_at(&schema, "MOBILE_IN_SERVER_RANGE", later).await,
         Vec::<Value>::new()
     );
+}
+
+#[tokio::test]
+async fn a_device_whose_endpoint_cannot_be_told_is_counted_by_the_reason() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = office(&schema);
+    let ids: Vec<String> = {
+        let store = schema.store();
+        let b = sensor(&store, "b.example.com", CUSTOMER);
+        store
+            .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b))
+            .unwrap();
+        let mut north = Agent::start(&store, &b, CUSTOMER);
+        let seen = |minute: i64| -> Vec<_> {
+            (1..=5)
+                .map(|n| ack(agent.at(minute), &format!("10.0.0.{n}"), n))
+                .collect()
+        };
+        // Seen again, for a check that looks back a day.
+        let (first, again) = (seen(6), seen(40));
+        agent.send(&store, first);
+        agent.send(&store, again);
+        // The third address is active at both sites.
+        let time = agent.at(40);
+        agent.send(&store, vec![activity(time, time, "10.0.0.3")]);
+        north.send(&store, vec![activity(time, time, "10.0.0.3")]);
+        apply_all(&store);
+        // Asset ids keep the first two devices, whose adapters endpoint 1 says
+        // it has both, from being merged.
+        let rows = [1, 2].map(|n| DaiImportRow {
+            asset_id: format!("A-{n}"),
+            macs: vec![mac(n)],
+            ..DaiImportRow::default()
+        });
+        store.import_dai_devices(CUSTOMER, &rows).unwrap();
+        let adapters = [(1, "10.0.0.1"), (2, "10.0.0.2")];
+        interfaces(&store, CUSTOMER, 1, time, &adapters);
+        store
+            .store_dai_endpoint_report(&status(1, time, &["10.0.0.1"]))
+            .unwrap();
+        process(&store, CUSTOMER, &[1], time);
+        // An endpoint without a device reported the third address, and the one
+        // of the first device the fourth, at a site nothing tells.
+        for (n, address) in [(3, "10.0.0.3"), (1, "10.0.0.4")] {
+            store
+                .senta_endpoint_ip_history_map()
+                .record(CUSTOMER, id(n), &[ip(address)], time)
+                .unwrap();
+        }
+        (1..=5).map(|n| device_of_mac(&store, n)).collect()
+    };
+    for id in &ids {
+        set(&schema, id, "osFamily: LINUX").await;
+    }
+    data(
+        &schema,
+        &save(0, [EOL_ON, &endpoint(true, 1), OWNER_ON, MOBILE_OFF]),
+    )
+    .await;
+    let now = agent.at(30) + DAY;
+    evaluate(&schema.store(), now);
+    let kind = "ENDPOINT_MISSING";
+    assert_eq!(
+        check_at(&schema, kind, now).await["evaluation"],
+        json!({ "finishedAt": rfc3339(now), "matched": "1", "notJudged": [
+            { "reason": "SITE_AMBIGUOUS", "devices": "2" },
+            { "reason": "ENDPOINT_UNDECIDED", "devices": "1" },
+        ] })
+    );
+    let rows = matches_at(&schema, kind, now).await;
+    assert_eq!(rows[0]["device"]["deviceId"], ids[4]);
 }
 
 #[tokio::test]
@@ -824,7 +880,7 @@ async fn the_device_of_a_match_is_the_current_one_and_only_an_id_once_gone() {
     );
 }
 
-fn devices(filter: &str, page: &str) -> String {
+pub(super) fn devices(filter: &str, page: &str) -> String {
     format!(
         r#"{{ daiDevices(customerId: "{CUSTOMER}", filter: {{ {filter} }}{page}) {{
             totalCount pageInfo {{ hasNextPage }} edges {{ cursor node {{ deviceId checks }} }}
@@ -834,7 +890,7 @@ fn devices(filter: &str, page: &str) -> String {
 
 /// Returns the ids of the devices `filter` lists at `now`, in order,
 /// asserting that the total is their number.
-async fn listed(schema: &TestSchema, filter: &str, now: i64) -> Vec<String> {
+pub(super) async fn listed(schema: &TestSchema, filter: &str, now: i64) -> Vec<String> {
     let value = data_at(schema, &devices(filter, ""), now).await;
     let edges = value["daiDevices"]["edges"].as_array().unwrap();
     assert_eq!(value["daiDevices"]["totalCount"], edges.len().to_string());

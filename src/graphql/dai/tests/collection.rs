@@ -2,17 +2,19 @@
 
 use review_database::Store;
 use review_protocol::types::{
-    DaiObservationKind as Kind, DaiRangeBlock, DaiRangeDay, DaiRangeEvidence, DaiRangeGrant,
-    DaiRangeUnit,
+    DaiHostLogonWay, DaiObservationKind as Kind, DaiRangeBlock, DaiRangeDay, DaiRangeEvidence,
+    DaiRangeGrant, DaiRangeUnit,
 };
 use serde_json::{Value, json};
 
 use super::devices::collecting;
-use super::endpoints::{controller, office, ticket};
-use super::logons::record;
+use super::endpoints::{controller, interfaces, office, os_table, ticket};
+use super::logons::{Logon, log_on, record};
+use super::network_sites::replace;
+use super::resolve::set_enabled;
 use super::{
-    CUSTOMER, DAY, HOUR, MINUTE, NS, ack, apply_all, data_at, default_site, refused, rfc3339,
-    sensor, wall_clock,
+    Agent, CUSTOMER, DAY, HOUR, MINUTE, NS, ack, apply_all, data, data_at, default_site, refused,
+    rfc3339, sensor, wall_clock,
 };
 use crate::graphql::TestSchema;
 
@@ -173,146 +175,226 @@ fn range_day(store: &Store, sensor: &str, customer: u32, date: i32, blocks: &[&s
     store.send_dai_range_day(&day, now).unwrap();
 }
 
+/// Returns the noon of a date after that `agent` starts at, so that what is
+/// timed whole days after it is of a date of its own.
+fn noon(agent: &Agent) -> i64 {
+    agent.at(0) - agent.at(0).rem_euclid(DAY) + DAY + 12 * HOUR
+}
+
+/// Has a domain controller, endpoint 1, issue a ticket to each of `clients` at
+/// `time`.
+fn tickets(store: &Store, clients: &[&str], time: i64) {
+    let tickets = clients.iter().map(|c| ticket(1, time, "alice", c));
+    record(store, tickets, time);
+}
+
+/// Has someone log on to the Windows endpoint 2 and the Linux endpoint 4 from
+/// each of `remotes` at `time`.
+fn logons(store: &Store, remotes: &[&'static str], time: i64) {
+    let number = u64::try_from(time).unwrap();
+    for (n, remote) in (0..).zip(remotes) {
+        let windows = Logon {
+            way: DaiHostLogonWay::Remote,
+            remote: Some(remote),
+            ..Logon::windows(2, number + u64::from(n), time)
+        };
+        let linux = Logon {
+            way: DaiHostLogonWay::Ssh,
+            remote: Some(remote),
+            ..Logon::linux(4, 1, n, time)
+        };
+        log_on(store, [windows, linux], time);
+    }
+}
+
+/// Has the server endpoint 3 report `addresses` as its own at `time`.
+fn server(store: &Store, addresses: &[&str], time: i64) {
+    os_table(store, CUSTOMER, 3, time, ("server", "corp.example"));
+    let adapters: Vec<(u8, &str)> = (1..).zip(addresses.iter().copied()).collect();
+    interfaces(store, CUSTOMER, 3, time, &adapters);
+}
+
+/// Returns `counts` of the four kinds of evidence as a candidate gives them.
+fn values(counts: [u64; 4]) -> Value {
+    ["SENSOR", "DC_LOG", "LOGON", "HOST_STATE"]
+        .into_iter()
+        .zip(counts)
+        .map(|(evidence, count)| json!({ "evidence": evidence, "count": count.to_string() }))
+        .collect()
+}
+
+/// Returns the candidate ranges at `now`, asserting that the collection status
+/// counts them.
+async fn candidates(schema: &TestSchema, now: i64) -> Vec<Value> {
+    let query = format!(
+        r#"{{
+            daiRangeCandidates(customerId: "{CUSTOMER}") {{
+                range seenAddrs seenAddrsAtLeast values {{ evidence count }} firstDate lastDate sites
+                siteUnknown cgnat
+            }}
+            daiCollectionStatus(customerId: "{CUSTOMER}") {{ candidateRanges }}
+        }}"#
+    );
+    let value = data_at(schema, &query, now).await;
+    let listed = value["daiRangeCandidates"].as_array().unwrap().clone();
+    assert_eq!(
+        value["daiCollectionStatus"]["candidateRanges"],
+        listed.len().to_string()
+    );
+    listed
+}
+
 #[tokio::test]
-async fn what_endpoints_report_makes_no_range_a_candidate() {
+#[allow(clippy::too_many_lines)] // One range for each kind of evidence and mix of them.
+async fn each_kind_of_evidence_makes_a_range_a_candidate_and_counts_beside_the_others() {
     let schema = TestSchema::new().await;
     let (agent, site) = office(&schema);
-    // At noon, so that each ticket is of a date of its own.
-    let first = agent.at(0) - agent.at(0).rem_euclid(DAY) + DAY + 12 * HOUR;
+    let first = noon(&agent);
     let now = first + 3 * DAY;
     let dates = date_of(first)..date_of(now);
     {
         let store = schema.store();
         controller(&store, CUSTOMER, 1, first, "corp.example");
-        for day in 0..3 {
+        for (day, date) in (0..3).zip(dates.clone()) {
             let time = first + day * DAY;
-            // A public range and a private one that no sensor saw, one that a
-            // sensor saw on too few dates, and one that it suggests itself.
-            let clients = ["203.0.113.9", "192.168.1.9", "192.168.2.9", "192.168.3.9"];
-            let tickets = clients.map(|client| ticket(1, time, "alice", client));
-            record(&store, tickets, time);
-        }
-        for date in dates.clone() {
-            let blocks = ["192.168.3.0/24", "192.168.4.0/24", "192.168.2.0/24"];
-            let count = if date == dates.start { 2 } else { 3 };
-            range_day(&store, &agent.sensor, CUSTOMER, date, &blocks[..count], now);
-        }
-        let stored: Vec<_> = store
-            .dai_range_candidates(CUSTOMER, now)
-            .unwrap()
-            .iter()
-            .map(|candidate| candidate.range.to_string())
-            .collect();
-        assert_eq!(
-            stored,
-            [
+            // The third range has too few dates of each kind, and the last is a
+            // candidate by the logs alone.
+            let blocks = [
                 "192.168.1.0/24",
-                "192.168.2.0/24",
-                "192.168.3.0/24",
-                "192.168.4.0/24",
-                "203.0.113.0/24",
-            ]
-        );
+                "192.168.5.0/24",
+                "192.168.6.0/24",
+                "192.168.7.0/24",
+            ];
+            let count = match day {
+                0 => 4,
+                1 => 3,
+                _ => 2,
+            };
+            range_day(&store, &agent.sensor, CUSTOMER, date, &blocks[..count], now);
+            let clients = [
+                "192.168.2.9",
+                "192.168.5.9",
+                "192.168.7.9",
+                "203.0.113.9",
+                "192.168.6.9",
+            ];
+            let count = if day == 2 { 5 } else { 4 };
+            tickets(&store, &clients[..count], time);
+            // A public address of a logon does not count.
+            logons(&store, &["192.168.3.9", "192.168.5.9", "192.0.2.9"], time);
+            server(
+                &store,
+                &["192.168.4.9", "192.168.5.8", "198.51.100.9"],
+                time,
+            );
+        }
     }
-    let query = format!(
-        r#"{{
-            daiRangeCandidates(customerId: "{CUSTOMER}") {{
-                range seenAddrs seenAddrsAtLeast values {{ evidence count }} firstDate lastDate sites cgnat
-            }}
-            daiCollectionStatus(customerId: "{CUSTOMER}") {{ candidateRanges }}
-        }}"#
-    );
-    let candidate = |range: &str| {
+    let candidate = |range: &str, seen_addrs: &str, counts: [u64; 4]| {
         json!({
-            "range": range, "seenAddrs": "5", "seenAddrsAtLeast": false,
-            "values": [{ "evidence": "SENSOR", "count": "3" }],
+            "range": range, "seenAddrs": seen_addrs, "seenAddrsAtLeast": false,
+            "values": values(counts),
             "firstDate": date_text(dates.start), "lastDate": date_text(dates.end - 1),
-            "sites": [site], "cgnat": false,
+            "sites": [site], "siteUnknown": false, "cgnat": false,
         })
     };
+    let public = candidate("203.0.113.0/24", "1", [0, 3, 0, 0]);
+    let all = [
+        candidate("192.168.1.0/24", "5", [3, 0, 0, 0]),
+        candidate("192.168.2.0/24", "1", [0, 3, 0, 0]),
+        candidate("192.168.3.0/24", "1", [0, 0, 3, 0]),
+        candidate("192.168.4.0/24", "1", [0, 0, 0, 3]),
+        candidate("192.168.5.0/24", "5", [3, 3, 3, 3]),
+        candidate("192.168.7.0/24", "5", [1, 3, 0, 0]),
+        candidate("198.51.100.0/24", "1", [0, 0, 0, 3]),
+        public.clone(),
+    ];
+    assert_eq!(candidates(&schema, now).await, all);
+
+    // A range that only host evidence shows is ignored as any other.
+    for (field, listed) in [
+        ("ignoreDaiRangeCandidate", &all[..7]),
+        ("unignoreDaiRangeCandidate", &all[..]),
+    ] {
+        let account = if field == "ignoreDaiRangeCandidate" {
+            r#", account: "alice""#
+        } else {
+            ""
+        };
+        let mutation = format!(
+            r#"mutation {{ {field}(customerId: "{CUSTOMER}", range: "203.0.113.0/24"{account}) }}"#
+        );
+        data_at(&schema, &mutation, now).await;
+        assert_eq!(candidates(&schema, now).await, listed, "{field}");
+    }
+
+    // While device identification is off, only the sensors count.
+    set_enabled(&schema.store(), false);
     assert_eq!(
-        data_at(&schema, &query, now).await,
-        json!({
-            "daiRangeCandidates": [candidate("192.168.3.0/24"), candidate("192.168.4.0/24")],
-            "daiCollectionStatus": { "candidateRanges": "2" },
-        })
+        candidates(&schema, now).await,
+        [
+            candidate("192.168.1.0/24", "5", [3, 0, 0, 0]),
+            candidate("192.168.5.0/24", "5", [3, 0, 0, 0]),
+        ]
     );
 }
 
-/// The store gives what sensors and endpoints tell of a range as one, so the
-/// part of the sensors cannot be told. If a release of it gives them apart, the
-/// comparison of the two candidates here fails, and `sensor_candidates` can
-/// decide by the sensors alone.
 #[tokio::test]
-async fn a_range_that_sensors_and_endpoints_saw_covers_both() {
+async fn a_site_that_could_not_be_decided_is_told_and_not_shown_as_the_default_one() {
     let schema = TestSchema::new().await;
-    let (agent, site) = office(&schema);
-    // At noon, so that each ticket is of a date of its own.
-    let first = agent.at(0) - agent.at(0).rem_euclid(DAY) + DAY + 12 * HOUR;
-    let now = first + 4 * DAY;
-    let dates = date_of(first)..date_of(now);
-    // One sensor saw the first range on three dates, three sensors saw the
-    // second on one, and endpoints told of both on the same three dates.
-    let three_dates = "192.168.1.0/24";
-    let three_sensors = "192.168.2.0/24";
-    // A sensor saw this one on three dates, and an endpoint on the one before.
-    let earlier = "192.168.3.0/24";
+    let (agent, default) = office(&schema);
+    let first = noon(&agent);
+    let now = first + 3 * DAY;
+    let north = {
+        let store = schema.store();
+        let b = sensor(&store, "b.example.com", CUSTOMER);
+        let north = store.create_dai_site(CUSTOMER, "North", &[b]).unwrap();
+        controller(&store, CUSTOMER, 1, first, "corp.example");
+        north
+    };
+    let rows = [
+        ("192.168.1.0/24", None, north.as_str()),
+        // Half of the range.
+        ("192.168.3.0/25", None, north.as_str()),
+    ];
+    data(&schema, &replace(0, &rows)).await;
     {
         let store = schema.store();
-        controller(&store, CUSTOMER, 1, first, "corp.example");
-        record(&store, [ticket(1, first, "alice", "192.168.3.9")], first);
-        for day in 1..4 {
-            let time = first + day * DAY;
-            let clients = ["192.168.1.9", "192.168.2.9"];
-            let tickets = clients.map(|client| ticket(1, time, "alice", client));
-            record(&store, tickets, time);
+        for (day, date) in (0..3).zip(date_of(first)..) {
+            let clients = [
+                "192.168.1.9",
+                "192.168.2.9",
+                "192.168.3.9",
+                "192.168.3.200",
+                "192.168.4.9",
+            ];
+            tickets(&store, &clients, first + day * DAY);
+            let blocks = ["192.168.4.0/24", "192.168.5.0/24"];
+            range_day(&store, &agent.sensor, CUSTOMER, date, &blocks, now);
         }
-        let middle = dates.start + 2;
-        for date in dates.start + 1..dates.end {
-            let blocks = [three_dates, earlier, three_sensors];
-            let count = if date == middle { 3 } else { 2 };
-            range_day(&store, &agent.sensor, CUSTOMER, date, &blocks[..count], now);
-        }
-        for host in ["second", "third"] {
-            let sensor = sensor(&store, host, CUSTOMER);
-            range_day(&store, &sensor, CUSTOMER, middle, &[three_sensors], now);
-        }
-        let stored = store.dai_range_candidates(CUSTOMER, now).unwrap();
-        let find = |range: &str| {
-            let mut found = stored.iter().filter(|c| c.range.to_string() == range);
-            found.next().unwrap().clone()
-        };
-        let mut other = find(three_sensors);
-        other.range = find(three_dates).range;
-        assert_eq!(other, find(three_dates));
     }
-    let query = format!(
-        r#"{{
-            daiRangeCandidates(customerId: "{CUSTOMER}") {{
-                range seenAddrs values {{ evidence count }} firstDate lastDate sites
-            }}
-            daiCollectionStatus(customerId: "{CUSTOMER}") {{ candidateRanges }}
-        }}"#
-    );
-    let candidate = |range: &str, first_date: i32| {
-        json!({
-            "range": range, "seenAddrs": "5",
-            "values": [{ "evidence": "SENSOR", "count": "3" }],
-            "firstDate": date_text(first_date), "lastDate": date_text(dates.end - 1),
-            "sites": [site],
-        })
+    let sites = async || -> Vec<Value> {
+        let listed = candidates(&schema, now).await;
+        let sites = listed.into_iter();
+        sites
+            .map(|row| json!([row["range"], row["sites"], row["siteUnknown"]]))
+            .collect()
     };
-    assert_eq!(
-        data_at(&schema, &query, now).await,
-        json!({
-            "daiRangeCandidates": [
-                candidate(three_dates, dates.start + 1),
-                candidate(three_sensors, dates.start + 1),
-                candidate(earlier, dates.start),
-            ],
-            "daiCollectionStatus": { "candidateRanges": "3" },
-        })
-    );
+    let expected = [
+        json!(["192.168.1.0/24", [north], false]),
+        json!(["192.168.2.0/24", [], true]),
+        json!(["192.168.3.0/24", [north], true]),
+        // The site is that of the sensor.
+        json!(["192.168.4.0/24", [default], true]),
+        json!(["192.168.5.0/24", [default], false]),
+    ];
+    assert_eq!(sites().await, expected);
+    // A table completed later decides nothing that was counted before.
+    data(
+        &schema,
+        &replace(1, &[("192.168.0.0/16", None, north.as_str())]),
+    )
+    .await;
+    assert_eq!(sites().await, expected);
 }
 
 #[tokio::test]
@@ -334,16 +416,17 @@ async fn an_ignored_range_leaves_the_candidates_until_it_is_unignored() {
             "range": range,
             "seenAddrs": "5",
             "seenAddrsAtLeast": false,
-            "values": [{ "evidence": "SENSOR", "count": "3" }],
+            "values": values([3, 0, 0, 0]),
             "firstDate": date_text(today - 3),
             "lastDate": date_text(today - 1),
             "sites": [site],
+            "siteUnknown": false,
             "cgnat": cgnat,
         })
     };
     let candidates = format!(
         r#"{{ daiRangeCandidates(customerId: "{CUSTOMER}") {{
-            range seenAddrs seenAddrsAtLeast values {{ evidence count }} firstDate lastDate sites cgnat
+            range seenAddrs seenAddrsAtLeast values {{ evidence count }} firstDate lastDate sites siteUnknown cgnat
         }} }}"#
     );
     let ignored = format!(

@@ -26,6 +26,7 @@ mod duplicates;
 mod earlier;
 mod endpoints;
 mod fingerprints;
+mod group_checks;
 mod history;
 mod host;
 mod logons;

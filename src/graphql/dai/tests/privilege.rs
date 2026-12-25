@@ -20,7 +20,7 @@ use crate::graphql::TestSchema;
 
 /// The SID of another domain.
 const OTHER_SID: &str = "S-1-5-21-7-8-9";
-const ADMINISTRATORS: &str = "S-1-5-32-544";
+pub(super) const ADMINISTRATORS: &str = "S-1-5-32-544";
 const BACKUP_OPERATORS: &str = "S-1-5-32-551";
 const ACCOUNT: &str = "accountId name kind kindSource privileged revision privilege { effective operator groups { domainSid sid name since lastConfirmed } }";
 const CHANGE: &str = "accountId time causedAt kind origin privilegeBefore { effective operator groups { domainSid sid } } privilegeAfter { effective operator groups { domainSid sid } } kindBefore kindAfter otherAccount { accountId name } otherIsNewName nameBefore nameAfter mergedAccountId mergedAccountName discardedOperatorPrivilege";
@@ -32,7 +32,7 @@ pub(super) fn sid(rid: u32) -> String {
 
 /// Returns the start of the slot after the one `agent` starts in. A group table
 /// counts only if it is confirmed after the collection was turned on.
-fn start(agent: &Agent) -> i64 {
+pub(super) fn start(agent: &Agent) -> i64 {
     agent.at(5)
 }
 
@@ -99,8 +99,25 @@ pub(super) fn named(store: &Store, n: u8, (domain, name): (&str, &str), rid: u32
 }
 
 /// Has the log of the domain controller `n` tell that `member` was added to
-/// the group `group` at `time`.
+/// the group `group` at `time`, without a name of who did it.
 fn added(store: &Store, n: u8, group: &str, member: &str, time: i64) {
+    let nobody = HostAccountName {
+        name: String::new(),
+        domain: None,
+        sid: None,
+    };
+    changed(store, n, (group, member, true), nobody, time);
+}
+
+/// Has the log of the domain controller `n` tell that `actor` added `member` to
+/// the group `group` at `time`, or removed it.
+pub(super) fn changed(
+    store: &Store,
+    n: u8,
+    (group, member, added): (&str, &str, bool),
+    actor: HostAccountName,
+    time: i64,
+) {
     let event = DaiHostObservation {
         endpoint: id(n),
         first_seen: time,
@@ -109,12 +126,8 @@ fn added(store: &Store, n: u8, group: &str, member: &str, time: i64) {
         body: DaiHostObservationBody::DcGroupMember {
             group_sid: group.to_string(),
             member_sid: member.to_string(),
-            added: true,
-            actor: HostAccountName {
-                name: String::new(),
-                domain: None,
-                sid: None,
-            },
+            added,
+            actor,
             time: Some(time),
         },
     };
@@ -199,7 +212,7 @@ fn nothing_but(account: &str, time: &Value, given: &Value) -> Value {
 }
 
 /// Maps the domains `CORP`, and `LAB` if it is among them, to the realm.
-async fn map(schema: &TestSchema, revision: u64, domains: &[&str], now: i64) {
+pub(super) async fn map(schema: &TestSchema, revision: u64, domains: &[&str], now: i64) {
     let entries: Vec<String> = domains
         .iter()
         .map(|domain| format!(r#"{{ domain: "{domain}", realm: "CORP.EXAMPLE" }}"#))
