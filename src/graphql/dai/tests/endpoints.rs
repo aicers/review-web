@@ -172,7 +172,7 @@ pub(super) fn process(store: &Store, customer: u32, endpoints: &[u8], now: i64) 
     process_with(store, customer, endpoints, &mut times, now);
 }
 
-fn process_with(
+pub(super) fn process_with(
     store: &Store,
     customer: u32,
     endpoints: &[u8],

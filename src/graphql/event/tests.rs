@@ -2770,6 +2770,7 @@ mod detection_event {
             chaddr: vec![0x00, 0x1a, 0x2b, 0xff, 0x00, 0x01],
             sname: String::new(),
             file: String::new(),
+            origin: raw_event::CaptureOrigin::default(),
         }
     }
 
@@ -2799,6 +2800,7 @@ mod detection_event {
                 reason: 0,
             }],
             request: vec!["1:2".to_string()],
+            origin: raw_event::CaptureOrigin::default(),
         }
     }
 
@@ -2834,6 +2836,7 @@ mod detection_event {
             client_id_type: 1,
             client_id: vec![0xaa, 0xbb],
             options: vec![(90, vec![0x01, 0x02, 0xff]), (12, vec![]), (61, vec![0x00])],
+            origin: raw_event::CaptureOrigin::default(),
         }
     }
 
@@ -4094,6 +4097,16 @@ mod detection_event {
     const ARP_FIELDS: &str =
         "startTime op senderMac senderIp targetMac targetIp vlan ethSrcMac ethDstMac gratuitous";
 
+    /// Returns a capture point with the VLAN of its channel and that of the
+    /// original network, which is the only one `ArpBody.vlan` gives.
+    fn captured(channel_vlan: Option<u16>, vlan: Option<u16>) -> raw_event::CaptureOrigin {
+        raw_event::CaptureOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan,
+            vlan,
+        }
+    }
+
     /// Deliberately inconsistent flags and addresses verify that projections do
     /// not infer values again. Expected JSON is independent of the resolvers.
     fn arp_samples() -> Vec<(raw_event::Arp, Value)> {
@@ -4106,10 +4119,10 @@ mod detection_event {
                     sender_ip: addr("192.0.2.1"),
                     target_mac: [255, 0, 16, 32, 48, 64],
                     target_ip: addr("2001:db8::2"),
-                    vlan: Some(0),
                     eth_src_mac: None,
                     eth_dst_mac: None,
                     gratuitous: true,
+                    origin: captured(Some(300), Some(0)),
                 },
                 json!({
                     "startTime": i64::MIN.to_string(), "op": 65535,
@@ -4126,10 +4139,10 @@ mod detection_event {
                     sender_ip: addr("0.0.0.0"),
                     target_mac: [0; 6],
                     target_ip: addr("0.0.0.0"),
-                    vlan: None,
                     eth_src_mac: Some([0, 10, 187, 204, 221, 238]),
                     eth_dst_mac: Some([255; 6]),
                     gratuitous: false,
+                    origin: captured(Some(300), None),
                 },
                 json!({
                     "startTime": i64::MAX.to_string(), "op": 0,
@@ -4147,10 +4160,10 @@ mod detection_event {
                     sender_ip: addr("2001:db8::1"),
                     target_mac: [187; 6],
                     target_ip: addr("192.0.2.2"),
-                    vlan: Some(4095),
                     eth_src_mac: Some([0; 6]),
                     eth_dst_mac: None,
                     gratuitous: false,
+                    origin: captured(None, Some(4095)),
                 },
                 json!({
                     "startTime": "-1", "op": 2,
@@ -4161,6 +4174,35 @@ mod detection_event {
                 }),
             ),
         ]
+    }
+
+    #[tokio::test]
+    async fn smb_bodies_give_the_file_id_of_smb1_and_a_command_beyond_a_byte() {
+        let schema = TestSchema::new().await;
+        for (second, (command, fid)) in [(0xa2, 0x4002_u16), (u16::MAX, 0)].into_iter().enumerate()
+        {
+            let mut body: raw_event::Smb = zero_body();
+            body.command = command;
+            body.fid[..2].copy_from_slice(&fid.to_le_bytes());
+            schema
+                .store()
+                .events()
+                .put_event(&raw_event(
+                    at(i64::try_from(second).unwrap()),
+                    "sensor1",
+                    RawEventKind::Smb,
+                    RawEventBody::Smb(body),
+                    Detail::TorExitNode,
+                ))
+                .unwrap();
+        }
+        let fields = "target { ... on RawEventTarget { body { ... on SmbBody { command fid } } } }";
+        assert_eq!(
+            nodes(&schema, fields).await,
+            [(0xa2, 0x4002), (65_535, 0)].map(|(command, fid)| {
+                json!({ "target": { "body": { "command": command, "fid": fid } } })
+            })
+        );
     }
 
     #[tokio::test]

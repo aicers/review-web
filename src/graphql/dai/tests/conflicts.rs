@@ -26,7 +26,7 @@ fn list(arguments: &str) -> String {
 
 /// Returns the conflicts of [`CUSTOMER`], as `arguments` select them on one
 /// page.
-async fn conflicts(schema: &TestSchema, arguments: &str) -> Vec<Value> {
+pub(super) async fn conflicts(schema: &TestSchema, arguments: &str) -> Vec<Value> {
     let value = data(schema, &list(arguments)).await;
     let nodes = value["daiConflicts"]["nodes"].as_array().unwrap().clone();
     assert_eq!(
@@ -47,7 +47,7 @@ fn text(value: &Value) -> &str {
 }
 
 /// Sets the state of `conflict`, as it was read.
-async fn give(schema: &TestSchema, conflict: &Value, state: &str) {
+pub(super) async fn give(schema: &TestSchema, conflict: &Value, state: &str) {
     let mutation = set(
         CUSTOMER,
         text(&conflict["id"]),

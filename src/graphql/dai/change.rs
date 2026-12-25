@@ -145,7 +145,7 @@ impl DaiChangeQuery {
             changes: page
                 .changes
                 .into_iter()
-                .map(|entry| DaiFeedChange::new(entry, &gone))
+                .filter_map(|entry| DaiFeedChange::new(entry, &gone))
                 .collect(),
             next_seq: page.next_number.map(StringNumber),
             last_seq: StringNumber(page.last_number),
@@ -174,7 +174,9 @@ fn devices(change: &db::DaiFeedChange) -> &[DaiFeedDevice] {
         | db::DaiFeedChange::PrivilegedAccountFirstDevice { device, .. }
         | db::DaiFeedChange::CheckMatched { device, .. } => std::slice::from_ref(device),
         db::DaiFeedChange::ConflictOpened { devices, .. } => devices,
-        db::DaiFeedChange::CoverageLow { .. } | db::DaiFeedChange::CoverageRecovered { .. } => &[],
+        db::DaiFeedChange::CoverageLow { .. }
+        | db::DaiFeedChange::CoverageRecovered { .. }
+        | db::DaiFeedChange::AccountCheckMatched { .. } => &[],
     }
 }
 
@@ -250,9 +252,13 @@ struct DaiFeedChange {
 
 impl DaiFeedChange {
     /// Returns the change `entry`, of whose devices `gone` tells which no
-    /// longer exist.
+    /// longer exist, or `None` for a match of the check of the members of
+    /// privileged groups, which the API does not have.
+    ///
+    /// Leaving a change out keeps to what a page promises: it may hold fewer
+    /// changes than its limit while `nextSeq` is set.
     #[allow(clippy::too_many_lines)] // One arm for each of the twelve kinds.
-    fn new(entry: DaiFeedEntry, gone: &GoneDevices) -> Self {
+    fn new(entry: DaiFeedEntry, gone: &GoneDevices) -> Option<Self> {
         let change = |kind, devices: Vec<DaiFeedDevice>| Self {
             seq: StringNumber(entry.number),
             recorded_at: timestamp(entry.recorded_at),
@@ -278,7 +284,7 @@ impl DaiFeedChange {
             percent: None,
             threshold: None,
         };
-        match entry.change {
+        Some(match entry.change {
             db::DaiFeedChange::NewDevice { device } => {
                 change(DaiFeedChangeKind::NewDevice, vec![device])
             }
@@ -313,6 +319,7 @@ impl DaiFeedChange {
                 device,
                 port,
                 protocol,
+                covered_by_detection: _,
             } => Self {
                 port: Some(port),
                 proto: Some(protocol),
@@ -348,7 +355,7 @@ impl DaiFeedChange {
                 ..change(DaiFeedChangeKind::ConflictOpened, devices)
             },
             db::DaiFeedChange::CheckMatched { check, device } => Self {
-                check: Some(check.into()),
+                check: DaiCheckKind::of(check),
                 ..change(DaiFeedChangeKind::CheckMatched, vec![device])
             },
             db::DaiFeedChange::CoverageLow {
@@ -371,7 +378,8 @@ impl DaiFeedChange {
                 threshold: Some(threshold),
                 ..change(DaiFeedChangeKind::CoverageRecovered, Vec::new())
             },
-        }
+            db::DaiFeedChange::AccountCheckMatched { .. } => return None,
+        })
     }
 }
 

@@ -1796,8 +1796,8 @@ fn every_section_refusal_has_its_code_field_and_value() {
         ),
         // The column ids against the model's format, and the label DB.
         (
-            label_db_match(&column("[1, 33]", "")),
-            ("BOUND_VIOLATED", entry("column_ids"), "33"),
+            label_db_match(&column("[1, 43]", "")),
+            ("BOUND_VIOLATED", entry("column_ids"), "43"),
         ),
         (
             label_db_match("[{ column_ids = [1], db = \"Missing\" }]"),
@@ -1814,8 +1814,8 @@ fn every_section_refusal_has_its_code_field_and_value() {
         );
     }
     // The last index of the format is accepted.
-    assert_eq!(format_len(HTTP_URL_CSV), 33);
-    f.check(&f.with_sections(URL_MODEL, &label_db_match(&column("[32]", ""))))
+    assert_eq!(format_len(HTTP_URL_CSV), 43);
+    f.check(&f.with_sections(URL_MODEL, &label_db_match(&column("[42]", ""))))
         .unwrap();
 
     let f = TlsDetectors::new();
@@ -1964,7 +1964,7 @@ fn column_ids_come_before_the_label_db_and_entries_in_order() {
     let f = sections_fixture();
     let ((code, field, _, _), _) = f.refused(&f.with_sections(
         URL_MODEL,
-        &label_db_match("[{ column_ids = [40], db = \"Missing\" }]"),
+        &label_db_match("[{ column_ids = [50], db = \"Missing\" }]"),
     ));
     assert_eq!(
         (code.as_str(), field.as_str()),
@@ -1976,7 +1976,7 @@ fn column_ids_come_before_the_label_db_and_entries_in_order() {
     let ((code, field, _, _), _) = f.refused(&f.with_sections(
         URL_MODEL,
         &label_db_match(&format!(
-            "[{{ column_ids = [1], db = \"Missing\" }}, {{ column_ids = [40], db = \"{LABEL_DB}\" }}]"
+            "[{{ column_ids = [1], db = \"Missing\" }}, {{ column_ids = [50], db = \"{LABEL_DB}\" }}]"
         )),
     ));
     assert_eq!(

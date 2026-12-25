@@ -51,7 +51,7 @@ fn dismiss(site: &str, ip: &str) -> String {
 /// Returns the replacement of the declared shared IPs with `entries`, each
 /// a site, an IP and the owner field as GraphQL text, empty to leave it
 /// out.
-fn replace(revision: u64, entries: &[(&str, &str, &str)]) -> String {
+pub(super) fn replace(revision: u64, entries: &[(&str, &str, &str)]) -> String {
     let entries = entries
         .iter()
         .map(|(site, ip, owner)| format!(r#"{{ site: "{site}", ip: "{ip}", memo: "", {owner} }}"#))

@@ -7,7 +7,9 @@
 //! that can carry a credential, one review-protocol prints as `<redacted>`,
 //! is marked `credential` and is never visited: a client may hide its value
 //! from its users, and a substring search would let them recover it piece by
-//! piece.
+//! piece. The text fields review-protocol 0.52.0 added, such as the capture
+//! origin and the SMB user, are not visited either: no GraphQL field returns
+//! them yet, so a match on one could not be explained.
 
 use std::borrow::Cow;
 
@@ -507,10 +509,10 @@ impl Texts for raw_event::Arp {
             sender_ip: _,
             target_mac: _,
             target_ip: _,
-            vlan: _,
             eth_src_mac: _,
             eth_dst_mac: _,
             gratuitous: _,
+            origin: _,
         } = self;
     }
 }
@@ -533,6 +535,10 @@ impl Texts for raw_event::Conn {
             resp_pkts: _,
             orig_l2_bytes: _,
             resp_l2_bytes: _,
+            continued: _,
+            orig_missed_bytes: _,
+            resp_missed_bytes: _,
+            origin: _,
         } = self;
         conn_state.visit(visit);
         service.visit(visit);
@@ -613,6 +619,7 @@ impl Texts for raw_event::Dns {
             authorities,
             additionals,
             edns,
+            origin: _,
         } = self;
         query.visit(visit);
         answers.visit(visit);
@@ -648,6 +655,7 @@ impl Texts for raw_event::MalformedDns {
             resp_bytes: _,
             query_body: _,
             resp_body: _,
+            origin: _,
         } = self;
     }
 }
@@ -692,6 +700,8 @@ impl Texts for raw_event::Http {
             accept_encoding,
             accept_language,
             pragma,
+            file_sha256: _,
+            origin: _,
         } = self;
         method.visit(visit);
         visit(Text::HttpHost(host));
@@ -729,6 +739,7 @@ impl Texts for raw_event::Rdp {
             orig_l2_bytes: _,
             resp_l2_bytes: _,
             cookie,
+            origin: _,
         } = self;
         cookie.visit(visit);
     }
@@ -755,6 +766,8 @@ impl Texts for raw_event::Smtp {
             subject,
             agent,
             state,
+            message_sha256: _,
+            origin: _,
         } = self;
         mailfrom.visit(visit);
         date.visit(visit);
@@ -785,6 +798,7 @@ impl Texts for raw_event::Ntlm {
             hostname,
             domainname,
             success,
+            origin: _,
         } = self;
         protocol.visit(visit);
         visit(Text::UserName(username));
@@ -817,6 +831,7 @@ impl Texts for raw_event::Kerberos {
             realm,
             sname_type: _,
             sname,
+            origin: _,
         } = self;
         client_realm.visit(visit);
         cname.visit(visit);
@@ -852,6 +867,7 @@ impl Texts for raw_event::Ssh {
             hassh_server,
             client_shka,
             server_shka,
+            origin: _,
         } = self;
         client.visit(visit);
         server.visit(visit);
@@ -885,6 +901,7 @@ impl Texts for raw_event::DceRpc {
             resp_l2_bytes: _,
             context,
             request,
+            origin: _,
         } = self;
         context.visit(visit);
         request.visit(visit);
@@ -924,6 +941,7 @@ impl Texts for raw_event::Ftp {
             user,
             password: _, // credential
             commands,
+            origin: _,
         } = self;
         visit(Text::UserName(user));
         commands.visit(visit);
@@ -943,6 +961,9 @@ impl Texts for raw_event::FtpCommand {
             file,
             file_size: _,
             file_id,
+            time: _,
+            file_sha256: _,
+            user: _,
         } = self;
         command.visit(visit);
         reply_code.visit(visit);
@@ -972,6 +993,7 @@ impl Texts for raw_event::Mqtt {
             connack_reason: _,
             subscribe,
             suback_reason: _,
+            origin: _,
         } = self;
         protocol.visit(visit);
         client_id.visit(visit);
@@ -1000,6 +1022,8 @@ impl Texts for raw_event::Ldap {
             diagnostic_message,
             object,
             argument: _, // credential
+            times: _,
+            origin: _,
         } = self;
         opcode.visit(visit);
         result.visit(visit);
@@ -1043,6 +1067,8 @@ impl Texts for raw_event::Tls {
             issuer_org_unit_name,
             issuer_common_name,
             last_alert: _,
+            ja4: _,
+            origin: _,
         } = self;
         server_name.visit(visit);
         alpn_protocol.visit(visit);
@@ -1086,6 +1112,24 @@ impl Texts for raw_event::Smb {
             access_time: _,
             write_time: _,
             change_time: _,
+            dialect: _,
+            status: _,
+            session_id: _,
+            tree_id: _,
+            user: _,
+            domain: _,
+            desired_access: _,
+            create_disposition: _,
+            create_action: _,
+            read_bytes: _,
+            write_bytes: _,
+            new_file_name: _,
+            deleted: _,
+            encrypted: _,
+            continued: _,
+            previous_session_id: _,
+            server_guid: _,
+            origin: _,
         } = self;
         path.visit(visit);
         service.visit(visit);
@@ -1109,6 +1153,7 @@ impl Texts for raw_event::Nfs {
             resp_l2_bytes: _,
             read_files,
             write_files,
+            origin: _,
         } = self;
         read_files.visit(visit);
         write_files.visit(visit);
@@ -1140,6 +1185,7 @@ impl Texts for raw_event::Bootp {
             chaddr: _,
             sname,
             file,
+            origin: _,
         } = self;
         sname.visit(visit);
         file.visit(visit);
@@ -1179,6 +1225,7 @@ impl Texts for raw_event::Dhcp {
             client_id_type: _,
             client_id: _,
             options: _, // credential
+            origin: _,
         } = self;
         message.visit(visit);
     }
@@ -1212,6 +1259,7 @@ impl Texts for raw_event::Radius {
             nas_id: _,
             nas_port_type: _,
             message,
+            origin: _,
         } = self;
         auth.visit(visit);
         resp_auth.visit(visit);
@@ -1237,6 +1285,7 @@ impl Texts for raw_event::Icmp {
             seq_num: _,
             data_len: _,
             payload: _,
+            origin: _,
         } = self;
     }
 }

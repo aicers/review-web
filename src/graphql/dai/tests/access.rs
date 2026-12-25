@@ -67,6 +67,9 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiResolve(customerId: "{customer}", items: [{{ ip: "10.0.0.1", at: "2026-11-26T00:00:00Z" }}]) {{ ... on DaiResolveAnswer {{ criticality checks }} }} }}"#
         ),
         format!(
+            r#"{{ daiResolveHost(customerId: "{customer}", withAccounts: true, requests: [{{ endpointId: "{DEVICE}", at: "2026-11-26T00:00:00Z" }}]) {{ ... on DaiResolveHostAnswer {{ kind accounts {{ name localEndpointId localDevice {{ deviceId }} }} }} }} }}"#
+        ),
+        format!(
             r#"{{ daiSearch(customerId: "{customer}", text: "printer") {{ matches {{ target {{ ... on DaiSearchDevice {{ deviceName }} }} }} }} }}"#
         ),
         format!(
@@ -526,7 +529,11 @@ async fn vocabulary_is_installation_wide_and_requires_a_dai_role() {
 async fn a_new_field_checks_the_customer_before_its_other_arguments() {
     let schema = TestSchema::new().await;
     let ids = vec![DEVICE; 101];
+    let requests = vec![r#"{ endpointId: "printer" }"#; 1001].join(", ");
     for query in [
+        format!(
+            r#"{{ daiResolveHost(customerId: "{CUSTOMER}", requests: [{requests}]) {{ __typename }} }}"#
+        ),
         format!(
             r#"{{ daiChanges(customerId: "{CUSTOMER}", order: OLDEST_FIRST, limit: 0) {{ lastSeq }} }}"#
         ),

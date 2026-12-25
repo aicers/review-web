@@ -32,7 +32,6 @@ const INVALID_DAI_CHECK_SETTINGS: &str = "INVALID_DAI_CHECK_SETTINGS";
 ///
 /// Only active devices that are not ignored are judged.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiDeviceCheck")]
 pub(super) enum DaiCheckKind {
     /// Matches a device when the end-of-support date of its operating system
     /// is today (UTC) or earlier. On by default; its threshold is
@@ -69,6 +68,32 @@ pub(super) enum DaiCheckKind {
     MobileInServerRange,
 }
 
+impl DaiCheckKind {
+    /// Returns the kind of `check`, or `None` for the check of the members of
+    /// privileged groups, which judges no device and which the API does not
+    /// have.
+    pub(super) fn of(check: db::DaiDeviceCheck) -> Option<Self> {
+        match check {
+            db::DaiDeviceCheck::EolOs => Some(Self::EolOs),
+            db::DaiDeviceCheck::EndpointMissing => Some(Self::EndpointMissing),
+            db::DaiDeviceCheck::CriticalWithoutOwner => Some(Self::CriticalWithoutOwner),
+            db::DaiDeviceCheck::MobileInServerRange => Some(Self::MobileInServerRange),
+            db::DaiDeviceCheck::PrivilegedGroupAdded => None,
+        }
+    }
+}
+
+impl From<DaiCheckKind> for db::DaiDeviceCheck {
+    fn from(kind: DaiCheckKind) -> Self {
+        match kind {
+            DaiCheckKind::EolOs => Self::EolOs,
+            DaiCheckKind::EndpointMissing => Self::EndpointMissing,
+            DaiCheckKind::CriticalWithoutOwner => Self::CriticalWithoutOwner,
+            DaiCheckKind::MobileInServerRange => Self::MobileInServerRange,
+        }
+    }
+}
+
 /// The lowest grade at which an inferred classification value counts for a
 /// check. A value an operator set always counts.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
@@ -80,7 +105,6 @@ enum DaiCheckGradeFloor {
 
 /// Why a check cannot judge a device.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiNotJudgedReason")]
 enum DaiCheckNotJudgedReason {
     /// For `EOL_OS`: the device has no operating system family or name that
     /// counts. It has none at all, only one in conflict, or only one below
@@ -102,6 +126,16 @@ enum DaiCheckNotJudgedReason {
     /// the IP was active at several sites, so the endpoint may be at another
     /// one.
     SiteAmbiguous,
+}
+
+impl From<DaiCheckNotJudgedReason> for db::DaiNotJudgedReason {
+    fn from(reason: DaiCheckNotJudgedReason) -> Self {
+        match reason {
+            DaiCheckNotJudgedReason::OsUnknown => Self::OsUnknown,
+            DaiCheckNotJudgedReason::VersionUnknown => Self::VersionUnknown,
+            DaiCheckNotJudgedReason::SiteAmbiguous => Self::SiteAmbiguous,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -230,8 +264,12 @@ impl DaiCheckMutation {
         input: DaiCheckSettingsInput,
     ) -> Result<DaiChecks> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        let checks = input.parse()?;
         let now = request_time(ctx)?;
+        // A save replaces the settings of every check, so the one the input
+        // does not have is given back as it is stored. A save in between, by
+        // the embedding application, makes `revision` stale.
+        let stored = store.dai_checks(customer_id, now).map_err(dai_refusal)?;
+        let checks = input.parse(stored.settings.checks.privileged_group_added)?;
         store
             .set_dai_check_settings(customer_id, revision.0, &checks)
             .map_err(dai_refusal)?;
@@ -277,7 +315,7 @@ impl From<db::DaiCustomerChecks> for DaiChecks {
             checks: inner
                 .statuses
                 .iter()
-                .map(|status| DaiCheck::new(settings, status))
+                .filter_map(|status| DaiCheck::new(settings, status))
                 .collect(),
         }
     }
@@ -313,23 +351,26 @@ struct DaiCheck {
 }
 
 impl DaiCheck {
-    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Self {
-        let (grade_floor, days, ranges) = match status.check {
-            db::DaiDeviceCheck::EolOs => (Some(settings.eol_os.grade_floor), None, None),
-            db::DaiDeviceCheck::EndpointMissing => (
+    /// Returns the check `status` is of, or `None` if the API does not have
+    /// it.
+    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Option<Self> {
+        let kind = DaiCheckKind::of(status.check)?;
+        let (grade_floor, days, ranges) = match kind {
+            DaiCheckKind::EolOs => (Some(settings.eol_os.grade_floor), None, None),
+            DaiCheckKind::EndpointMissing => (
                 Some(settings.endpoint_missing.grade_floor),
                 Some(settings.endpoint_missing.days),
                 None,
             ),
-            db::DaiDeviceCheck::CriticalWithoutOwner => (None, None, None),
-            db::DaiDeviceCheck::MobileInServerRange => {
+            DaiCheckKind::CriticalWithoutOwner => (None, None, None),
+            DaiCheckKind::MobileInServerRange => {
                 let settings = &settings.mobile_in_server_range;
                 let ranges = settings.ranges.iter().map(Into::into).collect();
                 (Some(settings.grade_floor), None, Some(ranges))
             }
         };
-        Self {
-            kind: status.check.into(),
+        Some(Self {
+            kind,
             enabled: status.enabled,
             has_source: status.has_source,
             grade_floor: grade_floor.map(Into::into),
@@ -338,8 +379,8 @@ impl DaiCheck {
             evaluation: status
                 .last_evaluation
                 .as_ref()
-                .map(|evaluation| DaiCheckEvaluation::new(status.check, evaluation)),
-        }
+                .map(|evaluation| DaiCheckEvaluation::new(kind, evaluation)),
+        })
     }
 }
 
@@ -370,22 +411,25 @@ struct DaiCheckEvaluation {
     matched: StringNumber<usize>,
     /// The devices the check could not judge: one entry for each reason the
     /// check has, also if its count is 0.
+    ///
+    /// For `ENDPOINT_MISSING`, a device that an endpoint tells may be the same
+    /// machine as another one is not judged either, and is not counted here.
     not_judged: Vec<DaiCheckNotJudged>,
 }
 
 impl DaiCheckEvaluation {
-    fn new(check: db::DaiDeviceCheck, evaluation: &db::DaiCheckEvaluation) -> Self {
+    fn new(check: DaiCheckKind, evaluation: &db::DaiCheckEvaluation) -> Self {
         Self {
             finished_at: timestamp(evaluation.evaluated_at),
             matched: StringNumber(evaluation.matches),
             not_judged: not_judged_reasons(check)
                 .iter()
-                .map(|reason| DaiCheckNotJudged {
-                    reason: (*reason).into(),
+                .map(|&reason| DaiCheckNotJudged {
+                    reason,
                     devices: StringNumber(
                         evaluation
                             .not_judged
-                            .get(reason)
+                            .get(&reason.into())
                             .copied()
                             .unwrap_or_default(),
                     ),
@@ -396,14 +440,14 @@ impl DaiCheckEvaluation {
 }
 
 /// Returns the reasons for which `check` may be unable to judge a device.
-fn not_judged_reasons(check: db::DaiDeviceCheck) -> &'static [db::DaiNotJudgedReason] {
+fn not_judged_reasons(check: DaiCheckKind) -> &'static [DaiCheckNotJudgedReason] {
     match check {
-        db::DaiDeviceCheck::EolOs => &[
-            db::DaiNotJudgedReason::OsUnknown,
-            db::DaiNotJudgedReason::VersionUnknown,
+        DaiCheckKind::EolOs => &[
+            DaiCheckNotJudgedReason::OsUnknown,
+            DaiCheckNotJudgedReason::VersionUnknown,
         ],
-        db::DaiDeviceCheck::EndpointMissing => &[db::DaiNotJudgedReason::SiteAmbiguous],
-        db::DaiDeviceCheck::CriticalWithoutOwner | db::DaiDeviceCheck::MobileInServerRange => &[],
+        DaiCheckKind::EndpointMissing => &[DaiCheckNotJudgedReason::SiteAmbiguous],
+        DaiCheckKind::CriticalWithoutOwner | DaiCheckKind::MobileInServerRange => &[],
     }
 }
 
@@ -541,14 +585,18 @@ struct DaiCheckRangeInput {
 }
 
 impl DaiCheckSettingsInput {
-    /// Returns the settings review-database takes.
+    /// Returns the settings review-database takes, with
+    /// `privileged_group_added` for the check the input does not have.
     ///
     /// # Errors
     ///
     /// Returns the `INVALID_DAI_CHECK_SETTINGS` refusal of a number of days
     /// no `u32` holds and of a malformed network. review-database checks the
     /// limits.
-    fn parse(self) -> Result<db::DaiChecks> {
+    fn parse(
+        self,
+        privileged_group_added: db::DaiPrivilegedGroupAddedSettings,
+    ) -> Result<db::DaiChecks> {
         let days = self.endpoint_missing.days;
         let days = u32::try_from(days).map_err(|_| {
             invalid_settings(format!(
@@ -592,6 +640,7 @@ impl DaiCheckSettingsInput {
                 ranges,
                 grade_floor: self.mobile_in_server_range.grade_floor.into(),
             },
+            privileged_group_added,
         })
     }
 }
@@ -613,7 +662,9 @@ pub(super) fn check_refusal(refusal: &db::DaiCheckError) -> async_graphql::Error
         }
         db::DaiCheckError::NoSource { check } => coded(refusal.to_string(), CHECK_SOURCE_MISSING)
             .extend_with(|_, extensions| {
-                extensions.set("check", DaiCheckKind::from(*check).to_value());
+                if let Some(kind) = DaiCheckKind::of(*check) {
+                    extensions.set("check", kind.to_value());
+                }
             }),
     }
 }

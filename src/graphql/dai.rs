@@ -1,17 +1,17 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
-//! customer, the network-to-site table, point-in-time resolve, the device
-//! list and the IP device rows, the device detail and search, the endpoints
-//! of a device and what they report of its hosts, the operator device
-//! operations, the tags, owner, criticality and memo operators give devices,
-//! the change feed, the identifier conflicts with their states, the current
-//! names of devices and accounts, the checks with their settings and matches,
-//! the share of active IPs that resolve to a device, the collection status,
-//! that of the host evidence with its domain controllers and the candidate
-//! unregistered ranges, account reads and edits, the change history of accounts,
-//! the domains with privileged groups, the logon sessions and network logons,
-//! device machine account marks and `NetBIOS` realm mappings, the unknown
-//! fingerprints with their labels and export, the shared-IP candidates, and the
-//! pairs of devices that may be the same one.
+//! customer, the network-to-site table, point-in-time resolve of addresses and
+//! endpoint ids, the device list and the IP device rows, the device detail and
+//! search, the endpoints of a device and what they report of its hosts, the
+//! operator device operations, the tags, owner, criticality and memo operators
+//! give devices, the change feed, the identifier conflicts with their states,
+//! the current names of devices and accounts, the checks with their settings
+//! and matches, the share of active IPs that resolve to a device, the
+//! collection status, that of the host evidence with its domain controllers
+//! and the candidate unregistered ranges, account reads and edits, the change
+//! history of accounts, the domains with privileged groups, the logon sessions
+//! and network logons, device machine account marks and `NetBIOS` realm
+//! mappings, the unknown fingerprints with their labels and export, the
+//! shared-IP candidates, and the pairs of devices that may be the same one.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and

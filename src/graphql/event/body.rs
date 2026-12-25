@@ -1713,7 +1713,7 @@ impl SmbBody<'_> {
         StringNumber(self.0.resp_l2_bytes)
     }
 
-    async fn command(&self) -> u8 {
+    async fn command(&self) -> u16 {
         self.0.command
     }
 
@@ -1737,8 +1737,11 @@ impl SmbBody<'_> {
         self.0.resource_type
     }
 
+    /// The first two bytes of the file id, little-endian: the whole id for
+    /// SMB1, and only a part of the 16 bytes for SMB2.
     async fn fid(&self) -> u16 {
-        self.0.fid
+        let [low, high, ..] = self.0.fid;
+        u16::from_le_bytes([low, high])
     }
 
     async fn create_time(&self) -> StringNumber<i64> {
@@ -3857,7 +3860,7 @@ impl ArpBody<'_> {
     }
 
     async fn vlan(&self) -> Option<u16> {
-        self.0.vlan
+        self.0.origin.vlan
     }
 
     async fn eth_src_mac(&self) -> Option<String> {

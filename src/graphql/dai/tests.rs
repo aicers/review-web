@@ -35,6 +35,7 @@ mod operator;
 mod policy;
 mod privilege;
 mod resolve;
+mod resolve_host;
 mod settings;
 mod shared_ips;
 mod sites;

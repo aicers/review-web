@@ -100,6 +100,11 @@ enum Change {
         percent: u8,
         threshold: u8,
     },
+    AccountCheckMatched {
+        check: DaiDeviceCheck,
+        group: String,
+        account: Option<Uuid>,
+    },
 }
 
 /// The kind of an identifier as review-database stores it.
@@ -432,6 +437,38 @@ async fn each_kind_has_exactly_its_fields() {
             walk(&schema, "OLDEST_FIRST", 1, &filter).await,
             (vec![n], 0)
         );
+    }
+}
+
+#[tokio::test]
+async fn a_match_of_the_check_of_group_members_is_left_out_and_read_past() {
+    let member = |account| Change::AccountCheckMatched {
+        check: DaiDeviceCheck::PrivilegedGroupAdded,
+        group: "S-1-5-21-1-2-3-512".to_string(),
+        account,
+    };
+    let of_device = Change::CheckMatched {
+        check: DaiDeviceCheck::EolOs,
+        device: GONE,
+    };
+    let rows = [
+        of_device.clone(),
+        member(None),
+        member(Some(GONE)),
+        NEW,
+        of_device,
+    ];
+    let schema = seeded(TestSchema::new().await, (1..).zip(rows).collect()).await;
+    for (order, all, matches) in [
+        ("OLDEST_FIRST", [1, 4, 5], [1, 5]),
+        ("NEWEST_FIRST", [5, 4, 1], [5, 1]),
+    ] {
+        for limit in [1, 2, 500] {
+            let (read, _) = walk(&schema, order, limit, "").await;
+            assert_eq!(read, all, "{order} {limit}");
+            let (read, _) = walk(&schema, order, limit, ", kinds: [CHECK_MATCHED]").await;
+            assert_eq!(read, matches, "{order} {limit}");
+        }
     }
 }
 

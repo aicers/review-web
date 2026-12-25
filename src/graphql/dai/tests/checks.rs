@@ -99,7 +99,7 @@ async fn check_at(schema: &TestSchema, kind: &str, now: i64) -> Value {
         .clone()
 }
 
-fn evaluate(store: &Store, now: i64) {
+pub(super) fn evaluate(store: &Store, now: i64) {
     store.evaluate_dai_checks(CUSTOMER, now).unwrap();
 }
 
@@ -243,6 +243,47 @@ async fn a_save_returns_what_is_read_and_its_revision_is_the_next_one() {
                 json!([{ "site": site, "network": "10.0.0.0/24" }])
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn a_save_keeps_the_settings_of_the_check_of_group_members_which_no_read_shows() {
+    let schema = TestSchema::new().await;
+    enable(&schema.store(), CUSTOMER);
+    let now = wall_clock();
+    let stored = || {
+        let settings = schema.store().dai_checks(CUSTOMER, now).unwrap().settings;
+        settings.checks.privileged_group_added
+    };
+    let kinds = |value: &Value| {
+        let checks = value["checks"].as_array().unwrap();
+        checks
+            .iter()
+            .map(|check| check["kind"].clone())
+            .collect::<Vec<_>>()
+    };
+    let input = [EOL_OFF, ENDPOINT_OFF, OWNER_ON, MOBILE_OFF];
+    // The default, and then settings that are not.
+    for (revision, own) in [(0, None), (1, Some((false, 21)))] {
+        if let Some((enabled, days)) = own {
+            let store = schema.store();
+            let mut checks = store.dai_checks(CUSTOMER, now).unwrap().settings.checks;
+            checks.privileged_group_added.enabled = enabled;
+            checks.privileged_group_added.days = days;
+            store
+                .set_dai_check_settings(CUSTOMER, revision, &checks)
+                .unwrap();
+        }
+        let before = stored();
+        let expected = own.unwrap_or((true, 7));
+        assert_eq!((before.enabled, before.days), expected);
+        let revision = revision + u64::from(own.is_some());
+        let saved = data(&schema, &save(revision, input)).await;
+        assert_eq!(kinds(&saved["updateDaiCheckSettings"]), KINDS);
+        assert_eq!(stored(), before);
+        evaluate(&schema.store(), now);
+        let value = data_at(&schema, &checks_query(), now).await;
+        assert_eq!(kinds(&value["daiChecks"]), KINDS);
     }
 }
 

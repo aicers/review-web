@@ -1842,6 +1842,10 @@ enum DaiAccountEvidenceSource {
 	at the address.
 	"""
 	DC_KERBEROS
+	"""
+	A logon session: the account was logged on to a host of the device.
+	"""
+	LOGON_SESSION
 }
 
 input DaiAccountFilterInput {
@@ -2330,6 +2334,9 @@ type DaiCheckEvaluation {
 	"""
 	The devices the check could not judge: one entry for each reason the
 	check has, also if its count is 0.
+	
+	For `ENDPOINT_MISSING`, a device that an endpoint tells may be the same
+	machine as another one is not judged either, and is not counted here.
 	"""
 	notJudged: [DaiCheckNotJudged!]!
 }
@@ -6388,11 +6395,24 @@ type DaiResolveAnswer {
 	"""
 	multiSite: Boolean!
 	"""
-	At most 16 accounts, newest evidence first; null unless `withAccounts`.
-	For a device answer, includes the address's account bindings, the
+	At most 16 accounts in all, each listed once with all its sources; null
+	unless `withAccounts`. Accounts with a logon session open at the time or
+	in the window come first, the latest session start first. The others
+	follow by the newest evidence.
+	
+	A session that ended by a logoff counts as open until then. Any other
+	counts until 10 hours after its start, or until its estimated end if
+	that is earlier, because its logoff may have been missed; one without
+	an end counts for the 10 hours. Only a device answer, an evidence gap
+	on a device included, has accounts from sessions, those of all
+	endpoints the device has now. IP subjects, declared shared addresses
+	and ambiguous answers have none.
+	
+	For a device answer, also includes the address's account bindings, the
 	device's account sessions and Kerberos and NTLM logons at the address
 	while the device was bound there. Kerberos tickets in the log of a
-	domain controller count as logons at the address of their client. For
+	domain controller (`DC_KERBEROS`) count as logons at the address of
+	their client, by the rules that hold for `KERBEROS`. For
 	an IP subject, includes the address's account bindings and logons at
 	times with no device bound there. At a declared shared address,
 	includes account bindings only. An ambiguous answer has an empty list.
@@ -6458,6 +6478,135 @@ type DaiResolveAnswer {
 	explanation: DaiExplanation
 }
 
+"""
+The answer for an endpoint id. For `UNKNOWN_ENDPOINT` the lists are empty,
+`accounts` only with `withAccounts`, and every other field but `kind` is
+null.
+"""
+type DaiResolveHostAnswer {
+	kind: DaiResolveHostKind!
+	"""
+	`dev:<device id>`, with the id of `deviceId`.
+	"""
+	subjectId: String
+	"""
+	The current id of the device that had the endpoint at the time or at
+	the end of the window: after a merge, that of the surviving device.
+	"""
+	deviceId: ID
+	"""
+	The representative name the device has now; null also if it has none.
+	"""
+	deviceName: String
+	"""
+	The token of the site where the endpoint's addresses were at the time
+	or in the window. Null if no site is known or there were several; a
+	null `site` is not the default site, which has its own token.
+	"""
+	site: String
+	"""
+	The display name of `site`; null without a `site`, at the default site
+	and for a customer that is not multi-site.
+	"""
+	siteName: String
+	"""
+	`HIGH`, unless it is in doubt which machine the endpoint id is of. It
+	is `LOW` if
+	
+	- the endpoint's key counts as duplicated at the time of the call. It
+	does until 24 hours after the last event that showed two machines
+	using it. After that, it is still `LOW` for a time, or a window with a
+	time, in those last 24 hours; or
+	- one of the endpoint's identifiers has a conflict that was not
+	dismissed.
+	"""
+	certainty: DaiCertainty
+	"""
+	`ENDPOINT_REPORT` alone; empty for `UNKNOWN_ENDPOINT`.
+	"""
+	evidenceSources: [DaiEvidenceSource!]!
+	"""
+	At most 16 accounts in all, each listed once with all its sources; null
+	unless `withAccounts`. Accounts with a logon session open at the time or
+	in the window come first, the latest session start first. The others
+	follow by the newest evidence.
+	
+	A session that ended by a logoff counts as open until then. Any other
+	counts until 10 hours after its start, or until its estimated end if
+	that is earlier, because its logoff may have been missed; one without
+	an end counts for the 10 hours. The sessions are those of all endpoints
+	the device has now and of the endpoint asked about.
+	
+	The others are the accounts of the device's RADIUS sessions. Evidence
+	that only names an address is not used.
+	"""
+	accounts: [DaiResolvedAccount!]
+	"""
+	The device's reliable classification now, not at the time asked about;
+	set for every `DEVICE` answer, even when no value is reliable.
+	"""
+	classification: DaiResolvedClassification
+	"""
+	The criticality the device has now, not at the time asked about. Null
+	for a `DEVICE` answer means that no operator set one, which is not the
+	same as `NORMAL`.
+	"""
+	criticality: DaiCriticality
+	"""
+	The checks the device matches now, as of their last evaluation and not
+	at the time asked about, in the order of `DaiCheckKind`, without those
+	that are off. Empty also for `UNKNOWN_ENDPOINT`.
+	"""
+	checks: [DaiCheckKind!]!
+}
+
+"""
+The kind of an answer for an endpoint.
+"""
+enum DaiResolveHostKind {
+	"""
+	The device that had the endpoint at the time or at the end of the
+	window.
+	"""
+	DEVICE
+	"""
+	The endpoint does not exist, belongs to another customer or has no
+	device, or the id is not a UUID. The answer does not tell these apart.
+	A client then has to choose the subject itself, for example from the
+	addresses in the event.
+	"""
+	UNKNOWN_ENDPOINT
+}
+
+"""
+The outcome of one request of `daiResolveHost`.
+"""
+union DaiResolveHostOutcome = DaiResolveHostAnswer | DaiResolveItemError
+
+"""
+An endpoint id to resolve, at a time or over a closed window.
+"""
+input DaiResolveHostRequestInput {
+	"""
+	The endpoint id. One that is not a UUID is answered with
+	`UNKNOWN_ENDPOINT`.
+	"""
+	endpointId: ID!
+	"""
+	The time; given alone, without `from` and `to`.
+	"""
+	at: DateTime
+	"""
+	The start of the window; given with `to` and without `at`.
+	"""
+	from: DateTime
+	"""
+	The end of the window, inclusive; given with `from` and without
+	`at`.
+	"""
+	to: DateTime
+}
+
 type DaiResolveItemError {
 	"""
 	Why the item has no answer.
@@ -6487,13 +6636,19 @@ enum DaiResolveItemErrorCode {
 	"""
 	SITE_AND_SENSORS
 	"""
-	The sensors do not agree on one site at the time or over the window.
+	The entries of `sensors`, sensors and endpoint ids, do not agree on one
+	site at the time or over the window. If one of the endpoints has no
+	site, the item is `NO_SITE` instead.
 	"""
 	SITE_AMBIGUOUS
 	"""
 	The item has no site token and no site can be chosen for it: the
-	customer has no site at all, or is multi-site and `sensors` holds an
-	endpoint id whose site is not known.
+	customer has no site at all, or has several in use and `sensors` holds
+	an endpoint id that gives none, because the endpoint is unknown or no
+	row of the network-to-site table matches it and the address. Such an
+	item is not answered from the default site. An address outside the
+	customer's internal networks is never refused for an endpoint id
+	without a site.
 	"""
 	NO_SITE
 	"""
@@ -6527,6 +6682,15 @@ input DaiResolveItemInput {
 	The sensors that saw the address; their site history selects one
 	site at the time or over the window. Null and empty mean no sensors.
 	Cannot be non-empty when `site` is given.
+	
+	An entry can also be an endpoint id. It gives the customer's one site
+	in use, or else the site of the matching row of the network-to-site
+	table as it is now, with the endpoint as `server`. With several
+	entries, one endpoint without a site makes the item `NO_SITE`;
+	otherwise entries at different sites make it `SITE_AMBIGUOUS`. An
+	address outside the customer's internal networks is never refused
+	because an endpoint has no site: its subject is `ip:<IP>`, and its
+	`site` then means nothing.
 	"""
 	sensors: [String!]
 	"""
@@ -6555,8 +6719,28 @@ union DaiResolveOutcome = DaiResolveAnswer | DaiResolveItemError
 
 type DaiResolvedAccount {
 	accountId: ID!
+	"""
+	The canonical name, or the plain name of an account that exists only on
+	one host. Each host can have an account of that name, so a client should
+	show `localDevice` with it.
+	"""
 	name: String!
+	"""
+	The id of the endpoint of the host the account exists on; null for an
+	account that is not local to one host.
+	"""
+	localEndpointId: ID
+	"""
+	The current device of the endpoint `localEndpointId`; null if it has
+	none, or for an account that is not local to one host.
+	"""
+	localDevice: DaiDeviceRef
 	kind: DaiAccountKind!
+	"""
+	The operator's decision if there is one, and otherwise whether a
+	privileged group of a domain has the account. Being an administrator of
+	the host does not count.
+	"""
 	privileged: Boolean!
 	evidenceSources: [DaiAccountEvidenceSource!]!
 }
@@ -14974,8 +15158,48 @@ type Query {
 	carries the bindings that decided it and the causes of an evidence
 	gap. `withAccounts` and `withPastIps` request account and past IP lists
 	for every answer in the call.
+	
+	`sensors` also takes endpoint ids. For a customer with one site in
+	use, an endpoint id gives that site. Otherwise the network-to-site
+	table decides (`daiNetworkSites`), as it is now, with the endpoint as
+	`server`. If the table has no matching row, or the endpoint is
+	unknown, the item is `NO_SITE`; it is not answered from the default
+	site. An address outside the customer's internal networks is never
+	refused for this: its subject is `ip:<IP>`, and its `site` then means
+	nothing. To resolve an endpoint id itself, use `daiResolveHost`.
 	"""
 	daiResolve(customerId: ID!, items: [DaiResolveItemInput!]!, withExplanation: Boolean! = false, withAccounts: Boolean! = false, withPastIps: Boolean! = false): [DaiResolveOutcome!]!
+	"""
+	Resolves each of `requests`, an endpoint id at a time or over a window,
+	to the device that had the endpoint, and returns one outcome per
+	request, in the order given: an answer, or the request's own error.
+	
+	A detection made on an enrolled endpoint knows its endpoint id, while
+	its addresses can be private ones of any network.
+	
+	A request gives exactly one of `at`, or both `from` and `to`, a closed
+	window. Anything else, and a time outside the years 1677 to 2262, is
+	`INVALID_TIME`, and a `from` later than `to` is `INVERTED_WINDOW`. Both
+	fail only their request, whatever its endpoint id is, and no other
+	error code occurs. More than 1,000 requests refuse the whole call,
+	those with an error of their own counted too.
+	
+	A window in which the endpoint changed its device gives the device at
+	its end, so there is no ambiguous answer. A time before the endpoint
+	first had a device gives that first device. There is no evidence gap,
+	because the answer does not depend on how far the sensors are. This
+	query also answers while device identification is off.
+	"""
+	daiResolveHost(		customerId: ID!,
+		"""
+		Up to 1,000 requests; an endpoint may be repeated.
+		"""
+		requests: [DaiResolveHostRequestInput!]!,
+		"""
+		Whether every answer in the call lists its accounts.
+		"""
+		withAccounts: Boolean! = false
+	): [DaiResolveHostOutcome!]!
 	"""
 	Returns the applied classification pack's choices for the whole installation.
 	OS names and vendors are sorted by text; versions retain pack order.
@@ -17038,6 +17262,10 @@ type SmbBody {
 	fileName: String!
 	fileSize: StringNumber!
 	resourceType: Int!
+	"""
+	The first two bytes of the file id, little-endian: the whole id for
+	SMB1, and only a part of the 16 bytes for SMB2.
+	"""
 	fid: Int!
 	createTime: StringNumber!
 	accessTime: StringNumber!

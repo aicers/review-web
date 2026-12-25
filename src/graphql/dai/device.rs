@@ -783,7 +783,12 @@ impl DaiDevice {
     /// The checks the device matches as of their last evaluation, in the
     /// order of `DaiCheckKind`, without those that are off.
     async fn checks(&self) -> Vec<DaiCheckKind> {
-        self.inner.checks.iter().copied().map(Into::into).collect()
+        self.inner
+            .checks
+            .iter()
+            .copied()
+            .filter_map(DaiCheckKind::of)
+            .collect()
     }
 
     /// The identifiers the device held before and does not hold now, those no
@@ -1181,7 +1186,12 @@ impl DaiDeviceDetails {
     /// The checks the device matches as of their last evaluation, in the
     /// order of `DaiCheckKind`, without those that are off.
     async fn checks(&self) -> Vec<DaiCheckKind> {
-        self.inner.checks.iter().copied().map(Into::into).collect()
+        self.inner
+            .checks
+            .iter()
+            .copied()
+            .filter_map(DaiCheckKind::of)
+            .collect()
     }
 
     /// The device version, incremented by every substantive change.

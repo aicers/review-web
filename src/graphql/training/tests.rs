@@ -153,10 +153,31 @@ fn definition_text(sources: &[&str], server_name: &str, address: &str, extra: &s
 /// Returns the `http_url` definition `text` as a custom one.
 fn custom(text: &str) -> String {
     text.replacen(
-        "type = \"http_url\"\ntype_version = 2\n",
+        "type = \"http_url\"\ntype_version = 3\n",
         "type = \"custom\"\n",
         1,
     )
+}
+
+/// Returns the `http_url` definition `text` as version 2 had it: without the
+/// last ten columns, from `request_header_names` on, and their
+/// `numbers_of_top_n`.
+fn http_url_version_2(text: &str) -> String {
+    const FIRST_ADDED_COLUMN: &str = "  { name = \"request_header_names\"";
+    const ADDED_COLUMNS: usize = 10;
+
+    let (kept, added) = text.split_once(FIRST_ADDED_COLUMN).unwrap();
+    let (added, rest) = added.split_once("\n]\n").unwrap();
+    assert_eq!(added.lines().count(), ADDED_COLUMNS);
+    let earlier = format!("{kept}]\n{rest}")
+        .replacen("type_version = 3\n", "type_version = 2\n", 1)
+        .replacen(&", 30".repeat(ADDED_COLUMNS), "", 1);
+
+    let table: toml::Table = earlier.parse().unwrap();
+    assert_eq!(table["type_version"].as_integer(), Some(2));
+    assert_eq!(table["csv"]["format"].as_array().unwrap().len(), 33);
+    assert_eq!(table["numbers_of_top_n"].as_array().unwrap().len(), 33);
+    earlier
 }
 
 /// Returns `text` as a GraphQL string literal.
@@ -2834,11 +2855,11 @@ async fn a_definition_stores_and_shows_the_clustering_model_type_it_names() {
     f.define(&f.engine_a, "catalog", &text).await;
     assert_eq!(
         stored(&f.store(), "catalog").unwrap().clustering_model_type,
-        http_url(2)
+        http_url(3)
     );
     assert_eq!(
         clustering_model_type_of(&f, "catalog").await,
-        json!({ "id": "http_url", "version": "2" })
+        json!({ "id": "http_url", "version": "3" })
     );
 
     f.define(&f.engine_a, "custom", &custom(&text)).await;
@@ -2856,7 +2877,7 @@ async fn a_definition_stores_and_shows_the_clustering_model_type_it_names() {
     assert_eq!(data(res), json!({ "updateTrainingDefinition": "custom" }));
     assert_eq!(
         clustering_model_type_of(&f, "custom").await,
-        json!({ "id": "http_url", "version": "2" })
+        json!({ "id": "http_url", "version": "3" })
     );
 }
 
@@ -2876,7 +2897,7 @@ async fn insert_and_update_refuse_with_the_type_check_refusal() {
             ("UNKNOWN_MODEL_TYPE", "type", "no_such_type"),
         ),
         (
-            text.replace("type_version = 2", "type_version = 1"),
+            text.replace("type_version = 3", "type_version = 1"),
             ("MODEL_TYPE_VERSION_MISMATCH", "type_version", "1"),
         ),
         (
@@ -2919,7 +2940,7 @@ async fn access_and_deletion_are_answered_before_the_definition_is_checked() {
     let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
     f.define(&f.engine_a, "def", &text).await;
     // Refused for its type, were it checked.
-    let stale = text.replace("type_version = 2", "type_version = 1");
+    let stale = text.replace("type_version = 3", "type_version = 1");
     store_text(&f.store(), "def", &stale);
 
     forbidden(&f.sec(&insert(&f.engine_a, "new", &stale), &[B]).await);
@@ -2941,7 +2962,7 @@ async fn training_refuses_a_definition_stored_at_an_earlier_type_version_first()
     // A definition stored before the catalog moved on, which also holds a
     // fixed value the type no longer has.
     let stale = text
-        .replace("type_version = 2", "type_version = 1")
+        .replace("type_version = 3", "type_version = 1")
         .replace("eps = 5.0", "eps = 4.0");
     store_text(&f.store(), "def", &stale);
     let res = f.sys(&train("def")).await;
@@ -2957,12 +2978,67 @@ async fn training_refuses_a_definition_stored_at_an_earlier_type_version_first()
     assert_eq!(f.relay.calls(), Vec::new());
 }
 
+/// A complete definition of the version before the current one, valid until
+/// the catalog moved on, is refused for its version and nothing else, and one
+/// stored before stays as it is.
+#[tokio::test]
+async fn a_complete_http_url_version_2_definition_is_refused_for_its_version() {
+    let f = fixture().await;
+    let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+    let earlier = http_url_version_2(&text);
+    f.define(&f.engine_a, "def", &text).await;
+    store_text(&f.store(), "def", &earlier);
+
+    for query in [
+        insert(&f.engine_a, "new", &earlier),
+        update("def", &earlier),
+        train("def"),
+    ] {
+        assert_eq!(
+            refused(&f.sys(&query).await),
+            (
+                "MODEL_TYPE_VERSION_MISMATCH".into(),
+                "type_version".into(),
+                "2".into()
+            ),
+            "{query}"
+        );
+    }
+    assert!(stored(&f.store(), "new").is_none());
+    assert_eq!(stored(&f.store(), "def").unwrap().definition, earlier);
+    assert_eq!(f.store().model_runs("def").unwrap(), []);
+    assert_eq!(f.relay.calls(), Vec::new());
+
+    // It trains again once updated to the current version.
+    let res = f.sys(&update("def", &text)).await;
+    assert_eq!(data(res), json!({ "updateTrainingDefinition": "def" }));
+    f.train("def").await;
+}
+
+#[tokio::test]
+async fn a_custom_definition_with_the_columns_of_http_url_version_2_is_trained() {
+    let f = fixture().await;
+    let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+    let earlier = http_url_version_2(&text).replacen(
+        "type = \"http_url\"\ntype_version = 2\n",
+        "type = \"custom\"\n",
+        1,
+    );
+    f.define(&f.engine_a, "def", &earlier).await;
+    let res = f.sys(&update("def", &earlier)).await;
+    assert_eq!(data(res), json!({ "updateTrainingDefinition": "def" }));
+    let stored = stored(&f.store(), "def").unwrap();
+    assert_eq!(stored.definition, earlier);
+    assert_eq!(stored.clustering_model_type, ClusteringModelTypeRef::Custom);
+    f.train("def").await;
+}
+
 #[tokio::test]
 async fn a_clone_of_a_model_of_an_earlier_type_version_keeps_its_type() {
     let f = fixture().await;
     let trained = f
         .definition(&[&f.sensor_a], OWN_ADDRESS, "")
-        .replace("type_version = 2", "type_version = 1");
+        .replace("type_version = 3", "type_version = 1");
     f.store()
         .replace_model(
             review_database::Model {
