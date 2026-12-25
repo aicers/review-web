@@ -1296,6 +1296,7 @@ mod tests {
             StubCertManager {
                 cert_path: self.dir.path().join("server.pem"),
                 key_path: self.dir.path().join("server.key"),
+                before_paths: Box::new(|| ()),
             }
         }
 
@@ -1336,10 +1337,14 @@ mod tests {
     struct StubCertManager {
         cert_path: PathBuf,
         key_path: PathBuf,
+        /// Runs before the certificate's path, which is asked for first, is
+        /// returned.
+        before_paths: Box<dyn Fn() + Send + Sync>,
     }
 
     impl CertManager for StubCertManager {
         fn cert_path(&self) -> Result<PathBuf, anyhow::Error> {
+            (self.before_paths)();
             Ok(self.cert_path.clone())
         }
 
@@ -1536,50 +1541,39 @@ mod tests {
         assert_eq!(read("\n", reload).unwrap().len(), 0);
     }
 
-    /// Holds up whoever asks for the certificate's path until the test sends
-    /// or drops, and tells when that has begun.
-    struct BlockedCertManager {
-        files: StubCertManager,
-        begun: Mutex<Option<oneshot::Sender<()>>>,
-        released: Mutex<mpsc::Receiver<()>>,
-    }
-
-    impl CertManager for BlockedCertManager {
-        fn cert_path(&self) -> Result<PathBuf, anyhow::Error> {
-            if let Some(begun) = self.begun.lock().unwrap().take() {
-                let _ = begun.send(());
-            }
-            let _ = self.released.lock().unwrap().recv();
-            self.files.cert_path()
-        }
-
-        fn key_path(&self) -> Result<PathBuf, anyhow::Error> {
-            self.files.key_path()
-        }
-
-        fn update_certificate(
-            &self,
-            cert: String,
-            key: String,
-        ) -> Result<Vec<crate::graphql::ParsedCertificate>, anyhow::Error> {
-            self.files.update_certificate(cert, key)
-        }
-    }
-
     /// Starts a reload and waits until it is blocked. It goes on when the
     /// sender is used or dropped, and holds the certificate manager until its
     /// thread ends.
-    async fn blocked_reload(pki: &Pki) -> (TlsReload, Arc<BlockedCertManager>, mpsc::Sender<()>) {
-        let (begun, has_begun) = oneshot::channel();
+    async fn blocked_reload(pki: &Pki) -> (TlsReload, Arc<StubCertManager>, mpsc::Sender<()>) {
+        let begun = Arc::new(Notify::new());
         let (release, released) = mpsc::channel();
-        let manager = Arc::new(BlockedCertManager {
-            files: pki.cert_manager(),
-            begun: Mutex::new(Some(begun)),
-            released: Mutex::new(released),
+        let released = Mutex::new(released);
+        let manager = Arc::new(StubCertManager {
+            before_paths: Box::new({
+                let begun = Arc::clone(&begun);
+                move || {
+                    begun.notify_one();
+                    let _ = released.lock().unwrap().recv();
+                }
+            }),
+            ..pki.cert_manager()
         });
         let reload = TlsReload::start(manager.clone(), pki.ca_certs().into(), hybrid_only());
-        has_begun.await.unwrap();
+        begun.notified().await;
         (reload, manager, release)
+    }
+
+    #[tokio::test]
+    async fn a_panicking_reload_is_an_error() {
+        let pki = Pki::new();
+        let manager = Arc::new(StubCertManager {
+            before_paths: Box::new(|| panic!("a panic the test expects")),
+            ..pki.cert_manager()
+        });
+        let mut reload = TlsReload::start(manager, pki.ca_certs().into(), hybrid_only());
+
+        let e = reload.finished().await.unwrap_err();
+        assert_eq!(e.to_string(), "the reload panicked");
     }
 
     #[tokio::test]

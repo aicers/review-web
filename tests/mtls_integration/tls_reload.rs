@@ -628,7 +628,7 @@ type Break = fn(&TestServer) -> anyhow::Result<&'static str>;
 
 #[tokio::test]
 async fn unusable_files_leave_the_previous_certificate_in_use() -> anyhow::Result<()> {
-    const BREAKS: [Break; 9] = [
+    const BREAKS: [Break; 10] = [
         |server| {
             std::fs::remove_file(pem_files(server, "server").0)?;
             Ok("server.pem")
@@ -669,6 +669,12 @@ async fn unusable_files_leave_the_previous_certificate_in_use() -> anyhow::Resul
         |server| {
             std::fs::write(server.cert_dir.path().join("second-ca.pem"), "not a CA")?;
             Ok("second-ca.pem")
+        },
+        |server| {
+            // Valid PEM around something that is no certificate.
+            let pem = "-----BEGIN CERTIFICATE-----\nbm90IGEgQ0E=\n-----END CERTIFICATE-----\n";
+            std::fs::write(server.cert_dir.path().join("second-ca.pem"), pem)?;
+            Ok("unusable CA certificate in ")
         },
     ];
 
