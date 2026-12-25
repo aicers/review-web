@@ -423,8 +423,8 @@ impl From<DaiHostTableRows<DaiHostHardwareRow>> for DaiHostHardware {
 /// The accounts and groups that are administrators of one host. That is no
 /// account privilege: it says nothing about any other host or a domain.
 ///
-/// They come from the user and the group table of the endpoint, and, unlike
-/// everything else its hosts report, only from one confirmed in the last 30
+/// They come from the user and the group table of the endpoint, and, unlike the
+/// operating system and the hardware, only from one confirmed in the last 30
 /// days and after the endpoint's key last counted as duplicated. The list can
 /// be taken as complete only if both tables are there and neither is partial.
 #[derive(SimpleObject)]

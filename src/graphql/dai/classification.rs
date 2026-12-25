@@ -464,8 +464,11 @@ pub(super) struct DaiSoftwareProduct {
     product: String,
     display_name: String,
     /// The versions the device's hosts report for the product, those of the
-    /// programs installed under its display name, in store order; empty if
-    /// there are none. Show them before `versions`.
+    /// programs installed under its display name, in store order. Only software
+    /// tables confirmed in the last 30 days and after the endpoint's key last
+    /// counted as duplicated count, so this can be empty while
+    /// `daiDeviceInstalledSoftware` still lists the program. Show them before
+    /// `versions`.
     host_versions: Vec<String>,
     /// The versions observed in traffic.
     versions: Vec<DaiSoftwareProductVersion>,
