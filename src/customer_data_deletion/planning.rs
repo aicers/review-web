@@ -191,7 +191,8 @@ impl DataTable {
     /// # Errors
     ///
     /// Returns an error, whose context the caller adds, if a row before that
-    /// one cannot be read.
+    /// one cannot be read. The store returns the training definitions and the
+    /// endpoints as a whole, so any unreadable row of those is an error.
     pub(super) fn any_row(
         self,
         store: &Store,

@@ -383,6 +383,55 @@ async fn an_unreadable_row_of_any_table_fails_the_query() {
 }
 
 #[tokio::test]
+async fn agents_and_external_services_missing_from_a_node_do_not_matter() {
+    let test_store = TestStore::new();
+    put_active_node(&test_store, 9, "a.example");
+    assert_eq!(numbers(&test_store).await, answer(9, &[9]));
+
+    let test_store = edited(test_store, |db| {
+        for table in ["agents", "external services"] {
+            let family = db.cf_handle(table).unwrap();
+            let keys: Vec<_> = db
+                .iterator_cf(family, rocksdb::IteratorMode::Start)
+                .map(|row| row.unwrap().0)
+                .collect();
+            assert!(!keys.is_empty(), "{table} has no row");
+            for key in keys {
+                db.delete_cf(family, key).unwrap();
+            }
+        }
+    });
+    assert_eq!(numbers(&test_store).await, answer(9, &[9]));
+}
+
+#[test]
+fn an_unreadable_endpoint_customer_stops_the_plan_of_that_customer_only() {
+    let test_store = TestStore::new();
+    {
+        let store = read_store(&test_store.store).unwrap();
+        put_endpoint_install(&store);
+        for customer_id in [7, 9] {
+            put_endpoint_customer(&store, customer_id, &[], &endpoint_node("ds.example", 1));
+        }
+    }
+    let test_store = edited(test_store, |db| {
+        let family = db.cf_handle("senta endpoint customers").unwrap();
+        db.put_cf(family, 7_u32.to_be_bytes(), UNDECODABLE).unwrap();
+    });
+    assert!(collect_initial_plan(&test_store.store, 7).is_err());
+    assert!(
+        collect_initial_plan(&test_store.store, 9)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        collect_initial_plan(&test_store.store, 8)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn only_a_system_administrator_may_read_the_numbers() {
     let test_store = TestStore::new();
     Place::Model.put(&test_store, 9);
