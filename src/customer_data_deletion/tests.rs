@@ -3360,6 +3360,7 @@ fn ip_history(store: &Store, customer_id: u32) -> Vec<SentaEndpointIpHistory> {
         .collect()
 }
 
+mod customer_numbers;
 mod data_store;
 mod module_removal;
 mod planning;
