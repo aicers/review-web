@@ -2,15 +2,18 @@ use super::*;
 
 /// Runs the Review stage's worker, and records its result.
 ///
-/// Once the worker has deleted everything, `endpoint_manager` is told that
-/// the customer's endpoint data is deleted, before the Review result is
-/// recorded `Succeeded`. An error it returns, including that `REview` does
-/// not support it, is logged and fails nothing; a Review stage resumed after
-/// a restart tells it again.
+/// Once the worker has deleted everything, and before the Review result is
+/// recorded `Succeeded`, `agent_manager` is told of the sensors whose packet
+/// holds were removed, and `endpoint_manager` that the customer's endpoint
+/// data is deleted. An error either returns, including that it does not
+/// support this, is logged and fails nothing. A Review stage resumed after a
+/// restart tells `endpoint_manager` again. It no longer finds the holds, but
+/// every sensor is sent its list when it connects after the restart.
 pub(super) async fn run_review_worker_and_persist(
     store: Arc<RwLock<Store>>,
     policies_lock: Arc<TimeSeriesGenerationPoliciesLock>,
     packet_holds: Arc<PacketHoldOperations>,
+    agent_manager: SharedAgentManager,
     endpoint_manager: SharedEndpointManager,
     customer_id: u32,
     targets: ReviewDeletionTargets,
@@ -32,18 +35,23 @@ pub(super) async fn run_review_worker_and_persist(
         )
     })
     .await;
-    if let Ok(Ok(())) = outcome
-        && let Err(notify_error) = endpoint_manager
+    if let Ok(Ok(held_sensors)) = &outcome {
+        if !held_sensors.is_empty() {
+            tell_packet_holds_changed(&agent_manager, held_sensors).await;
+        }
+        if let Err(notify_error) = endpoint_manager
             .customer_endpoint_data_deleted(customer_id)
             .await
-    {
-        warn!(
-            customer_id,
-            "failed to tell REview that the customer's endpoint data is deleted: {notify_error:#}"
-        );
+        {
+            warn!(
+                customer_id,
+                "failed to tell REview that the customer's endpoint data is deleted: \
+                 {notify_error:#}"
+            );
+        }
     }
     let (status, error_message) = match outcome {
-        Ok(Ok(())) => (CustomerDataDeletionStatus::Succeeded, None),
+        Ok(Ok(_)) => (CustomerDataDeletionStatus::Succeeded, None),
         Ok(Err(worker_error)) => (
             CustomerDataDeletionStatus::Failed,
             Some(format!("{worker_error:#}")),
@@ -65,7 +73,9 @@ pub(super) async fn run_review_worker_and_persist(
     }
 }
 
-/// Deletes the Review data of customer `customer_id`.
+/// Deletes the Review data of customer `customer_id`, and returns the names of
+/// the sensors whose packet holds it removed, sorted and without duplicates.
+/// They include sensors that moved to another customer.
 ///
 /// It refuses before touching anything while one of the customer's nodes
 /// still holds a row with an instance number, what the Central Manager
@@ -84,7 +94,7 @@ pub(super) fn delete_review_data(
     packet_holds: &PacketHoldOperations,
     customer_id: u32,
     targets: &ReviewDeletionTargets,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     let store = read_store(store_lock)?;
     refuse_installed_modules(&store, &targets.node_ids)?;
     // The events are found by the customer stored with each. The sensors and
@@ -251,10 +261,24 @@ pub(super) fn delete_review_data(
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::PacketHolds, customer_id)
         .with_context(|| format!("deleting packet holds for customer {customer_id}"))?;
+    // A hold that cannot be read is removed all the same, so this fails
+    // nothing.
+    let mut held_sensors: Vec<String> = match store.packet_holds_map().list(customer_id) {
+        Ok(holds) => holds.into_iter().flat_map(|hold| hold.sensors).collect(),
+        Err(error) => {
+            error!(
+                customer_id,
+                "cannot tell which sensors' packet holds are deleted: {error:#}"
+            );
+            Vec::new()
+        }
+    };
+    sort_dedup(&mut held_sensors);
     store
         .packet_holds_map()
         .remove_all(customer_id)
-        .with_context(|| format!("deleting packet holds for customer {customer_id}"))
+        .with_context(|| format!("deleting packet holds for customer {customer_id}"))?;
+    Ok(held_sensors)
 }
 
 /// Returns the endpoint IDs of customer `customer_id` a deletion deletes the

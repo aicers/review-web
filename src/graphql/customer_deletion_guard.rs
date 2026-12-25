@@ -11,7 +11,8 @@
 //! deletion removed those of the customer would outlive the customer's data.
 //!
 //! The check is a read before the resolver's write, not one transaction with
-//! it. The deletion's own stages write through the store and the deployer,
+//! it. Only a write of packet holds keeps a deletion from starting in between,
+//! with `PacketHoldOperations::block_deletion_start`. The deletion's own stages write through the store and the deployer,
 //! never through these resolvers, so they are never refused.
 //!
 //! A deletion in turn is refused while a Data Store on one of the customer's

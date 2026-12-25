@@ -129,7 +129,7 @@ pub use self::node::{
     agent_lookup_key_service_token, agent_lookup_keys_by_customer_id, gen_agent_lookup_key,
 };
 pub(crate) use self::operation_attempt::operator_installs;
-pub(crate) use self::packet_hold::PacketHoldOperations;
+pub(crate) use self::packet_hold::{PacketHoldOperations, tell_packet_holds_changed};
 pub(crate) use self::time_series_generation::TimeSeriesGenerationPoliciesLock;
 pub use self::time_series_generation::{
     SlotSize, TimeSeriesGenerationPolicy, WindowSize, time_series_generation_policies_for_generator,

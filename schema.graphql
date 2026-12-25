@@ -12604,7 +12604,7 @@ type Mutation {
 	further values for some reasons, which are listed below.
 	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
 	unfinished, also while it is stopped, or started while the sensors
-	were asked.
+	were asked, whatever they answered.
 	
 	With `PACKET_HOLD_FAILED`, the `reason` of a sensor is one of these:
 	

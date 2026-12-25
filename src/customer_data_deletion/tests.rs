@@ -104,6 +104,11 @@ struct RecordingAgentManager {
     jobs_at_send: std::sync::Mutex<Vec<CustomerDataDeletionJob>>,
     /// Every Data Store result read, and when it was made.
     read_at: std::sync::Mutex<Vec<(String, tokio::time::Instant)>>,
+    /// Every call that told of changed packet holds: the sensors, and how many
+    /// holds and which Review status customer 1 had then.
+    holds_changed: std::sync::Mutex<Vec<(Vec<String>, usize, CustomerDataDeletionStatus)>>,
+    /// Whether that call fails.
+    fail_holds_changed: bool,
     /// The order of the dispatch and the Data Store requests.
     log: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -265,6 +270,21 @@ impl_test_agent_manager! { RecordingAgentManager {
         read.or_else(|| self.default_read.clone())
             .unwrap_or(Ok(Some(CustomerDataDeletionStatus::Succeeded)))
             .map_err(|error| anyhow!(error))
+    }
+
+    async fn packet_holds_changed(&self, sensors: &[String]) -> anyhow::Result<()> {
+        if let Some(store) = &self.store {
+            let left = packet_holds(&read_store(store).unwrap(), 1).len();
+            let review = review_of(&job(store, 1)).status;
+            self.holds_changed
+                .lock()
+                .unwrap()
+                .push((sensors.to_vec(), left, review));
+        }
+        if self.fail_holds_changed {
+            bail!("cannot start sending");
+        }
+        Ok(())
     }
 
     async fn send_agent_specific_internal_networks(
@@ -980,6 +1000,11 @@ impl crate::backend::EndpointManager for RecordingEndpointManager {
             None => Ok(()),
         }
     }
+}
+
+/// Returns an agent manager for a Review stage that removes no packet hold.
+fn agents() -> SharedAgentManager {
+    Arc::new(RecordingAgentManager::default())
 }
 
 /// Returns an endpoint manager that succeeds every time it is told a
@@ -3322,6 +3347,7 @@ async fn run_customer_7_review_stage(
         Arc::clone(&test_store.store),
         Arc::default(),
         Arc::default(),
+        agents(),
         Arc::new(RecordingEndpointManager::with_store(&test_store.store)),
         7,
         targets,

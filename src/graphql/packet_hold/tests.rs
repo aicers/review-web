@@ -939,9 +939,67 @@ async fn a_sensor_that_did_not_answer_releases_too_when_a_deletion_started() {
     *test.manager.on_hold.lock().unwrap() = Some(Box::new(start_deletion));
     test.manager.answer(B, Answer::Silent);
     let res = test.admin(&insert(1, &[A, B], START, END)).await;
-    assert_eq!(refusal(&res)["code"], "PACKET_HOLD_FAILED");
+    assert_locked(&res);
     assert_eq!(test.manager.asked().1, [A, B]);
     assert_eq!(test.holds(1).await, json!([]));
+}
+
+/// The deletion is the reason to report also when no sensor accepted the hold,
+/// but not that of another customer.
+#[tokio::test]
+async fn a_deletion_that_started_is_reported_whatever_the_sensors_answered() {
+    let test = Fixture::new().await;
+    test.manager
+        .answer(A, Answer::Fail(|| PacketHoldFailure::NotConnected));
+    *test.manager.on_hold.lock().unwrap() = Some(Box::new(|store: &Store, _| {
+        put_running_job(store, 2, &["c.example.com"]);
+    }));
+    let res = test.admin(&insert(1, &[A], START, END)).await;
+    assert_eq!(refusal(&res)["code"], "PACKET_HOLD_FAILED");
+
+    *test.manager.on_hold.lock().unwrap() = Some(Box::new(start_deletion));
+    let res = test.admin(&insert(1, &[A], START, END)).await;
+    assert_locked(&res);
+    // A sensor that is not connected has nothing to release.
+    let calls = test.manager.calls();
+    assert!(
+        matches!(calls.as_slice(), [Call::Hold(..), Call::Hold(..)]),
+        "{calls:?}"
+    );
+    assert_eq!(test.holds(1).await, json!([]));
+}
+
+/// A deletion requested between the last check for one and the write of the
+/// hold starts only once the hold is stored, so the addition succeeds and the
+/// deletion finds the hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_cannot_start_between_the_last_check_and_the_write() {
+    let test = Arc::new(Fixture::new().await);
+    let operations = Arc::clone(&test.schema.packet_hold_operations);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let hook = {
+        let (operations, store) = (Arc::clone(&operations), Arc::clone(&test.schema.store));
+        move || {
+            assert!(operations.deletion_start_is_blocked());
+            // What the deletion does to start. It reports how many holds were
+            // stored by then.
+            let deletion = std::thread::spawn(move || {
+                let _guard = operations.block_deletion_start();
+                let store = store.read().unwrap();
+                let stored = store.packet_holds_map().list(1).unwrap().len();
+                start_deletion(&store, Uuid::nil());
+                stored
+            });
+            sender.send(deletion).unwrap();
+        }
+    };
+    *operations.before_store.lock().unwrap() = Some(Box::new(hook));
+    let id = inserted(&data(test.admin(&insert(1, &[A], START, END)).await));
+    let deletion = receiver.recv().unwrap();
+    assert_eq!(deletion.join().unwrap(), 1);
+    assert_eq!(test.holds(1).await[0]["id"], id);
+    assert_locked(&test.admin(&insert(1, &[A], START, END)).await);
+    assert!(!operations.deletion_start_is_blocked());
 }
 
 #[tokio::test]

@@ -575,6 +575,7 @@ async fn worker_errors_and_panics_persist_failure_without_changing_requested_at(
             Arc::clone(&test_store.store),
             Arc::default(),
             Arc::default(),
+            agents(),
             endpoints(),
             1,
             targets,

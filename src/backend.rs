@@ -1397,7 +1397,8 @@ pub trait AgentManager: Send + Sync {
     }
 
     /// Tells the manager that the holds of `sensors` changed in the
-    /// `packet_holds` table.
+    /// `packet_holds` table: one was stored or removed, or the deletion of a
+    /// customer's data removed all of the customer's.
     ///
     /// The implementation sends each connected one its complete list of holds
     /// from the table, whichever customer they are of, with those

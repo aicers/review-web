@@ -25,12 +25,13 @@ fn put_review_job(test_store: &TestStore) {
     );
 }
 
-async fn run_review_stage(test_store: &TestStore, operations: &Arc<PacketHoldOperations>) {
+async fn run_review_stage(test_store: &TestStore, agent_manager: SharedAgentManager) {
     let targets = restore_review_targets(&test_store.store, 1, &[HOST.into()]).unwrap();
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
-        Arc::clone(operations),
+        Arc::default(),
+        agent_manager,
         endpoints(),
         1,
         targets,
@@ -67,8 +68,11 @@ async fn a_failure_at_either_step_names_it_and_a_retry_completes_the_deletion() 
                 Ok(())
             }),
         );
-        run_review_stage(&test_store, &Arc::default()).await;
+        let agent = Arc::new(RecordingAgentManager::with_store(&test_store.store));
+        run_review_stage(&test_store, agent.clone()).await;
         drop(hook);
+        // No hold was removed.
+        assert_eq!(*agent.holds_changed.lock().unwrap(), []);
 
         let failed = review_result(&test_store.store, 1);
         assert_eq!(failed.status, CustomerDataDeletionStatus::Failed);
@@ -114,12 +118,102 @@ async fn a_deletion_without_holds_succeeds_and_can_run_again() {
     put_active_node(&test_store, 1, HOST);
     for _ in 0..2 {
         put_review_job(&test_store);
-        run_review_stage(&test_store, &Arc::default()).await;
+        let agent = Arc::new(RecordingAgentManager::with_store(&test_store.store));
+        run_review_stage(&test_store, agent.clone()).await;
+        assert_eq!(
+            review_result(&test_store.store, 1).status,
+            CustomerDataDeletionStatus::Succeeded
+        );
+        assert_eq!(*agent.holds_changed.lock().unwrap(), []);
+    }
+}
+
+/// A sensor that moved to another customer stays connected, so only a new list
+/// makes it drop the holds of the deleted customer.
+#[tokio::test]
+async fn the_manager_is_told_of_every_sensor_whose_holds_were_removed() {
+    for fail_holds_changed in [false, true] {
+        let test_store = TestStore::new();
+        put_active_node(&test_store, 1, HOST);
+        // A hold of customer 1 also names the sensor of this node, which has
+        // since moved to customer 2.
+        put_active_node(&test_store, 2, "moved.example");
+        put_packet_holds(&test_store, 1);
+        put_packet_holds(&test_store, 2);
+        {
+            let store = read_store(&test_store.store).unwrap();
+            let mut hold = packet_holds(&store, 1).remove(0);
+            hold.id = Uuid::from_u128(3);
+            hold.sensors = vec![SENSOR.to_string(), "piglet.moved.example".to_string()];
+            store.packet_holds_map().add(1, &hold).unwrap();
+            let mut other = packet_holds(&store, 2).remove(0);
+            other.id = Uuid::from_u128(4);
+            other.sensors = vec!["piglet.other.example".to_string()];
+            store.packet_holds_map().add(2, &other).unwrap();
+        }
+        put_review_job(&test_store);
+        let agent = Arc::new(RecordingAgentManager {
+            fail_holds_changed,
+            ..RecordingAgentManager::with_store(&test_store.store)
+        });
+        run_review_stage(&test_store, agent.clone()).await;
+        // Each sensor once, after the holds are gone and before the deletion
+        // is complete.
+        assert_eq!(
+            *agent.holds_changed.lock().unwrap(),
+            [(
+                vec!["piglet.moved.example".to_string(), SENSOR.to_string()],
+                0,
+                CustomerDataDeletionStatus::InProgress
+            )]
+        );
         assert_eq!(
             review_result(&test_store.store, 1).status,
             CustomerDataDeletionStatus::Succeeded
         );
     }
+}
+
+/// While an addition is between its check for a deletion and its write, the
+/// first job of a deletion cannot be written, since both take the same lock.
+#[tokio::test]
+async fn a_deletion_starts_only_while_no_hold_is_being_written() {
+    let test_store = TestStore::new();
+    put_active_node(&test_store, 1, HOST);
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    let operations = Arc::clone(manager.packet_hold_operations());
+    assert!(!operations.deletion_start_is_blocked());
+    let blocked = Arc::new(AtomicBool::new(false));
+    let hook = {
+        let (operations, blocked) = (Arc::clone(&operations), Arc::clone(&blocked));
+        HookGuard::install(
+            &test_store.store,
+            Arc::new(move |stage, _| {
+                if stage == Stage::PersistRequest {
+                    blocked.store(operations.deletion_start_is_blocked(), Ordering::SeqCst);
+                }
+                Ok(())
+            }),
+        )
+    };
+    let agent: SharedAgentManager = Arc::new(RecordingAgentManager::with_store(&test_store.store));
+    let status = request_deletion(
+        1,
+        &test_store.store,
+        &agent,
+        &endpoints(),
+        &deployer(&test_store),
+        &manager,
+        GiveUp::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, CustomerDataDeletionRequestStatus::Accepted);
+    assert!(blocked.load(Ordering::SeqCst));
+    assert!(!operations.deletion_start_is_blocked());
+    manager.shutdown_and_wait().await;
+    drop(hook);
 }
 
 #[tokio::test]
@@ -140,7 +234,7 @@ async fn a_deletion_that_failed_at_the_holds_is_resumed_after_a_restart() {
     );
     // The result cannot be recorded either, so the job stays in progress, as
     // when the server stops here.
-    run_review_stage(&test_store, &Arc::default()).await;
+    run_review_stage(&test_store, agents()).await;
     drop(hook);
     assert_eq!(
         review_result(&test_store.store, 1).status,
@@ -178,11 +272,13 @@ async fn the_holds_are_removed_after_a_running_addition_is_done() {
     let worker = {
         let store = Arc::clone(&test_store.store);
         let operations = Arc::clone(&operations);
+        let agent = Arc::new(RecordingAgentManager::with_store(&store));
         let targets = restore_review_targets(&store, 1, &[HOST.into()]).unwrap();
         tokio::spawn(run_review_worker_and_persist(
             store,
             Arc::default(),
             operations,
+            agent,
             endpoints(),
             1,
             targets,

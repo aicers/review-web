@@ -28,11 +28,23 @@ use tracing::error;
 /// Take the lock before the store: a reader of the store that waits for this
 /// lock could wait on a writer queued behind it, which the holder of this lock
 /// would then wait for too.
+///
+/// The lock of the customer does not keep a deletion from starting, since a
+/// change may hold it for as long as its sensors take to answer.
+/// [`block_deletion_start`](Self::block_deletion_start) does, for the moment
+/// between a change's check for a deletion and its write.
 #[derive(Default)]
 pub(crate) struct PacketHoldOperations {
     /// The lock of each customer that an operation holds or waits for.
     locks: Mutex<HashMap<u32, Weak<AsyncMutex<()>>>>,
     tasks: Mutex<JoinSet<()>>,
+    /// Held for a change's check for a deletion with the write after it, and
+    /// for the write that starts a deletion.
+    deletion_start: Mutex<()>,
+    /// Runs once, between the check for a deletion and the write of the next
+    /// addition.
+    #[cfg(test)]
+    pub(super) before_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl PacketHoldOperations {
@@ -85,6 +97,18 @@ impl PacketHoldOperations {
         self.lock_of(customer_id).blocking_lock_owned()
     }
 
+    /// Keeps the deletion of a customer's data from starting until the guard is
+    /// dropped.
+    ///
+    /// A change of packet holds takes it for its check for a deletion and the
+    /// write that follows, and the deletion for writing its first job. So a
+    /// change finds the job and is refused, or is stored before the deletion
+    /// starts. Take it before the store, and only for these writes: it is one
+    /// lock for all customers and blocks the thread.
+    pub(crate) fn block_deletion_start(&self) -> MutexGuard<'_, ()> {
+        locked(&self.deletion_start)
+    }
+
     fn lock_of(&self, customer_id: u32) -> Arc<AsyncMutex<()>> {
         let mut locks = locked(&self.locks);
         if let Some(lock) = locks.get(&customer_id).and_then(Weak::upgrade) {
@@ -103,6 +127,21 @@ impl PacketHoldOperations {
         locked(&self.locks)
             .get(&customer_id)
             .map_or(0, Weak::strong_count)
+    }
+
+    /// Returns whether something keeps a deletion from starting.
+    #[cfg(test)]
+    pub(crate) fn deletion_start_is_blocked(&self) -> bool {
+        self.deletion_start.try_lock().is_err()
+    }
+
+    /// Runs what a test set to run before the write of a hold.
+    #[cfg(test)]
+    pub(super) fn run_before_store(&self) {
+        let hook = locked(&self.before_store).take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 

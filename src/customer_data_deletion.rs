@@ -15,8 +15,9 @@
 //! 5. The Review stage deletes what the Central Manager keeps, its device
 //!    identification data, its channels, its packet holds, its nodes and its
 //!    Clumit Endpoint rows among it, takes the customer out of the history of
-//!    the sensors' customers, and then tells `REview` that the customer's
-//!    endpoint data is deleted.
+//!    the sensors' customers, and then tells the agent manager which sensors'
+//!    packet holds changed, and `REview` that the customer's endpoint data is
+//!    deleted.
 //!
 //! The detection events it deletes are those stored for the customer, whatever
 //! their sensor. It deletes them before the endpoint rows. `REview` stores a
@@ -51,9 +52,9 @@
 //!   nothing records the node's host name any more, and stay. So do the
 //!   device identification rows kept per sensor, such as its cursors, of a
 //!   sensor on such a node that no site of the customer lists.
-//! - A sensor that moved to another customer is not asked to release the
-//!   packet holds of the deleted one. It keeps them until it was connected for
-//!   24 hours after it is next sent its list, which no longer has them.
+//! - A sensor that moved to another customer is sent its list of packet holds
+//!   without those of the deleted one, but is not asked to release them. It
+//!   keeps them until it was connected for 24 hours after that.
 //! - A module registered by hand, with no instance number, is removed from the
 //!   records only, and keeps running. Siro and `flared` are the exception,
 //!   below.
@@ -127,7 +128,8 @@ use crate::{
     graphql::{
         PacketHoldOperations, RoleGuard, TimeSeriesGenerationPoliciesLock,
         agent_lookup_key_service_token, data_store_in_use_message, data_stores_in_use, listed_rows,
-        operator_installs, store_failure::store_failure, timestamp::Timestamp,
+        operator_installs, store_failure::store_failure, tell_packet_holds_changed,
+        timestamp::Timestamp,
     },
 };
 
@@ -701,7 +703,7 @@ async fn request_deletion(
         check_data_stores_in_use(store, customer_id, true)?;
         check_siro_or_flared_on_customer_nodes(store, customer_id)?;
         let job = initial_job(&plan, timestamp_nanos()?);
-        persist_request(store, &job)?;
+        persist_request(store, task_manager.packet_hold_operations(), &job)?;
         plan
     };
 
@@ -916,7 +918,15 @@ fn already_deleted_refusal(
 ///
 /// The store refuses if the customer already has a job; the supervisor lock
 /// orders the requests, so that is an internal error here.
-fn persist_request(store: &RwLock<Store>, job: &CustomerDataDeletionJob) -> anyhow::Result<()> {
+///
+/// No change of `packet_holds` is between its check for a deletion and its
+/// write meanwhile.
+fn persist_request(
+    store: &RwLock<Store>,
+    packet_holds: &PacketHoldOperations,
+    job: &CustomerDataDeletionJob,
+) -> anyhow::Result<()> {
+    let _no_hold_is_written = packet_holds.block_deletion_start();
     let store = read_store(store)?;
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::PersistRequest, job.customer_id)?;
@@ -1370,8 +1380,9 @@ impl Supervisor {
     /// 3. Every listed Data Store deletes its data.
     /// 4. Its own Data Stores are uninstalled.
     /// 5. The Review stage deletes what the Central Manager keeps, when the
-    ///    plan has Review targets, and then tells the endpoint manager that
-    ///    the customer's endpoint data is deleted.
+    ///    plan has Review targets, and then tells the agent manager which
+    ///    sensors' packet holds changed, and the endpoint manager that the
+    ///    customer's endpoint data is deleted.
     ///
     /// A resumed job whose Review result is not `InProgress` was stopped; only
     /// the wait of stage 1 runs for it.
@@ -1432,6 +1443,7 @@ impl Supervisor {
                 Arc::clone(&self.store),
                 Arc::clone(&self.policies_lock),
                 Arc::clone(&self.packet_holds),
+                Arc::clone(&self.agent_manager),
                 Arc::clone(&self.endpoint_manager),
                 customer_id,
                 targets,

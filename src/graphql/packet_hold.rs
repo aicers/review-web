@@ -130,7 +130,7 @@ impl PacketHoldMutation {
     ///   further values for some reasons, which are listed below.
     /// - `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
     ///   unfinished, also while it is stopped, or started while the sensors
-    ///   were asked.
+    ///   were asked, whatever they answered.
     ///
     /// With `PACKET_HOLD_FAILED`, the `reason` of a sensor is one of these:
     ///
@@ -433,7 +433,7 @@ impl HoldChange {
         let stored = if failures.is_empty() {
             self.store_hold(id, addition)
         } else {
-            Err(hold_failed(&failures))
+            Err(self.refusal_of_failures(customer_id, &failures))
         };
         let hold = match stored {
             Ok(hold) => hold,
@@ -453,7 +453,7 @@ impl HoldChange {
                 return Err(refusal);
             }
         };
-        self.tell_changed(&hold.sensors).await;
+        tell_packet_holds_changed(&self.manager, &hold.sensors).await;
         self.log(&format!(
             "Packet hold {id} of customer {customer_id} has been added"
         ));
@@ -469,6 +469,7 @@ impl HoldChange {
     async fn remove(self, customer_id: u32, id: Uuid) -> Result<()> {
         let _guard = self.operations.lock(customer_id).await;
         let hold = {
+            let _no_deletion_starts = self.operations.block_deletion_start();
             let store = self.store();
             customer_deletion_guard::check_customers(&store, [customer_id])?;
             store
@@ -481,7 +482,7 @@ impl HoldChange {
         };
         let sensors: Vec<&str> = hold.sensors.iter().map(String::as_str).collect();
         self.release(id, &sensors).await;
-        self.tell_changed(&hold.sensors).await;
+        tell_packet_holds_changed(&self.manager, &hold.sensors).await;
         self.log(&format!(
             "Packet hold {id} of customer {customer_id} has been removed"
         ));
@@ -503,6 +504,19 @@ impl HoldChange {
         Ok(())
     }
 
+    /// Returns the refusal of an addition for which the sensors in `failures`
+    /// did not accept the hold: that a deletion of the customer's data started
+    /// while they were asked, or else which sensors failed.
+    fn refusal_of_failures(
+        &self,
+        customer_id: u32,
+        failures: &[(String, PacketHoldFailure)],
+    ) -> async_graphql::Error {
+        customer_deletion_guard::check_customers(&self.store(), [customer_id])
+            .err()
+            .unwrap_or_else(|| hold_failed(failures))
+    }
+
     /// Stores the hold of `addition`, which every sensor accepted as `id`.
     fn store_hold(&self, id: Uuid, addition: Addition) -> Result<database::PacketHold> {
         let customer_id = addition.customer_id;
@@ -515,10 +529,13 @@ impl HoldChange {
             marked_by: addition.account,
             marked_at: jiff::Timestamp::now(),
         };
+        // A deletion can start again only once the hold is stored. It removes
+        // the hold when it gets the lock of the customer.
+        let _no_deletion_starts = self.operations.block_deletion_start();
         let store = self.store();
-        // A deletion that starts after this check removes the hold, once it
-        // gets the lock this addition holds.
         customer_deletion_guard::check_customers(&store, [customer_id])?;
+        #[cfg(test)]
+        self.operations.run_before_store();
         store
             .packet_holds_map()
             .add(customer_id, &hold)
@@ -539,16 +556,6 @@ impl HoldChange {
         .await;
     }
 
-    /// Tells the manager that the holds of `sensors` changed. The change is
-    /// stored, so a failure is logged only.
-    async fn tell_changed(&self, sensors: &[String]) {
-        match timeout(ANSWER_TIMEOUT, self.manager.packet_holds_changed(sensors)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => error!("cannot send {sensors:?} their packet holds: {e:#}"),
-            Err(_) => error!("cannot send {sensors:?} their packet holds: it took too long"),
-        }
-    }
-
     fn store(&self) -> std::sync::RwLockReadGuard<'_, Store> {
         self.store
             .read()
@@ -561,6 +568,16 @@ impl HoldChange {
             role = self.role.map(tracing::field::debug),
             "{message}"
         );
+    }
+}
+
+/// Tells `manager` that the packet holds of `sensors` changed. The change is
+/// stored, so a failure is logged only.
+pub(crate) async fn tell_packet_holds_changed(manager: &SharedAgentManager, sensors: &[String]) {
+    match timeout(ANSWER_TIMEOUT, manager.packet_holds_changed(sensors)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => error!("cannot send {sensors:?} their packet holds: {e:#}"),
+        Err(_) => error!("cannot send {sensors:?} their packet holds: it took too long"),
     }
 }
 
