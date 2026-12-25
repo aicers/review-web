@@ -10,6 +10,7 @@ use super::*;
 pub(super) async fn run_review_worker_and_persist(
     store: Arc<RwLock<Store>>,
     policies_lock: Arc<TimeSeriesGenerationPoliciesLock>,
+    packet_holds: Arc<PacketHoldOperations>,
     endpoint_manager: SharedEndpointManager,
     customer_id: u32,
     targets: ReviewDeletionTargets,
@@ -22,7 +23,13 @@ pub(super) async fn run_review_worker_and_persist(
             tests::Stage::Worker,
             customer_id,
         )?;
-        delete_review_data(&worker_store, &policies_lock, customer_id, &targets)
+        delete_review_data(
+            &worker_store,
+            &policies_lock,
+            &packet_holds,
+            customer_id,
+            &targets,
+        )
     })
     .await;
     if let Ok(Ok(())) = outcome
@@ -67,22 +74,23 @@ pub(super) async fn run_review_worker_and_persist(
 /// without an instance number, registered by hand, is removed from the
 /// records only, and its removal is logged.
 ///
-/// It runs on a blocking worker: it waits for `policies_lock` there.
+/// It runs on a blocking worker: it waits for `policies_lock` there, and for
+/// the running changes of the customer's `packet_holds`.
 // The steps are one sequence of stages, each with its test checkpoint, and read best in order.
 #[allow(clippy::too_many_lines)]
 pub(super) fn delete_review_data(
     store_lock: &RwLock<Store>,
     policies_lock: &TimeSeriesGenerationPoliciesLock,
+    packet_holds: &PacketHoldOperations,
     customer_id: u32,
     targets: &ReviewDeletionTargets,
 ) -> anyhow::Result<()> {
     let store = read_store(store_lock)?;
     refuse_installed_modules(&store, &targets.node_ids)?;
-    // A detection event about an endpoint has the endpoint ID as its
-    // sensor. The IDs are read here, before the endpoint rows are deleted
-    // below, so a re-run after that misses only an endpoint the job does
-    // not list, whose detection events are already gone. The checkpoint's
-    // result is held until they are read, so its error names them too.
+    // The events are found by the customer stored with each. The sensors and
+    // the endpoints, whose IDs are the sensors of the events about them, are
+    // only named in an error. The checkpoint's result is held until they are
+    // read, so its error names them too.
     #[cfg(test)]
     let injected = tests::checkpoint(&store, tests::Stage::Events, customer_id);
     let mut event_sensors = targets.event_service_fqdns.clone();
@@ -97,7 +105,7 @@ pub(super) fn delete_review_data(
     injected.with_context(events_context)?;
     store
         .events()
-        .remove_by_sensors(&event_sensors)
+        .remove_by_customer(customer_id)
         .with_context(events_context)?;
     // The earlier stages uninstalled the customer's sensors, so the node
     // table no longer names them; their names are passed instead. This runs
@@ -184,6 +192,17 @@ pub(super) fn delete_review_data(
             &invalid_external_services,
         )?;
     }
+    // While a node of the customer gives a sensor name, the next write of the
+    // node would give the customer an entry again, so this runs once they are
+    // gone. The customer's time stays closed to the customers that get its
+    // sensors.
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::SensorCustomers, customer_id)
+        .with_context(|| format!("forgetting customer {customer_id} in the sensor history"))?;
+    store
+        .sensor_customers_map()
+        .forget_customer(customer_id)
+        .with_context(|| format!("forgetting customer {customer_id} in the sensor history"))?;
     // The history rows carry the customer id they were recorded under, so
     // this also removes those of the customer's nodes removed before the
     // deletion.
@@ -214,14 +233,28 @@ pub(super) fn delete_review_data(
     // `removeTimeSeriesGenerationPolicies` from finding a policy it checked
     // gone; it is taken before the store, as a removal takes it.
     drop(store);
-    let _policies = policies_lock.blocking_lock();
-    read_store(store_lock)?
-        .time_series_generation_policy_map()
-        .remove_customer_policies(customer_id)
-        .with_context(|| {
-            format!("deleting time series generation policies for customer {customer_id}")
-        })?;
-    Ok(())
+    {
+        let _policies = policies_lock.blocking_lock();
+        read_store(store_lock)?
+            .time_series_generation_policy_map()
+            .remove_customer_policies(customer_id)
+            .with_context(|| {
+                format!("deleting time series generation policies for customer {customer_id}")
+            })?;
+    }
+    // An addition that began before the deletion may still be asking sensors.
+    // With the lock, it has stored its hold or given up, and any later one is
+    // refused while this deletion is unfinished. The lock is taken before the
+    // store, as an addition takes it.
+    let _holds = packet_holds.blocking_lock(customer_id);
+    let store = read_store(store_lock)?;
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::PacketHolds, customer_id)
+        .with_context(|| format!("deleting packet holds for customer {customer_id}"))?;
+    store
+        .packet_holds_map()
+        .remove_all(customer_id)
+        .with_context(|| format!("deleting packet holds for customer {customer_id}"))
 }
 
 /// Returns the endpoint IDs of customer `customer_id` a deletion deletes the

@@ -4,14 +4,11 @@
 use std::fmt::Write as _;
 
 use async_graphql::{Context, ID, Result, SimpleObject};
-use review_database::{
-    TriagePolicyInput as DbTriagePolicyInput,
-    event::{ArrivalKey, EventFilter},
-};
+use review_database::{TriagePolicyInput as DbTriagePolicyInput, event::ArrivalKey};
 use tracing::error;
 
 use super::{
-    DEFAULT_CONNECTION_SIZE, EventTriagePolicyInput, convert_event_triage_policies,
+    DEFAULT_CONNECTION_SIZE, EventTriagePolicyInput, SensorFilter, convert_event_triage_policies,
     detection::DetectionEvent, readable_event,
 };
 use crate::{
@@ -68,25 +65,10 @@ pub(super) fn load_by_arrival(
     let sensors = customer_event_sensors(&store, id)?
         .into_iter()
         .collect::<Vec<_>>();
-    let policy_sensors = store.time_series_policy_sensors()?;
-    let filter = EventFilter::new(
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some((sensors, policy_sensors)),
-        None,
-        None,
-        None,
-    );
+    let filter = SensorFilter::new(&store, sensors)?;
     let page = store
         .events()
-        .read_by_arrival(&filter, after, first, MAX_ARRIVAL_SCAN)
+        .read_by_arrival(&filter.stored, after, first, MAX_ARRIVAL_SCAN)
         .map_err(|e| {
             error_with_caller!(ctx, "Failed to read events by arrival: {e:#}");
             async_graphql::Error::new("failed to read events")
@@ -95,6 +77,7 @@ pub(super) fn load_by_arrival(
     let events = page
         .events
         .into_iter()
+        .filter(|(_, record)| filter.policies.select(record.event()))
         .map(|(key, record)| {
             let scores = scores_of(&record, &policies);
             DetectionEvent::with_triage_scores(key, record, scores)

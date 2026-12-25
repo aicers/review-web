@@ -48,6 +48,7 @@ async fn a_failed_policy_removal_fails_the_review_stage_naming_it() {
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
         endpoints(),
         1,
         targets,
@@ -81,6 +82,7 @@ async fn the_review_stage_refuses_while_a_numbered_row_remains() {
     let targets = restore_review_targets(&test_store.store, 7, &[A.to_string()]).unwrap();
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
+        Arc::default(),
         Arc::default(),
         endpoints(),
         7,
@@ -261,6 +263,7 @@ async fn a_failed_endpoint_deletion_fails_the_review_stage_without_telling_revie
     let notified = Arc::new(RecordingEndpointManager::with_store(&test_store.store));
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
+        Arc::default(),
         Arc::default(),
         notified.clone(),
         7,

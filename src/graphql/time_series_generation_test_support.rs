@@ -201,6 +201,8 @@ pub(super) fn policy_value(id: u32, sensors: &[&str]) -> TimeSeriesGenerationPol
         assignee: None,
         data_store: None,
         creation_time: jiff::Timestamp::UNIX_EPOCH,
+        site: String::new(),
+        site_history: Vec::new(),
     }
 }
 
@@ -279,6 +281,7 @@ pub(super) fn insert_policy_of(
             sensors: sensors.iter().map(ToString::to_string).collect(),
             time_series_type,
             customer_id,
+            site: None,
         })
         .expect("insert policy")
 }

@@ -637,7 +637,7 @@ fn config_refusal(refusal: &DaiConfigError) -> async_graphql::Error {
         } => "invalid hostObservationKinds".into(),
         DaiConfigError::StaleRevision { stored } => stale_revision(*stored),
         DaiConfigError::UnknownEndpoint { .. } => host::unknown_endpoint(),
-        DaiConfigError::PolicyWouldSpanSites { policies } => {
+        DaiConfigError::PoliciesLoseSensors { policies } => {
             site_change_breaks_policy(refusal.to_string(), policies)
         }
         refusal => refusal.to_string().into(),
@@ -679,9 +679,17 @@ pub(super) fn coded(message: String, code: &'static str) -> async_graphql::Error
 /// The `sites` extension lists one `{ site, sensors }` per site, in token
 /// order, its sensors sorted.
 pub(super) fn sensors_span_sites(
-    message: String,
+    customer_id: u32,
     sites: &[(String, Vec<String>)],
 ) -> async_graphql::Error {
+    let listed = sites
+        .iter()
+        .map(|(site, sensors)| format!("{site} ({})", sensors.join(", ")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message = format!(
+        "the sensors of the policy are in more than one site of customer {customer_id}: {listed}"
+    );
     let mut sites = sites.to_vec();
     sites.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let sites: Vec<Value> = sites

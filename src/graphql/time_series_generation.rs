@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -551,6 +551,33 @@ fn check_sensor_names(store: &Store, sensors: &[String], customer_id: u32) -> Re
     }
 }
 
+/// Refuses `sensors` that are in two sites of customer `customer_id` under
+/// the site assignment in effect.
+///
+/// review-database checks a policy only against the sites as stored, which
+/// include a change scheduled for the next 5-minute boundary.
+fn check_sites_in_effect(store: &Store, sensors: &[String], customer_id: u32) -> Result<()> {
+    const READING: &str = "cannot read the sites of a time series generation policy";
+
+    let now = i64::try_from(jiff::Timestamp::now().as_nanosecond())
+        .map_err(|_| "the current time is outside the supported range")?;
+    let mut sites = BTreeMap::<String, Vec<String>>::new();
+    for sensor in sensors {
+        // A customer without a site has every sensor in the default one.
+        if let Some(site) = store
+            .dai_sensor_site(customer_id, sensor, now)
+            .map_err(|e| store_failure(READING, &e))?
+        {
+            sites.entry(site).or_default().push(sensor.clone());
+        }
+    }
+    if sites.len() > 1 {
+        let sites: Vec<_> = sites.into_iter().collect();
+        return Err(sensors_span_sites(customer_id, &sites));
+    }
+    Ok(())
+}
+
 /// Lists `uses` for an error message.
 fn list_uses(uses: &[PolicyUse]) -> String {
     uses.iter()
@@ -571,11 +598,17 @@ fn policy_refusal(error: &anyhow::Error) -> async_graphql::Error {
         Some(TimeSeriesGenerationPolicyError::NotFound { .. }) => NO_SUCH_POLICY.into(),
         Some(TimeSeriesGenerationPolicyError::SpecFixed { .. }) => SPEC_FIXED.into(),
         Some(TimeSeriesGenerationPolicyError::Draft { .. }) => FIX_BEFORE_ASSIGNING.into(),
-        Some(refusal @ TimeSeriesGenerationPolicyError::SensorsSpanSites { sites, .. }) => {
-            sensors_span_sites(refusal.to_string(), sites)
+        Some(TimeSeriesGenerationPolicyError::SiteRequired { customer_id, sites }) => {
+            sensors_span_sites(*customer_id, sites)
         }
+        // These have no answer of their own yet.
+        Some(
+            TimeSeriesGenerationPolicyError::Changed { .. }
+            | TimeSeriesGenerationPolicyError::EmptyName
+            | TimeSeriesGenerationPolicyError::NameTaken { .. },
+        )
+        | None => store_failure("cannot write a time series generation policy", error),
         Some(refusal) => refusal.to_string().into(),
-        None => store_failure("cannot write a time series generation policy", error),
     }
 }
 
@@ -750,6 +783,7 @@ impl TimeSeriesGenerationPolicyInput {
             dst_ip: self.dst_ip.map(|ip| ip.0),
             sensors: self.sensors,
             time_series_type,
+            site: None,
         }
     }
 }
@@ -1008,6 +1042,7 @@ impl TimeSeriesGenerationPolicyMutation {
         let store = crate::graphql::get_store(ctx)?;
         customer_deletion_guard::check_customers(&store, [customer_id])?;
         check_sensor_names(&store, &sensors, customer_id)?;
+        check_sites_in_effect(&store, &sensors, customer_id)?;
         let id = store
             .time_series_generation_policy_map()
             .insert(NewTimeSeriesGenerationPolicy {
@@ -1025,6 +1060,7 @@ impl TimeSeriesGenerationPolicyMutation {
                 sensors,
                 time_series_type: None,
                 customer_id,
+                site: None,
             })
             .map_err(|e| policy_refusal(&e))?;
         Ok(ID(id.to_string()))
@@ -1066,6 +1102,7 @@ impl TimeSeriesGenerationPolicyMutation {
         let store = crate::graphql::get_store(ctx)?;
         customer_deletion_guard::check_customers(&store, [customer_id])?;
         check_sensor_names(&store, &sensors, customer_id)?;
+        check_sites_in_effect(&store, &sensors, customer_id)?;
         let StringNumber(version) = time_series_type.version;
         let Some(catalog) = review_database::time_series_type(&time_series_type.id)
             .filter(|catalog| catalog.version == version)
@@ -1096,6 +1133,7 @@ impl TimeSeriesGenerationPolicyMutation {
                     version: catalog.version,
                 }),
                 customer_id,
+                site: None,
             })
             .map_err(|e| policy_refusal(&e))?;
         Ok(ID(id.to_string()))
@@ -1223,6 +1261,7 @@ impl TimeSeriesGenerationPolicyMutation {
         customer_deletion_guard::check_customers(&store, [stored.customer_id])?;
         if stored.state == PolicyState::Draft {
             check_sensor_names(&store, &new.sensors, stored.customer_id)?;
+            check_sites_in_effect(&store, &new.sensors, stored.customer_id)?;
         }
 
         let old = old.into_update(stored.time_series_type.clone());
@@ -1343,7 +1382,7 @@ mod tests {
         SharedAgentManager, TestSchema,
         logging_test_support::CapturedEvents,
         model_test_support::{TestModel, insert_engine_node},
-        store_failure::test_support::{answered, assert_store_failure},
+        store_failure::test_support::{answered, assert_fixed_answer, assert_store_failure},
         time_series_generation_test_support::{
             Deliveries, DeliveryRecorder, NO_DELIVERIES, data_store_name, insert_generator_node,
             insert_internal_network, insert_policy, sensor_name, store_networks, use_policy,
@@ -1372,6 +1411,21 @@ mod tests {
             &events,
             "cannot write a time series generation policy: writing the policy of bob",
         );
+    }
+
+    /// The refusals the store gives a type since 0.104.0 are still answered
+    /// as the untyped errors they were.
+    #[test]
+    fn a_refused_name_and_a_changed_policy_are_answered_with_the_fixed_text() {
+        for refusal in [
+            Refusal::Changed { id: 1 },
+            Refusal::EmptyName,
+            Refusal::NameTaken {
+                name: "taken".to_string(),
+            },
+        ] {
+            assert_fixed_answer(&answered(policy_refusal(&refusal.into())));
+        }
     }
 
     #[test]
@@ -1440,13 +1494,15 @@ mod tests {
             assert!(error.extensions.is_none(), "{error:?}");
         }
 
-        let refusal = Refusal::SensorsSpanSites {
+        let refusal = Refusal::SiteRequired {
             customer_id: 1,
             sites: vec![("s1".to_string(), vec!["b".to_string(), "a".to_string()])],
         };
-        let message = refusal.to_string();
         let error = policy_refusal(&refusal.into());
-        assert_eq!(error.message, message);
+        assert_eq!(
+            error.message,
+            "the sensors of the policy are in more than one site of customer 1: s1 (b, a)"
+        );
         assert_json_eq!(
             serde_json::to_value(&error.extensions).unwrap(),
             serde_json::json!({
@@ -2206,24 +2262,27 @@ mod tests {
             vec![
                 (
                     store
-                        .create_dai_site(1, "Seoul", std::slice::from_ref(&sensor_a))
+                        .create_dai_site(1, "Seoul", std::slice::from_ref(&sensor_a), &[])
                         .unwrap(),
                     vec![sensor_a.clone()],
                 ),
                 (
                     store
-                        .create_dai_site(1, "Busan", std::slice::from_ref(&sensor_c))
+                        .create_dai_site(1, "Busan", std::slice::from_ref(&sensor_c), &[])
                         .unwrap(),
                     vec![sensor_c.clone()],
                 ),
             ]
         };
         sites.sort_unstable();
-        let refusal = review_database::TimeSeriesGenerationPolicyError::SensorsSpanSites {
-            customer_id: 1,
-            sites,
-        }
-        .to_string();
+        let sites: Vec<String> = sites
+            .into_iter()
+            .map(|(site, sensors)| format!("{site} ({})", sensors.join(", ")))
+            .collect();
+        let refusal = format!(
+            "the sensors of the policy are in more than one site of customer 1: {}",
+            sites.join(", ")
+        );
 
         for mutation in [
             insert_mutation(1, "custom", &[&sensor_a, &sensor_c]),

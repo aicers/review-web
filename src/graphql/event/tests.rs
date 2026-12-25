@@ -2229,11 +2229,12 @@ mod event_sensor_names {
 /// of its own customer.
 mod directions_by_customer {
     use review_database::{
-        Agent, AgentKind, AgentStatus, HostNetworkGroup, Lifecycle, Node, NodeProfile,
-        OwnedNetwork, Store, event::NetworkType,
+        Agent, AgentKind, AgentStatus, DetectionEventStamp, HostNetworkGroup, Lifecycle, Node,
+        NodeProfile, OwnedNetwork, Store, event::NetworkType,
     };
 
     use super::*;
+    use crate::graphql::event_test_support::stamp;
 
     const SENSOR_A: &str = "piglet.a.example.com";
     const SENSOR_B: &str = "piglet.b.example.com";
@@ -2360,6 +2361,47 @@ mod directions_by_customer {
         assert_eq!(
             sensors_matching(&schema, "OUTBOUND, INBOUND, INTERNAL").await,
             vec![SENSOR_A]
+        );
+    }
+
+    /// The direction goes by the networks of the customer the sensor belongs
+    /// to, whichever customer the event is stored for.
+    #[tokio::test]
+    async fn the_customer_stored_with_an_event_does_not_decide_its_direction() {
+        let schema = TestSchema::new().await;
+        seed(&schema);
+        {
+            let store = schema.store();
+            let mut event = event_message_with_category(
+                utc_micro(2018, 1, 5, 0, 0, 0, 0),
+                Ipv4Addr::new(10, 1, 1, 1).into(),
+                Ipv4Addr::new(8, 8, 8, 8).into(),
+                None,
+                SENSOR_A,
+            );
+            let stamp = DetectionEventStamp {
+                customer_id: 2,
+                ..stamp()
+            };
+            store.events().put(&event, &stamp).unwrap();
+            // Stored for customer 1, which has the networks.
+            event.time = utc_micro(2018, 1, 6, 0, 0, 0, 0);
+            event.sensor = None;
+            store.events().put_event(&event).unwrap();
+        }
+        assert_eq!(
+            sensors_matching(&schema, "OUTBOUND, INBOUND, INTERNAL").await,
+            vec![SENSOR_A, SENSOR_A]
+        );
+        let res = schema
+            .execute_as_system_admin(
+                "{ eventCountsByDetectionModel(filter: { directions: [OUTBOUND] }, first: 10) { \
+                    counts } }",
+            )
+            .await;
+        assert_eq!(
+            res.data.to_string(),
+            "{eventCountsByDetectionModel: {counts: [2]}}"
         );
     }
 
@@ -4669,6 +4711,7 @@ mod detection_event {
                     node_id: 9,
                     agent_key: "unsupervised".to_string(),
                 },
+                customer_id: 1,
                 clustering_model_id: Some(u32::MAX),
                 trained_at: Some(trained_at),
                 installed_version: Some("1.2.3".to_string()),
@@ -6603,6 +6646,65 @@ mod time_series_events {
             .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![2]))
             .await;
         assert_eq!(res.data.to_string(), r"{event: null}");
+    }
+
+    /// A policy's sensor that moved to another customer selects the policy's
+    /// events for neither customer: the policy's customer still finds them
+    /// through its other sensor, and the sensor's new customer does not.
+    #[tokio::test]
+    async fn a_sensor_that_moved_does_not_select_the_policys_events_for_its_new_customer() {
+        let f = seed().await;
+        {
+            let store = f.schema.store();
+            let mut nodes = store.node_map();
+            let (node, _, _) = nodes.get_by_id(f.second_node).unwrap().unwrap();
+            let old = review_database::NodeUpdate::from(node.clone());
+            let mut new = review_database::NodeUpdate::from(node);
+            new.profile.as_mut().unwrap().customer_id = 2;
+            nodes.update(f.second_node, &old, &new).unwrap();
+        }
+        let both = vec![at(0).to_string(), at(1).to_string()];
+        let counts = "{ eventCountsByDetectionModel(filter: {}, first: 10) { counts } }";
+        let event = format!(
+            "{{ event(id: \"{}\") {{ ... on DetectionEvent {{ time }} }} }}",
+            f.first
+        );
+        for (customer, expected) in [(1, both), (2, Vec::new())] {
+            let run = async |query: &str| {
+                let res = f
+                    .schema
+                    .execute_as_scoped_user(query, Role::SecurityMonitor, Some(vec![customer]))
+                    .await;
+                assert!(res.errors.is_empty(), "{:?}", res.errors);
+                res
+            };
+            let selected = !expected.is_empty();
+            assert_eq!(times(run(&list("")).await), expected);
+            let data = run(counts).await.data.into_json().unwrap();
+            assert_eq!(
+                data["eventCountsByDetectionModel"]["counts"],
+                if selected { json!([2]) } else { json!([]) }
+            );
+            let data = run(&event).await.data.into_json().unwrap();
+            assert_eq!(data["event"].is_null(), !selected);
+            let arrival = format!(
+                "{{ detectionEventsByArrival(customerId: \"{customer}\") {{ events {{ id }} }} }}"
+            );
+            let data = run(&arrival).await.data.into_json().unwrap();
+            assert_eq!(
+                data["detectionEventsByArrival"]["events"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                if selected { 2 } else { 0 }
+            );
+        }
+        // Naming the moved sensor finds its own events only.
+        let res = f
+            .schema
+            .execute_as_system_admin(&list(&format!("sensors: [\"{}\"]", f.second_node)))
+            .await;
+        assert_eq!(times(res), Vec::<String>::new());
     }
 
     mod details;

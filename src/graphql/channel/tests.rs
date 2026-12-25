@@ -1,6 +1,12 @@
+use std::sync::{
+    Arc, Mutex, OnceLock, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
+
 use async_graphql::Response;
 use review_database::{
     Agent, AgentKind, AgentStatus, ChannelFields, ChannelSegment, Lifecycle, Node, NodeProfile,
+    Store,
 };
 use serde_json::{Value, json};
 
@@ -19,21 +25,57 @@ const B: &str = "piglet.b.example.com";
 /// A sensor of customer 2.
 const C: &str = "piglet.c.example.com";
 
+/// The sensors the manager was told of, and the channels of customer 1 then,
+/// each as its name and `store_all`.
+type RulesChange = (Vec<String>, Vec<(String, Option<bool>)>);
+
+/// Records of which sensors it is told that their storage rules changed.
+#[derive(Default)]
+struct RulesRecorder {
+    store: OnceLock<Arc<RwLock<Store>>>,
+    changes: Mutex<Vec<RulesChange>>,
+    fails: AtomicBool,
+}
+
+impl_test_agent_manager! { RulesRecorder {
+    async fn packet_storage_rules_changed(&self, sensors: &[String]) -> Result<(), anyhow::Error> {
+        let stored = self.store.get().unwrap().read().unwrap().channels_map().list(1).unwrap();
+        self.changes.lock().unwrap().push((
+            sensors.to_vec(),
+            stored
+                .into_iter()
+                .map(|channel| (channel.name, channel.store_all))
+                .collect(),
+        ));
+        if self.fails.load(Ordering::SeqCst) {
+            anyhow::bail!("cannot start sending");
+        }
+        Ok(())
+    }
+} }
+
 /// A schema whose customer 1 has the sensors [`A`] and [`B`], and customer 2
 /// the sensor [`C`].
 struct Fixture {
     schema: TestSchema,
+    manager: Arc<RulesRecorder>,
     /// The ID of the node of [`A`].
     node_a: u32,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        let schema = TestSchema::new().await;
+        let manager = Arc::new(RulesRecorder::default());
+        let schema = TestSchema::new_with_params(manager.clone(), None).await;
+        manager.store.set(Arc::clone(&schema.store)).ok().unwrap();
         let node_a = put_node(&schema, "a", Some(1), None);
         put_node(&schema, "b", Some(1), None);
         put_node(&schema, "c", Some(2), None);
-        Self { schema, node_a }
+        Self {
+            schema,
+            manager,
+            node_a,
+        }
     }
 
     async fn admin(&self, query: &str) -> Response {
@@ -67,6 +109,12 @@ impl Fixture {
     async fn assert_updated(&self, mutation: &str, id: &str) {
         let answer = data(self.admin(mutation).await);
         assert_eq!(answer, json!({ "updateChannel": id }), "{mutation}");
+    }
+
+    /// Returns the changes the manager was told of since the last time it was
+    /// asked.
+    fn rules_changes(&self) -> Vec<RulesChange> {
+        std::mem::take(&mut self.manager.changes.lock().unwrap())
     }
 
     fn remove_node(&self, id: u32) {
@@ -127,6 +175,12 @@ fn channel(name: &str, segment: &str, members: &[String]) -> String {
 /// Returns a channel literal with the segment `UNSPECIFIED`.
 fn plain(name: &str, members: &[String]) -> String {
     channel(name, "UNSPECIFIED", members)
+}
+
+/// Returns the channel literal `channel` with `storeAll: <store_all>`.
+fn storing(channel: &str, store_all: &str) -> String {
+    let fields = channel.strip_suffix('}').unwrap();
+    format!("{fields}, storeAll: {store_all} }}")
 }
 
 fn list(customer_id: u32) -> String {
@@ -687,6 +741,7 @@ async fn a_channel_written_to_the_table_directly_reads_and_updates() {
         .add(
             1,
             &ChannelFields {
+                store_all: None,
                 name: "line".to_string(),
                 segment: ChannelSegment::Encrypted,
                 members: vec![review_database::ChannelMember {
@@ -703,4 +758,132 @@ async fn a_channel_written_to_the_table_directly_reads_and_updates() {
     let new = channel("renamed", "DECRYPTED", &members);
     test.assert_updated(&update(1, &id, &old, &new), &id).await;
     assert_eq!(test.channels(1).await[0]["name"], "renamed");
+}
+
+#[tokio::test]
+async fn store_all_is_returned_as_it_was_given_and_compared_with_the_rest() {
+    async fn store_all(test: &Fixture) -> Value {
+        let query = r#"{ channels(customerId: "1") { storeAll } }"#;
+        data(test.admin(query).await)["channels"][0]["storeAll"].take()
+    }
+
+    let line = plain("line", &[member(A, PORT, "null")]);
+    for given in ["null", "true", "false"] {
+        let test = Fixture::new().await;
+        let given_line = storing(&line, given);
+        let id = test.insert(&given_line).await;
+        assert_eq!(store_all(&test).await.to_string(), given);
+
+        // An `old` that leaves it out says that it is null.
+        let kept = storing(&line, "true");
+        if given == "null" {
+            test.assert_updated(&update(1, &id, &line, &given_line), &id)
+                .await;
+        } else {
+            test.assert_refused(&update(1, &id, &line, &kept), code("CHANNEL_CHANGED"))
+                .await;
+        }
+        let mut stored = given;
+        for new in ["true", "false", "null", "true", "null", "false"] {
+            for outdated in ["null", "true", "false"]
+                .iter()
+                .filter(|old| **old != stored)
+            {
+                test.assert_refused(
+                    &update(1, &id, &storing(&line, outdated), &storing(&line, new)),
+                    code("CHANNEL_CHANGED"),
+                )
+                .await;
+            }
+            let change = update(1, &id, &storing(&line, stored), &storing(&line, new));
+            test.assert_updated(&change, &id).await;
+            assert_eq!(store_all(&test).await.to_string(), new);
+            stored = new;
+        }
+        // Leaving it out of `new` stores null.
+        test.assert_updated(&update(1, &id, &storing(&line, stored), &line), &id)
+            .await;
+        assert_eq!(store_all(&test).await, Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn the_manager_is_told_of_the_sensors_whose_rules_a_change_can_affect() {
+    let test = Fixture::new().await;
+    let told = |sensors: &[&str], stored: &[(&str, Option<bool>)]| {
+        vec![(
+            sensors.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            stored
+                .iter()
+                .map(|(name, store_all)| ((*name).to_string(), *store_all))
+                .collect::<Vec<_>>(),
+        )]
+    };
+    let on_a = [member(A, PORT, "null"), member(A, PORT, "7")];
+    let on_both = [on_a[1].clone(), member(B, PORT, "null"), on_a[0].clone()];
+    let on_b = [member(B, PORT, "null")];
+    let reordered = [on_a[1].clone(), on_a[0].clone()];
+
+    // Each sensor once, after the write.
+    let line = plain("line", &on_a);
+    let id = test.insert(&line).await;
+    assert_eq!(test.rules_changes(), told(&[A], &[("line", None)]));
+
+    let mut old = line;
+    for (new, sensors) in [
+        // Only the name, only the segment, nothing, and only the order.
+        (plain("renamed", &on_a), None),
+        (channel("renamed", "ENCRYPTED", &on_a), None),
+        (channel("renamed", "ENCRYPTED", &on_a), None),
+        (channel("renamed", "ENCRYPTED", &reordered), None),
+        // A member more, another one instead, one less, and `storeAll`.
+        (plain("line", &on_both), Some(&[A, B][..])),
+        (plain("line", &on_b), Some(&[A, B])),
+        (storing(&plain("line", &on_b), "false"), Some(&[B])),
+        (storing(&plain("line", &on_b), "true"), Some(&[B])),
+        (storing(&plain("line", &on_a), "true"), Some(&[A, B])),
+        (plain("line", &on_a), Some(&[A])),
+        (plain("line", &[]), Some(&[A])),
+        // No sensor has a rule of a channel without members.
+        (storing(&plain("line", &[]), "true"), None),
+        (storing(&plain("line", &on_b), "true"), Some(&[B])),
+    ] {
+        test.assert_updated(&update(1, &id, &old, &new), &id).await;
+        let changes: Vec<_> = test
+            .rules_changes()
+            .into_iter()
+            .map(|(sensors, _)| sensors)
+            .collect();
+        let expected: Vec<Vec<&str>> = sensors.into_iter().map(<[&str]>::to_vec).collect();
+        assert_eq!(changes, expected, "{new}");
+        old = new;
+    }
+
+    // A refused change tells nothing, and one the manager fails at succeeds.
+    test.assert_refused(
+        &update(1, &id, &plain("line", &on_a), &plain("line", &on_b)),
+        code("CHANNEL_CHANGED"),
+    )
+    .await;
+    test.assert_refused(&remove(1, "77"), code("CHANNEL_NOT_FOUND"))
+        .await;
+    assert_eq!(test.rules_changes(), []);
+    test.manager.fails.store(true, Ordering::SeqCst);
+    data(test.admin(&remove(1, &id)).await);
+    assert_eq!(test.rules_changes(), told(&[B], &[]));
+
+    let empty = test.insert(&plain("empty", &[])).await;
+    data(test.admin(&remove(1, &empty)).await);
+    assert_eq!(test.rules_changes(), []);
+}
+
+/// A manager written before it had the method has only its default, which
+/// fails.
+#[tokio::test]
+async fn a_channel_changes_with_a_manager_without_support() {
+    let schema = TestSchema::new().await;
+    put_node(&schema, "a", Some(1), None);
+    let line = plain("line", &[member(A, PORT, "null")]);
+    let id = inserted(schema.execute_as_system_admin(&insert(1, &line)).await);
+    data(schema.execute_as_system_admin(&remove(1, &id)).await);
 }

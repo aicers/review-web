@@ -293,7 +293,7 @@ async fn a_fixed_ip_without_a_site_is_at_the_one_site_in_use() {
     {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
-        store.create_dai_site(CUSTOMER, "North", &[b]).unwrap();
+        store.create_dai_site(CUSTOMER, "North", &[b], &[]).unwrap();
     }
     let value = data(
         &schema,

@@ -1,0 +1,237 @@
+//! The deletion of a customer's packet holds and of its entries in the history
+//! of the sensors' customers.
+
+use super::*;
+
+const HOST: &str = "one.example";
+const SENSOR: &str = "piglet.one.example";
+
+/// Returns since when [`SENSOR`] is registered, and whether any time of it
+/// belongs to customer `customer_id`.
+fn history(store: &Store, customer_id: u32) -> (Option<i64>, bool) {
+    let owned = store
+        .sensor_customers_map()
+        .parts(customer_id, SENSOR, 0..i64::MAX)
+        .unwrap();
+    (owned.registered_since, !owned.parts.is_empty())
+}
+
+/// Stores the Review stage's job of customer 1, whose node is on [`HOST`].
+fn put_review_job(test_store: &TestStore) {
+    put_job(
+        &test_store.store,
+        1,
+        vec![pending_result(CustomerDataDeletionService::Review, &[HOST])],
+    );
+}
+
+async fn run_review_stage(test_store: &TestStore, operations: &Arc<PacketHoldOperations>) {
+    let targets = restore_review_targets(&test_store.store, 1, &[HOST.into()]).unwrap();
+    run_review_worker_and_persist(
+        Arc::clone(&test_store.store),
+        Arc::default(),
+        Arc::clone(operations),
+        endpoints(),
+        1,
+        targets,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_failure_at_either_step_names_it_and_a_retry_completes_the_deletion() {
+    for (fail_stage, context) in [
+        (
+            Stage::SensorCustomers,
+            "forgetting customer 1 in the sensor history",
+        ),
+        (Stage::PacketHolds, "deleting packet holds for customer 1"),
+    ] {
+        let test_store = TestStore::new();
+        let node = put_active_node(&test_store, 1, HOST);
+        put_packet_holds(&test_store, 1);
+        put_packet_holds(&test_store, 2);
+        put_review_job(&test_store);
+        let (registered, others) = {
+            let store = read_store(&test_store.store).unwrap();
+            let (registered, owned) = history(&store, 1);
+            assert!(registered.is_some() && owned);
+            (registered, packet_holds(&store, 2))
+        };
+        let hook = HookGuard::install(
+            &test_store.store,
+            Arc::new(move |stage, _| {
+                if stage == fail_stage {
+                    bail!("injected RocksDB boundary error");
+                }
+                Ok(())
+            }),
+        );
+        run_review_stage(&test_store, &Arc::default()).await;
+        drop(hook);
+
+        let failed = review_result(&test_store.store, 1);
+        assert_eq!(failed.status, CustomerDataDeletionStatus::Failed);
+        let error = failed.error.unwrap();
+        assert!(error.contains(context), "{error}");
+        assert!(error.contains("injected RocksDB boundary error"), "{error}");
+        {
+            let store = read_store(&test_store.store).unwrap();
+            // The customer is forgotten once its nodes are gone.
+            assert!(store.node_map().get_by_id(node).unwrap().is_none());
+            assert_eq!(history(&store, 1).1, fail_stage == Stage::SensorCustomers);
+            // Removing the holds is the last step.
+            assert_eq!(packet_holds(&store, 1).len(), 2);
+        }
+
+        assert_eq!(delete_customer_data(&test_store, 1).await, "ACCEPTED");
+        assert_eq!(
+            review_result(&test_store.store, 1).status,
+            CustomerDataDeletionStatus::Succeeded
+        );
+        let store = read_store(&test_store.store).unwrap();
+        assert_eq!(packet_holds(&store, 1), []);
+        assert_eq!(packet_holds(&store, 2), others);
+        // The time is not unregistered: it stays closed to others.
+        assert_eq!(history(&store, 1), (registered, false));
+        drop(store);
+
+        put_active_node(&test_store, 2, HOST);
+        let store = read_store(&test_store.store).unwrap();
+        let moved = store
+            .sensor_customers_map()
+            .parts(2, SENSOR, 0..i64::MAX)
+            .unwrap();
+        assert_eq!(moved.registered_since, registered);
+        assert_eq!(moved.parts.len(), 1);
+        assert!(moved.parts.first().map(|part| part.start) > registered);
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_without_holds_succeeds_and_can_run_again() {
+    let test_store = TestStore::new();
+    put_active_node(&test_store, 1, HOST);
+    for _ in 0..2 {
+        put_review_job(&test_store);
+        run_review_stage(&test_store, &Arc::default()).await;
+        assert_eq!(
+            review_result(&test_store.store, 1).status,
+            CustomerDataDeletionStatus::Succeeded
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_that_failed_at_the_holds_is_resumed_after_a_restart() {
+    let test_store = TestStore::new();
+    put_active_node(&test_store, 1, HOST);
+    put_packet_holds(&test_store, 1);
+    put_packet_holds(&test_store, 2);
+    put_review_job(&test_store);
+    let hook = HookGuard::install(
+        &test_store.store,
+        Arc::new(|stage, _| {
+            if matches!(stage, Stage::PacketHolds | Stage::PersistTerminal) {
+                bail!("injected RocksDB boundary error");
+            }
+            Ok(())
+        }),
+    );
+    // The result cannot be recorded either, so the job stays in progress, as
+    // when the server stops here.
+    run_review_stage(&test_store, &Arc::default()).await;
+    drop(hook);
+    assert_eq!(
+        review_result(&test_store.store, 1).status,
+        CustomerDataDeletionStatus::InProgress
+    );
+    assert_eq!(
+        packet_holds(&read_store(&test_store.store).unwrap(), 1).len(),
+        2
+    );
+
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    assert_eq!(recover_and_start(&test_store.store, &manager).await, []);
+    wait_for_recovery(&manager).await;
+    assert_eq!(
+        review_result(&test_store.store, 1).status,
+        CustomerDataDeletionStatus::Succeeded
+    );
+    let store = read_store(&test_store.store).unwrap();
+    assert_eq!(packet_holds(&store, 1), []);
+    assert_eq!(packet_holds(&store, 2).len(), 2);
+}
+
+/// An addition holds the lock of its customer from its checks until its hold
+/// is stored or given up, so the deletion removes the holds only after that.
+#[tokio::test]
+async fn the_holds_are_removed_after_a_running_addition_is_done() {
+    let test_store = TestStore::new();
+    let node = put_active_node(&test_store, 1, HOST);
+    put_review_job(&test_store);
+    let operations = Arc::new(PacketHoldOperations::default());
+    // An operation of another customer does not hold the deletion up.
+    let _other = operations.lock(2).await;
+    let addition = operations.lock(1).await;
+
+    let worker = {
+        let store = Arc::clone(&test_store.store);
+        let operations = Arc::clone(&operations);
+        let targets = restore_review_targets(&store, 1, &[HOST.into()]).unwrap();
+        tokio::spawn(run_review_worker_and_persist(
+            store,
+            Arc::default(),
+            operations,
+            endpoints(),
+            1,
+            targets,
+        ))
+    };
+    while operations.users(1) < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        read_store(&test_store.store)
+            .unwrap()
+            .node_map()
+            .get_by_id(node)
+            .unwrap()
+            .is_none()
+    );
+    // The deletion waits for the lock without holding the store.
+    drop(test_store.store.write().unwrap());
+    put_packet_holds(&test_store, 1);
+    assert!(!worker.is_finished());
+    drop(addition);
+    worker.await.unwrap();
+
+    assert_eq!(operations.users(1), 0);
+    assert_eq!(
+        review_result(&test_store.store, 1).status,
+        CustomerDataDeletionStatus::Succeeded
+    );
+    assert_eq!(packet_holds(&read_store(&test_store.store).unwrap(), 1), []);
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_running_change_of_holds() {
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (gate, done) = (Arc::clone(&gate), Arc::clone(&done));
+        let mut change = std::pin::pin!(manager.packet_hold_operations().run(async move {
+            _ = gate.acquire().await.unwrap();
+            done.store(true, Ordering::SeqCst);
+        }));
+        // The caller goes away after the change has started.
+        assert!(futures::poll!(change.as_mut()).is_pending());
+    }
+    let mut shutdown = std::pin::pin!(manager.shutdown_and_wait());
+    assert!(futures::poll!(shutdown.as_mut()).is_pending());
+    assert!(!done.load(Ordering::SeqCst));
+    gate.add_permits(1);
+    shutdown.await;
+    assert!(done.load(Ordering::SeqCst));
+}

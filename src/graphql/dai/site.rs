@@ -7,7 +7,7 @@ use async_graphql::{
     Context, Enum, InputObject, Object, Result, SimpleObject, StringNumber, types::ID,
 };
 use ipnet::IpNet;
-use review_database::{DaiRelaySite, Store};
+use review_database::{DaiRelaySite, DaiSiteUpdate, Store};
 use uuid::Uuid;
 
 use super::classification::DaiOsFamily;
@@ -43,6 +43,7 @@ impl DaiSiteQuery {
                     token: String::new(),
                     name: String::new(),
                     sensors: Vec::new(),
+                    channels: Vec::new(),
                     is_default: true,
                 },
             );
@@ -194,8 +195,12 @@ impl DaiSiteMutation {
         sensors: Vec<String>,
     ) -> Result<DaiSite> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        store
+            .check_dai_site_creation(customer_id, &name, &sensors, &[])
+            .map_err(dai_refusal)?;
+        refuse_sensors_of_other_sites(&store, customer_id, None, &sensors)?;
         let token = store
-            .create_dai_site(customer_id, &name, &sensors)
+            .create_dai_site(customer_id, &name, &sensors, &[])
             .map_err(dai_refusal)?;
         stored_site(&store, customer_id, &token)
     }
@@ -220,8 +225,18 @@ impl DaiSiteMutation {
         sensors: Vec<String>,
     ) -> Result<DaiSite> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        // The site's channels, which this API does not know, stay.
+        let update = DaiSiteUpdate {
+            name: Some(&name),
+            sensors: Some(&sensors),
+            channels: None,
+        };
         store
-            .update_dai_site(customer_id, &token, &name, &sensors)
+            .check_dai_site_update(customer_id, &token, &update)
+            .map_err(dai_refusal)?;
+        refuse_sensors_of_other_sites(&store, customer_id, Some(&token), &sensors)?;
+        store
+            .update_dai_site(customer_id, &token, &update)
             .map_err(dai_refusal)?;
         stored_site(&store, customer_id, &token)
     }
@@ -407,6 +422,33 @@ impl DaiSiteMutation {
             .map(StringNumber)
             .map_err(dai_refusal)
     }
+}
+
+/// Refuses a write of the customer's site `token`, or of a new one without
+/// it, whose `sensors` name one that another site lists.
+///
+/// review-database would move the sensor from the other site. The caller
+/// holds the lock every write of a site takes, so the sites stay as read.
+fn refuse_sensors_of_other_sites(
+    store: &Store,
+    customer_id: u32,
+    token: Option<&str>,
+    sensors: &[String],
+) -> Result<()> {
+    let sites = store.dai_sites(customer_id).map_err(dai_refusal)?;
+    for sensor in sensors {
+        if let Some(site) = sites
+            .iter()
+            .find(|site| Some(site.token.as_str()) != token && site.sensors.contains(sensor))
+        {
+            return Err(format!(
+                "sensor {sensor:?} is in site {:?} ({})",
+                site.name, site.token
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Returns the customer's stored site `token`, which is not the default

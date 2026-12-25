@@ -44,6 +44,7 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
         let node_id = put_active_node(&test_store, customer_id, hostname);
         put_customer_network_data(&test_store, customer_id);
         put_channels(&test_store, customer_id);
+        put_packet_holds(&test_store, customer_id);
         let mut review = pending_result(CustomerDataDeletionService::Review, &[hostname]);
         if retry {
             review.status = CustomerDataDeletionStatus::Failed;
@@ -53,6 +54,7 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
         put_job(&test_store.store, customer_id, vec![review]);
         put_dns_event(
             &test_store,
+            customer_id,
             &format!("piglet.{hostname}"),
             i64::from(customer_id),
         );
@@ -106,6 +108,11 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
             "customer {customer_id} network lists remain"
         );
         assert_eq!(channels(&store, customer_id), [], "customer {customer_id}");
+        assert_eq!(
+            packet_holds(&store, customer_id),
+            [],
+            "customer {customer_id}"
+        );
         assert!(store.traffic_filter_map().get(hostname).unwrap().is_none());
         assert!(store.events().iter_forward().all(|entry| {
             !matches!(

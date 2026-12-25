@@ -51,7 +51,7 @@ async fn a_replacement_stores_the_rows_in_order_without_host_bits() {
         enroll(&store, CUSTOMER, &[1, 2]);
         (
             default_site(&store, CUSTOMER),
-            store.create_dai_site(CUSTOMER, "North", &[]).unwrap(),
+            store.create_dai_site(CUSTOMER, "North", &[], &[]).unwrap(),
         )
     };
     let (one, two) = (id(1).to_string(), id(2).to_string());
@@ -213,7 +213,7 @@ async fn a_site_a_row_names_is_removed_only_once_no_row_does() {
     let schema = TestSchema::new().await;
     let north = schema
         .store()
-        .create_dai_site(CUSTOMER, "North", &[])
+        .create_dai_site(CUSTOMER, "North", &[], &[])
         .unwrap();
     let remove =
         format!(r#"mutation {{ removeDaiSite(customerId: "{CUSTOMER}", token: "{north}") }}"#);

@@ -81,6 +81,7 @@ impl RecoveredDeletions {
             endpoint_manager,
             deployer,
             policies_lock: Arc::clone(task_manager.time_series_generation_policies_lock()),
+            packet_holds: Arc::clone(task_manager.packet_hold_operations()),
             shutdown: task_manager.shutdown.subscribe(),
         };
         let supervisor = tokio::spawn(async move {

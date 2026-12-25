@@ -195,7 +195,7 @@ async fn defaults_default_site_writes_and_revision_refusals() {
     }
     let other = schema
         .store()
-        .create_dai_site(CUSTOMER, "other", &[])
+        .create_dai_site(CUSTOMER, "other", &[], &[])
         .unwrap();
     let listed = data(&schema, &queries(CUSTOMER)[1]).await;
     let stored = schema.store().dai_active_query_sites(CUSTOMER).unwrap();
@@ -237,7 +237,7 @@ async fn sites_list_the_default_site_once_without_concurrent_writes() {
 
     let other = schema
         .store()
-        .create_dai_site(CUSTOMER, "other", &[])
+        .create_dai_site(CUSTOMER, "other", &[], &[])
         .unwrap();
     let mut tokens = [default.as_str(), other.as_str()];
     tokens.sort_unstable();
@@ -603,7 +603,7 @@ async fn every_send_changing_mutation_waits_before_storing_and_responding() {
     assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap().revision, 1);
     let token = schema
         .store()
-        .create_dai_site(CUSTOMER, "remove", &[])
+        .create_dai_site(CUSTOMER, "remove", &[], &[])
         .unwrap();
     blocked(
         &schema,
@@ -746,7 +746,7 @@ async fn history_is_read_even_after_removing_the_site() {
     let schema = TestSchema::new().await;
     let token = schema
         .store()
-        .create_dai_site(CUSTOMER, "temporary", &[])
+        .create_dai_site(CUSTOMER, "temporary", &[], &[])
         .unwrap();
     {
         let store = schema.store();

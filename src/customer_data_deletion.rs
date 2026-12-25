@@ -13,15 +13,15 @@
 //!    series and its endpoints' data.
 //! 4. The Data Stores on the customer's nodes are uninstalled.
 //! 5. The Review stage deletes what the Central Manager keeps, its device
-//!    identification data, its channels, its nodes and its Clumit Endpoint
-//!    rows among it, and then tells `REview` that the customer's endpoint data
-//!    is deleted.
+//!    identification data, its channels, its packet holds, its nodes and its
+//!    Clumit Endpoint rows among it, takes the customer out of the history of
+//!    the sensors' customers, and then tells `REview` that the customer's
+//!    endpoint data is deleted.
 //!
-//! The detection events it deletes are those whose sensor is one of the
-//! customer's sensors or one of its endpoint IDs, the endpoints the job lists
-//! and those with an endpoint row of the customer. It deletes them before the
-//! endpoint rows. `REview` stores a detection event about an endpoint only
-//! through review-database's `Store::put_endpoint_detection_event` and
+//! The detection events it deletes are those stored for the customer, whatever
+//! their sensor. It deletes them before the endpoint rows. `REview` stores a
+//! detection event about an endpoint only through review-database's
+//! `Store::put_endpoint_detection_event` and
 //! `Store::put_endpoint_detection_event_unless_stored`, which refuse an event
 //! of a customer with a deletion job in the same transaction conflict
 //! boundary as the job's creation. An endpoint detection event stored before
@@ -51,6 +51,9 @@
 //!   nothing records the node's host name any more, and stay. So do the
 //!   device identification rows kept per sensor, such as its cursors, of a
 //!   sensor on such a node that no site of the customer lists.
+//! - A sensor that moved to another customer is not asked to release the
+//!   packet holds of the deleted one. It keeps them until it was connected for
+//!   24 hours after it is next sent its list, which no longer has them.
 //! - A module registered by hand, with no instance number, is removed from the
 //!   records only, and keeps running. Siro and `flared` are the exception,
 //!   below.
@@ -122,9 +125,9 @@ use crate::{
         SharedPackageDeployer,
     },
     graphql::{
-        RoleGuard, TimeSeriesGenerationPoliciesLock, agent_lookup_key_service_token,
-        data_store_in_use_message, data_stores_in_use, listed_rows, operator_installs,
-        store_failure::store_failure, timestamp::Timestamp,
+        PacketHoldOperations, RoleGuard, TimeSeriesGenerationPoliciesLock,
+        agent_lookup_key_service_token, data_store_in_use_message, data_stores_in_use, listed_rows,
+        operator_installs, store_failure::store_failure, timestamp::Timestamp,
     },
 };
 
@@ -374,6 +377,10 @@ pub struct CustomerDataDeletionTaskManager {
     /// takes around its removal of the customer's time series generation
     /// policies. The GraphQL schema is given this one, so the two share it.
     time_series_generation_policies_lock: Arc<TimeSeriesGenerationPoliciesLock>,
+    /// The additions and removals of packet holds, whose lock of the customer
+    /// the deletion takes around its removal of the customer's holds. The
+    /// GraphQL schema is given this one, so the two share it.
+    packet_hold_operations: Arc<PacketHoldOperations>,
     /// Set when shutdown starts, which ends the supervisor's waits.
     shutdown: watch::Sender<bool>,
 }
@@ -393,6 +400,11 @@ impl CustomerDataDeletionTaskManager {
         &self.time_series_generation_policies_lock
     }
 
+    /// Returns the running additions and removals of packet holds.
+    pub(crate) fn packet_hold_operations(&self) -> &Arc<PacketHoldOperations> {
+        &self.packet_hold_operations
+    }
+
     /// Blocks new deletion requests and tells the active supervisor to stop,
     /// without waiting for it.
     ///
@@ -409,11 +421,16 @@ impl CustomerDataDeletionTaskManager {
         self.shutdown.send_replace(true);
     }
 
-    /// Blocks new deletion requests and waits for the active supervisor.
+    /// Blocks new deletion requests, and waits for the active supervisor and
+    /// for the running additions and removals of packet holds.
     ///
     /// The supervisor stops as [`begin_shutdown`](Self::begin_shutdown)
     /// describes, and leaves its unfinished results `InProgress` for the next
-    /// start to resume.
+    /// start to resume. A change of packet holds goes on after its caller
+    /// disconnected, so stopping the web server does not end it; each takes
+    /// at most 20 seconds once it runs. The embedding application keeps its
+    /// agent manager working until this returns, so that sensors are still
+    /// asked to release what was not stored.
     pub async fn shutdown_and_wait(&self) {
         let active = {
             let mut state = self.state.lock().await;
@@ -429,6 +446,7 @@ impl CustomerDataDeletionTaskManager {
                 "Customer data deletion supervisor failed: {join_error}"
             );
         }
+        self.packet_hold_operations.finish().await;
     }
 }
 
@@ -693,6 +711,7 @@ async fn request_deletion(
         endpoint_manager: Arc::clone(endpoint_manager),
         deployer: Arc::clone(deployer),
         policies_lock: Arc::clone(task_manager.time_series_generation_policies_lock()),
+        packet_holds: Arc::clone(task_manager.packet_hold_operations()),
         shutdown: task_manager.shutdown.subscribe(),
     };
     let supervisor = tokio::spawn(async move { supervisor.run(plan, Start::Request).await });
@@ -1334,6 +1353,7 @@ struct Supervisor {
     endpoint_manager: SharedEndpointManager,
     deployer: SharedPackageDeployer,
     policies_lock: Arc<TimeSeriesGenerationPoliciesLock>,
+    packet_holds: Arc<PacketHoldOperations>,
     /// Turns `true` when shutdown starts. Once it has, the supervisor records
     /// nothing more, except a Review stage already running.
     shutdown: watch::Receiver<bool>,
@@ -1411,6 +1431,7 @@ impl Supervisor {
             run_review_worker_and_persist(
                 Arc::clone(&self.store),
                 Arc::clone(&self.policies_lock),
+                Arc::clone(&self.packet_holds),
                 Arc::clone(&self.endpoint_manager),
                 customer_id,
                 targets,

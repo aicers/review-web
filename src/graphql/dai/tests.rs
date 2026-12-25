@@ -325,6 +325,7 @@ impl Agent {
                     first_seen: seen.first,
                     last_seen: seen.last,
                     count: 1,
+                    channel: None,
                     body: seen.body,
                 });
         }
@@ -490,9 +491,10 @@ pub(super) fn default_site(store: &Store, customer: u32) -> String {
 /// change takes effect from the next 5-minute boundary, so a test that
 /// checks what holds once a change is in effect moves the change instead of
 /// waiting. A row's key ends with its effective time, an `i64` written
-/// big-endian with its sign bit flipped; its value is left as it is.
+/// big-endian with its sign bit flipped, and the customer, a `u32`; its value
+/// is left as it is.
 pub(super) async fn after(schema: TestSchema, elapsed: i64) -> TestSchema {
-    const SENSOR_SITES: &str = "dai sensor sites";
+    const SENSOR_SITES: &str = "dai sensor site history";
     const SIGN_BIT: u64 = 1 << 63;
 
     edited(schema, |db| {
@@ -505,12 +507,14 @@ pub(super) async fn after(schema: TestSchema, elapsed: i64) -> TestSchema {
             db.delete_cf(sensor_sites, key).unwrap();
         }
         for (key, value) in rows {
+            let (key, customer) = key.split_at(key.len() - 4);
             let (prefix, time) = key.split_at(key.len() - 8);
             let time = u64::from_be_bytes(time.try_into().unwrap()) ^ SIGN_BIT;
             let time = i64::from_be_bytes(time.to_be_bytes()) - elapsed;
             let time = u64::from_be_bytes(time.to_be_bytes()) ^ SIGN_BIT;
             let mut moved = prefix.to_vec();
             moved.extend_from_slice(&time.to_be_bytes());
+            moved.extend_from_slice(customer);
             db.put_cf(sensor_sites, moved, value).unwrap();
         }
     })
@@ -687,7 +691,7 @@ fn each_typed_refusal_has_its_text_and_extensions() {
             code("UNKNOWN_DAI_ENDPOINT"),
         ),
         (
-            DaiConfigError::PolicyWouldSpanSites {
+            DaiConfigError::PoliciesLoseSensors {
                 policies: vec![(2, "p2".to_string())],
             }
             .into(),

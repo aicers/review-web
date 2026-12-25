@@ -347,7 +347,7 @@ async fn a_site_that_could_not_be_decided_is_told_and_not_shown_as_the_default_o
     let north = {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
-        let north = store.create_dai_site(CUSTOMER, "North", &[b]).unwrap();
+        let north = store.create_dai_site(CUSTOMER, "North", &[b], &[]).unwrap();
         controller(&store, CUSTOMER, 1, first, "corp.example");
         north
     };

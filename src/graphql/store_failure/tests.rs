@@ -190,6 +190,7 @@ async fn unreadable_channels_fail_every_operation_on_them() {
     let schema = schema_with(
         |store| {
             let line = ChannelFields {
+                store_all: None,
                 name: "line".to_string(),
                 segment: ChannelSegment::Unspecified,
                 members: vec![],

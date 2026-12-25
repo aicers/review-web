@@ -3,6 +3,7 @@ mod body;
 mod detail;
 mod detection;
 mod group;
+mod present_owner;
 #[cfg(test)]
 // The tests hold the store's read guard while running queries that only read
 // it too, so the guard cannot block them.
@@ -10,7 +11,7 @@ mod group;
 mod tests;
 mod text;
 
-use std::cmp;
+use std::{cmp, collections::HashMap};
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
 use async_graphql::{
@@ -21,7 +22,7 @@ use num_traits::FromPrimitive;
 use review_database::{
     self as database, IndexedTable, MAX_RAW_EVENT_KEYS, RawEventKey, Store, StoredDetectionEvent,
     TriagePolicyInput as DbTriagePolicyInput,
-    event::{Direction, EventFilter, EventIterator, InternalNetworks, InvalidEvent},
+    event::{Direction, EventFilter, EventIterator, InvalidEvent},
     types::{Endpoint, EventCategory, HostNetworkGroup},
 };
 use tracing::{error, warn};
@@ -30,6 +31,7 @@ use self::arrival::DetectionEventArrivalPage;
 use self::detection::DetectionEvent;
 pub(super) use self::detection::{EndpointRole, ThreatRole};
 pub(super) use self::group::EventGroupQuery;
+use self::present_owner::{Directions, SelectingPolicies};
 use self::text::TextConditions;
 use super::{
     Role, RoleGuard,
@@ -384,6 +386,11 @@ impl<'a> From<&'a database::event::TriageScore> for TriageScore<'a> {
 struct EventConditions {
     /// The conditions review-database evaluates.
     stored: EventFilter,
+    /// The policies that select an event without a `sensor`, if the events
+    /// are selected by sensors.
+    policies: Option<SelectingPolicies>,
+    /// The condition on the direction, if one is given.
+    directions: Option<Directions>,
     /// The conditions on the text of the raw event body, if any is given.
     text: Option<TextConditions>,
 }
@@ -392,11 +399,34 @@ impl EventConditions {
     /// Returns whether `event` meets every condition.
     fn matches(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
         // The text is searched last, only in an event the rest selects.
-        Ok(event.matches(&self.stored)?.0
-            && self
-                .text
-                .as_ref()
-                .is_none_or(|text| text.matches(event.event())))
+        if !self.policies_select(event) || !event.matches(&self.stored)?.0 {
+            return Ok(false);
+        }
+        if let Some(directions) = &self.directions
+            && !directions.match_event(event)?
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .text
+            .as_ref()
+            .is_none_or(|text| text.matches(event.event())))
+    }
+
+    /// Returns whether a counting function of review-database, which
+    /// evaluates the `stored` conditions itself, has to leave `event` out
+    /// because of another condition.
+    fn excludes_from_count(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
+        if !self.policies_select(event) {
+            return Ok(true);
+        }
+        Ok((self.directions.is_some() || self.text.is_some()) && !self.matches(event)?)
+    }
+
+    fn policies_select(&self, event: &StoredDetectionEvent) -> bool {
+        self.policies
+            .as_ref()
+            .is_none_or(|policies| policies.select(event.event()))
     }
 }
 
@@ -457,6 +487,8 @@ fn refuse_unsupported_conditions(input: &EventListFilterInput) -> anyhow::Result
     Ok(())
 }
 
+// One conversion per condition, which read best in order.
+#[allow(clippy::too_many_lines)]
 fn from_filter_input(
     ctx: &Context<'_>,
     store: &Store,
@@ -472,7 +504,10 @@ fn from_filter_input(
     };
 
     let directions = if let Some(directions) = &input.directions {
-        Some((directions.clone(), internal_networks(store)?))
+        Some(Directions::new(
+            directions.iter().map(|&kind| kind.into()).collect(),
+            internal_networks(store)?,
+        ))
     } else {
         None
     };
@@ -546,6 +581,10 @@ fn from_filter_input(
     };
     // A header-less time-series event is selected through the sensors of
     // the policy its time-series id names.
+    let policies = sensors
+        .as_deref()
+        .map(|sensors| SelectingPolicies::new(store, sensors))
+        .transpose()?;
     let sensors = match sensors {
         Some(sensors) => Some((sensors, store.time_series_policy_sensors()?)),
         None => None,
@@ -553,8 +592,7 @@ fn from_filter_input(
 
     let stored = EventFilter::new(
         networks,
-        directions
-            .map(|(kinds, group)| (kinds.into_iter().map(Into::into).collect::<Vec<_>>(), group)),
+        None,
         source,
         destination,
         countries,
@@ -565,9 +603,14 @@ fn from_filter_input(
             .learning_methods
             .as_ref()
             .map(|v| v.iter().map(|v| (*v).into()).collect()),
+        None,
         sensors,
         input.score_min,
         input.score_max,
+        None,
+        None,
+        None,
+        None,
         None,
     );
     let text = TextConditions::new(
@@ -575,7 +618,12 @@ fn from_filter_input(
         input.hostnames.as_deref(),
         input.user_names.as_deref(),
     );
-    Ok(EventConditions { stored, text })
+    Ok(EventConditions {
+        stored,
+        policies,
+        directions,
+        text,
+    })
 }
 
 fn convert_endpoint_input(
@@ -612,18 +660,18 @@ fn convert_endpoint_input(
     Ok(networks)
 }
 
-/// Returns the networks each event is tested against for `directions`: the
-/// addresses internal to its own customer, found through the node its sensor
-/// belongs to, or, for a detection event about a Clumit Endpoint endpoint,
-/// whose sensor is the endpoint id, through the endpoint's row. An address is
-/// internal when the narrowest network of the customer that contains it is
-/// an `Intranet` or `Gateway` network, so an `Extranet` network nested
-/// inside an `Intranet` network is outside.
+/// Returns, by sensor, the networks an event is tested against for
+/// `directions`: the addresses internal to its own customer, found through the
+/// node its sensor belongs to, or, for a detection event about a Clumit
+/// Endpoint endpoint, whose sensor is the endpoint id, through the endpoint's
+/// row. An address is internal when the narrowest network of the customer that
+/// contains it is an `Intranet` or `Gateway` network, so an `Extranet` network
+/// nested inside an `Intranet` network is outside.
 ///
 /// An event whose sensor maps to no node and no endpoint row has no internal
 /// network, so it matches no direction.
-fn internal_networks(store: &Store) -> anyhow::Result<InternalNetworks> {
-    use std::collections::{HashMap, hash_map::Entry};
+fn internal_networks(store: &Store) -> anyhow::Result<HashMap<String, Vec<HostNetworkGroup>>> {
+    use std::collections::hash_map::Entry;
 
     let sensor_customers = crate::graphql::customer_access::event_sensor_customer_id_map(store)
         .map_err(|e| anyhow!("{}", e.message))?;
@@ -654,7 +702,7 @@ fn internal_networks(store: &Store) -> anyhow::Result<InternalNetworks> {
             groups_of(endpoint.customer_id)?,
         );
     }
-    Ok(InternalNetworks::PerSensor(by_sensor))
+    Ok(by_sensor)
 }
 
 fn convert_sensors(
@@ -710,6 +758,26 @@ fn sensors_for_user(ctx: &Context<'_>, store: &Store) -> Result<Option<Vec<Strin
     Ok(Some(sensors.into_iter().collect()))
 }
 
+/// The selection of the events of a list of sensors, and of nothing else.
+struct SensorFilter {
+    /// The condition review-database evaluates.
+    stored: EventFilter,
+    /// The policies that select an event without a `sensor`.
+    policies: SelectingPolicies,
+}
+
+impl SensorFilter {
+    fn new(store: &Store, sensors: Vec<String>) -> anyhow::Result<Self> {
+        let policies = SelectingPolicies::new(store, &sensors)?;
+        let sensors = Some((sensors, store.time_series_policy_sensors()?));
+        let stored = EventFilter::new(
+            None, None, None, None, None, None, None, None, None, None, sensors, None, None, None,
+            None, None, None, None,
+        );
+        Ok(Self { stored, policies })
+    }
+}
+
 async fn load_event(ctx: &Context<'_>, id: &ID) -> Result<Option<DetectionEvent>> {
     let key = parse_event_id(id)?;
     let store = crate::graphql::get_store(ctx)?;
@@ -718,13 +786,9 @@ async fn load_event(ctx: &Context<'_>, id: &ID) -> Result<Option<DetectionEvent>
     // helper, which reads the request's `CustomerIds`. SystemAdministrator
     // (no customer_ids) sees every sensor; everyone else is restricted to
     // sensors owned by their accessible customers.
-    let sensors = match sensors_for_user(ctx, &store)? {
-        Some(sensors) => Some((sensors, store.time_series_policy_sensors()?)),
-        None => None,
-    };
-    let filter = EventFilter::new(
-        None, None, None, None, None, None, None, None, None, sensors, None, None, None,
-    );
+    let filter = sensors_for_user(ctx, &store)?
+        .map(|sensors| SensorFilter::new(&store, sensors))
+        .transpose()?;
 
     let db = store.events();
     let mut iter = db.iter_from(key, Direction::Forward);
@@ -738,8 +802,10 @@ async fn load_event(ctx: &Context<'_>, id: &ID) -> Result<Option<DetectionEvent>
         return Ok(None);
     }
 
-    let (matched, _) = event.matches(&filter).map_err(|e| format!("{e}"))?;
-    if !matched {
+    if let Some(filter) = filter
+        && !(filter.policies.select(event.event())
+            && event.matches(&filter.stored).map_err(|e| format!("{e}"))?.0)
+    {
         return Ok(None);
     }
     Ok(Some(DetectionEvent::new(found_key, event)))

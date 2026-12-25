@@ -30,8 +30,8 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
 ] }
-review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.103.0" }
-review-protocol = { git = "https://github.com/aicers/review-protocol.git", tag = "0.52.0" }
+review-database = { git = "https://github.com/aicers/review-database.git", tag = "0.104.0" }
+review-protocol = { git = "https://github.com/aicers/review-protocol.git", tag = "0.53.0" }
 rustls = { version = "0.23.46", default-features = false, features = [
   "aws_lc_rs",
   "std",
@@ -47,7 +47,7 @@ tokio-rustls = "0.26"
 toml = "1"
 tower = "0.5"
 tracing = "0.1"
-uuid = "1"
+uuid = { version = "1", features = ["v4"] }
 vinum = { git = "https://github.com/vinesystems/vinum.git", tag = "2.0.0" }
 x509-parser = "0.18"
 

@@ -172,10 +172,13 @@ async fn a_site_change_that_would_break_a_policy_is_refused_with_the_policies() 
         { "id": again.to_string(), "name": "again" },
     ]);
 
+    // Storing the policies created the default site.
+    let stored = schema.store().dai_sites(CUSTOMER).unwrap();
+    assert!(stored.iter().all(|site| site.is_default), "{stored:?}");
     let error = refused(&schema, &create_site("North", &[&a])).await;
     assert_eq!(code(&error).as_deref(), Some("SITE_CHANGE_BREAKS_POLICY"));
     assert_eq!(extension(&error, "policies"), breaks);
-    assert_eq!(schema.store().dai_sites(CUSTOMER).unwrap(), Vec::new());
+    assert_eq!(schema.store().dai_sites(CUSTOMER).unwrap(), stored);
 
     let north = data(&schema, &create_site("North", &[])).await["createDaiSite"]["token"]
         .as_str()
