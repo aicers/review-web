@@ -7,8 +7,9 @@
 //! that can carry a credential, one review-protocol prints as `<redacted>`,
 //! is marked `credential` and is never visited: a client may hide its value
 //! from its users, and a substring search would let them recover it piece by
-//! piece. The capture origin of a network body is not visited either: it tells
-//! where the traffic was captured, not what it held.
+//! piece. The text fields review-protocol 0.52.0 added, such as the capture
+//! origin and the SMB user, are returned but not visited either: searching
+//! them would change what an existing condition selects.
 
 use std::borrow::Cow;
 
@@ -699,7 +700,7 @@ impl Texts for raw_event::Http {
             accept_encoding,
             accept_language,
             pragma,
-            file_sha256,
+            file_sha256: _,
             origin: _,
         } = self;
         method.visit(visit);
@@ -720,7 +721,6 @@ impl Texts for raw_event::Http {
         accept_encoding.visit(visit);
         accept_language.visit(visit);
         pragma.visit(visit);
-        file_sha256.visit(visit);
     }
 }
 
@@ -766,7 +766,7 @@ impl Texts for raw_event::Smtp {
             subject,
             agent,
             state,
-            message_sha256,
+            message_sha256: _,
             origin: _,
         } = self;
         mailfrom.visit(visit);
@@ -776,7 +776,6 @@ impl Texts for raw_event::Smtp {
         subject.visit(visit);
         agent.visit(visit);
         state.visit(visit);
-        message_sha256.visit(visit);
     }
 }
 
@@ -963,16 +962,14 @@ impl Texts for raw_event::FtpCommand {
             file_size: _,
             file_id,
             time: _,
-            file_sha256,
-            user,
+            file_sha256: _,
+            user: _,
         } = self;
         command.visit(visit);
         reply_code.visit(visit);
         reply_msg.visit(visit);
         file.visit(visit);
         file_id.visit(visit);
-        file_sha256.visit(visit);
-        user.visit(visit);
     }
 }
 
@@ -1070,7 +1067,7 @@ impl Texts for raw_event::Tls {
             issuer_org_unit_name,
             issuer_common_name,
             last_alert: _,
-            ja4,
+            ja4: _,
             origin: _,
         } = self;
         server_name.visit(visit);
@@ -1087,7 +1084,6 @@ impl Texts for raw_event::Tls {
         issuer_org_name.visit(visit);
         issuer_org_unit_name.visit(visit);
         issuer_common_name.visit(visit);
-        ja4.visit(visit);
     }
 }
 
@@ -1120,14 +1116,14 @@ impl Texts for raw_event::Smb {
             status: _,
             session_id: _,
             tree_id: _,
-            user,
-            domain,
+            user: _,
+            domain: _,
             desired_access: _,
             create_disposition: _,
             create_action: _,
             read_bytes: _,
             write_bytes: _,
-            new_file_name,
+            new_file_name: _,
             deleted: _,
             encrypted: _,
             continued: _,
@@ -1138,9 +1134,6 @@ impl Texts for raw_event::Smb {
         path.visit(visit);
         service.visit(visit);
         file_name.visit(visit);
-        user.visit(visit);
-        domain.visit(visit);
-        new_file_name.visit(visit);
     }
 }
 

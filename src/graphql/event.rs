@@ -267,8 +267,11 @@ struct EventListFilterInput {
     /// of an `EndpointVerdictBody` and of DNS record data, but not DNS TXT
     /// data. Numbers, addresses, UUIDs, times, byte fields and enumerated
     /// values are not searched, even where the API returns them as strings,
-    /// such as `reason` of `EndpointVerdictBody`. Nor is `inputPort`, which
-    /// tells where the traffic of a network body was captured.
+    /// such as `reason` of `EndpointVerdictBody`. These string fields are
+    /// not searched either: `inputPort` of every network body; `fileSha256`
+    /// of `HttpBody`; `messageSha256` of `SmtpBody`; `ja4` of `TlsBody`;
+    /// `fileSha256` and `user` of `FtpCommand`; and `user`, `domain` and
+    /// `newFileName` of `SmbBody`.
     ///
     /// Fields that can carry credentials are never searched, wherever the
     /// record occurs, also as the evidence record of an `EndpointVerdictBody`:

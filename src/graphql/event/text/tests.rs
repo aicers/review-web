@@ -413,23 +413,34 @@ const ENUMS: [&str; 5] = [
     "EndpointHeader.collection_mode",
 ];
 
-/// The text field of the capture origin, which no condition looks at.
-const CAPTURE_ORIGIN: &str = "CaptureOrigin.input_port";
+/// The fields that are returned but that no condition looks at.
+const NOT_SEARCHED: [&str; 9] = [
+    "CaptureOrigin.input_port",
+    "Http.file_sha256",
+    "Smtp.message_sha256",
+    "FtpCommand.file_sha256",
+    "FtpCommand.user",
+    "Tls.ja4",
+    "Smb.user",
+    "Smb.domain",
+    "Smb.new_file_name",
+];
 
 fn lower(sample: &Sample) -> Vec<String> {
     vec![sample.value.to_lowercase()]
 }
 
 #[test]
-fn keywords_search_every_text_field_except_credentials_enums_and_the_capture_origin() {
+fn keywords_search_every_text_field_except_credentials_enums_and_unsearched_ones() {
     let mut not_found = BTreeSet::new();
     let mut found = BTreeSet::new();
     for (event, samples) in events() {
         for sample in &samples {
             let conditions = TextConditions::new(Some(&lower(sample)), None, None).unwrap();
             let field = sample.field();
-            let excluded =
-                CREDENTIALS.contains(&field) || ENUMS.contains(&field) || field == CAPTURE_ORIGIN;
+            let excluded = CREDENTIALS.contains(&field)
+                || ENUMS.contains(&field)
+                || NOT_SEARCHED.contains(&field);
             assert_eq!(conditions.matches(&event), !excluded, "{:?}", sample.path);
             if excluded {
                 not_found.insert(field.to_string());
@@ -441,7 +452,7 @@ fn keywords_search_every_text_field_except_credentials_enums_and_the_capture_ori
     let excluded: BTreeSet<_> = CREDENTIALS
         .iter()
         .chain(&ENUMS)
-        .chain([&CAPTURE_ORIGIN])
+        .chain(&NOT_SEARCHED)
         .filter(|field| **field != "Http.body")
         .map(ToString::to_string)
         .collect();
@@ -450,14 +461,6 @@ fn keywords_search_every_text_field_except_credentials_enums_and_the_capture_ori
     for field in [
         "Conn.service",
         "FtpCommand.file",
-        "FtpCommand.file_sha256",
-        "FtpCommand.user",
-        "Http.file_sha256",
-        "Smb.domain",
-        "Smb.new_file_name",
-        "Smb.user",
-        "Smtp.message_sha256",
-        "Tls.ja4",
         "AuditRecord.record_type",
         "EventData.name",
         "LogField.name",
