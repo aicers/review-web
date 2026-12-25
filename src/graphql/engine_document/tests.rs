@@ -904,6 +904,36 @@ fn a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error()
     );
 }
 
+/// The check reads every policy before it gets to the sources of the model,
+/// but only the read of those looks a policy up by its ID, in the index of
+/// the table, which is kept under the empty key.
+#[test]
+fn a_trained_source_that_cannot_be_read_fails_the_check() {
+    const INDEX_KEY: &str = "";
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_trained_source_that_cannot_be_read_fails_the_check",
+    ) {
+        return;
+    }
+    let Detectors { policies, instance } = Detectors::new();
+    let source = policies.assigned[0].to_string();
+    let f = Detectors {
+        policies: policies.with_undecodable_row(POLICIES_TABLE, INDEX_KEY),
+        instance,
+    };
+    let (events, _guard) = CapturedEvents::start();
+    let error = f
+        .check(&f.document(TIMESERIES_MODEL, &[source], ""))
+        .expect_err("a trained source that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        &format!("cannot read the sources model {TIMESERIES_MODEL:?} was trained on"),
+    );
+}
+
 /// The check of a whole document reads the same policies before it gets to
 /// `source_sensors`, so this calls the check of that key by itself.
 #[test]

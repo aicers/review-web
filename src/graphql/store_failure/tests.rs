@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::anyhow;
 use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
-use review_database::{Iterable, Store, event::Direction};
+use review_database::{Iterable, ModelInstance, Store, event::Direction};
 use review_protocol::types::EndpointScope;
 
 use super::{
@@ -15,6 +15,7 @@ use super::{
 use crate::graphql::{
     MockAgentManager, TestSchema,
     customer_deletion_guard::{check_customers, check_hostnames, test_support::put_running_job},
+    engine_instance::round_filter_report,
     host_scope::{check_groups, customer_groups},
     logging_test_support::CapturedEvents,
     model_test_support::TestModel,
@@ -29,6 +30,7 @@ const GROUP: &str = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
 /// The names of tables in review-database.
 const DELETION_JOBS: &str = "customer deletion jobs";
 const CURRENT_DOCUMENTS: &str = "senta endpoint current documents";
+const ENGINE_INSTANCES: &str = "engine instances";
 const ENROLLMENT_ATTEMPTS: &str = "senta endpoint enrollment attempts";
 const TRAINING_FILTER_REPORTS: &str = "training filter reports";
 /// A value no table decodes.
@@ -269,4 +271,39 @@ async fn an_unreadable_training_filter_report_fails_its_field() {
         "{ models { edges { node { trainingFilterReport { endpointSources } } } } }",
     )
     .await;
+}
+
+/// The query reads the state and the statuses of the instance from the same
+/// row before the report, so this calls the read of the report by itself.
+#[tokio::test]
+async fn an_unreadable_engine_instance_fails_the_round_filter_report() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_unreadable_engine_instance_fails_the_round_filter_report",
+    ) {
+        return;
+    }
+    let instance = ModelInstance {
+        node_id: 3,
+        agent_key: "001.reconverge".to_string(),
+    };
+    let schema = schema_with(
+        |_| {},
+        |db| {
+            let key = [
+                &instance.node_id.to_be_bytes()[..],
+                instance.agent_key.as_bytes(),
+            ]
+            .concat();
+            db.put_cf(db.cf_handle(ENGINE_INSTANCES).unwrap(), key, UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    assert_read_fails(
+        &schema,
+        "cannot read round filter report for node 3, agent \"001.reconverge\", detector 1, \
+         model \"model\"",
+        |store| round_filter_report(store, &instance, 1, "model"),
+    );
 }

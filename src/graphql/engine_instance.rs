@@ -12,6 +12,7 @@ use async_graphql::{
     types::ID,
 };
 use review_database as database;
+use review_protocol::types::RoundFilterReport;
 use tracing::info;
 
 use super::{
@@ -70,24 +71,15 @@ impl EngineInstanceQuery {
                 None => (Vec::new(), false),
             };
             let round_filter_report = match applied {
-                Some(detector) => store
-                    .round_filter_report(&target.instance, detector_id, &detector.model)
-                    .map_err(|e| {
-                        store_failure(
-                            format_args!(
-                                "cannot read round filter report for node {}, agent {:?}, \
-                                 detector {detector_id}, model {:?}",
-                                target.instance.node_id, target.instance.agent_key, detector.model
-                            ),
-                            &e,
-                        )
-                    })?
-                    .filter(|report| {
-                        status.finished_at.is_some_and(|time| {
-                            time.as_nanosecond() == i128::from(report.finished_at)
+                Some(detector) => {
+                    round_filter_report(&store, &target.instance, detector_id, &detector.model)?
+                        .filter(|report| {
+                            status.finished_at.is_some_and(|time| {
+                                time.as_nanosecond() == i128::from(report.finished_at)
+                            })
                         })
-                    })
-                    .map(Into::into),
+                        .map(Into::into)
+                }
                 None => None,
             };
             let mut current = DetectorStatus::new(
@@ -110,6 +102,32 @@ impl EngineInstanceQuery {
             detectors,
         })
     }
+}
+
+/// Reads the filter report of the current round of detector `detector_id` of
+/// `instance`, whose applied document gives it `model`.
+///
+/// # Errors
+///
+/// Returns the fixed answer of a store failure if the report cannot be read.
+pub(super) fn round_filter_report(
+    store: &database::Store,
+    instance: &database::ModelInstance,
+    detector_id: i32,
+    model: &str,
+) -> Result<Option<RoundFilterReport>> {
+    store
+        .round_filter_report(instance, detector_id, model)
+        .map_err(|e| {
+            store_failure(
+                format_args!(
+                    "cannot read round filter report for node {}, agent {:?}, \
+                     detector {detector_id}, model {model:?}",
+                    instance.node_id, instance.agent_key
+                ),
+                &e,
+            )
+        })
 }
 
 #[derive(Default)]
