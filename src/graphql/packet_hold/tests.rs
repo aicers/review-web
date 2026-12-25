@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::{
         Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -73,6 +74,8 @@ struct Manager {
     failing_releases: Mutex<HashSet<String>>,
     silent_releases: Mutex<HashSet<String>>,
     fails_to_send: AtomicBool,
+    /// Whether it never returns when it is told of a change.
+    hangs_on_change: AtomicBool,
     calls: Mutex<Vec<Call>>,
 }
 
@@ -171,6 +174,9 @@ impl_test_agent_manager! { Manager {
             [1, 2].map(|customer| store.packet_holds_map().list(customer).unwrap().len())
         };
         self.record(Call::Changed(sensors.to_vec(), stored));
+        if self.hangs_on_change.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.fails_to_send.load(Ordering::SeqCst) {
             anyhow::bail!("cannot start sending");
         }
@@ -190,8 +196,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::prepared(|_| ()).await
+    }
+
+    /// Returns a fixture on whose data directory `prepare` ran before the
+    /// store was opened.
+    async fn prepared(prepare: impl FnOnce(&Path)) -> Self {
         let manager = Arc::new(Manager::default());
-        let (schema, node_a) = schema_with(manager.clone()).await;
+        let (schema, node_a) = schema_prepared(manager.clone(), prepare).await;
         manager.store.set(Arc::clone(&schema.store)).ok().unwrap();
         Self {
             schema,
@@ -287,6 +299,15 @@ impl Fixture {
 /// Returns a schema with `manager` and the nodes of [`Fixture`], and the ID of
 /// the node of [`A`].
 async fn schema_with(manager: SharedAgentManager) -> (TestSchema, u32) {
+    schema_prepared(manager, |_| ()).await
+}
+
+/// Does what [`schema_with`] does, and runs `prepare` on the data directory
+/// before the schema's store is opened.
+async fn schema_prepared(
+    manager: SharedAgentManager,
+    prepare: impl FnOnce(&Path),
+) -> (TestSchema, u32) {
     let dir = tempfile::tempdir().unwrap();
     let backup = tempfile::tempdir().unwrap();
     let node_a = {
@@ -298,20 +319,14 @@ async fn schema_with(manager: SharedAgentManager) -> (TestSchema, u32) {
         node_a
     };
     forget_history(dir.path());
+    prepare(dir.path());
     (TestSchema::new_in(manager, dir).await, node_a)
 }
 
 /// Removes the history of the sensors' customers, as if every node had been
 /// stored before the table existed.
-fn forget_history(data_dir: &std::path::Path) {
-    let path = data_dir.join("states.db");
-    let options = rocksdb::Options::default();
-    // Every column family of an existing database has to be opened with it.
-    let families = rocksdb::DB::list_cf(&options, &path).unwrap();
-    let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
-        &options, &path, families,
-    )
-    .unwrap();
+fn forget_history(data_dir: &Path) {
+    let db = open_tables(data_dir);
     let history = db.cf_handle("sensor_customers").unwrap();
     let names: Vec<_> = db
         .iterator_cf(history, rocksdb::IteratorMode::Start)
@@ -321,6 +336,23 @@ fn forget_history(data_dir: &std::path::Path) {
     for name in names {
         db.delete_cf(history, name).unwrap();
     }
+}
+
+/// Gives customer 1 the hold `id` with a value that cannot be decoded.
+fn put_unreadable_hold(data_dir: &Path, id: Uuid) {
+    let db = open_tables(data_dir);
+    let holds = db.cf_handle("packet_holds").unwrap();
+    let key = [&1_u32.to_be_bytes()[..], id.as_bytes()].concat();
+    db.put_cf(holds, key, [0xff]).unwrap();
+}
+
+/// Opens the tables of a store that is closed.
+fn open_tables(data_dir: &Path) -> rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded> {
+    let path = data_dir.join("states.db");
+    let options = rocksdb::Options::default();
+    // Every column family of an existing database has to be opened with it.
+    let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+    rocksdb::OptimisticTransactionDB::open_cf(&options, &path, families).unwrap()
 }
 
 /// Stores the node `<name>.example.com` with a Sensor, its applied and draft
@@ -1216,6 +1248,51 @@ async fn an_addition_whose_caller_disconnects_stores_or_releases_the_hold() {
             );
         }
     }
+}
+
+/// The caller gets the fixed text, which names nothing of the store, and no
+/// sensor is told of a hold that is still there.
+#[tokio::test]
+async fn a_hold_that_cannot_be_read_fails_with_the_fixed_text() {
+    let id = Uuid::from_u128(7);
+    let test = Fixture::prepared(|data_dir| put_unreadable_hold(data_dir, id)).await;
+    for query in [list(1), remove(1, &id.to_string())] {
+        assert_fixed_answer(&test.admin(&query).await.errors);
+    }
+    assert_eq!(test.manager.calls(), []);
+    // The holds of another customer can still be read.
+    test.schema
+        .store()
+        .packet_holds_map()
+        .add(2, &stored_hold(id, C))
+        .unwrap();
+    assert_eq!(test.holds(2).await[0]["id"], id.to_string());
+}
+
+/// The change is stored by then, so it succeeds.
+#[tokio::test(start_paused = true)]
+async fn a_change_succeeds_if_the_manager_never_returns_when_told_of_it() {
+    let test = Fixture::new().await;
+    test.manager.hangs_on_change.store(true, Ordering::SeqCst);
+    let id = test.insert(&[A]).await;
+    assert_eq!(test.holds(1).await[0]["id"], id);
+    data(test.admin(&remove(1, &id)).await);
+    assert_eq!(test.holds(1).await, json!([]));
+}
+
+#[tokio::test]
+async fn an_addition_that_panics_answers_with_the_fixed_text() {
+    let test = Fixture::new().await;
+    let kept = test.insert(&[B]).await;
+    *test.manager.on_hold.lock().unwrap() = Some(Box::new(|_: &Store, _| {
+        panic!("the agent manager panicked")
+    }));
+    let res = test.admin(&insert(1, &[A], START, END)).await;
+    assert_fixed_answer(&res.errors);
+    // Nothing is stored, and the next change of the customer runs.
+    assert_eq!(test.holds(1).await.as_array().unwrap().len(), 1);
+    data(test.admin(&remove(1, &kept)).await);
+    assert_eq!(test.holds(1).await, json!([]));
 }
 
 /// A change that panics, as an agent manager can make it, ends its request

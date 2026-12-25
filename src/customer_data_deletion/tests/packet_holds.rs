@@ -174,6 +174,62 @@ async fn the_manager_is_told_of_every_sensor_whose_holds_were_removed() {
     }
 }
 
+/// A hold that cannot be decoded does not keep the customer's data from being
+/// deleted. Its sensors are not known, so the manager is told of none.
+#[tokio::test]
+async fn a_hold_that_cannot_be_read_is_removed_too() {
+    let permit = TEST_DB_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let db_dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    {
+        // Write the row before Store opens the database and creates the
+        // remaining tables.
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        options.create_missing_column_families(true);
+        let db = OptimisticTransactionDB::<SingleThreaded>::open_cf(
+            &options,
+            db_dir.path().join("states.db"),
+            ["packet_holds"],
+        )
+        .unwrap();
+        let holds = db.cf_handle("packet_holds").unwrap();
+        let key = [&1_u32.to_be_bytes()[..], Uuid::from_u128(7).as_bytes()].concat();
+        db.put_cf(holds, key, [0xff]).unwrap();
+    }
+    let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
+    let test_store = TestStore {
+        _permit: permit,
+        _db_dir: db_dir,
+        _backup_dir: backup_dir,
+        store: Arc::new(RwLock::new(store)),
+    };
+    put_active_node(&test_store, 1, HOST);
+    put_packet_holds(&test_store, 1);
+    put_packet_holds(&test_store, 2);
+    put_review_job(&test_store);
+    assert!(
+        read_store(&test_store.store)
+            .unwrap()
+            .packet_holds_map()
+            .list(1)
+            .is_err()
+    );
+
+    let agent = Arc::new(RecordingAgentManager::with_store(&test_store.store));
+    run_review_stage(&test_store, agent.clone()).await;
+    assert_eq!(
+        review_result(&test_store.store, 1).status,
+        CustomerDataDeletionStatus::Succeeded
+    );
+    let store = read_store(&test_store.store).unwrap();
+    assert_eq!(packet_holds(&store, 1), []);
+    assert_eq!(packet_holds(&store, 2).len(), 2);
+    assert_eq!(*agent.holds_changed.lock().unwrap(), []);
+}
+
 /// While an addition is between its check for a deletion and its write, the
 /// first job of a deletion cannot be written, since both take the same lock.
 #[tokio::test]
