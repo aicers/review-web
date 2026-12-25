@@ -14,6 +14,9 @@ use crate::graphql::{
     training_test_support::HTTP_URL_CSV,
 };
 
+/// The name of the policy table in review-database.
+const POLICIES_TABLE: &str = "time series generation policy";
+
 const VALID: &str = r#"
 cpus = 4
 
@@ -898,6 +901,36 @@ fn a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error()
         &answered(error),
         &events,
         "cannot read time series generation policies",
+    );
+}
+
+/// The check of a whole document reads the same policies before it gets to
+/// `source_sensors`, so this calls the check of that key by itself.
+#[test]
+fn a_policy_that_cannot_be_read_fails_the_source_sensors_check() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_policy_that_cannot_be_read_fails_the_source_sensors_check",
+    ) {
+        return;
+    }
+    let f = TlsDetectors::new();
+    let source = &f.typed[0];
+    let line = TlsDetectors::source_sensors(&[(source.as_str(), f.sensors[0].as_slice())]);
+    let text = f.document(TLS_MODEL, std::slice::from_ref(source), &line);
+    let document = EngineDocument::parse_and_validate(&text).unwrap();
+    let policies = f
+        .detectors
+        .policies
+        .with_undecodable_row(POLICIES_TABLE, "tls-1");
+    let model = model_by_name(&policies.store, TLS_MODEL).unwrap().unwrap();
+    let (events, _guard) = CapturedEvents::start();
+    let error = check_source_sensors(&policies.store, 0, &document.detectors[0], &model)
+        .expect_err("a policy that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        &format!("cannot read time series generation policy {source}"),
     );
 }
 
