@@ -43,6 +43,7 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
         let manager = Arc::new(CustomerDataDeletionTaskManager::default());
         let node_id = put_active_node(&test_store, customer_id, hostname);
         put_customer_network_data(&test_store, customer_id);
+        put_channels(&test_store, customer_id);
         let mut review = pending_result(CustomerDataDeletionService::Review, &[hostname]);
         if retry {
             review.status = CustomerDataDeletionStatus::Failed;
@@ -104,6 +105,7 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
                 .is_none(),
             "customer {customer_id} network lists remain"
         );
+        assert_eq!(channels(&store, customer_id), [], "customer {customer_id}");
         assert!(store.traffic_filter_map().get(hostname).unwrap().is_none());
         assert!(store.events().iter_forward().all(|entry| {
             !matches!(

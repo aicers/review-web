@@ -13,8 +13,9 @@
 //!    series and its endpoints' data.
 //! 4. The Data Stores on the customer's nodes are uninstalled.
 //! 5. The Review stage deletes what the Central Manager keeps, its device
-//!    identification data, its nodes and its Clumit Endpoint rows among it,
-//!    and then tells `REview` that the customer's endpoint data is deleted.
+//!    identification data, its channels, its nodes and its Clumit Endpoint
+//!    rows among it, and then tells `REview` that the customer's endpoint data
+//!    is deleted.
 //!
 //! The detection events it deletes are those whose sensor is one of the
 //! customer's sensors or one of its endpoint IDs, the endpoints the job lists

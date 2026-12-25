@@ -68,6 +68,9 @@ fn dns_body_exposes_structured_sections_and_edns() {
                 "authorities: [DnsResourceRecord!]!",
                 "additionals: [DnsResourceRecord!]!",
                 "edns: DnsEdns",
+                "inputPort: String!",
+                "channelVlan: Int",
+                "vlan: Int",
             ],
         ),
         (
@@ -974,6 +977,7 @@ fn event_filter_describes_its_text_and_unsupported_conditions() {
         "`contentName` and `contentText` of `AmsiBody`",
         "`userDataXml` of `WindowsEventLogBody` and the `value` of each of its `eventData`",
         "the `value` of each log field",
+        "Nor is `inputPort`",
     ] {
         assert!(keywords.contains(excluded), "{excluded}: {keywords}");
     }
@@ -1196,10 +1200,12 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
                 "senderIp: String!",
                 "targetMac: String!",
                 "targetIp: String!",
-                "vlan: Int",
                 "ethSrcMac: String",
                 "ethDstMac: String",
                 "gratuitous: Boolean!",
+                "inputPort: String!",
+                "channelVlan: Int",
+                "vlan: Int",
             ],
         ),
         (
@@ -1254,12 +1260,7 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             ],
         ),
     ] {
-        let fields: Vec<_> = definition(&sdl, header)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        assert_eq!(fields, expected, "{header}");
+        assert_eq!(members(&sdl, header), expected, "{header}");
     }
     let details = union_members(&sdl, "Detail");
     let sigma = details

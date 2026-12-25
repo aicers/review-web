@@ -2,7 +2,9 @@
 //! `RawEventBody` variant, each exposing every field of its body struct.
 //!
 //! An integer type wider than a signed 32-bit integer is a `StringNumber`,
-//! so that every value keeps its full range.
+//! so that every value keeps its full range. A time is one too, except the
+//! `time` of an FTP command, the `times` of an LDAP body and the `minute` of an
+//! endpoint verdict, which are `DateTime`.
 //!
 //! The types tied to the host header of a Clumit Endpoint record start with
 //! `SentaEndpoint`. In them, a UUID is a lowercase hyphenated string, and a
@@ -358,14 +360,7 @@ impl EndpointVerdictBody<'_> {
 
     /// The start of the summarized minute; present only in a summary.
     async fn minute(&self) -> async_graphql::Result<Option<Timestamp>> {
-        self.0
-            .minute
-            .map(|minute| {
-                jiff::Timestamp::from_nanosecond(i128::from(minute))
-                    .map(Timestamp::from)
-                    .map_err(Into::into)
-            })
-            .transpose()
+        self.0.minute.map(timestamp).transpose()
     }
 
     /// The number of dropped verdicts per rule; non-empty only in a summary.
@@ -450,6 +445,30 @@ impl EndpointVerdictDroppedCount<'_> {
     }
 }
 
+/// The point where the traffic of a network raw event was captured, and its
+/// original VLAN. Its fields are flattened into each network body.
+struct CaptureOrigin<'a>(&'a raw_event::CaptureOrigin);
+
+#[Object]
+impl CaptureOrigin<'_> {
+    /// The device name of the sensor's input port, such as `0000:3b:00.0`.
+    /// Empty when there is none.
+    async fn input_port(&self) -> &str {
+        &self.0.input_port
+    }
+
+    /// The ID of the outermost VLAN tag when the sensor reads it as a channel
+    /// tag, else null.
+    async fn channel_vlan(&self) -> Option<u16> {
+        self.0.channel_vlan
+    }
+
+    /// The VLAN ID of the original network. Null when untagged.
+    async fn vlan(&self) -> Option<u16> {
+        self.0.vlan
+    }
+}
+
 /// The `Conn` raw event body.
 pub(super) struct ConnBody<'a>(&'a raw_event::Conn);
 
@@ -513,6 +532,29 @@ impl ConnBody<'_> {
 
     async fn resp_l2_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.resp_l2_bytes)
+    }
+
+    /// Whether this TCP record continues an earlier record of the same
+    /// connection that the idle timer closed. False when unknown.
+    async fn continued(&self) -> bool {
+        self.0.continued
+    }
+
+    /// The bytes from the originator that the sensor did not see, 0 when
+    /// unknown. For TCP, `origBytes` includes them.
+    async fn orig_missed_bytes(&self) -> StringNumber<u64> {
+        StringNumber(self.0.orig_missed_bytes)
+    }
+
+    /// The bytes from the responder that the sensor did not see, 0 when
+    /// unknown. For TCP, `respBytes` includes them.
+    async fn resp_missed_bytes(&self) -> StringNumber<u64> {
+        StringNumber(self.0.resp_missed_bytes)
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -633,6 +675,11 @@ impl DnsBody<'_> {
     /// The EDNS OPT pseudo-record, carried here and never in `additionals`.
     async fn edns(&self) -> Option<DnsEdns<'_>> {
         self.0.edns.as_ref().map(DnsEdns)
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -866,6 +913,17 @@ impl HttpBody<'_> {
     async fn state(&self) -> &str {
         &self.0.state
     }
+
+    /// The SHA-256 of each file, as 64 lowercase hexadecimal characters, at
+    /// the same position as in `filenames`. An empty string where unknown.
+    async fn file_sha256(&self) -> &[String] {
+        &self.0.file_sha256
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `Rdp` raw event body.
@@ -919,6 +977,11 @@ impl RdpBody<'_> {
 
     async fn cookie(&self) -> &str {
         &self.0.cookie
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -998,6 +1061,17 @@ impl SmtpBody<'_> {
     async fn state(&self) -> &str {
         &self.0.state
     }
+
+    /// The SHA-256 of the whole mail message, not of an attachment, as 64
+    /// lowercase hexadecimal characters. Empty when unknown.
+    async fn message_sha256(&self) -> &str {
+        &self.0.message_sha256
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `Ntlm` raw event body.
@@ -1067,6 +1141,11 @@ impl NtlmBody<'_> {
 
     async fn success(&self) -> &str {
         &self.0.success
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1153,6 +1232,11 @@ impl KerberosBody<'_> {
 
     async fn sname(&self) -> &[String] {
         &self.0.sname
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1256,6 +1340,11 @@ impl SshBody<'_> {
     async fn server_shka(&self) -> &str {
         &self.0.server_shka
     }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `DceRpc` raw event body.
@@ -1313,6 +1402,11 @@ impl DceRpcBody<'_> {
 
     async fn request(&self) -> &[String] {
         &self.0.request
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1375,6 +1469,11 @@ impl FtpBody<'_> {
 
     async fn commands(&self) -> Vec<FtpCommand<'_>> {
         self.0.commands.iter().map(FtpCommand).collect()
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1449,6 +1548,11 @@ impl MqttBody<'_> {
 
     async fn suback_reason(&self) -> &[u8] {
         &self.0.suback_reason
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1527,6 +1631,17 @@ impl LdapBody<'_> {
 
     async fn argument(&self) -> &[String] {
         &self.0.argument
+    }
+
+    /// The time of each operation, at the same position as in `opcode`. An
+    /// empty list when unknown.
+    async fn times(&self) -> async_graphql::Result<Vec<Timestamp>> {
+        self.0.times.iter().copied().map(timestamp).collect()
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1662,6 +1777,16 @@ impl TlsBody<'_> {
     async fn last_alert(&self) -> u8 {
         self.0.last_alert
     }
+
+    /// The JA4 TLS client fingerprint. Empty when unknown.
+    async fn ja4(&self) -> &str {
+        &self.0.ja4
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `Smb` raw event body.
@@ -1713,6 +1838,8 @@ impl SmbBody<'_> {
         StringNumber(self.0.resp_l2_bytes)
     }
 
+    /// The SMB1 or SMB2 command number; `dialect` tells which. 65535 when
+    /// encryption hides it.
     async fn command(&self) -> u16 {
         self.0.command
     }
@@ -1737,11 +1864,11 @@ impl SmbBody<'_> {
         self.0.resource_type
     }
 
-    /// The first two bytes of the file id, little-endian: the whole id for
-    /// SMB1, and only a part of the 16 bytes for SMB2.
-    async fn fid(&self) -> u16 {
-        let [low, high, ..] = self.0.fid;
-        u16::from_le_bytes([low, high])
+    /// The file ID: the 16 bytes in order, as 32 lowercase hexadecimal
+    /// digits. An SMB1 file ID is the first 2 bytes, little-endian, and the
+    /// rest are 0. All 0 when the record is not about a file.
+    async fn fid(&self) -> String {
+        hex(&self.0.fid)
     }
 
     async fn create_time(&self) -> StringNumber<i64> {
@@ -1758,6 +1885,103 @@ impl SmbBody<'_> {
 
     async fn change_time(&self) -> StringNumber<i64> {
         StringNumber(self.0.change_time)
+    }
+
+    /// The negotiated dialect: 1 for SMB1, 0 when unknown.
+    async fn dialect(&self) -> u16 {
+        self.0.dialect
+    }
+
+    /// The NT status of the final response to the command that started the
+    /// record. 4294967295 when unknown.
+    async fn status(&self) -> StringNumber<u32> {
+        StringNumber(self.0.status)
+    }
+
+    /// The session ID, the UID in SMB1. 0 when unknown.
+    async fn session_id(&self) -> StringNumber<u64> {
+        StringNumber(self.0.session_id)
+    }
+
+    /// The tree connect ID, the TID in SMB1. 0 when unknown.
+    async fn tree_id(&self) -> StringNumber<u32> {
+        StringNumber(self.0.tree_id)
+    }
+
+    /// The account name seen in the session setup. Empty when unknown.
+    async fn user(&self) -> &str {
+        &self.0.user
+    }
+
+    /// The account domain seen in the session setup. Empty when unknown.
+    async fn domain(&self) -> &str {
+        &self.0.domain
+    }
+
+    /// The access mask requested by the open. 0 when unknown.
+    async fn desired_access(&self) -> StringNumber<u32> {
+        StringNumber(self.0.desired_access)
+    }
+
+    /// The create disposition requested by the open. 0 when unknown, which is
+    /// also a real value (supersede).
+    async fn create_disposition(&self) -> StringNumber<u32> {
+        StringNumber(self.0.create_disposition)
+    }
+
+    /// The result of the open: 0 superseded, 1 opened, 2 created, 3
+    /// overwritten. 4294967295 when unknown.
+    async fn create_action(&self) -> StringNumber<u32> {
+        StringNumber(self.0.create_action)
+    }
+
+    /// The bytes read from the file during this record. 0 when unknown.
+    async fn read_bytes(&self) -> StringNumber<u64> {
+        StringNumber(self.0.read_bytes)
+    }
+
+    /// The bytes written to the file during this record. 0 when unknown.
+    async fn write_bytes(&self) -> StringNumber<u64> {
+        StringNumber(self.0.write_bytes)
+    }
+
+    /// The new name, if the server accepted a rename. Empty otherwise.
+    async fn new_file_name(&self) -> &str {
+        &self.0.new_file_name
+    }
+
+    /// Whether the server accepted a request to delete the file. False when
+    /// unknown.
+    async fn deleted(&self) -> bool {
+        self.0.deleted
+    }
+
+    /// Whether SMB3 encryption hides the content. False when unknown.
+    async fn encrypted(&self) -> bool {
+        self.0.encrypted
+    }
+
+    /// Whether this record does not start something new. When true, it is not
+    /// a newly opened file or a new logon. False when unknown.
+    async fn continued(&self) -> bool {
+        self.0.continued
+    }
+
+    /// The ID of the lost session that this session setup replaces. 0 when
+    /// there is none.
+    async fn previous_session_id(&self) -> StringNumber<u64> {
+        StringNumber(self.0.previous_session_id)
+    }
+
+    /// The GUID of the server: the 16 bytes in order, as 32 lowercase
+    /// hexadecimal digits. All 0 when unknown.
+    async fn server_guid(&self) -> String {
+        hex(&self.0.server_guid)
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1816,6 +2040,11 @@ impl NfsBody<'_> {
 
     async fn write_files(&self) -> &[String] {
         &self.0.write_files
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -1910,6 +2139,11 @@ impl BootpBody<'_> {
 
     async fn file(&self) -> &str {
         &self.0.file
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -2045,6 +2279,11 @@ impl DhcpBody<'_> {
             .map(|(code, value)| DhcpOption { code: *code, value })
             .collect()
     }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `Radius` raw event body.
@@ -2151,6 +2390,11 @@ impl RadiusBody<'_> {
     async fn message(&self) -> &str {
         &self.0.message
     }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `MalformedDns` raw event body.
@@ -2249,6 +2493,11 @@ impl MalformedDnsBody<'_> {
     async fn resp_body(&self) -> &[Vec<u8>] {
         &self.0.resp_body
     }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
 }
 
 /// The `Icmp` raw event body.
@@ -2314,6 +2563,11 @@ impl IcmpBody<'_> {
 
     async fn payload(&self) -> &[u8] {
         &self.0.payload
+    }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
     }
 }
 
@@ -3819,6 +4073,22 @@ impl FtpCommand<'_> {
     async fn file_id(&self) -> &str {
         &self.0.file_id
     }
+
+    /// The time of the command. The Unix epoch when unknown.
+    async fn time(&self) -> async_graphql::Result<Timestamp> {
+        timestamp(self.0.time)
+    }
+
+    /// The SHA-256 of the file the command transferred, as 64 lowercase
+    /// hexadecimal characters. Empty when unknown.
+    async fn file_sha256(&self) -> &str {
+        &self.0.file_sha256
+    }
+
+    /// The user logged in when the command was issued. Empty when unknown.
+    async fn user(&self) -> &str {
+        &self.0.user
+    }
 }
 
 /// A DHCP option, as the sensor recorded it.
@@ -3859,10 +4129,6 @@ impl ArpBody<'_> {
         self.0.target_ip.to_string()
     }
 
-    async fn vlan(&self) -> Option<u16> {
-        self.0.origin.vlan
-    }
-
     async fn eth_src_mac(&self) -> Option<String> {
         self.0.eth_src_mac.map(mac_address)
     }
@@ -3874,6 +4140,16 @@ impl ArpBody<'_> {
     async fn gratuitous(&self) -> bool {
         self.0.gratuitous
     }
+
+    #[graphql(flatten)]
+    async fn origin(&self) -> CaptureOrigin<'_> {
+        CaptureOrigin(&self.0.origin)
+    }
+}
+
+/// Returns the time `nanoseconds` after the Unix epoch.
+fn timestamp(nanoseconds: i64) -> async_graphql::Result<Timestamp> {
+    Ok(jiff::Timestamp::from_nanosecond(i128::from(nanoseconds))?.into())
 }
 
 /// Returns a MAC address as lowercase colon-separated hexadecimal bytes.

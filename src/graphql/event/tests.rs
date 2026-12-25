@@ -4095,10 +4095,11 @@ mod detection_event {
     }
 
     const ARP_FIELDS: &str =
-        "startTime op senderMac senderIp targetMac targetIp vlan ethSrcMac ethDstMac gratuitous";
+        "startTime op senderMac senderIp targetMac targetIp inputPort channelVlan vlan
+        ethSrcMac ethDstMac gratuitous";
 
     /// Returns a capture point with the VLAN of its channel and that of the
-    /// original network, which is the only one `ArpBody.vlan` gives.
+    /// original network, which is the only one a body's `vlan` gives.
     fn captured(channel_vlan: Option<u16>, vlan: Option<u16>) -> raw_event::CaptureOrigin {
         raw_event::CaptureOrigin {
             input_port: "0000:3b:00.0".to_string(),
@@ -4128,7 +4129,8 @@ mod detection_event {
                     "startTime": i64::MIN.to_string(), "op": 65535,
                     "senderMac": "00:01:0a:ab:cd:ef", "senderIp": "192.0.2.1",
                     "targetMac": "ff:00:10:20:30:40", "targetIp": "2001:db8::2",
-                    "vlan": 0, "ethSrcMac": null, "ethDstMac": null, "gratuitous": true,
+                    "inputPort": "0000:3b:00.0", "channelVlan": 300, "vlan": 0,
+                    "ethSrcMac": null, "ethDstMac": null, "gratuitous": true,
                 }),
             ),
             (
@@ -4148,8 +4150,9 @@ mod detection_event {
                     "startTime": i64::MAX.to_string(), "op": 0,
                     "senderMac": "00:00:00:00:00:00", "senderIp": "0.0.0.0",
                     "targetMac": "00:00:00:00:00:00", "targetIp": "0.0.0.0",
-                    "vlan": null, "ethSrcMac": "00:0a:bb:cc:dd:ee",
-                    "ethDstMac": "ff:ff:ff:ff:ff:ff", "gratuitous": false,
+                    "inputPort": "0000:3b:00.0", "channelVlan": 300, "vlan": null,
+                    "ethSrcMac": "00:0a:bb:cc:dd:ee", "ethDstMac": "ff:ff:ff:ff:ff:ff",
+                    "gratuitous": false,
                 }),
             ),
             (
@@ -4169,40 +4172,32 @@ mod detection_event {
                     "startTime": "-1", "op": 2,
                     "senderMac": "aa:aa:aa:aa:aa:aa", "senderIp": "2001:db8::1",
                     "targetMac": "bb:bb:bb:bb:bb:bb", "targetIp": "192.0.2.2",
-                    "vlan": 4095, "ethSrcMac": "00:00:00:00:00:00",
-                    "ethDstMac": null, "gratuitous": false,
+                    "inputPort": "0000:3b:00.0", "channelVlan": null, "vlan": 4095,
+                    "ethSrcMac": "00:00:00:00:00:00", "ethDstMac": null, "gratuitous": false,
+                }),
+            ),
+            (
+                raw_event::Arp {
+                    start_time: 0,
+                    op: 1,
+                    sender_mac: [1; 6],
+                    sender_ip: addr("192.0.2.3"),
+                    target_mac: [2; 6],
+                    target_ip: addr("192.0.2.4"),
+                    eth_src_mac: None,
+                    eth_dst_mac: None,
+                    gratuitous: false,
+                    origin: raw_event::CaptureOrigin::default(),
+                },
+                json!({
+                    "startTime": "0", "op": 1,
+                    "senderMac": "01:01:01:01:01:01", "senderIp": "192.0.2.3",
+                    "targetMac": "02:02:02:02:02:02", "targetIp": "192.0.2.4",
+                    "inputPort": "", "channelVlan": null, "vlan": null,
+                    "ethSrcMac": null, "ethDstMac": null, "gratuitous": false,
                 }),
             ),
         ]
-    }
-
-    #[tokio::test]
-    async fn smb_bodies_give_the_file_id_of_smb1_and_a_command_beyond_a_byte() {
-        let schema = TestSchema::new().await;
-        for (second, (command, fid)) in [(0xa2, 0x4002_u16), (u16::MAX, 0)].into_iter().enumerate()
-        {
-            let mut body: raw_event::Smb = zero_body();
-            body.command = command;
-            body.fid[..2].copy_from_slice(&fid.to_le_bytes());
-            schema
-                .store()
-                .events()
-                .put_event(&raw_event(
-                    at(i64::try_from(second).unwrap()),
-                    "sensor1",
-                    RawEventKind::Smb,
-                    RawEventBody::Smb(body),
-                    Detail::TorExitNode,
-                ))
-                .unwrap();
-        }
-        let fields = "target { ... on RawEventTarget { body { ... on SmbBody { command fid } } } }";
-        assert_eq!(
-            nodes(&schema, fields).await,
-            [(0xa2, 0x4002), (65_535, 0)].map(|(command, fid)| {
-                json!({ "target": { "body": { "command": command, "fid": fid } } })
-            })
-        );
     }
 
     #[tokio::test]
@@ -4238,7 +4233,7 @@ mod detection_event {
         let mut expected = Vec::new();
         for (index, ((representative, representative_json), comparison)) in arp_samples()
             .into_iter()
-            .zip([Some(false), Some(true), None])
+            .zip([Some(false), Some(true), None, None])
             .enumerate()
         {
             let mut detail = ArpDhcpMismatchDetail {
@@ -5816,6 +5811,7 @@ mod detection_event {
     }
 
     mod endpoint_verdict;
+    mod network_fields;
 }
 
 mod text_conditions;
