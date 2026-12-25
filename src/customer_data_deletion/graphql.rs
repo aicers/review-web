@@ -1,4 +1,4 @@
-use super::*;
+use super::{customer_numbers::CustomerNumbers, *};
 
 #[derive(Default)]
 pub(crate) struct CustomerDataDeletionQuery;
@@ -33,6 +33,15 @@ impl CustomerDataDeletionQuery {
             })
         })
         .transpose()
+    }
+
+    /// Returns the highest customer number in use and the customers that hold
+    /// data, both read from the same state of the store.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn customer_numbers(&self, ctx: &Context<'_>) -> GraphqlResult<CustomerNumbers> {
+        let store = ctx.data::<Arc<RwLock<Store>>>()?;
+        CustomerNumbers::read(store)
+            .map_err(|error| store_failure("cannot read the customer numbers", &error))
     }
 }
 

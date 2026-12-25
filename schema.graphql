@@ -1727,6 +1727,45 @@ type CustomerFirstSeenBinaryDetail {
 	truncated: StringNumber!
 }
 
+"""
+The customer numbers the Central Manager's records hold.
+"""
+type CustomerNumbers {
+	"""
+	The highest customer number found in the places below, or null if none
+	of them holds one:
+	
+	- nodes: the customer of the applied profile and that of the draft
+	profile;
+	- Clumit Endpoint customers and endpoints;
+	- customer data deletions, whatever their state, so the number of a
+	customer whose data was deleted still counts;
+	- customer networks, exclusion lists and watchlists;
+	- models, training definitions and time series generation policies.
+	
+	No other place is searched for numbers. A number found only elsewhere,
+	such as in detection events, device identification data or capture
+	channels, is not returned.
+	
+	A node is read together with its agents and external services. They
+	add no number, and a missing one does not matter, but one that cannot
+	be read fails the request, as a record of the places above does.
+	"""
+	highest: ID
+	"""
+	The numbers of the customers that hold data, in ascending order as
+	numbers, each once.
+	
+	A customer holds data if it has a node whose applied profile is the
+	customer's, a time series generation policy, a model, a training
+	definition, a Clumit Endpoint customer record or an endpoint: what
+	`deleteCustomerData` finds to delete for a customer without an earlier
+	deletion. A draft profile, customer networks, an exclusion list, a
+	watchlist or a deletion alone does not count.
+	"""
+	withData: [ID!]!
+}
+
 type DaiAccount {
 	accountId: ID!
 	aliasIds: [ID!]!
@@ -14959,6 +14998,11 @@ type Query {
 	Returns persisted deletion results; null means no persisted job exists.
 	"""
 	customerDataDeletionResult(customerId: ID!): CustomerDataDeletionResult
+	"""
+	Returns the highest customer number in use and the customers that hold
+	data, both read from the same state of the store.
+	"""
+	customerNumbers: CustomerNumbers!
 	backups: [BackupInfo!]!
 	"""
 	Retrieves the current backup configuration.

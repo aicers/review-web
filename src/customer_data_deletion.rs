@@ -70,6 +70,7 @@
 //!   written there.
 #![allow(clippy::unused_async_trait_impl)]
 
+mod customer_numbers;
 mod data_store;
 use data_store::{
     DataStoreStepOutcome, data_store_step, settle_sent_data_stores, wait_for_shutdown,
