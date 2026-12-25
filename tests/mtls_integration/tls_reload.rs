@@ -26,6 +26,7 @@ use super::*;
 
 const RELOADED: &str = "The web server now uses the new certificate";
 const RELOAD_FAILED: &str = "Failed to reload the certificate";
+const RELOAD_BLOCKED: &str = "A certificate reload is still blocked at shutdown";
 /// How long a test waits for something that is certain to happen.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// How long a shutdown may take: its limit of one second, and time to spare
@@ -759,16 +760,40 @@ async fn a_signal_during_a_reload_leads_to_another() -> anyhow::Result<()> {
     shut_down(&server).await
 }
 
-#[tokio::test]
-async fn a_shutdown_does_not_wait_for_a_reload() -> anyhow::Result<()> {
+/// Starts a server and signals it to shut down while a reload is blocked. The
+/// reload stays so until the returned sender is used or dropped.
+async fn shut_down_during_a_reload(logs: &Logs) -> anyhow::Result<mpsc::Sender<()>> {
     let (server, manager) = start_gated_server()?;
     let client = Client::new(&server, &server.issuer, Protocol::Http1)?;
     wait_until_ready(&server, &client).await?;
 
-    let (begun, _release) = manager.hold_next_reload();
+    let (begun, release) = manager.hold_next_reload();
     server.tls_reload.notify_waiters();
     timeout(PATIENCE, begun).await??;
-    shut_down(&server).await
+    shut_down(&server).await?;
+    logs.wait_for(RELOAD_BLOCKED, 1).await?;
+    Ok(release)
+}
+
+#[test]
+fn a_blocked_reload_holds_up_neither_the_shutdown_nor_the_runtime() -> anyhow::Result<()> {
+    let (logs, _guard) = Logs::capture(tracing::Level::INFO);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let release = runtime.block_on(shut_down_during_a_reload(&logs))?;
+
+    // Waits for every task of the runtime, blocking ones included.
+    let started = Instant::now();
+    drop(runtime);
+    assert!(
+        started.elapsed() < SHUTDOWN_PATIENCE,
+        "{:?}",
+        started.elapsed()
+    );
+    // The reload was blocked until here.
+    release.send(())?;
+    Ok(())
 }
 
 async fn a_shutdown_ends_with_a_request_open(reload: bool) -> anyhow::Result<()> {
