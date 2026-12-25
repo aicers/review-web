@@ -9,14 +9,14 @@ use serde_json::{Value, json};
 use super::{CUSTOMER, data, refused};
 use crate::graphql::TestSchema;
 
-fn apply_pack(store: &Store, n: u8) {
+pub(super) fn apply_pack(store: &Store, n: u8) {
     apply_pack_with_eol(store, n, &json!([]));
 }
 
 /// Applies a pack whose end-of-support rows are `eol`.
 pub(super) fn apply_pack_with_eol(store: &Store, n: u8, eol: &Value) {
     let pack: ClassificationPack = serde_json::from_value(json!({
-        "manifest": {"format":2,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
+        "manifest": {"format":3,"version":format!("20261218.{n}"),"built_at":"2026-12-18T00:00:00Z","sources":[],"files":{}},
         "changes":{"previous_version":null,"rules":{"added":[],"changed":[],"removed":[]},"sources":[]},
         "notice":"Test", "eol":eol,"oui":[],"dhcp":[],"dhcp_vendor_class":[],"mdns":[],"syn":[],"ssh":[
             {"id":"ssh-a","pattern":"^Acme_([0-9.]+)","result":{"device_type":"server","os_family":"windows","os_name":"Windows 11","os_version":"23H2","vendor":"Acme"},"product":"acme:agent","version_group":1,"grade":"high"},
@@ -47,7 +47,9 @@ pub(super) fn apply_pack_with_eol(store: &Store, n: u8, eol: &Value) {
             {"kind":"vendor","value":format!("Zed {n}")},
             {"kind":"vendor","value":"Acme"},
             {"kind":"product","value":"acme:agent","display":"Acme Agent"}
-        ]
+        ],
+        "host_vendor":[{"id":"host-vendor","match":"Acme Incorporated","vendor":"Acme"}],
+        "host_os":[{"id":"host-os","os_family":"windows","name":"Windows 11","build":22631,"os_name":"Windows 11","os_version":"23H2"}]
     })).unwrap();
     store
         .stage_classification_pack(&NewClassificationPack {
@@ -86,7 +88,7 @@ fn detail(id: &str) -> String {
         classification {{ deviceType {{ value grade origin evidence {{ input ruleId observedValue }} conflicts {{ value grade evidence {{ input }} }} }}
             osFamily {{ value }} osName {{ value }} osVersion {{ value }} vendor {{ value }}
             roles {{ role grade origin evidence {{ input }} }} packVersion computedAt }}
-        softwareProducts {{ product displayName versions {{ version firstSeen lastSeen }} }}
+        softwareProducts {{ product displayName hostVersions versions {{ version firstSeen lastSeen }} }}
     }} }}"#
     )
 }
@@ -580,6 +582,11 @@ async fn observed_classification_conflicts_roles_products_and_old_id_override() 
     assert_eq!(
         value["daiDevice"]["softwareProducts"][0]["displayName"],
         "Acme Agent"
+    );
+    // No endpoint is on the device.
+    assert_eq!(
+        value["daiDevice"]["softwareProducts"][0]["hostVersions"],
+        json!([])
     );
     let versions = value["daiDevice"]["softwareProducts"][0]["versions"]
         .as_array()

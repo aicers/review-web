@@ -14,6 +14,7 @@ fn history(customer: u32, device: &str, page: &str) -> String {
         r#"{{ daiDeviceChanges(customerId: "{customer}", deviceId: "{device}"{page}) {{
             totalCount pageInfo {{ hasPreviousPage hasNextPage endCursor }}
             nodes {{ deviceId version kind relatedDeviceId time source observationKind
+                reason {{ endpointId mac }}
                 fields {{ path op before after }} }}
         }} }}"#
     )
@@ -26,6 +27,8 @@ async fn whole(schema: &TestSchema, device: &str) -> Vec<Value> {
     let nodes = page["nodes"].as_array().unwrap().clone();
     assert_eq!(page["totalCount"], json!(nodes.len().to_string()));
     assert_eq!(page["pageInfo"]["hasNextPage"], json!(false));
+    // Only an automatic merge has a reason, not those of an operator here.
+    assert!(nodes.iter().all(|node| node["reason"].is_null()));
     nodes
 }
 

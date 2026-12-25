@@ -151,7 +151,9 @@ struct DaiPrivilegedDomain {
     /// five privileged groups left out as there.
     ///
     /// Such a group is not expanded, so the accounts in it are not marked as
-    /// privileged.
+    /// privileged. A member that is a group of a domain without a reporting
+    /// domain controller cannot be told from an unknown account, so it counts in
+    /// `members` but not here.
     group_members: StringNumber<usize>,
 }
 

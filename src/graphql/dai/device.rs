@@ -2,6 +2,7 @@
 //! and search.
 
 mod attributes;
+mod endpoint;
 
 use std::net::IpAddr;
 
@@ -19,6 +20,9 @@ use review_database::{
     DaiService, DaiSoftware, DaiTimeRange,
 };
 
+use self::endpoint::DaiDeviceEndpoint;
+#[cfg(test)]
+pub(super) use self::endpoint::EndpointReads;
 use super::check::DaiCheckKind;
 use super::classification::{
     DaiClassificationMarks, DaiClassificationVocabulary, DaiDeviceClassification, DaiDeviceRole,
@@ -29,7 +33,7 @@ use super::fingerprint::DaiFingerprintInput;
 use super::unechoed::Unechoed;
 use super::{
     DaiActivity, DaiObservationKind, DaiVerdict, accessible_customer, dai_refusal, nanos,
-    parse_device_id, request_time, timestamp,
+    parse_device_id, parse_unechoed_device_id, request_time, timestamp,
 };
 use crate::graphql::{Role, RoleGuard, query_with_constraints, timestamp::Timestamp};
 
@@ -383,7 +387,44 @@ impl DaiDeviceQuery {
         Ok(store
             .dai_device(customer_id, device, now)
             .map_err(dai_refusal)?
-            .map(|inner| DaiDeviceDetails { inner }))
+            .map(|inner| DaiDeviceDetails { customer_id, inner }))
+    }
+
+    /// The device the endpoint `endpointId` is on now, as `daiDevicesById`
+    /// gives it.
+    ///
+    /// Null for an endpoint without a device, an unknown one, one of another
+    /// customer and a malformed id, without telling them apart. An endpoint
+    /// has no device before it has sent its network interfaces, unless it was
+    /// recognized as a reinstalled one.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_device_by_endpoint(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        endpoint_id: ID,
+    ) -> Result<Option<DaiDevice>> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        let Ok(endpoint) = endpoint_id.trim().parse() else {
+            return Ok(None);
+        };
+        let now = request_time(ctx)?;
+        let store = crate::graphql::get_store(ctx)?;
+        let Some(device) = store
+            .dai_endpoint_device(customer_id, endpoint)
+            .map_err(dai_refusal)?
+        else {
+            return Ok(None);
+        };
+        Ok(store
+            .dai_devices_by_id(customer_id, &[device], now)
+            .map_err(dai_refusal)?
+            .into_iter()
+            .find_map(|(_, row)| row)
+            .map(|inner| DaiDevice { customer_id, inner }))
     }
 
     /// The change history of the device `deviceId` names, newest first, with
@@ -406,11 +447,7 @@ impl DaiDeviceQuery {
         first: Option<i32>,
     ) -> Result<Connection<OpaqueCursor<Vec<u8>>, DaiChangeEntry, DaiTotalCount, EmptyFields>> {
         let customer_id = accessible_customer(ctx, &customer_id)?;
-        // The error does not repeat the text, which may be a device name.
-        let device = device_id
-            .trim()
-            .parse()
-            .map_err(|_| "deviceId is not a device id")?;
+        let device = parse_unechoed_device_id(&device_id)?;
         query_with_constraints(
             after,
             None,
@@ -668,6 +705,14 @@ impl DaiDevice {
 
     async fn device_id(&self) -> ID {
         ID(self.inner.device.to_string())
+    }
+
+    /// The endpoints the device has now, ordered by id; empty if it has none.
+    ///
+    /// They are read for each device on its own, so select the field for many
+    /// devices only when it is needed.
+    async fn endpoints(&self, ctx: &Context<'_>) -> Result<Vec<DaiDeviceEndpoint>> {
+        endpoint::of_device(ctx, self.customer_id, self.inner.device)
     }
 
     /// Every old id that leads to this device, including alias chains,
@@ -1013,6 +1058,7 @@ enum DaiSoftwareSource {
 
 /// A device in detail.
 struct DaiDeviceDetails {
+    customer_id: u32,
     inner: DaiDeviceDetail,
 }
 
@@ -1034,6 +1080,11 @@ impl DaiDeviceDetails {
             .iter()
             .map(Into::into)
             .collect()
+    }
+
+    /// The endpoints the device has now, ordered by id; empty if it has none.
+    async fn endpoints(&self, ctx: &Context<'_>) -> Result<Vec<DaiDeviceEndpoint>> {
+        endpoint::of_device(ctx, self.customer_id, self.inner.device)
     }
 
     /// The id asked for.
@@ -1490,6 +1541,15 @@ impl DaiChangeEntry {
         }
     }
 
+    /// What led to an automatic merge; null for any other change, an
+    /// operator's merge included.
+    async fn reason(&self) -> Option<DaiChangeReason> {
+        self.inner.reason.as_ref().map(|reason| DaiChangeReason {
+            endpoint_id: ID(reason.endpoint.to_string()),
+            mac: reason.mac.clone(),
+        })
+    }
+
     /// The observation kind of a change an observation, or what an endpoint
     /// reported, made.
     async fn observation_kind(&self) -> Option<DaiObservationKind> {
@@ -1498,6 +1558,16 @@ impl DaiChangeEntry {
             _ => None,
         }
     }
+}
+
+/// What led to an automatic merge of two devices: an endpoint on one of them
+/// reported a MAC address the other one held.
+#[derive(SimpleObject)]
+struct DaiChangeReason {
+    /// The endpoint that reported the MAC address.
+    endpoint_id: ID,
+    /// The MAC address, as lowercase colon-separated hex.
+    mac: String,
 }
 
 /// A field a device change changed.

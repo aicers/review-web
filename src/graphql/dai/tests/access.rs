@@ -154,6 +154,30 @@ fn queries(customer: u32) -> Vec<String> {
         format!(
             r#"{{ daiAccountsById(customerId: "{customer}", accountIds: ["{DEVICE}"]) {{ account {{ privilege {{ effective }} localDevice {{ name }} }} }} }}"#
         ),
+        format!(
+            r#"{{ daiDevices(customerId: "{customer}") {{ nodes {{ endpoints {{ endpointId hostName }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevicesById(customerId: "{customer}", deviceIds: ["{DEVICE}"]) {{ device {{ endpoints {{ endpointId }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDevice(customerId: "{customer}", deviceId: "{DEVICE}") {{ endpoints {{ endpointId }} softwareProducts {{ hostVersions }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceChanges(customerId: "{customer}", deviceId: "{DEVICE}") {{ nodes {{ reason {{ endpointId mac }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceByEndpoint(customerId: "{customer}", endpointId: "{DEVICE}") {{ deviceId }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceHostInfo(customerId: "{customer}", deviceId: "{DEVICE}") {{ deviceId hosts {{ endpointId }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceInstalledSoftware(customerId: "{customer}", deviceId: "{DEVICE}", namePart: "printer", first: 1) {{ totalCount nodes {{ name }} tables {{ endpointId }} }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceOpenPorts(customerId: "{customer}", deviceId: "{DEVICE}", first: 1) {{ totalCount nodes {{ port }} tables {{ endpointId }} }} }}"#
+        ),
     ]
 }
 
@@ -514,6 +538,18 @@ async fn a_new_field_checks_the_customer_before_its_other_arguments() {
         ),
         format!(
             r#"{{ daiConflicts(customerId: "{CUSTOMER}", after: "printer") {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceByEndpoint(customerId: "{CUSTOMER}", endpointId: "printer") {{ deviceId }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceHostInfo(customerId: "{CUSTOMER}", deviceId: "printer") {{ deviceId }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceInstalledSoftware(customerId: "{CUSTOMER}", deviceId: "printer", first: 101) {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiDeviceOpenPorts(customerId: "{CUSTOMER}", deviceId: "printer", after: "printer") {{ totalCount }} }}"#
         ),
         format!(
             r#"mutation {{ setDaiConflictState(customerId: "{CUSTOMER}", conflictId: "printer", version: "1", state: OPEN) }}"#

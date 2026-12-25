@@ -108,7 +108,7 @@ fn windows_logon(n: u8, time: i64, account: &str, remote: Option<&str>) -> DaiHo
     logon(n, time, DaiHostOsFamily::Windows, account, remote)
 }
 
-fn logon(
+pub(super) fn logon(
     n: u8,
     time: i64,
     os: DaiHostOsFamily,

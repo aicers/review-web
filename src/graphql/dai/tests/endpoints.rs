@@ -87,46 +87,52 @@ pub(super) fn enroll(store: &Store, customer: u32, endpoints: &[u8]) {
         )
         .unwrap();
     for &n in endpoints {
-        let spki_hash = [n; 32];
-        let attempt_id = Uuid::from_u128(!id(n).as_u128());
-        store
-            .senta_endpoint_enrollment_attempt_map()
-            .insert(&SentaEndpointEnrollmentAttempt {
-                spki_hash,
-                attempt_id,
-                customer_id: customer,
-                request: vec![1],
-                source_address: ip("127.0.0.1"),
-                received_at: 1,
-                result: SentaEndpointEnrollmentResult::Pending {
-                    reason: "awaiting_approval".to_string(),
-                },
-            })
-            .unwrap();
-        store
-            .approve_senta_endpoint_enrollment(
-                &spki_hash,
-                attempt_id,
-                "e.r.j",
-                &SentaEndpoint {
-                    endpoint_id: id(n),
-                    customer_id: customer,
-                    customer_endpoint_id,
-                    spki_hash,
-                    standing: "active".to_string(),
-                    host_name: format!("host-{n}"),
-                    os: "windows".to_string(),
-                    senta_version: "1.0.0".to_string(),
-                    bundle: "bundle".to_string(),
-                    // One of a higher number is enrolled later.
-                    enrolled_at: i64::from(n),
-                    last_connected_at: 1,
-                    connected: true,
-                },
-                false,
-            )
-            .unwrap();
+        enroll_as(store, customer, n, &format!("host-{n}"), "windows", false);
     }
+}
+
+/// Enrolls endpoint `n` of `customer`, which [`enroll`] registered, with a host
+/// name, a system and whether it is a virtual desktop.
+pub(super) fn enroll_as(store: &Store, customer: u32, n: u8, host_name: &str, os: &str, vdi: bool) {
+    let spki_hash = [n; 32];
+    let attempt_id = Uuid::from_u128(!id(n).as_u128());
+    store
+        .senta_endpoint_enrollment_attempt_map()
+        .insert(&SentaEndpointEnrollmentAttempt {
+            spki_hash,
+            attempt_id,
+            customer_id: customer,
+            request: vec![1],
+            source_address: ip("127.0.0.1"),
+            received_at: 1,
+            result: SentaEndpointEnrollmentResult::Pending {
+                reason: "awaiting_approval".to_string(),
+            },
+        })
+        .unwrap();
+    store
+        .approve_senta_endpoint_enrollment(
+            &spki_hash,
+            attempt_id,
+            "e.r.j",
+            &SentaEndpoint {
+                endpoint_id: id(n),
+                customer_id: customer,
+                customer_endpoint_id: Uuid::from_u128(u128::from(customer) << 64),
+                spki_hash,
+                standing: "active".to_string(),
+                host_name: host_name.to_string(),
+                os: os.to_string(),
+                senta_version: "1.0.0".to_string(),
+                bundle: "bundle".to_string(),
+                // One of a higher number is enrolled later.
+                enrolled_at: i64::from(n),
+                last_connected_at: 1,
+                connected: true,
+            },
+            vdi,
+        )
+        .unwrap();
 }
 
 /// Returns the hardware whose machine id hash repeats `machine` and whose
@@ -179,8 +185,30 @@ fn process_with(
         .unwrap();
 }
 
-/// Stores the table `rows` of endpoint `n`, taken and received at `time`.
-fn table(store: &Store, customer: u32, n: u8, time: i64, host_name: &str, rows: DaiHostRows) {
+/// Stores the complete table `rows` of endpoint `n`, taken and received at
+/// `time`.
+pub(super) fn table(
+    store: &Store,
+    customer: u32,
+    n: u8,
+    time: i64,
+    host_name: &str,
+    rows: DaiHostRows,
+) {
+    table_as(store, customer, n, time, host_name, rows, false);
+}
+
+/// Stores the table `rows` of endpoint `n`, taken and received at `time`, as a
+/// partial one if `partial`.
+pub(super) fn table_as(
+    store: &Store,
+    customer: u32,
+    n: u8,
+    time: i64,
+    host_name: &str,
+    rows: DaiHostRows,
+    partial: bool,
+) {
     let outcome = store
         .store_dai_host_snapshot(
             &DaiHostSnapshot {
@@ -189,7 +217,7 @@ fn table(store: &Store, customer: u32, n: u8, time: i64, host_name: &str, rows: 
                 taken_at: time,
                 host_name: host_name.to_string(),
                 content_hash: format!("{rows:?}"),
-                partial: false,
+                partial,
                 part: 0,
                 part_count: 1,
                 rows,
@@ -317,7 +345,7 @@ pub(super) fn apply_host(store: &Store, customer: u32, now: i64) {
 }
 
 /// Returns the device endpoint `n` of [`CUSTOMER`] is on.
-fn device_of(store: &Store, n: u8) -> String {
+pub(super) fn device_of(store: &Store, n: u8) -> String {
     store
         .dai_endpoint_device(CUSTOMER, id(n))
         .unwrap()
@@ -367,7 +395,7 @@ fn detail(device: &str) -> String {
 async fn changes(schema: &TestSchema, device: &str) -> Vec<Value> {
     let query = format!(
         r#"{{ daiDeviceChanges(customerId: "{CUSTOMER}", deviceId: "{device}") {{
-            nodes {{ kind source observationKind }}
+            nodes {{ kind source observationKind reason {{ endpointId mac }} }}
         }} }}"#
     );
     data(schema, &query).await["daiDeviceChanges"]["nodes"]
@@ -443,7 +471,7 @@ async fn a_device_shows_what_its_endpoint_reported() {
     let history = changes(&schema, &device).await;
     assert_eq!(
         history.last().unwrap(),
-        &json!({ "kind": "CREATED", "source": "OBSERVATION", "observationKind": "HOST_STATE" })
+        &json!({ "kind": "CREATED", "source": "OBSERVATION", "observationKind": "HOST_STATE", "reason": null })
     );
 
     // Other hardware replaces the identifiers, which the device held before.
@@ -469,7 +497,7 @@ async fn a_device_shows_what_its_endpoint_reported() {
     );
     assert_eq!(
         changes(&schema, &device).await[0],
-        json!({ "kind": "CHANGED", "source": "OBSERVATION", "observationKind": "ENDPOINT_REPORT" })
+        json!({ "kind": "CHANGED", "source": "OBSERVATION", "observationKind": "ENDPOINT_REPORT", "reason": null })
     );
 
     // The resolve answer of the time between.
@@ -506,7 +534,7 @@ async fn a_device_shows_what_its_endpoint_reported() {
     );
 }
 
-fn split(device: &str, identifiers: &[(&str, &str)]) -> String {
+pub(super) fn split(device: &str, identifiers: &[(&str, &str)]) -> String {
     let identifiers = identifiers
         .iter()
         .map(|(kind, value)| format!(r#"{{ kind: {kind}, value: "{value}" }}"#))
@@ -613,7 +641,7 @@ async fn a_conflict_over_cloned_hardware_gives_its_kind_and_the_detachment_is_au
         let detached = device_of(&schema.store(), 2);
         assert_eq!(
             changes(&schema, &detached).await[0],
-            json!({ "kind": "SPLIT", "source": "AUTOMATIC", "observationKind": null }),
+            json!({ "kind": "SPLIT", "source": "AUTOMATIC", "observationKind": null, "reason": null }),
             "{kind}"
         );
     }
@@ -622,7 +650,7 @@ async fn a_conflict_over_cloned_hardware_gives_its_kind_and_the_detachment_is_au
 /// Two devices, of the MACs 1 and 2, whose adapters endpoint 1 says it has
 /// both, with its report processed at the time returned. If `named`, each has
 /// an asset id of its own.
-fn two_adapters(schema: &TestSchema, named: bool) -> ([String; 2], i64) {
+pub(super) fn two_adapters(schema: &TestSchema, named: bool) -> ([String; 2], i64) {
     let (mut agent, _) = office(schema);
     let store = schema.store();
     agent.send(
@@ -716,6 +744,7 @@ async fn an_endpoint_makes_two_devices_with_its_macs_a_candidate_without_a_share
 async fn an_automatic_merge_waits_in_the_queue_and_is_a_change_of_the_source_automatic() {
     let schema = TestSchema::new().await;
     let (devices, now) = two_adapters(&schema, false);
+    let holder = device_of(&schema.store(), 1);
     let queued = format!(r#"{{ daiHostCollection(customerId: "{CUSTOMER}") {{ queuedMerges }} }}"#);
     assert_eq!(
         data_at(&schema, &queued, now).await,
@@ -732,12 +761,20 @@ async fn an_automatic_merge_waits_in_the_queue_and_is_a_change_of_the_source_aut
     );
     let survivor = device_of(&schema.store(), 1);
     assert!(devices.contains(&survivor));
-    let merged = changes(&schema, &survivor).await;
-    assert!(
-        merged
-            .contains(&json!({ "kind": "MERGED", "source": "AUTOMATIC", "observationKind": null })),
-        "{merged:?}"
-    );
+    // The history has the entries of both devices, each with what led to the
+    // merge: the endpoint and the MAC the device it was not on held.
+    let endpoint = id(1).to_string();
+    let mac = mac_text(if holder == devices[0] { 2 } else { 1 });
+    let merged: Vec<Value> = changes(&schema, &survivor)
+        .await
+        .into_iter()
+        .filter(|change| change["kind"] == "MERGED")
+        .collect();
+    let expected = json!({
+        "kind": "MERGED", "source": "AUTOMATIC", "observationKind": null,
+        "reason": { "endpointId": endpoint, "mac": mac },
+    });
+    assert_eq!(merged, [expected.clone(), expected]);
     assert_eq!(
         data_at(&schema, &candidates(), now).await,
         json!({ "daiDuplicateCandidates": { "nodes": [] } })

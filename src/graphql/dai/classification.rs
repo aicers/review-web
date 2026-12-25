@@ -163,7 +163,9 @@ pub(super) enum DaiClassificationOrigin {
     Pack,
     DeviceOperator,
     FingerprintOperator,
-    /// A value an endpoint of the device reports about its host.
+    /// A value an endpoint of the device reports about its host. It ranks
+    /// below an operator's and above one of the pack, always has the grade
+    /// `HIGH`, and has neither evidence nor conflict candidates.
     SelfReport,
 }
 
@@ -285,7 +287,8 @@ impl From<&db::DaiClassificationSummary> for DaiClassificationMarks {
     }
 }
 
-/// Evidence in the store's order; observed text is never logged.
+/// Evidence of a pack value in the store's order; observed text is never
+/// logged.
 #[derive(SimpleObject)]
 pub(super) struct DaiClassificationEvidence {
     input: DaiClassificationInput,
@@ -310,7 +313,8 @@ pub(super) struct DaiClassificationCandidate {
     evidence: DaiClassificationEvidence,
 }
 
-/// A stored value with evidence and conflicts, all in store order.
+/// A stored value with evidence and conflicts, all in store order. A value an
+/// operator gave or an endpoint of the device reported has neither.
 #[derive(SimpleObject)]
 pub(super) struct DaiClassifiedValue {
     /// Null when empty or in conflict. Types and OS families use uppercase enum names.
@@ -346,7 +350,8 @@ impl DaiClassifiedValue {
     }
 }
 
-/// A classified role in store order; operator roles have no grade or evidence.
+/// A classified role in store order; operator roles have no grade or evidence,
+/// and self-reported ones have the grade `HIGH` and no evidence.
 #[derive(SimpleObject)]
 pub(super) struct DaiClassifiedRole {
     role: DaiDeviceRole,
@@ -458,6 +463,11 @@ impl From<DaiOperatorClassificationInput> for db::DaiOperatorClassification {
 pub(super) struct DaiSoftwareProduct {
     product: String,
     display_name: String,
+    /// The versions the device's hosts report for the product, those of the
+    /// programs installed under its display name, in store order; empty if
+    /// there are none. Show them before `versions`.
+    host_versions: Vec<String>,
+    /// The versions observed in traffic.
     versions: Vec<DaiSoftwareProductVersion>,
 }
 /// A product version and its observed times, in store order.
@@ -473,6 +483,7 @@ impl From<&db::DaiSoftwareProduct> for DaiSoftwareProduct {
         Self {
             product: p.name.clone(),
             display_name: p.display.clone(),
+            host_versions: p.host_versions.clone(),
             versions: p
                 .versions
                 .iter()
@@ -518,9 +529,10 @@ impl From<&db::ClassificationTables> for DaiClassificationVocabulary {
     }
 }
 
-/// Current reliable values: medium/high pack values and values of origin
-/// `DEVICE_OPERATOR`, `FINGERPRINT_OPERATOR` or `SELF_REPORT`, never low pack
-/// values or conflicts.
+/// Current reliable values: medium/high pack values, values of origin
+/// `DEVICE_OPERATOR` or `FINGERPRINT_OPERATOR`, and those of origin
+/// `SELF_REPORT`, which always have the grade `HIGH`; never low pack values or
+/// conflicts.
 #[derive(SimpleObject)]
 pub(super) struct DaiResolvedClassification {
     device_type: Option<DaiDeviceType>,
@@ -851,7 +863,7 @@ mod tests {
         let product = DaiSoftwareProduct::from(&db::DaiSoftwareProduct {
             name: "google:chrome".into(),
             display: "Chrome".into(),
-            host_versions: Vec::new(),
+            host_versions: vec!["10.0".into(), "9.0".into()],
             versions: [Some("2"), Some("1"), None]
                 .into_iter()
                 .map(|v| db::DaiSoftwareProductVersion {
@@ -862,6 +874,7 @@ mod tests {
                 .collect(),
         });
         assert_eq!(product.product, "google:chrome");
+        assert_eq!(product.host_versions, ["10.0", "9.0"]);
         assert_eq!(
             product
                 .versions

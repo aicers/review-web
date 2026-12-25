@@ -1,6 +1,7 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
-//! customer, the network-to-site table, point-in-time resolve, the device list
-//! and the IP device rows, the device detail and search, the operator device
+//! customer, the network-to-site table, point-in-time resolve, the device
+//! list and the IP device rows, the device detail and search, the endpoints
+//! of a device and what they report of its hosts, the operator device
 //! operations, the tags, owner, criticality and memo operators give devices,
 //! the change feed, the identifier conflicts with their states, the current
 //! names of devices and accounts, the checks with their settings and matches,
@@ -37,6 +38,7 @@ mod conflict;
 mod context;
 mod coverage;
 mod device;
+mod device_host;
 mod duplicate;
 mod fingerprint;
 mod host;
@@ -108,6 +110,7 @@ pub(super) struct DaiQuery(
     site::DaiSiteQuery,
     resolve::DaiResolveQuery,
     device::DaiDeviceQuery,
+    device_host::DaiDeviceHostQuery,
     context::DaiContextQuery,
     change::DaiChangeQuery,
     conflict::DaiConflictQuery,
@@ -511,6 +514,15 @@ where
     id.trim()
         .parse()
         .map_err(|e| format!("{id:?} is not a device id: {e}").into())
+}
+
+/// Parses the argument `deviceId` as a device id.
+///
+/// The error does not repeat the text, which may be a device name.
+fn parse_unechoed_device_id(id: &str) -> Result<uuid::Uuid> {
+    id.trim()
+        .parse()
+        .map_err(|_| "deviceId is not a device id".into())
 }
 
 /// Parses `id` as a device id, naming `field` in the error.
