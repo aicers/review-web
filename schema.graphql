@@ -846,6 +846,121 @@ type CertificatePayload {
 }
 
 """
+A capture channel: a customer's name for one or more points where its
+traffic is captured.
+
+Detection events and network records carry only the raw values of a
+member, so a channel also names those stored before it was added.
+"""
+type Channel {
+	"""
+	The ID of the channel, which never changes.
+	"""
+	id: ID!
+	"""
+	The name of the channel, unique within its customer.
+	"""
+	name: String!
+	"""
+	Whether the traffic is captured before or after decryption.
+	"""
+	segment: ChannelSegment!
+	"""
+	The capture points the channel names, in the order they were given.
+	"""
+	members: [ChannelMember!]!
+}
+
+"""
+The name, segment and members of a capture channel.
+"""
+input ChannelInput {
+	"""
+	The name of the channel. It must not be empty, must be unique within
+	the customer, compared exactly, and is stored as given.
+	"""
+	name: String!
+	"""
+	Whether the traffic is captured before or after decryption.
+	"""
+	segment: ChannelSegment!
+	"""
+	The capture points the channel names; may be empty. A member may be
+	listed once, and belongs to one channel of the customer only.
+	"""
+	members: [ChannelMemberInput!]!
+}
+
+"""
+A member of a capture channel: one capture point.
+
+Two members are the same only if all three fields are equal.
+"""
+type ChannelMember {
+	"""
+	The sensor name that events carry, such as
+	`piglet.sensor.example.com`. The sensor may since have been removed or
+	moved to another customer.
+	"""
+	sensor: String!
+	"""
+	The input port of the sensor, as events carry it, such as
+	`0000:3b:00.0`. Empty for records that have no input port.
+	"""
+	inputPort: String!
+	"""
+	The VLAN tag that marks the channel on the port, 1 to 4094. Null means
+	traffic without a channel tag; it does not mean "any tag".
+	"""
+	channelVlan: Int
+}
+
+"""
+A member of a capture channel: one capture point.
+
+Two members are the same only if all three fields are equal.
+"""
+input ChannelMemberInput {
+	"""
+	The sensor name that events carry, such as
+	`piglet.sensor.example.com`. In a member being added, it must be a
+	sensor name of the customer: one that a node whose applied profile
+	belongs to the customer gives to its events.
+	"""
+	sensor: String!
+	"""
+	The input port of the sensor, as events carry it, such as
+	`0000:3b:00.0`, stored as given. Empty for records that have no input
+	port.
+	"""
+	inputPort: String!
+	"""
+	The VLAN tag that marks the channel on the port, 1 to 4094. Null, or
+	left out, means traffic without a channel tag; it does not mean
+	"any tag".
+	"""
+	channelVlan: Int
+}
+
+"""
+The side of decryption a capture channel is on.
+"""
+enum ChannelSegment {
+	"""
+	The traffic is captured before decryption.
+	"""
+	ENCRYPTED
+	"""
+	The traffic is captured after decryption.
+	"""
+	DECRYPTED
+	"""
+	The side is not specified.
+	"""
+	UNSPECIFIED
+}
+
+"""
 A teardown is still owed on the target, so a new operation on it cannot
 start.
 
@@ -11850,6 +11965,94 @@ type Mutation {
 	"""
 	removeCustomerNetworks(customerId: ID!): Boolean!
 	"""
+	Adds a capture channel to the customer, returning the new channel's
+	ID.
+	
+	The sensor of every member must be a sensor name of the customer: one
+	that a node whose applied profile belongs to the customer gives to its
+	events. The name and the input ports are stored as given. A caller
+	scoped to customers may add a channel only to a customer in scope.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `CHANNEL_NAME_EMPTY`: the name is empty.
+	- `CHANNEL_NAME_TAKEN`: another channel of the customer has the name.
+	- `CHANNEL_MEMBER_DUPLICATED`: a member is listed twice.
+	- `CHANNEL_MEMBER_TAKEN`: a member is in another channel of the
+	customer. The `member` extension holds the member as
+	`{ sensor, inputPort, channelVlan }`, and `channel` that channel as
+	`{ id, name }`.
+	- `CHANNEL_VLAN_OUT_OF_RANGE`: a `channelVlan` is neither null nor 1
+	to 4094. The `member` extension holds the member as
+	`{ sensor, inputPort, channelVlan }`.
+	- `CHANNEL_SENSOR_NOT_IN_CUSTOMER`: the sensor of a member is not a
+	sensor name of the customer. The `sensor` extension holds it.
+	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
+	unfinished, also while it is stopped.
+	"""
+	insertChannel(customerId: ID!, channel: ChannelInput!): ID!
+	"""
+	Replaces the name, segment and members of a capture channel of the
+	customer together, returning the channel's ID, which does not change.
+	
+	`old` is the channel as the caller last read it, its members in the
+	order they were read. If the stored channel differs from it, nothing
+	is written, so an edit cannot silently undo another operator's; read
+	the channel again and repeat the edit.
+	
+	The sensor of a member that is in `new` and not in `old` must be a
+	sensor name of the customer: one that a node whose applied profile
+	belongs to the customer gives to its events. A member that is in `old`
+	may stay in `new` even if its sensor was removed or now belongs to
+	another customer, because it still names past events. A member is the
+	whole of `sensor`, `inputPort` and `channelVlan`, so another port or
+	tag on such a sensor is a new member and is refused.
+	
+	The name and the input ports are stored as given. A caller scoped to
+	customers may change only a channel of a customer in scope.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `CHANNEL_NOT_FOUND`: the customer has no channel with this `id`,
+	also when another customer has one.
+	- `CHANNEL_CHANGED`: the stored channel differs from `old`.
+	- `CHANNEL_NAME_EMPTY`: the new name is empty.
+	- `CHANNEL_NAME_TAKEN`: another channel of the customer has the new
+	name.
+	- `CHANNEL_MEMBER_DUPLICATED`: a member is listed twice in `new`.
+	- `CHANNEL_MEMBER_TAKEN`: a member of `new` is in another channel of
+	the customer. The `member` extension holds the member as
+	`{ sensor, inputPort, channelVlan }`, and `channel` that channel as
+	`{ id, name }`.
+	- `CHANNEL_VLAN_OUT_OF_RANGE`: a `channelVlan` in `new` is neither
+	null nor 1 to 4094. The `member` extension holds the member as
+	`{ sensor, inputPort, channelVlan }`.
+	- `CHANNEL_SENSOR_NOT_IN_CUSTOMER`: the sensor of a newly added member
+	is not a sensor name of the customer. The `sensor` extension holds
+	it.
+	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
+	unfinished, also while it is stopped.
+	"""
+	updateChannel(customerId: ID!, id: ID!, old: ChannelInput!, new: ChannelInput!): ID!
+	"""
+	Removes a capture channel of the customer, returning the removed
+	channel's ID.
+	
+	Its name and members can then be used in another channel. A caller
+	scoped to customers may remove only a channel of a customer in scope.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `CHANNEL_NOT_FOUND`: the customer has no channel with this `id`,
+	also when another customer has one.
+	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
+	unfinished, also while it is stopped.
+	"""
+	removeChannel(customerId: ID!, id: ID!): ID!
+	"""
 	Replaces the exclusion list and watchlist of the customer, returning
 	the stored revision.
 	
@@ -15011,6 +15214,14 @@ type Query {
 	The networks the customer owns, or null if none were stored for it.
 	"""
 	customerNetworks(customerId: ID!): OwnedNetworkSet
+	"""
+	The capture channels of the customer, in the order they were added, or
+	an empty list if it has none.
+	
+	A caller scoped to customers may read only those of a customer in
+	scope.
+	"""
+	channels(customerId: ID!): [Channel!]!
 	"""
 	The exclusion list and watchlist of the customer, or null if none were
 	stored for it.

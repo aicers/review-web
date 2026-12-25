@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use anyhow::anyhow;
 use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
-use review_database::{Iterable, ModelInstance, Store, event::Direction};
+use review_database::{
+    ChannelFields, ChannelSegment, Iterable, ModelInstance, Store, event::Direction,
+};
 use review_protocol::types::EndpointScope;
 
 use super::{
@@ -28,6 +30,7 @@ const CUSTOMER: u32 = 7;
 const HOST: &str = "sensor.example.com";
 const GROUP: &str = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
 /// The names of tables in review-database.
+const CHANNELS: &str = "channels";
 const DELETION_JOBS: &str = "customer deletion jobs";
 const CURRENT_DOCUMENTS: &str = "senta endpoint current documents";
 const ENGINE_INSTANCES: &str = "engine instances";
@@ -173,6 +176,54 @@ async fn an_unreadable_deletion_job_fails_every_check_of_it() {
         }"#,
     )
     .await;
+}
+
+#[tokio::test]
+async fn unreadable_channels_fail_every_operation_on_them() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_channels_fail_every_operation_on_them",
+    ) {
+        return;
+    }
+    let mut id = 0;
+    let schema = schema_with(
+        |store| {
+            let line = ChannelFields {
+                name: "line".to_string(),
+                segment: ChannelSegment::Unspecified,
+                members: vec![],
+            };
+            id = store.channels_map().add(CUSTOMER, &line).unwrap();
+        },
+        |db| break_rows(db, CHANNELS),
+    )
+    .await;
+    let line = r#"{ name: "line", segment: UNSPECIFIED, members: [] }"#;
+    for (operation, query) in [
+        (
+            "cannot read the channels",
+            r#"{ channels(customerId: "7") { id } }"#.to_string(),
+        ),
+        (
+            "cannot write a channel",
+            format!(r#"mutation {{ insertChannel(customerId: "7", channel: {line}) }}"#),
+        ),
+        (
+            "cannot read a channel",
+            format!(
+                r#"mutation {{
+                    updateChannel(customerId: "7", id: "{id}", old: {line}, new: {line})
+                }}"#
+            ),
+        ),
+        (
+            "cannot write a channel",
+            format!(r#"mutation {{ removeChannel(customerId: "7", id: "{id}") }}"#),
+        ),
+    ] {
+        assert_query_fails(&schema, operation, &query).await;
+    }
 }
 
 #[tokio::test]
