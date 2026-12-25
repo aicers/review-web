@@ -1,4 +1,7 @@
+use review_protocol::types::{Detail, PrimarySubject, ThreatRole, WindowOutlierDetail};
+
 use super::*;
+use crate::graphql::event_test_support::{dns_event, stamp, subject_event};
 
 #[tokio::test]
 async fn a_failed_policy_removal_fails_the_review_stage_naming_it() {
@@ -315,9 +318,9 @@ async fn the_detection_events_of_the_customers_endpoints_are_deleted_before_thei
         Arc::new(move |stage, _| {
             if matches!(stage, Stage::Events | Stage::Endpoints) {
                 let rows = endpoint_rows(&*read_store(&hook_store)?, 7, &OWN_ENDPOINTS);
-                let own_events = detection_event_sensors(&hook_store)
+                let own_events = detection_events(&hook_store)
                     .into_iter()
-                    .flatten()
+                    .filter_map(|(_, sensor)| sensor)
                     .filter(|sensor| {
                         OWN_ENDPOINTS
                             .iter()
@@ -342,7 +345,7 @@ async fn the_detection_events_of_the_customers_endpoints_are_deleted_before_thei
         *seen.lock().unwrap(),
         [(Stage::Events, Some(2), 3), (Stage::Endpoints, Some(2), 0)]
     );
-    assert_eq!(detection_event_sensors(&test_store.store), sensors_kept());
+    assert_eq!(detection_events(&test_store.store), events_kept());
     let store = read_store(&test_store.store).unwrap();
     assert_eq!(endpoint_rows(&store, 7, &OWN_ENDPOINTS), no_endpoint_rows());
     assert_eq!(
@@ -362,7 +365,7 @@ async fn the_node_and_endpoint_detection_events_of_a_customer_are_deleted_togeth
         &test_store.store,
         Arc::new(move |stage, _| {
             if stage == Stage::Events {
-                *record.lock().unwrap() = Some(detection_event_sensors(&hook_store).len());
+                *record.lock().unwrap() = Some(detection_events(&hook_store).len());
             }
             Ok(())
         }),
@@ -371,8 +374,8 @@ async fn the_node_and_endpoint_detection_events_of_a_customer_are_deleted_togeth
         run_customer_7_review_stage(&test_store, &hosts).await,
         CustomerDataDeletionStatus::Succeeded
     );
-    assert_eq!(*at_events.lock().unwrap(), Some(7));
-    assert_eq!(detection_event_sensors(&test_store.store), sensors_kept());
+    assert_eq!(*at_events.lock().unwrap(), Some(11));
+    assert_eq!(detection_events(&test_store.store), events_kept());
     let (_, own_rows, other_rows, nodes, _, _) = endpoint_deletion_state(&test_store);
     assert_eq!(own_rows, no_endpoint_rows());
     assert_eq!(other_rows, all_endpoint_rows(1));
@@ -407,9 +410,9 @@ async fn a_review_stage_stopped_before_the_endpoint_rows_ends_as_an_uninterrupte
         run_customer_7_review_stage(&test_store, &hosts).await,
         CustomerDataDeletionStatus::Failed
     );
-    let (sensors, own_rows, other_rows, _, _, error) = endpoint_deletion_state(&test_store);
+    let (events, own_rows, other_rows, _, _, error) = endpoint_deletion_state(&test_store);
     assert!(failed_once.load(Ordering::SeqCst));
-    assert_eq!(sensors, sensors_kept());
+    assert_eq!(events, events_kept());
     assert_eq!(own_rows, all_endpoint_rows(2));
     assert_eq!(other_rows, all_endpoint_rows(1));
     assert!(
@@ -435,7 +438,7 @@ async fn a_review_stage_rerun_after_it_completed_changes_nothing() {
         CustomerDataDeletionStatus::Succeeded
     );
     let done = endpoint_deletion_state(&test_store);
-    assert_eq!(done.0, sensors_kept());
+    assert_eq!(done.0, events_kept());
     assert_eq!(done.1, no_endpoint_rows());
 
     assert_eq!(
@@ -446,7 +449,7 @@ async fn a_review_stage_rerun_after_it_completed_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_failed_detection_event_deletion_names_every_sensor_and_endpoint() {
+async fn a_failed_detection_event_deletion_names_the_customer() {
     let test_store = TestStore::new();
     let hosts = put_endpoint_detection_customers(&test_store, true);
     let failed_once = Arc::new(AtomicBool::new(false));
@@ -465,23 +468,18 @@ async fn a_failed_detection_event_deletion_names_every_sensor_and_endpoint() {
         CustomerDataDeletionStatus::Failed
     );
     let error = review_of(&job(&test_store.store, 7)).error.clone().unwrap();
-    assert!(error.contains("deleting customer events for"), "{error}");
-    for sensor in OWN_ENDPOINTS
-        .iter()
-        .map(Uuid::to_string)
-        .chain(OWN_NODE_SENSORS.map(ToString::to_string))
-    {
-        assert!(error.contains(&sensor), "{sensor} is not in {error}");
-    }
-    assert!(!error.contains(&OTHER_ENDPOINT.to_string()), "{error}");
+    assert!(
+        error.contains("deleting detection events for customer 7"),
+        "{error}"
+    );
     assert!(error.contains("injected RocksDB boundary error"), "{error}");
-    assert_eq!(detection_event_sensors(&test_store.store).len(), 7);
+    assert_eq!(detection_events(&test_store.store).len(), 11);
 
     assert_eq!(
         run_customer_7_review_stage(&test_store, &hosts).await,
         CustomerDataDeletionStatus::Succeeded
     );
-    assert_eq!(detection_event_sensors(&test_store.store), sensors_kept());
+    assert_eq!(detection_events(&test_store.store), events_kept());
 }
 
 /// A job created before Siro and `flared` rows without an instance number
@@ -578,4 +576,358 @@ fn resumed_endpoint_deletion_removes_statements_after_endpoint_rows_are_gone() {
     super::super::review::delete_endpoint_rows(&store, 7).unwrap();
     assert_eq!(endpoint_rows(&store, 7, &own), no_endpoint_rows());
     assert_eq!(endpoint_rows(&store, 8, &[other]), all_endpoint_rows(1));
+}
+
+/// Returns a detection event of the time series policy `policy` about a host,
+/// at `second`. It has the policy's sensor if it reads one, and none
+/// otherwise.
+fn time_series_event(
+    policy: u32,
+    sensor: Option<&str>,
+    second: i64,
+) -> review_protocol::types::DetectionEvent {
+    let time = jiff::Timestamp::from_second(second).unwrap();
+    let mut event = subject_event(
+        time,
+        sensor,
+        PrimarySubject::Host {
+            ip: "10.0.0.1".parse().unwrap(),
+            role: ThreatRole::Target,
+        },
+        Vec::new(),
+        Detail::WindowOutlier(WindowOutlierDetail {
+            time_series_id: format!("{policy}/10.0.0.1"),
+            window_start: time,
+            nearest_cluster_id: 0,
+            distance: 1.0,
+            top_slots: Vec::new(),
+            truncated: 0,
+            pcap_truncated: None,
+        }),
+    );
+    event.score = 1.0;
+    event
+}
+
+/// Every detection event of a customer is deleted, whatever it is about, and
+/// every one of another customer stays.
+#[tokio::test]
+async fn a_deletion_leaves_no_detection_event_of_the_customer() {
+    let test_store = TestStore::new();
+    put_customer_node(&test_store, 7, "one.example", Vec::new());
+    put_customer_node(&test_store, 7, "two.example", Vec::new());
+    put_customer_node(&test_store, 8, "other.example", Vec::new());
+    let removed = put_customer_node(&test_store, 7, "removed.example", Vec::new());
+    let mut policies = Vec::new();
+    {
+        let store = read_store(&test_store.store).unwrap();
+        store.node_map().remove(removed).unwrap();
+        put_endpoint_install(&store);
+        let node = endpoint_node("ds.example", 1);
+        put_endpoint_customer(&store, 7, &[LISTED_WITH_ROW], &node);
+        put_endpoint_customer(&store, 8, &[OTHER_ENDPOINT], &node);
+        for (customer, sensors) in [
+            (7, ["piglet.one.example", "piglet.two.example"]),
+            (8, ["piglet.other.example", "piglet.further.example"]),
+        ] {
+            let name = |kind: &str| format!("{kind} of {customer}");
+            let one = put_policy(&store, &name("one"), customer, sensors[0]);
+            let two = put_policy_over(&store, &name("two"), customer, &sensors);
+            let deleted = put_policy_over(&store, &name("deleted"), customer, &sensors);
+            store
+                .time_series_generation_policy_map()
+                .remove_unused(deleted)
+                .unwrap();
+            policies.push((customer, sensors[0], one, two, deleted));
+        }
+    }
+    let mut second = 100;
+    let mut next = || {
+        second += 1;
+        second
+    };
+    for (customer, sensor, one, two, deleted) in policies {
+        let endpoint = if customer == 7 {
+            LISTED_WITH_ROW
+        } else {
+            OTHER_ENDPOINT
+        };
+        put_detection_event(&test_store, customer, Some(sensor), next());
+        put_detection_event(&test_store, customer, Some(&endpoint.to_string()), next());
+        for event in [
+            time_series_event(one, Some(sensor), next()),
+            time_series_event(two, None, next()),
+            time_series_event(deleted, None, next()),
+            subject_event(
+                jiff::Timestamp::from_second(next()).unwrap(),
+                None,
+                PrimarySubject::Cluster {
+                    clustering_model: 4,
+                    cluster_id: 17,
+                },
+                Vec::new(),
+                Detail::TorExitNode,
+            ),
+        ] {
+            store_event(&test_store, customer, &event);
+        }
+        // Both customers have events of the sensor of the node that customer
+        // 7 removed, and of a sensor whose name customer 7 uses now.
+        for sensor in [REMOVED_NODE_SENSOR, "piglet.one.example"] {
+            put_detection_event(&test_store, customer, Some(sensor), next());
+        }
+    }
+    let of_8: Vec<_> = detection_events(&test_store.store)
+        .into_iter()
+        .filter(|(customer, _)| *customer == 8)
+        .collect();
+    assert_eq!(of_8.len(), 8);
+    assert_eq!(detection_events(&test_store.store).len(), 16);
+
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    let deleted = job(&test_store.store, 7);
+    assert!(all_succeeded(&deleted), "{deleted:?}");
+    assert_eq!(detection_events(&test_store.store), of_8);
+}
+
+/// An engine registered by hand keeps running, so an event of the customer
+/// can be stored until its nodes are removed.
+#[tokio::test]
+async fn an_event_stored_before_the_nodes_are_removed_is_deleted() {
+    let test_store = TestStore::new();
+    let hosts = put_endpoint_detection_customers(&test_store, true);
+    let stored = Arc::new(AtomicUsize::new(0));
+    let times = Arc::clone(&stored);
+    let hook_store = Arc::clone(&test_store.store);
+    let _hook = HookGuard::install(
+        &test_store.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::Nodes {
+                times.fetch_add(1, Ordering::SeqCst);
+                for (second, sensor) in [(300, Some("piglet.one.example")), (301, None)] {
+                    let mut event = dns_event(
+                        jiff::Timestamp::from_second(second)?,
+                        Ipv4Addr::LOCALHOST.into(),
+                        Ipv4Addr::LOCALHOST.into(),
+                        None,
+                        "",
+                    );
+                    event.sensor = sensor.map(ToString::to_string);
+                    let stamp = review_database::DetectionEventStamp {
+                        customer_id: 7,
+                        ..stamp()
+                    };
+                    read_store(&hook_store)?.events().put(&event, &stamp)?;
+                }
+            }
+            Ok(())
+        }),
+    );
+    assert_eq!(
+        run_customer_7_review_stage(&test_store, &hosts).await,
+        CustomerDataDeletionStatus::Succeeded
+    );
+    assert_eq!(stored.load(Ordering::SeqCst), 1);
+    assert_eq!(detection_events(&test_store.store), events_kept());
+}
+
+#[tokio::test]
+async fn a_customer_with_only_detection_events_is_deleted() {
+    let test_store = TestStore::new();
+    put_detection_event(&test_store, 8, None, 1);
+    put_detection_event(&test_store, 7, None, 2);
+    put_detection_event(&test_store, 7, Some(REMOVED_NODE_SENSOR), 3);
+
+    // The events of other customers make no target.
+    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
+    assert!(job_of(&test_store, 9).is_none());
+
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    let deleted = job(&test_store.store, 7);
+    assert!(all_succeeded(&deleted), "{deleted:?}");
+    assert_eq!(detection_events(&test_store.store), [(8, None)]);
+    assert_eq!(
+        delete_customer_data(&test_store, 7).await,
+        "ALREADY_COMPLETED"
+    );
+}
+
+/// A detection of a time series policy that reads several sensors has no
+/// `sensor`, and is deleted with the customer all the same.
+#[tokio::test]
+async fn a_detection_without_a_sensor_is_deleted_with_its_customer() {
+    let test_store = TestStore::new();
+    let hosts = put_endpoint_detection_customers(&test_store, true);
+    let policy = put_policy_over(
+        &read_store(&test_store.store).unwrap(),
+        "two sensors",
+        7,
+        &OWN_NODE_SENSORS,
+    );
+    store_event(&test_store, 7, &time_series_event(policy, None, 200));
+    assert_eq!(
+        run_customer_7_review_stage(&test_store, &hosts).await,
+        CustomerDataDeletionStatus::Succeeded
+    );
+    assert_eq!(detection_events(&test_store.store), events_kept());
+}
+
+/// A stored event that cannot be read may be the customer's, so a request
+/// that finds nothing else of the customer fails instead of being answered
+/// `NO_TARGET`.
+#[tokio::test]
+async fn an_unreadable_detection_event_fails_the_search_for_a_target() {
+    const STATES_DIRECTORY: &str = "states.db";
+
+    let permit = TEST_DB_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let db_dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    {
+        // review-database keeps the events in the default column family.
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        let db = OptimisticTransactionDB::<SingleThreaded>::open(
+            &options,
+            db_dir.path().join(STATES_DIRECTORY),
+        )
+        .unwrap();
+        db.put(1_i128.to_be_bytes(), [0xff]).unwrap();
+    }
+    let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
+    let test_store = TestStore {
+        _permit: permit,
+        _db_dir: db_dir,
+        _backup_dir: backup_dir,
+        store: Arc::new(RwLock::new(store)),
+    };
+
+    let error = collect_initial_plan(&test_store.store, 7).unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "collecting customer deletion detection events: a stored detection event cannot be decoded"
+    );
+    // The events are not read for a customer of which something else is left.
+    put_active_node(&test_store, 7, "one.example");
+    assert!(
+        collect_initial_plan(&test_store.store, 7)
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// Returns the keys of the stored detection events in arrival order, also of
+/// those the store's reads leave out.
+fn arrived_event_keys(test_store: &TestStore) -> Vec<i128> {
+    let store = read_store(&test_store.store).unwrap();
+    let every_event = review_database::event::EventFilter::new(
+        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        None, None, None,
+    );
+    let mut keys = Vec::new();
+    let mut after = None;
+    while let Some(row) = store
+        .events()
+        .read_by_arrival(&every_event, after, usize::MAX, 1)
+        .unwrap()
+        .last_scanned
+    {
+        keys.push(row.event_key());
+        after = Some(row);
+    }
+    keys
+}
+
+/// The store's reads leave out an event whose detection model they do not
+/// know, but a customer of which only such events are left is deleted too.
+#[tokio::test]
+async fn a_customer_with_only_events_of_an_unknown_model_is_deleted() {
+    const STATES_DIRECTORY: &str = "states.db";
+    const ARRIVAL_COLUMN_FAMILY: &str = "detection event arrival";
+    const UNKNOWN_MODEL: u32 = 9999;
+    /// More events than one read of the arrival index goes past.
+    const READABLE_EVENTS: i64 = 1001;
+
+    let TestStore {
+        _permit: permit,
+        _db_dir: db_dir,
+        _backup_dir: backup_dir,
+        store,
+    } = {
+        let test_store = TestStore::new();
+        for second in 1..=READABLE_EVENTS {
+            put_detection_event(&test_store, 8, None, second);
+        }
+        // The two events that get the unknown model below.
+        put_detection_event(&test_store, 7, None, READABLE_EVENTS + 1);
+        put_detection_event(&test_store, 8, None, READABLE_EVENTS + 2);
+        assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
+        test_store
+    };
+    drop(store);
+    {
+        // Give the last two events, with their arrival index rows, a key
+        // naming the unknown model. The stored customers stay as they are.
+        let path = db_dir.path().join(STATES_DIRECTORY);
+        let options = Options::default();
+        let families = OptimisticTransactionDB::<SingleThreaded>::list_cf(&options, &path).unwrap();
+        let db =
+            OptimisticTransactionDB::<SingleThreaded>::open_cf(&options, &path, families).unwrap();
+        let arrival = db.cf_handle(ARRIVAL_COLUMN_FAMILY).unwrap();
+        let rows: Vec<_> = db
+            .iterator_cf(arrival, rocksdb::IteratorMode::End)
+            .take(2)
+            .map(|row| row.unwrap().0)
+            .collect();
+        for row in rows {
+            // A row's key is the arrival time and the event's key, in which
+            // the model's number follows the time.
+            let mut unknown = row.clone();
+            unknown[16..20].copy_from_slice(&UNKNOWN_MODEL.to_be_bytes());
+            let value = db.get(&row[8..]).unwrap().unwrap();
+            db.delete(&row[8..]).unwrap();
+            db.put(&unknown[8..], value).unwrap();
+            db.delete_cf(arrival, &row).unwrap();
+            db.put_cf(arrival, &unknown, []).unwrap();
+        }
+    }
+    let test_store = TestStore {
+        store: Arc::new(RwLock::new(
+            Store::new(db_dir.path(), backup_dir.path(), None).unwrap(),
+        )),
+        _permit: permit,
+        _db_dir: db_dir,
+        _backup_dir: backup_dir,
+    };
+
+    // The reads return neither event, and the index holds both.
+    let readable = detection_events(&test_store.store);
+    assert_eq!(readable.len(), 1001);
+    assert!(readable.iter().all(|(customer, _)| *customer == 8));
+    let mut keys = arrived_event_keys(&test_store);
+    assert_eq!(keys.len(), 1003);
+
+    // The events of other customers make no target, so a customer with
+    // nothing gets no job, which would refuse its first real deletion later.
+    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
+    assert!(job_of(&test_store, 9).is_none());
+    assert_eq!(arrived_event_keys(&test_store), keys);
+
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    let deleted = job(&test_store.store, 7);
+    assert!(all_succeeded(&deleted), "{deleted:?}");
+    keys.remove(1001);
+    assert_eq!(arrived_event_keys(&test_store), keys);
+
+    // The event of customer 8 that is left still makes no other target.
+    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
+    assert!(job_of(&test_store, 9).is_none());
+    put_active_node(&test_store, 9, "nine.example");
+    assert!(
+        collect_initial_plan(&test_store.store, 9)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(arrived_event_keys(&test_store), keys);
 }

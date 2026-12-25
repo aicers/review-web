@@ -3,25 +3,6 @@ use crate::graphql::{
     logging_test_support::CapturedEvents, store_failure::test_support::assert_store_failure,
 };
 
-#[test]
-fn only_the_service_segment_matches() {
-    for service in ["piglet", "reproduce"] {
-        assert!(agent_has_service(&format!("001.{service}"), service));
-        assert!(agent_has_service(
-            &format!("001.{service}.node.example"),
-            service
-        ));
-        for key in [
-            format!("{service}.hog.node.example"),
-            format!("001.hog.{service}.example"),
-            format!("001.not-{service}.example"),
-            service.to_string(),
-        ] {
-            assert!(!agent_has_service(&key, service), "{key}");
-        }
-    }
-}
-
 #[tokio::test]
 async fn missing_associated_records_abort_before_persisting_or_spawning() {
     let test_store = TestStore::new();
@@ -531,16 +512,18 @@ async fn deletion_fails_while_another_customer_names_its_indicator() {
 async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
     const DAI_SENSOR: &str = "piglet.one.example";
     const DAI_IP: Ipv4Addr = Ipv4Addr::new(10, 1, 0, 1);
-    const STAGES: [Stage; 9] = [
-        Stage::Events,
+    const STAGES: [Stage; 11] = [
         Stage::Dai,
         Stage::TrafficFilters,
         Stage::CustomerNetworks,
         Stage::NetworkLists,
         Stage::Channels,
         Stage::Nodes,
+        Stage::Events,
+        Stage::SensorCustomers,
         Stage::ConfigHistory,
         Stage::Unsupervised,
+        Stage::Endpoints,
     ];
     let test_store = TestStore::new();
     put_channels(&test_store, 2);
@@ -555,6 +538,14 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
             "piglet.one.example",
             i64::try_from(index * 2 + 10).unwrap(),
         );
+        for (customer_id, second) in [(1, 100), (2, 200)] {
+            put_detection_event(
+                &test_store,
+                customer_id,
+                None,
+                i64::try_from(index + second).unwrap(),
+            );
+        }
         put_dns_event(
             &test_store,
             2,
@@ -626,26 +617,16 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
             failed.service_results.first().unwrap().status,
             CustomerDataDeletionStatus::Failed
         );
-        if fail_stage == Stage::Events {
-            let error = failed
-                .service_results
-                .first()
-                .unwrap()
-                .error
-                .as_ref()
-                .unwrap();
-            assert!(error.contains("events"));
-            assert!(error.contains("piglet.one.example"));
-            assert!(error.contains("reproduce.one.example"));
-            assert!(error.contains("injected RocksDB boundary error"));
-        }
         let error_context = match fail_stage {
             Stage::Dai => Some("deleting device identification data for customer 1"),
             Stage::CustomerNetworks => Some("deleting customer networks for customer 1"),
             Stage::NetworkLists => Some("deleting network lists for customer 1"),
             Stage::Channels => Some("deleting channels for customer 1"),
+            Stage::Events => Some("deleting detection events for customer 1"),
+            Stage::SensorCustomers => Some("forgetting customer 1 in the sensor history"),
             Stage::ConfigHistory => Some("deleting configuration history for customer 1"),
             Stage::Unsupervised => Some("deleting Unsupervised Engine records for customer 1"),
+            Stage::Endpoints => Some("deleting the endpoint rows of customer 1"),
             _ => None,
         };
         if let Some(context) = error_context {
@@ -661,16 +642,19 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
         }
         {
             let store = read_store(&test_store.store).unwrap();
-            let target_event_exists = store.events().iter_forward().any(|entry| {
-                matches!(
-                    entry.unwrap().1.event().sensor.as_deref(),
-                    Some(sensor) if sensor == "piglet.one.example"
-                )
-            });
-            assert_eq!(target_event_exists, fail_stage == Stage::Events);
+            let deleted = matches!(
+                fail_stage,
+                Stage::SensorCustomers
+                    | Stage::ConfigHistory
+                    | Stage::Unsupervised
+                    | Stage::Endpoints
+            );
+            // One event of customer 1 has a sensor, and one has none.
+            assert_eq!(events_of(&test_store, 1), if deleted { 0 } else { 2 });
+            assert_eq!(events_of(&test_store, 2), 2 * (index + 1));
             // The node table still gives customer 1 the sensor, so its
             // cursors are listed for it.
-            let dai_kept = matches!(fail_stage, Stage::Events | Stage::Dai);
+            let dai_kept = fail_stage == Stage::Dai;
             assert_dai_rows(
                 &dai_rows(&store, 1, &[DAI_SENSOR], DAI_IP, dai_now),
                 dai_kept,
@@ -685,36 +669,36 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
                     .get("one.example")
                     .unwrap()
                     .is_some(),
-                matches!(
-                    fail_stage,
-                    Stage::Events | Stage::Dai | Stage::TrafficFilters
-                )
+                matches!(fail_stage, Stage::Dai | Stage::TrafficFilters)
             );
             assert_eq!(
                 store.customer_networks_map().get(1).unwrap().is_some(),
                 matches!(
                     fail_stage,
-                    Stage::Events | Stage::Dai | Stage::TrafficFilters | Stage::CustomerNetworks
+                    Stage::Dai | Stage::TrafficFilters | Stage::CustomerNetworks
                 )
             );
             assert_eq!(
                 store.network_lists_map().get(1).unwrap().is_some(),
                 matches!(
                     fail_stage,
-                    Stage::Events
-                        | Stage::Dai
+                    Stage::Dai
                         | Stage::TrafficFilters
                         | Stage::CustomerNetworks
                         | Stage::NetworkLists
                 )
             );
-            let channels_kept = !matches!(
+            let channels_kept = matches!(
                 fail_stage,
-                Stage::Nodes | Stage::ConfigHistory | Stage::Unsupervised
+                Stage::Dai
+                    | Stage::TrafficFilters
+                    | Stage::CustomerNetworks
+                    | Stage::NetworkLists
+                    | Stage::Channels
             );
             assert_eq!(channels(&store, 1).len(), if channels_kept { 2 } else { 0 });
             assert_eq!(channels(&store, 2), other_channels);
-            let nodes_kept = !matches!(fail_stage, Stage::ConfigHistory | Stage::Unsupervised);
+            let nodes_kept = channels_kept || fail_stage == Stage::Nodes;
             assert_eq!(
                 store.node_map().get_by_id(node).unwrap().is_some(),
                 nodes_kept
@@ -735,7 +719,10 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
                     .is_some(),
                 nodes_kept
             );
-            assert_eq!(customer_models(&store, 1), ["model"]);
+            assert_eq!(
+                customer_models(&store, 1).is_empty(),
+                fail_stage == Stage::Endpoints
+            );
         }
         drop(hook);
         let manager = Arc::new(CustomerDataDeletionTaskManager::default());
@@ -810,18 +797,8 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
                 .unwrap()
                 .is_none()
         );
-        assert!(store.events().iter_forward().all(|entry| {
-            !matches!(
-                entry.unwrap().1.event().sensor.as_deref(),
-                Some(sensor) if sensor == "piglet.one.example"
-            )
-        }));
-        assert!(store.events().iter_forward().any(|entry| {
-            matches!(
-                entry.unwrap().1.event().sensor.as_deref(),
-                Some(sensor) if sensor == "piglet.one.example.extra"
-            )
-        }));
+        assert_eq!(events_of(&test_store, 1), 0);
+        assert_eq!(events_of(&test_store, 2), 2 * (index + 1));
         assert_eq!(customer_models(&store, 1), Vec::<String>::new());
         drop(store);
     }
@@ -914,7 +891,6 @@ fn final_associated_record_failures_stop_before_the_next_node() {
         &ReviewDeletionTargets {
             node_ids: vec![first_node, second_node],
             host_fqdns: Vec::new(),
-            event_service_fqdns: Vec::new(),
         },
     )
     .unwrap_err();

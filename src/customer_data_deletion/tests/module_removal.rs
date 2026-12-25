@@ -116,8 +116,8 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
         .iter_forward()
         .map(|entry| entry.unwrap().1.event().sensor.clone())
         .collect::<Vec<_>>();
-    // The events of the deleted customer's sensor are gone; those of
-    // another sensor and the one with no sensor remain.
+    // The events of the deleted customer are gone; those of the other
+    // customer, the one with no sensor among them, remain.
     assert_eq!(
         sensors,
         [

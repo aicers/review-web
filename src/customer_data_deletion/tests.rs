@@ -1413,8 +1413,27 @@ fn put_dns_event(test_store: &TestStore, customer_id: u32, sensor: &str, second:
     put_detection_event(test_store, customer_id, Some(sensor), second);
 }
 
-/// Stores a detection event of `customer_id` and `sensor`, or no sensor, at
-/// `second`.
+/// Stores `event` for `customer_id`.
+fn store_event(
+    test_store: &TestStore,
+    customer_id: u32,
+    event: &review_protocol::types::DetectionEvent,
+) {
+    read_store(&test_store.store)
+        .unwrap()
+        .events()
+        .put(
+            event,
+            &review_database::DetectionEventStamp {
+                customer_id,
+                ..crate::graphql::event_test_support::stamp()
+            },
+        )
+        .unwrap();
+}
+
+/// Stores a detection event of `customer_id` about `sensor`, or without a
+/// sensor, at `second`.
 fn put_detection_event(
     test_store: &TestStore,
     customer_id: u32,
@@ -1429,17 +1448,7 @@ fn put_detection_event(
         sensor.unwrap_or_default(),
     );
     event.sensor = sensor.map(ToString::to_string);
-    read_store(&test_store.store)
-        .unwrap()
-        .events()
-        .put(
-            &event,
-            &review_database::DetectionEventStamp {
-                customer_id,
-                ..crate::graphql::event_test_support::stamp()
-            },
-        )
-        .unwrap();
+    store_event(test_store, customer_id, &event);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1691,6 +1700,12 @@ async fn result_query_data(
 /// Stores a draft time series generation policy `name` of `customer_id`
 /// reading `sensor`, and returns its ID.
 fn put_policy(store: &Store, name: &str, customer_id: u32, sensor: &str) -> u32 {
+    put_policy_over(store, name, customer_id, &[sensor])
+}
+
+/// Stores a draft time series generation policy `name` of `customer_id`
+/// reading `sensors`, and returns its ID.
+fn put_policy_over(store: &Store, name: &str, customer_id: u32, sensors: &[&str]) -> u32 {
     store
         .time_series_generation_policy_map()
         .insert(review_database::NewTimeSeriesGenerationPolicy {
@@ -1705,7 +1720,7 @@ fn put_policy(store: &Store, name: &str, customer_id: u32, sensor: &str) -> u32 
             utc_offset: 0,
             src_ip: None,
             dst_ip: None,
-            sensors: vec![sensor.to_string()],
+            sensors: sensors.iter().map(ToString::to_string).collect(),
             time_series_type: None,
             customer_id,
             site: None,
@@ -3272,12 +3287,16 @@ const OTHER_ENDPOINT: Uuid = Uuid::from_u128(0x81);
 const OWN_ENDPOINTS: [Uuid; 3] = [LISTED_WITH_ROW, LISTED_ONLY, ROW_ONLY];
 const OWN_NODE_SENSORS: [&str; 2] = ["piglet.one.example", "reproduce.one.example"];
 const OTHER_NODE_SENSOR: &str = "piglet.other.example";
+/// The sensor of a node of customer 7 that was removed before the deletion.
+const REMOVED_NODE_SENSOR: &str = "piglet.removed.example";
 
 /// Stores customer 7 with the endpoints [`OWN_ENDPOINTS`] name, its
 /// Review stage job and, with `with_node`, a node on `one.example`, and
 /// customer 8 with [`OTHER_ENDPOINT`] and a node on `other.example`, each
-/// with a detection event of every sensor and endpoint. Returns the hosts
-/// the job records.
+/// with a detection event of every sensor and endpoint and one without a
+/// sensor. Customer 7 also has one of [`REMOVED_NODE_SENSOR`], and customer 8
+/// one of a sensor whose name customer 7 uses now. Returns the hosts the job
+/// records.
 fn put_endpoint_detection_customers(test_store: &TestStore, with_node: bool) -> Vec<String> {
     let hosts: &[&str] = if with_node { &["one.example"] } else { &[] };
     if with_node {
@@ -3297,40 +3316,54 @@ fn put_endpoint_detection_customers(test_store: &TestStore, with_node: bool) -> 
         job.endpoint_ids = vec![LISTED_WITH_ROW, LISTED_ONLY];
         store.customer_data_deletion_map().put(&job).unwrap();
     }
-    let mut sensors: Vec<(u32, String)> = OWN_ENDPOINTS
+    let mut events: Vec<(u32, Option<String>)> = OWN_ENDPOINTS
         .iter()
-        .map(|endpoint_id| (7, endpoint_id.to_string()))
-        .chain([
-            (8, OTHER_ENDPOINT.to_string()),
-            (8, OTHER_NODE_SENSOR.to_string()),
-        ])
+        .map(|endpoint_id| (7, Some(endpoint_id.to_string())))
+        .chain([(7, None), (7, Some(REMOVED_NODE_SENSOR.to_string()))])
+        .chain(events_kept())
         .collect();
     if with_node {
-        sensors.extend(OWN_NODE_SENSORS.map(|sensor| (7, sensor.to_string())));
+        events.extend(OWN_NODE_SENSORS.map(|sensor| (7, Some(sensor.to_string()))));
     }
-    for (second, (customer_id, sensor)) in (100..).zip(&sensors) {
-        put_detection_event(test_store, *customer_id, Some(sensor), second);
+    for (second, (customer_id, sensor)) in (100..).zip(&events) {
+        put_detection_event(test_store, *customer_id, sensor.as_deref(), second);
     }
     hosts.iter().map(ToString::to_string).collect()
 }
 
-/// Returns the sensors of the stored detection events, sorted.
-fn detection_event_sensors(store: &RwLock<Store>) -> Vec<Option<String>> {
-    let mut sensors: Vec<_> = read_store(store)
+/// Returns the customer and the sensor of each stored detection event,
+/// sorted.
+fn detection_events(store: &RwLock<Store>) -> Vec<(u32, Option<String>)> {
+    let mut events: Vec<_> = read_store(store)
         .unwrap()
         .events()
         .iter_forward()
-        .map(|entry| entry.unwrap().1.event().sensor.clone())
+        .map(|entry| {
+            let (_, event) = entry.unwrap();
+            (event.stamp().customer_id, event.event().sensor.clone())
+        })
         .collect();
-    sensors.sort_unstable();
-    sensors
+    events.sort_unstable();
+    events
 }
 
-/// Returns the detection event sensors left after customer 7 is deleted.
-fn sensors_kept() -> Vec<Option<String>> {
+/// Returns the number of stored detection events of `customer_id`.
+fn events_of(test_store: &TestStore, customer_id: u32) -> usize {
+    detection_events(&test_store.store)
+        .iter()
+        .filter(|(customer, _)| *customer == customer_id)
+        .count()
+}
+
+/// Returns the detection events left after customer 7 is deleted, all of
+/// customer 8, as [`detection_events`] does.
+fn events_kept() -> Vec<(u32, Option<String>)> {
+    let [reused, _] = OWN_NODE_SENSORS;
     let mut kept = vec![
-        Some(OTHER_ENDPOINT.to_string()),
-        Some(OTHER_NODE_SENSOR.to_string()),
+        (8, None),
+        (8, Some(OTHER_ENDPOINT.to_string())),
+        (8, Some(OTHER_NODE_SENSOR.to_string())),
+        (8, Some(reused.to_string())),
     ];
     kept.sort_unstable();
     kept
@@ -3356,11 +3389,11 @@ async fn run_customer_7_review_stage(
     review_of(&job(&test_store.store, 7)).status
 }
 
-/// What customer data deletion leaves in the store: the detection event
-/// sensors, the endpoint rows of each customer, the node names and the
-/// job's Review status and error.
+/// What customer data deletion leaves in the store: the detection events, the
+/// endpoint rows of each customer, the node names and the job's Review status
+/// and error.
 type EndpointDeletionState = (
-    Vec<Option<String>>,
+    Vec<(u32, Option<String>)>,
     BTreeMap<&'static str, usize>,
     BTreeMap<&'static str, usize>,
     Vec<String>,
@@ -3378,7 +3411,7 @@ fn endpoint_deletion_state(test_store: &TestStore) -> EndpointDeletionState {
     nodes.sort_unstable();
     let review = review_of(&store.customer_data_deletion_map().get(7).unwrap().unwrap()).clone();
     (
-        detection_event_sensors(&test_store.store),
+        detection_events(&test_store.store),
         endpoint_rows(&store, 7, &OWN_ENDPOINTS),
         endpoint_rows(&store, 8, &[OTHER_ENDPOINT]),
         nodes,

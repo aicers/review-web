@@ -297,10 +297,6 @@ fn initial_and_retry_plans_are_sorted_and_deduplicated() {
     let review = plan.review_targets.as_ref().unwrap();
     assert_eq!(review.node_ids, [z, a]);
     assert_eq!(review.host_fqdns, ["a.example", "z.example"]);
-    assert_eq!(
-        review.event_service_fqdns,
-        ["piglet.a.example", "piglet.z.example"]
-    );
     let initial = initial_job(&plan, 123);
     // Review, four remote targets, and one `ModuleRemoval` per host.
     assert_eq!(initial.service_results.len(), 7);
@@ -350,15 +346,6 @@ fn initial_and_retry_plans_are_sorted_and_deduplicated() {
     let review = retry.review_targets.unwrap();
     assert_eq!(review.node_ids, [z, a]);
     assert_eq!(review.host_fqdns, ["a.example", "z.example"]);
-    assert_eq!(
-        review.event_service_fqdns,
-        [
-            "piglet.a.example",
-            "piglet.z.example",
-            "reproduce.a.example",
-            "reproduce.z.example"
-        ]
-    );
 }
 
 #[tokio::test]
