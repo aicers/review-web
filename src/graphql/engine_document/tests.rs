@@ -3,7 +3,9 @@ use serde_json::Value;
 
 use super::*;
 use crate::graphql::{
+    logging_test_support::CapturedEvents,
     model_test_support::{TestModel, http_url, insert_engine_node, insert_label_db},
+    store_failure::test_support::{answered, assert_fixed_answer, assert_store_failure},
     time_series_generation_test_support::{
         OWN_ADDRESS, POLICY_CUSTOMER, PolicyFixture, PolicyShape, generator_config,
         insert_assigned_policy_of, insert_generator_node_with, insert_internal_network,
@@ -868,6 +870,12 @@ fn a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error()
     const NODES_TABLE: &str = "nodes";
     const BROKEN_HOST: &str = "gen-broken.example.com";
 
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error",
+    ) {
+        return;
+    }
     let Detectors { policies, instance } = Detectors::new();
     let generator = insert_generator_node_with(
         &policies.store,
@@ -882,15 +890,64 @@ fn a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error()
         policies: policies.with_undecodable_row(NODES_TABLE, BROKEN_HOST),
         instance,
     };
+    let (events, _guard) = CapturedEvents::start();
     let error = f
         .check(&f.document(TIMESERIES_MODEL, &[source.to_string()], ""))
         .expect_err("a source that cannot be read refuses the document");
-    assert!(
-        error
-            .message
-            .starts_with("cannot read time series generation policies: "),
-        "{}",
-        error.message
+    assert_store_failure(
+        &answered(error),
+        &events,
+        "cannot read time series generation policies",
+    );
+}
+
+#[test]
+fn a_label_db_that_cannot_be_read_fails_the_check() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_label_db_that_cannot_be_read_fails_the_check",
+    ) {
+        return;
+    }
+    let Detectors { policies, instance } = sections_fixture();
+    let f = Detectors {
+        policies: policies.with_undecodable_row("label database", LABEL_DB),
+        instance,
+    };
+    let (events, _guard) = CapturedEvents::start();
+    let error = f
+        .check(&f.with_sections(URL_MODEL, &label_db_match(&column("[0]", ""))))
+        .expect_err("a label DB that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        &format!("cannot read label DB {LABEL_DB:?}"),
+    );
+}
+
+#[test]
+fn a_detector_path_is_added_to_a_refusal_only() {
+    let failure = store_failure("cannot read a policy", &anyhow::anyhow!("cause"));
+    assert_fixed_answer(&answered(with_detector_path(failure, 0, 7)));
+
+    let refused = with_detector_path(
+        refusal(
+            RefusalCode::SourceNotAllowed,
+            "refused",
+            "endpoint_scope",
+            "x",
+        ),
+        0,
+        7,
+    );
+    assert_eq!(
+        parts(&refused),
+        (
+            "SOURCE_NOT_ALLOWED".to_string(),
+            "detectors[0].endpoint_scope".to_string(),
+            "x".to_string(),
+            7.into()
+        )
     );
 }
 

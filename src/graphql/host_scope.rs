@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::{
     filter,
     refusal::{RefusalCode, refusal},
+    store_failure::store_failure,
 };
 
 const POLICY_TYPE: &str = "senta-policy";
@@ -76,8 +77,16 @@ pub(crate) fn check_groups(store: &Store, customer_id: u32, scope: &EndpointScop
     let documents = store.senta_endpoint_current_document_map();
     for (i, group) in groups.iter().enumerate() {
         let owned = Uuid::parse_str(group).is_ok()
-            && documents.get(customer_id, POLICY_TYPE, &format!("{GROUP_PREFIX}{group}"))
-                .map_err(|e| format!("cannot read current policy for customer {customer_id}, group {group:?}: {e:#}"))?
+            && documents
+                .get(customer_id, POLICY_TYPE, &format!("{GROUP_PREFIX}{group}"))
+                .map_err(|e| {
+                    store_failure(
+                        format_args!(
+                            "cannot read current policy for customer {customer_id}, group {group:?}"
+                        ),
+                        &e,
+                    )
+                })?
                 .is_some();
         if !owned {
             return Err(refusal(
@@ -109,7 +118,10 @@ pub(super) fn customer_groups(
         .senta_endpoint_current_document_map()
         .of_customer_typ(customer_id, POLICY_TYPE)
         .map_err(|e| {
-            format!("cannot read current endpoint policies of customer {customer_id}: {e:#}")
+            store_failure(
+                format_args!("cannot read current endpoint policies of customer {customer_id}"),
+                &e,
+            )
         })?;
     Ok(documents
         .into_iter()

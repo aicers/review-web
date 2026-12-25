@@ -122,7 +122,7 @@ use crate::{
     graphql::{
         RoleGuard, TimeSeriesGenerationPoliciesLock, agent_lookup_key_service_token,
         data_store_in_use_message, data_stores_in_use, listed_rows, operator_installs,
-        timestamp::Timestamp,
+        store_failure::store_failure, timestamp::Timestamp,
     },
 };
 
@@ -198,6 +198,13 @@ struct DataStoreInUseError(String);
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct CustomerDataAlreadyDeletedError(String);
+
+/// A give-up refused before anything is written, with
+/// [`GIVE_UP_STILL_RUNNING`] or [`GIVE_UP_INVALID`]. It crosses GraphQL with
+/// no `extensions.code`.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct GiveUpError(&'static str);
 
 /// A deletion refused, before anything is written, because an endpoint of
 /// the customer is in the stored active list. The message names those
@@ -532,14 +539,14 @@ impl GiveUp {
                 .iter()
                 .all(|result| result.status == CustomerDataDeletionStatus::Succeeded)
         }) else {
-            bail!(GIVE_UP_INVALID);
+            return Err(GiveUpError(GIVE_UP_INVALID).into());
         };
         if job
             .service_results
             .iter()
             .any(|result| result.status == CustomerDataDeletionStatus::InProgress)
         {
-            bail!(GIVE_UP_STILL_RUNNING);
+            return Err(GiveUpError(GIVE_UP_STILL_RUNNING).into());
         }
         let review_hosts = review_hosts(job);
         let failed_data_store = |server_name: &String| {
@@ -552,7 +559,7 @@ impl GiveUp {
         if !self.hosts.iter().all(|host| review_hosts.contains(host))
             || !self.data_stores.iter().all(failed_data_store)
         {
-            bail!(GIVE_UP_INVALID);
+            return Err(GiveUpError(GIVE_UP_INVALID).into());
         }
         Ok(())
     }
@@ -606,7 +613,7 @@ async fn request_deletion(
                 return Ok(CustomerDataDeletionRequestStatus::BlockedByAnotherDeletion);
             }
             if !give_up.is_empty() {
-                bail!(GIVE_UP_STILL_RUNNING);
+                return Err(GiveUpError(GIVE_UP_STILL_RUNNING).into());
             }
             return Ok(CustomerDataDeletionRequestStatus::DeletionInProgress);
         }

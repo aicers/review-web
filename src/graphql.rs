@@ -4,7 +4,7 @@
 #![allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 
 #[cfg(test)]
-mod logging_test_support;
+pub(crate) mod logging_test_support;
 #[cfg(test)]
 mod logging_tests;
 
@@ -61,6 +61,7 @@ mod signature;
 mod slicing;
 mod statistics;
 mod status;
+pub(crate) mod store_failure;
 mod system_log_collector;
 mod tags;
 mod template;

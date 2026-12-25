@@ -3038,8 +3038,10 @@ pub enum EndpointManagerError {
     /// [`MAX_ENDPOINT_RULE_PACK_BYTES`] bytes.
     #[error("the endpoint rule pack exceeds its rule count or size limit")]
     RulePackTooLarge,
-    /// Any other failure, rendered as an ordinary GraphQL error with its
-    /// message.
+    /// Any other failure. A typed refusal of `review-database` is rendered as
+    /// an ordinary GraphQL error with its message; any other error is written
+    /// to the log with its whole chain, and the caller gets a fixed text that
+    /// holds no part of it.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }

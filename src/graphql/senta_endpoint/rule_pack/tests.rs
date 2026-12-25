@@ -10,8 +10,11 @@ use review_database::{
 use review_protocol::types::{SignatureSource as Source, SignatureStatusReport};
 use serde_json::json;
 
+use super::marker_error;
 use crate::graphql::TestSchema;
 use crate::graphql::customer_deletion_guard::test_support::{put_completed_job, put_running_job};
+use crate::graphql::logging_test_support::CapturedEvents;
+use crate::graphql::store_failure::test_support::assert_store_failure;
 use crate::graphql::time_series_generation_test_support::insert_generator_node;
 
 const READ_ROLES: [Role; 4] = [
@@ -676,6 +679,12 @@ async fn a_signed_pack_record_of_a_customer_with_a_deletion_job_is_refused() {
 
 #[tokio::test]
 async fn a_signed_pack_record_over_an_unreadable_marker_fails_without_a_code() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_signed_pack_record_over_an_unreadable_marker_fails_without_a_code",
+    ) {
+        return;
+    }
     let schema = schema_with_raw_edits(
         |_| {},
         |db| {
@@ -688,15 +697,34 @@ async fn a_signed_pack_record_over_an_unreadable_marker_fails_without_a_code() {
         },
     )
     .await;
+    let (events, _guard) = CapturedEvents::start();
     let response = schema
         .execute_as_system_admin(&record("1", "9", "9", None))
         .await;
-    assert_eq!(response.errors.len(), 1, "{response:?}");
-    assert_eq!(code(&response), None, "{response:?}");
+    assert_store_failure(
+        &response.errors,
+        &events,
+        "cannot record the signed endpoint rule pack",
+    );
     assert_eq!(response.data, Value::Null);
     // A marker of another group is still written.
     let response = schema
         .execute_as_system_admin(&record("1", "9", "9", None).replace("group-a", "group-b"))
         .await;
     assert!(response.errors.is_empty(), "{response:?}");
+}
+
+#[tokio::test]
+async fn a_typed_refusal_of_no_code_keeps_its_text() {
+    let schema = TestSchema::new().await;
+    let error = marker_error(
+        &schema.store(),
+        1,
+        &review_database::EndpointPackError::HashMismatch.into(),
+    );
+    assert_eq!(
+        error.message,
+        "endpoint pack bytes do not match the supplied SHA-256"
+    );
+    assert!(error.extensions.is_none(), "{error:?}");
 }

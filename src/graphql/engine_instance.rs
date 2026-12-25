@@ -20,6 +20,7 @@ use super::{
     gen_agent_lookup_key,
     model::TIMESERIES_KIND,
     refusal::{RefusalCode, refusal},
+    store_failure::store_failure,
     time_series_generation::{SourceDelivery, source_deliveries},
     training::{TargetInstance, relay_refusal, resolve_instance},
 };
@@ -71,7 +72,16 @@ impl EngineInstanceQuery {
             let round_filter_report = match applied {
                 Some(detector) => store
                     .round_filter_report(&target.instance, detector_id, &detector.model)
-                    .map_err(|e| format!("cannot read round filter report for node {}, agent {:?}, detector {detector_id}, model {:?}: {e:#}", target.instance.node_id, target.instance.agent_key, detector.model))?
+                    .map_err(|e| {
+                        store_failure(
+                            format_args!(
+                                "cannot read round filter report for node {}, agent {:?}, \
+                                 detector {detector_id}, model {:?}",
+                                target.instance.node_id, target.instance.agent_key, detector.model
+                            ),
+                            &e,
+                        )
+                    })?
                     .filter(|report| {
                         status.finished_at.is_some_and(|time| {
                             time.as_nanosecond() == i128::from(report.finished_at)

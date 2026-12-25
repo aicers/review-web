@@ -3,14 +3,17 @@
 //! `insertNode`, `applyNode` and `applyNodeDraft`, the customer change guard,
 //! and the uses of a selected policy.
 
-use review_database::EndpointRole;
+use review_database::{Agent, EndpointRole};
 
 use super::*;
 use crate::graphql::{
+    logging_test_support::CapturedEvents,
     run_test_support::insert_agent_node,
+    store_failure::test_support::{answered, assert_store_failure},
     time_series_generation_test_support::{
-        PolicyShape, generator_config, insert_assigned_policy_of, insert_generator_node_with,
-        insert_internal_network, insert_policy_of, sensor_name, set_generator_config, type_ref,
+        POLICY_CUSTOMER, PolicyFixture, PolicyShape, generator_config, insert_assigned_policy_of,
+        insert_generator_node_with, insert_internal_network, insert_policy_of, sensor_name,
+        set_generator_config, type_ref,
     },
 };
 
@@ -703,5 +706,36 @@ async fn a_selected_policy_lists_its_hogs_and_stays() {
             .unwrap()
             .and_then(|policy| policy.assignee),
         Some(h.generator.clone())
+    );
+}
+
+#[test]
+fn a_selected_policy_that_cannot_be_read_fails_the_check() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_selected_policy_that_cannot_be_read_fails_the_check",
+    ) {
+        return;
+    }
+    let policies = PolicyFixture::new();
+    let source = policies.assigned[0].to_string();
+    let f = policies.with_undecodable_row("time series generation policy", "p1");
+    let agent = Agent::new(
+        0,
+        HOG_KEY.to_string(),
+        AgentKind::SemiSupervised,
+        AgentStatus::Enabled,
+        Some(hog_doc(&f.server_name, &[&source])),
+        None,
+    )
+    .unwrap();
+    let (events, _guard) = CapturedEvents::start();
+    let error =
+        hog::validate_hog_documents(&f.store, Some(POLICY_CUSTOMER), [&agent], Slot::Config)
+            .expect_err("a policy that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        "cannot read time series generation policies",
     );
 }

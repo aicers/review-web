@@ -12,11 +12,13 @@ use tracing_subscriber::{Layer, Registry};
 use crate::auth::MtlsIdentity;
 
 const CHILD: &str = "REVIEW_WEB_CAPTURED_EVENTS_TEST";
+/// The key a captured event's level is kept under, which no field name can be.
+const LEVEL: &str = "<level>";
 static INSTALL_SUBSCRIBER: Once = Once::new();
 static ACTIVE_CAPTURE: Mutex<Option<CapturedEvents>> = Mutex::new(None);
 
 #[derive(Clone, Default)]
-pub(super) struct CapturedEvents {
+pub(crate) struct CapturedEvents {
     events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
 }
 
@@ -41,13 +43,16 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
         if let Some(capture) = ACTIVE_CAPTURE.lock().unwrap().as_ref() {
             let mut fields = Fields::default();
             event.record(&mut fields);
+            fields
+                .0
+                .insert(LEVEL.to_string(), event.metadata().level().to_string());
             capture.events.lock().unwrap().push(fields.0);
         }
     }
 }
 
 /// A guard that ends the capture but keeps the subscriber and its interest alive.
-pub(super) struct CaptureGuard;
+pub(crate) struct CaptureGuard;
 
 impl Drop for CaptureGuard {
     fn drop(&mut self) {
@@ -57,7 +62,7 @@ impl Drop for CaptureGuard {
 
 impl CapturedEvents {
     /// Runs this test alone in a child process, returning true in the parent.
-    pub(super) fn run_isolated(module: &str, name: &str) -> bool {
+    pub(crate) fn run_isolated(module: &str, name: &str) -> bool {
         let (_, module) = module.split_once("::").unwrap();
         let name = format!("{module}::{name}");
         if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(&name)) {
@@ -78,7 +83,7 @@ impl CapturedEvents {
     }
 
     /// Starts a capture across every thread of an isolated test process.
-    pub(super) fn start() -> (Self, CaptureGuard) {
+    pub(crate) fn start() -> (Self, CaptureGuard) {
         assert!(
             std::env::var_os(CHILD).is_some(),
             "call CapturedEvents::run_isolated before starting a capture"
@@ -99,7 +104,7 @@ impl CapturedEvents {
     }
 
     /// Returns the message of every captured event, in order.
-    pub(super) fn messages(&self) -> Vec<String> {
+    pub(crate) fn messages(&self) -> Vec<String> {
         self.events
             .lock()
             .unwrap()
@@ -108,12 +113,24 @@ impl CapturedEvents {
             .collect()
     }
 
+    /// Returns the message of every captured event at the level `error`, in
+    /// order.
+    pub(crate) fn errors(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|fields| fields.get(LEVEL).is_some_and(|level| level == "ERROR"))
+            .filter_map(|fields| fields.get("message").cloned())
+            .collect()
+    }
+
     /// Returns every field of every captured event, rendered as text.
-    pub(super) fn rendered(&self) -> String {
+    pub(crate) fn rendered(&self) -> String {
         format!("{:?}", self.events.lock().unwrap())
     }
 
-    pub(super) fn assert_fields(&self, message: &str, caller: &str, role: Option<&str>) {
+    pub(crate) fn assert_fields(&self, message: &str, caller: &str, role: Option<&str>) {
         let events = self.events.lock().unwrap();
         let matching: Vec<_> = events
             .iter()
@@ -131,7 +148,7 @@ impl CapturedEvents {
     }
 }
 
-pub(super) fn identity(instance: &str) -> MtlsIdentity {
+pub(crate) fn identity(instance: &str) -> MtlsIdentity {
     MtlsIdentity {
         instance: instance.to_string(),
         service: "web-app".to_string(),

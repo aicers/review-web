@@ -2,7 +2,7 @@ use async_graphql::{Context, Enum, ID, Object, Result, SimpleObject};
 use review_database::{self as database, LabelDbRuleKind as DbLabelDbRuleKind};
 use tracing::info;
 
-use super::{Role, RoleGuard, triage::ThreatCategory};
+use super::{Role, RoleGuard, store_failure::store_failure, triage::ThreatCategory};
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -101,7 +101,7 @@ impl LabelDbMutation {
         for name in names {
             match table.remove(&name) {
                 Ok(()) => removed.push(name),
-                Err(e) => return Err(format!("{e:?}").into()),
+                Err(e) => return Err(store_failure("cannot remove label DB", &e)),
             }
         }
         info_with_caller!(ctx, "Label DB {:?} has been deleted", removed);

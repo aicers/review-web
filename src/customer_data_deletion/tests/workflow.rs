@@ -1,4 +1,7 @@
 use super::*;
+use crate::graphql::{
+    logging_test_support::CapturedEvents, store_failure::test_support::assert_store_failure,
+};
 
 #[test]
 fn only_the_service_segment_matches() {
@@ -255,6 +258,12 @@ async fn active_supervisor_distinguishes_same_and_other_customer() {
 
 #[tokio::test]
 async fn pre_start_failures_return_graphql_errors_without_starting_work() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "pre_start_failures_return_graphql_errors_without_starting_work",
+    ) {
+        return;
+    }
     let test_store = TestStore::new();
     put_active_node(&test_store, 1, "one.example");
     let manager = Arc::new(CustomerDataDeletionTaskManager::default());
@@ -271,20 +280,22 @@ async fn pre_start_failures_return_graphql_errors_without_starting_work() {
                 Ok(())
             }),
         );
+        let (events, _guard) = CapturedEvents::start();
         let response = schema
             .execute(
                 Request::new(r#"mutation { deleteCustomerData(customerId: "1") }"#)
                     .data(RoleGuard::Role(Role::SystemAdministrator)),
             )
             .await;
-        assert_eq!(response.errors.len(), 1);
+        assert_store_failure(
+            &response.errors,
+            &events,
+            "cannot start customer data deletion",
+        );
+        let logged = events.errors().concat();
         assert!(
-            response
-                .errors
-                .first()
-                .unwrap()
-                .message
-                .contains(&format!("{stage:?}"))
+            logged.contains(&format!("injected {stage:?} failure")),
+            "{logged}"
         );
         assert!(manager.state.lock().await.active.is_none());
         assert!(agent.targets.lock().unwrap().is_empty());
@@ -998,7 +1009,15 @@ fn terminal_persistence_stops_after_two_failures() {
 }
 
 #[tokio::test]
+// One scenario, whose steps build on each other.
+#[allow(clippy::too_many_lines)]
 async fn retry_preserves_a_service_report_received_before_persistence() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "retry_preserves_a_service_report_received_before_persistence",
+    ) {
+        return;
+    }
     let test_store = TestStore::new();
     let node_id = put_active_node(&test_store, 1, "retry.example");
     put_job(
@@ -1045,6 +1064,7 @@ async fn retry_preserves_a_service_report_received_before_persistence() {
     let agent = Arc::new(RecordingAgentManager::default());
     let shared: SharedAgentManager = agent.clone();
     let schema = test_schema(&test_store, shared, Arc::clone(&manager));
+    let (events, _guard) = CapturedEvents::start();
     let response = schema
         .execute(
             Request::new(r#"mutation { deleteCustomerData(customerId: "1") }"#)
@@ -1053,9 +1073,17 @@ async fn retry_preserves_a_service_report_received_before_persistence() {
         .await;
 
     assert_eq!(response.errors.len(), 1);
-    let error = &response.errors.first().unwrap().message;
-    assert!(error.contains("persisting customer data deletion retry for customer 1"));
-    assert!(error.contains("old value mismatch"));
+    assert_store_failure(
+        &response.errors,
+        &events,
+        "cannot start customer data deletion",
+    );
+    let logged = events.errors().concat();
+    assert!(
+        logged.contains("persisting customer data deletion retry for customer 1"),
+        "{logged}"
+    );
+    assert!(logged.contains("old value mismatch"), "{logged}");
     assert_eq!(job(&test_store.store, 1), expected);
     assert!(manager.state.lock().await.active.is_none());
     assert!(agent.targets.lock().unwrap().is_empty());

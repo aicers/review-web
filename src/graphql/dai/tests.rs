@@ -54,6 +54,8 @@ use serde_json::Value;
 use super::{RequestTime, dai_refusal};
 use crate::graphql::{
     Role, TestSchema,
+    logging_test_support::CapturedEvents,
+    store_failure::test_support::{answered, assert_store_failure},
     time_series_generation_test_support::{insert_generator_node, sensor_name},
 };
 
@@ -551,7 +553,7 @@ pub(super) async fn edited(
 }
 
 #[test]
-fn a_refusal_names_its_cause_and_another_error_keeps_its_context() {
+fn a_refusal_names_its_cause_and_no_context() {
     let error = dai_refusal(anyhow::Error::new(DaiResolveError::TooManyItems {
         count: 1001,
     }));
@@ -567,9 +569,236 @@ fn a_refusal_names_its_cause_and_another_error_keeps_its_context() {
         "a by-id device read takes at most 1000 ids, not 1001"
     );
     assert!(error.extensions.is_none());
+}
 
-    let error = dai_refusal(anyhow::anyhow!("disk full").context("reading the sites"));
-    assert_eq!(error.message, "reading the sites: disk full");
+#[test]
+fn an_untyped_error_is_logged_and_answered_with_the_fixed_text() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_untyped_error_is_logged_and_answered_with_the_fixed_text",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    let error = dai_refusal(
+        anyhow::anyhow!("no row of alice at 192.0.2.7").context("reading the sites of bob"),
+    );
+    assert_store_failure(
+        &answered(error),
+        &events,
+        "cannot complete a DAI read or write: reading the sites of bob",
+    );
+    assert_eq!(
+        events.errors(),
+        [
+            "cannot complete a DAI read or write: reading the sites of bob: no row of alice at \
+             192.0.2.7"
+        ]
+    );
+}
+
+/// The refusals of each type `dai_refusal` maps, with every code it sets.
+#[test]
+// The length is that of the table of cases.
+#[allow(clippy::too_many_lines)]
+fn each_typed_refusal_has_its_text_and_extensions() {
+    use review_database::{
+        DaiAccountError, DaiActiveQueryError, DaiCheckError, DaiConfigError, DaiDeviceError,
+        DaiDevicesByIdError, DaiDuplicateCandidateError, DaiFingerprintLabelError, DaiMergeValue,
+        DaiSharedIpCandidateError,
+    };
+    use serde_json::json;
+
+    let device = uuid::Uuid::from_u128(5);
+    let stale_revision = json!({ "code": "STALE_REVISION", "storedRevision": "3" });
+    let stale_version = json!({ "code": "STALE_VERSION", "storedVersion": "3" });
+    let code = |code: &str| json!({ "code": code });
+    let cases: Vec<(anyhow::Error, &str, Value)> = vec![
+        (
+            DaiActiveQueryError::StaleRevision { stored: 3 }.into(),
+            "stale revision",
+            stale_revision.clone(),
+        ),
+        (
+            DaiActiveQueryError::RangesOverlap {
+                ranges: vec!["192.0.2.0/24".parse().unwrap()],
+            }
+            .into(),
+            "active query ranges overlap",
+            json!({ "code": "ACTIVE_QUERY_RANGES_OVERLAP", "ranges": ["192.0.2.0/24"] }),
+        ),
+        (
+            DaiActiveQueryError::SiteNotFound {
+                token: "s1".to_string(),
+            }
+            .into(),
+            "active query site not found: s1",
+            Value::Null,
+        ),
+        (
+            DaiAccountError::StaleRevision { stored: 3 }.into(),
+            "stale revision",
+            stale_revision.clone(),
+        ),
+        (
+            DaiAccountError::MachineKind.into(),
+            "a machine account kind cannot be edited or assigned",
+            Value::Null,
+        ),
+        (
+            DaiCheckError::StaleRevision { stored: 3 }.into(),
+            "stale revision",
+            stale_revision.clone(),
+        ),
+        (
+            DaiCheckError::UnknownRangeSite {
+                site: "s1".to_string(),
+            }
+            .into(),
+            "no site has token \"s1\"",
+            json!({ "code": "UNKNOWN_DAI_SITE", "site": "s1" }),
+        ),
+        (
+            DaiConfigError::StaleRevision { stored: 3 }.into(),
+            "stale revision",
+            stale_revision,
+        ),
+        (
+            DaiConfigError::InvalidSettings {
+                field: "observation_kinds",
+            }
+            .into(),
+            "invalid observationKinds",
+            Value::Null,
+        ),
+        (
+            DaiConfigError::InvalidSettings {
+                field: "host_kinds",
+            }
+            .into(),
+            "invalid hostObservationKinds",
+            Value::Null,
+        ),
+        (
+            DaiConfigError::UnknownEndpoint { endpoint: device }.into(),
+            "the customer has no endpoint with this id",
+            code("UNKNOWN_DAI_ENDPOINT"),
+        ),
+        (
+            DaiConfigError::PolicyWouldSpanSites {
+                policies: vec![(2, "p2".to_string())],
+            }
+            .into(),
+            "",
+            json!({
+                "code": "SITE_CHANGE_BREAKS_POLICY",
+                "policies": [{ "id": "2", "name": "p2" }],
+            }),
+        ),
+        (
+            DaiConfigError::NoStoredSite.into(),
+            "the customer has no stored site",
+            Value::Null,
+        ),
+        (
+            DaiDeviceError::InvalidMachineAccount.into(),
+            "invalid machine account form",
+            code("INVALID_MACHINE_ACCOUNT"),
+        ),
+        (
+            DaiDeviceError::MachineAccountHeld { device }.into(),
+            "machine account is held by another device",
+            json!({ "code": "MACHINE_ACCOUNT_HELD", "deviceId": device.to_string() }),
+        ),
+        (
+            DaiDeviceError::StaleDeviceVersion { stored: 3 }.into(),
+            "stale version",
+            stale_version.clone(),
+        ),
+        (
+            DaiDeviceError::UnknownVendor.into(),
+            "the vendor is not in the vocabulary of the applied classification pack",
+            code("INVALID_DAI_CLASSIFICATION"),
+        ),
+        (
+            DaiDeviceError::TagAddedAndRemoved.into(),
+            "a tag is both added and removed",
+            code("TAG_ADDED_AND_REMOVED"),
+        ),
+        (
+            DaiDeviceError::MergeChoiceNeeded {
+                values: vec![DaiMergeValue::Owner],
+            }
+            .into(),
+            "",
+            json!({ "code": "CONTEXT_CHOICE_REQUIRED", "fields": ["owner"] }),
+        ),
+        (
+            DaiDeviceError::UnknownConflict { conflict: device }.into(),
+            "the customer has no conflict with this id",
+            code("UNKNOWN_DAI_CONFLICT"),
+        ),
+        (
+            DaiDeviceError::StaleConflictVersion { stored: 3 }.into(),
+            "stale version",
+            stale_version,
+        ),
+        (
+            DaiDeviceError::EmptySplit.into(),
+            "a split needs at least one identifier to move",
+            Value::Null,
+        ),
+        (
+            DaiFingerprintLabelError::UnknownFingerprint.into(),
+            "unknown fingerprint",
+            code("UNKNOWN_DAI_FINGERPRINT"),
+        ),
+        (
+            DaiFingerprintLabelError::EmptyLabel.into(),
+            "a fingerprint label must set a classification field",
+            code("INVALID_DAI_CLASSIFICATION"),
+        ),
+        (
+            DaiSharedIpCandidateError::NotFound.into(),
+            "no shared IP candidate exists at the address",
+            code("UNKNOWN_DAI_SHARED_IP_CANDIDATE"),
+        ),
+        (
+            DaiDuplicateCandidateError::NotFound.into(),
+            "no duplicate candidate exists of the two devices",
+            code("UNKNOWN_DAI_DUPLICATE_CANDIDATE"),
+        ),
+        (
+            DaiDuplicateCandidateError::SameDevice.into(),
+            "both ids name the same device",
+            code("UNKNOWN_DAI_DUPLICATE_CANDIDATE"),
+        ),
+        (
+            DaiDevicesByIdError::TooManyIds { count: 1001 }.into(),
+            "a by-id device read takes at most 1000 ids, not 1001",
+            Value::Null,
+        ),
+        (
+            DaiResolveError::TooManyItems { count: 1001 }.into(),
+            "a resolve takes at most 1000 items, not 1001",
+            Value::Null,
+        ),
+    ];
+    for (refusal, message, extensions) in cases {
+        // Two refusals have a long text of review-database, passed on whole.
+        let message = if message.is_empty() {
+            refusal.to_string()
+        } else {
+            message.to_string()
+        };
+        let error = dai_refusal(refusal);
+        assert_eq!(error.message, message);
+        assert_eq!(
+            serde_json::to_value(&error.extensions).unwrap(),
+            extensions,
+            "{message}"
+        );
+    }
 }
 
 #[test]

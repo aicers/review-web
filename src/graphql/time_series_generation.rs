@@ -24,6 +24,7 @@ use crate::graphql::engine_config::lock_engine_config;
 use crate::graphql::event::EndpointRole;
 use crate::graphql::filter::RawEventKind;
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::store_failure;
 use crate::graphql::time_series_type::{TimeSeriesTypeRef, TimeSeriesTypeRefInput};
 use crate::graphql::timestamp::Timestamp;
 use crate::graphql::training::resolve_generator;
@@ -559,7 +560,8 @@ fn list_uses(uses: &[PolicyUse]) -> String {
 }
 
 /// Maps a refusal of a time series generation policy write to the error a
-/// resolver returns, passing every other error through.
+/// resolver returns, and every other error to the fixed text of
+/// [`store_failure`], which logs it.
 ///
 /// A policy whose sensors span two device identification sites is refused
 /// with the error code `SENSORS_SPAN_SITES`, whose `sites` extension lists
@@ -573,7 +575,7 @@ fn policy_refusal(error: &anyhow::Error) -> async_graphql::Error {
             sensors_span_sites(refusal.to_string(), sites)
         }
         Some(refusal) => refusal.to_string().into(),
-        None => format!("{error:#}").into(),
+        None => store_failure("cannot write a time series generation policy", error),
     }
 }
 
@@ -1331,15 +1333,17 @@ mod tests {
     use review_database::{
         ConnField, EndpointRole, EngineDetectorRef, EngineDocumentRefs, EngineDocumentWrite,
         Iterable, Measure, ModelInstance, NodeProfile, NodeUpdate, PolicyState, Role, SlotSize,
-        Store, WindowSize, event::NetworkType,
+        Store, TimeSeriesGenerationPolicyError as Refusal, WindowSize, event::NetworkType,
     };
     use review_protocol::types as protocol;
     use serde_json::json;
 
-    use super::{FIX_BEFORE_ASSIGNING, SPEC_FIXED};
+    use super::{FIX_BEFORE_ASSIGNING, NO_SUCH_POLICY, SPEC_FIXED, policy_refusal};
     use crate::graphql::{
         SharedAgentManager, TestSchema,
+        logging_test_support::CapturedEvents,
         model_test_support::{TestModel, insert_engine_node},
+        store_failure::test_support::{answered, assert_store_failure},
         time_series_generation_test_support::{
             Deliveries, DeliveryRecorder, NO_DELIVERIES, data_store_name, insert_generator_node,
             insert_internal_network, insert_policy, sensor_name, store_networks, use_policy,
@@ -1350,6 +1354,107 @@ mod tests {
     const INVALID_SENSORS: &str = "sensors must be one or more distinct, non-empty names";
     const HOST_A: &str = "a.example.com";
     const HOST_B: &str = "b.example.com";
+
+    #[test]
+    fn an_untyped_error_is_logged_and_answered_with_the_fixed_text() {
+        if CapturedEvents::run_isolated(
+            module_path!(),
+            "an_untyped_error_is_logged_and_answered_with_the_fixed_text",
+        ) {
+            return;
+        }
+        let (events, _guard) = CapturedEvents::start();
+        let error = policy_refusal(
+            &anyhow::anyhow!("no row of alice at 192.0.2.7").context("writing the policy of bob"),
+        );
+        assert_store_failure(
+            &answered(error),
+            &events,
+            "cannot write a time series generation policy: writing the policy of bob",
+        );
+    }
+
+    #[test]
+    fn each_typed_refusal_has_its_text_and_extensions() {
+        use review_protocol::types::RawEventKind;
+
+        let chosen = [
+            (Refusal::NotFound { id: 1 }, NO_SUCH_POLICY),
+            (Refusal::SpecFixed { id: 1 }, SPEC_FIXED),
+            (Refusal::Draft { id: 1 }, FIX_BEFORE_ASSIGNING),
+        ];
+        for (refusal, message) in chosen {
+            let error = policy_refusal(&refusal.into());
+            assert_eq!(error.message, message);
+            assert!(error.extensions.is_none(), "{error:?}");
+        }
+
+        let passed_on = [
+            Refusal::FixWithoutAssignee { id: 1 },
+            Refusal::NotTimeSeriesGenerator {
+                node_id: 1,
+                agent_key: "a".to_string(),
+            },
+            Refusal::CustomerMismatch {
+                node_id: 1,
+                node_customer_id: None,
+                customer_id: 2,
+            },
+            Refusal::NotSensorOfCustomer {
+                id: 1,
+                sensor: "s".to_string(),
+                customer_id: 2,
+            },
+            Refusal::PolicyInUse(Vec::new()),
+            Refusal::DataStoreMismatch {
+                id: 1,
+                data_store: None,
+                giganto_name: None,
+                uses: Vec::new(),
+            },
+            Refusal::UnsupportedRawEventKind {
+                raw_event_kind: RawEventKind::Conn,
+            },
+            Refusal::SumRequiresConn {
+                raw_event_kind: RawEventKind::Dns,
+            },
+            Refusal::InvalidUtcOffset { utc_offset: 1 },
+            Refusal::InvalidSensors,
+            Refusal::UngroupedScope,
+            Refusal::NetworkUnitNotSupported,
+            Refusal::SameRoleAddressFilter {
+                group_by: EndpointRole::Source,
+            },
+            Refusal::UnknownTimeSeriesType {
+                id: "t".to_string(),
+                version: 1,
+            },
+            Refusal::TypeMismatch { field: "measure" },
+            Refusal::AddressFilterWithType,
+            Refusal::NoInternalNetwork { customer_id: 1 },
+        ];
+        for refusal in passed_on {
+            let message = refusal.to_string();
+            let error = policy_refusal(&anyhow::Error::new(refusal).context("writing the policy"));
+            assert_eq!(error.message, message);
+            assert!(error.extensions.is_none(), "{error:?}");
+        }
+
+        let refusal = Refusal::SensorsSpanSites {
+            customer_id: 1,
+            sites: vec![("s1".to_string(), vec!["b".to_string(), "a".to_string()])],
+        };
+        let message = refusal.to_string();
+        let error = policy_refusal(&refusal.into());
+        assert_eq!(error.message, message);
+        assert_json_eq!(
+            serde_json::to_value(&error.extensions).unwrap(),
+            serde_json::json!({
+                "code": "SENSORS_SPAN_SITES",
+                "sites": [{ "site": "s1", "sensors": ["a", "b"] }],
+            })
+        );
+    }
 
     /// Customer 1 and customer 2, each with a node carrying a sensor and a
     /// generator, and a draft policy of each reading its own sensor.

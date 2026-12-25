@@ -15,7 +15,9 @@
 //! `ENDPOINT_TRUST_UNREADABLE`; `REview`'s own refusal code; and
 //! `ENDPOINT_NOT_SUPPORTED`; `SHELL_SESSION_UNKNOWN`, `SHELL_ENDPOINT_OFFLINE`
 //! and `SHELL_RELAY_OVERFLOW`; and `ENDPOINT_RULE_PACK_TOO_LARGE`. Any other
-//! failure is an error with no code.
+//! refusal the store gives a type is an error with its text and no code, and
+//! any other failure is logged and answered with the fixed text of
+//! [`store_failure`].
 //!
 //! `registerEndpointCustomer`, and `resolveEndpointEnrollment` approving an
 //! attempt, add no endpoint to a customer that has a data deletion job: they
@@ -38,12 +40,14 @@ use async_graphql::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{Stream, StreamExt};
+use review_database::{EndpointPackError, SentaEndpointError};
 use tracing::info;
 use uuid::Uuid;
 
 pub(super) use self::query::SentaEndpointQuery;
 pub(super) use self::rule_pack::{EndpointRulePackMutation, EndpointRulePackQuery};
 use super::customer_deletion_guard::{CUSTOMER_DELETION_IN_PROGRESS, unfinished};
+use super::store_failure::store_failure;
 use super::{Role, RoleGuard, get_store};
 use crate::backend::{
     EndpointDocumentOutcome, EndpointEnrollmentAttemptKey, EndpointEnrollmentResolution,
@@ -263,10 +267,10 @@ impl SentaEndpointMutation {
                 .senta_endpoint_enrollment_attempt_map()
                 .get(&attempt.spki_hash, attempt.attempt_id)
                 .map_err(|e| {
-                    async_graphql::Error::new(format!(
-                        "reading enrollment attempt {}: {e:#}",
-                        attempt.attempt_id
-                    ))
+                    store_failure(
+                        format_args!("reading enrollment attempt {}", attempt.attempt_id),
+                        &e,
+                    )
                 })?
                 .map(|row| row.customer_id);
             if let Some(customer_id) = customer_id {
@@ -337,9 +341,10 @@ fn refuse_customer_with_deletion_job(ctx: &Context<'_>, customer_id: u32) -> Res
         .customer_data_deletion_map()
         .get(customer_id)
         .map_err(|e| {
-            async_graphql::Error::new(format!(
-                "reading the deletion job of customer {customer_id}: {e:#}"
-            ))
+            store_failure(
+                format_args!("reading the deletion job of customer {customer_id}"),
+                &e,
+            )
         })?;
     let Some(job) = job else {
         return Ok(());
@@ -536,7 +541,23 @@ fn graphql_error(error: EndpointManagerError) -> async_graphql::Error {
         EndpointManagerError::RulePackTooLarge => {
             with_code(error.to_string(), rule_pack::ENDPOINT_RULE_PACK_TOO_LARGE)
         }
-        EndpointManagerError::Other(error) => async_graphql::Error::new(format!("{error:#}")),
+        EndpointManagerError::Other(error) if is_typed_refusal(&error) => {
+            async_graphql::Error::new(format!("{error:#}"))
+        }
+        EndpointManagerError::Other(error) => {
+            store_failure("a Clumit Endpoint operation failed", &error)
+        }
+    }
+}
+
+/// Returns whether `error` is a refusal the store gives a type, whose text is
+/// for the caller, rather than a failure.
+fn is_typed_refusal(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<SentaEndpointError>() {
+        // Both wrap an untyped error, and their texts are that error's.
+        Some(SentaEndpointError::Database(_) | SentaEndpointError::InvalidDeletionJob(_)) => false,
+        Some(_) => true,
+        None => error.is::<EndpointPackError>(),
     }
 }
 
@@ -546,7 +567,9 @@ mod tests {
 
     use async_graphql::Value;
     use async_trait::async_trait;
-    use review_database::{Role, SentaEndpointDeletionState, SentaEndpointError};
+    use review_database::{
+        EndpointPackError, Role, SentaEndpointDeletionState, SentaEndpointError,
+    };
     use uuid::Uuid;
 
     use super::{ENDPOINT_NOT_SUPPORTED, ENDPOINT_TRUST_UNREADABLE};
@@ -563,6 +586,7 @@ mod tests {
         test_support::{put_completed_job, put_running_job, put_stopped_job},
     };
     use crate::graphql::logging_test_support::CapturedEvents;
+    use crate::graphql::store_failure::test_support::{assert_fixed_answer, assert_store_failure};
 
     const CUSTOMER_ENDPOINT_ID: &str = "0b5d3c1e-7a4f-4e8b-9c2d-1f3a5b7c9d0e";
     const ATTEMPT_ID: &str = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
@@ -1071,7 +1095,7 @@ mod tests {
                 None,
             ),
             (
-                Box::new(|| anyhow::anyhow!("the trust store is locked").into()),
+                Box::new(|| EndpointManagerError::Other(EndpointPackError::HashMismatch.into())),
                 None,
             ),
         ]
@@ -1105,7 +1129,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_internal_failure_has_its_message_and_no_extensions() {
+    async fn an_untyped_failure_is_logged_and_answered_with_the_fixed_text() {
+        fn untyped() -> anyhow::Error {
+            anyhow::anyhow!("no row of alice at 192.0.2.7").context("reading the endpoint of bob")
+        }
+
+        if CapturedEvents::run_isolated(
+            module_path!(),
+            "an_untyped_failure_is_logged_and_answered_with_the_fixed_text",
+        ) {
+            return;
+        }
+        let schema = TestSchema::new().await;
+        let failures: [ErrorFactory; 3] = [
+            Box::new(|| untyped().into()),
+            Box::new(|| SentaEndpointError::Database(untyped()).into()),
+            Box::new(|| SentaEndpointError::InvalidDeletionJob(untyped()).into()),
+        ];
+        for failure in failures {
+            let manager = Arc::new(FakeEndpointManager::failing(failure));
+            let (events, _guard) = CapturedEvents::start();
+            let response = execute_as_system_admin(
+                &schema,
+                r#"mutation { submitEndpointCommand(command: "c.m.d") }"#,
+                &manager,
+            )
+            .await;
+            assert_store_failure(
+                &response.errors,
+                &events,
+                "a Clumit Endpoint operation failed",
+            );
+            let logged = events.errors().concat();
+            assert!(
+                logged.ends_with("reading the endpoint of bob: no row of alice at 192.0.2.7"),
+                "{logged}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_typed_refusal_of_no_code_has_its_message_and_no_extensions() {
         let schema = TestSchema::new().await;
         let manager = Arc::new(FakeEndpointManager::failing(|| {
             SentaEndpointError::InstallNotFound {
@@ -1881,7 +1945,7 @@ mod tests {
                 let responses = subscription(&schema, query, manager.clone()).await;
                 assert_eq!(responses.len(), 1);
                 assert_eq!(codes(&responses[0]), [None]);
-                assert_eq!(responses[0].errors[0].message, "internal");
+                assert_fixed_answer(&responses[0].errors);
                 assert_eq!(manager.calls().len(), 1);
             }
         }

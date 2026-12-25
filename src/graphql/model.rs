@@ -13,6 +13,7 @@ use super::{
     clustering_model_type::{ClusteringModelTypeRef, TrainingRead},
     customer_access, customer_deletion_guard, fill_vacant_time_slots, get_trend,
     refusal::{RefusalCode, refusal},
+    store_failure::store_failure,
     training::{self, ModelDetectorUse, ModelRun, TrainingDefinition, TrainingDefinitionState},
     training_result, zero_filled_length,
 };
@@ -651,9 +652,12 @@ impl ModelDigest {
         Ok(store
             .training_filter_report(self.inner.trained_run_id)
             .map_err(|e| {
-                format!(
-                    "cannot read training filter report for run {}: {e:#}",
-                    self.inner.trained_run_id
+                store_failure(
+                    format_args!(
+                        "cannot read training filter report for run {}",
+                        self.inner.trained_run_id
+                    ),
+                    &e,
                 )
             })?
             .map(Into::into))
