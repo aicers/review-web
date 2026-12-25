@@ -12650,21 +12650,6 @@ type Mutation {
 	"""
 	updateStatus(id: ID!, description: String!): ID!
 	"""
-	Inserts a new event tag, returning the ID of the new tag.
-	"""
-	insertEventTag(name: String!): ID!
-	"""
-	Removes an event tag for the given ID, returning the name of the removed tag.
-	"""
-	removeEventTag(id: ID!): String
-	"""
-	Updates the name of an event tag for the given ID.
-	
-	It returns `true` if the name was updated, `false` if the tag was
-	different or not found.
-	"""
-	updateEventTag(id: ID!, old: String!, new: String!): Boolean!
-	"""
 	Inserts a new workflow tag, returning the ID of the new tag.
 	"""
 	insertWorkflowTag(name: String!): ID!
@@ -13049,20 +13034,6 @@ type Mutation {
 	`runningRoxydBuilds` lists the builds on offer.
 	"""
 	onboardHost(host: String!, build: OnboardBuildInput!): HostOnboardingTicket!
-	"""
-	Inserts a new triage response, returning the ID of the new response.
-	"""
-	insertTriageResponse(sensor: String!, time: DateTime!, tagIds: [ID!]!, remarks: String!): ID!
-	"""
-	Removes triage responses, returning the IDs that no longer exist.
-	
-	On error, some triage responses may have been removed.
-	"""
-	removeTriageResponses(ids: [ID!]!): [String!]!
-	"""
-	Updates an existing triage response.
-	"""
-	updateTriageResponse(id: ID!, old: TriageResponseInput!, new: TriageResponseInput!): ID!
 	"""
 	Inserts a new trusted domain, returning the last remarks if it was set.
 	"""
@@ -15509,10 +15480,6 @@ type Query {
 	"""
 	statuses(after: String, before: String, first: Int, last: Int): StatusConnection!
 	"""
-	A list of event tags.
-	"""
-	eventTagList: [Tag!]!
-	"""
 	A list of workflow tags.
 	"""
 	workflowTagList: [Tag!]!
@@ -15676,14 +15643,6 @@ type Query {
 	not a module package-id, or if the ledger cannot be read.
 	"""
 	latestInstall(host: String!, target: String!): OperationAttempt
-	"""
-	A list of triage responses.
-	"""
-	triageResponseList(after: String, before: String, first: Int, last: Int): TriageResponseConnection!
-	"""
-	Looks up a triage response by the given sensor and time.
-	"""
-	triageResponse(sensor: String!, time: DateTime!): TriageResponse
 	"""
 	A list of trusted domains.
 	"""
@@ -16955,8 +16914,6 @@ input ScoreConditionInput {
 input SearchFilterInput {
 	time: OutlierTimeRange
 	distance: OutlierDistanceRange
-	tag: String
-	remark: String
 }
 
 """
@@ -19729,51 +19686,6 @@ catalog, not from the operator.
 enum Transport {
 	TCP
 	UDP
-}
-
-type TriageResponse {
-	id: ID!
-	remarks: String!
-	tagIds: [ID!]!
-}
-
-type TriageResponseConnection {
-	"""
-	Information to aid in pagination.
-	"""
-	pageInfo: PageInfo!
-	"""
-	A list of edges.
-	"""
-	edges: [TriageResponseEdge!]!
-	"""
-	A list of nodes.
-	"""
-	nodes: [TriageResponse!]!
-	"""
-	The total number of edges.
-	"""
-	totalCount: StringNumber!
-}
-
-"""
-An edge in a connection.
-"""
-type TriageResponseEdge {
-	"""
-	The item at the end of the edge
-	"""
-	node: TriageResponse!
-	"""
-	A cursor for use in pagination
-	"""
-	cursor: String!
-}
-
-input TriageResponseInput {
-	key: [Int!]!
-	tagIds: [ID!]
-	remarks: String
 }
 
 type TriageScore {

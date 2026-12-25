@@ -1,13 +1,8 @@
-mod event_tag;
 mod workflow_tag;
 
 use async_graphql::{ComplexObject, ID, SimpleObject};
-pub(super) use event_tag::EventTagMutation;
-pub(super) use event_tag::EventTagQuery;
 pub(super) use workflow_tag::WorkflowTagMutation;
 pub(super) use workflow_tag::WorkflowTagQuery;
-
-use super::Role;
 
 #[derive(SimpleObject)]
 #[graphql(complex)]

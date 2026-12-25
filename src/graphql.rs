@@ -91,7 +91,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::RwLock;
 #[cfg(test)]
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 
 use async_graphql::connection::{
     Connection, ConnectionNameType, CursorType, Edge, EdgeNameType, EmptyFields, OpaqueCursor,
@@ -302,7 +302,6 @@ struct SubQueryTwoA(
     time_series_generation::TimeSeriesGenerationPolicyQuery,
     statistics::StatisticsQuery,
     status::StatusQuery,
-    tags::EventTagQuery,
     tags::WorkflowTagQuery,
     template::TemplateQuery,
     tor_exit_node::TorExitNodeQuery,
@@ -316,7 +315,6 @@ struct SubQueryTwoB(
     indicator_list::IndicatorListQuery,
     core_component::CoreComponentQuery,
     operation_attempt::OperationAttemptQuery,
-    triage::TriageResponseQuery,
     trusted_domain::TrustedDomainQuery,
     traffic_filter::TrafficFilterQuery,
     trusted_user_agent::UserAgentQuery,
@@ -366,7 +364,6 @@ struct SubMutationTwoA(
     qualifier::QualifierMutation,
     time_series_generation::TimeSeriesGenerationPolicyMutation,
     status::StatusMutation,
-    tags::EventTagMutation,
     tags::WorkflowTagMutation,
     template::TemplateMutation,
     tor_exit_node::TorExitNodeMutation,
@@ -379,7 +376,6 @@ struct SubMutationTwoB(
     indicator_list::IndicatorListMutation,
     label_db::LabelDbMutation,
     node::DeployMutation,
-    triage::TriageResponseMutation,
     trusted_domain::TrustedDomainMutation,
     traffic_filter::TrafficFilterMutation,
     trusted_user_agent::UserAgentMutation,
@@ -1682,7 +1678,6 @@ struct TestSchema {
     cert_manager: Arc<TestCertManager>,
     tls_reload_handle: Arc<Notify>,
     test_addr: Option<SocketAddr>, // to simulate the client address
-    next_customer_id: AtomicU32,   // handed out by `setup_customer_and_node`
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
     traffic_filters_lock: Arc<traffic_filter::TrafficFiltersLock>,
@@ -1853,7 +1848,6 @@ impl TestSchema {
             cert_manager,
             tls_reload_handle,
             test_addr,
-            next_customer_id: AtomicU32::new(0),
             network_lists_lock,
             engine_config_lock,
             traffic_filters_lock,
@@ -1994,59 +1988,6 @@ impl TestSchema {
                 .data(data);
             self.schema.execute(request).await
         }
-    }
-
-    /// Allocates a customer ID and creates an applied node with the provided
-    /// hostname for it.
-    ///
-    /// Customer IDs are handed out as `0`, `1`, … in call order. Returns the
-    /// allocated customer ID.
-    async fn setup_customer_and_node(&self, _customer_name: &str, hostname: &str) -> String {
-        let cid = self
-            .next_customer_id
-            .fetch_add(1, Ordering::Relaxed)
-            .to_string();
-
-        let query = format!(
-            r#"mutation {{
-                insertNode(
-                    name: "{hostname}"
-                    customerId: {cid}
-                    description: ""
-                    hostname: "{hostname}"
-                    agents: []
-                    externalServices: []
-                )
-            }}"#,
-        );
-        let res = self.execute_as_system_admin(&query).await;
-        assert!(res.errors.is_empty(), "insert node: {:?}", res.errors);
-        let node_id = res
-            .data
-            .to_string()
-            .split('"')
-            .nth(1)
-            .expect("node insert response always contains a quoted id")
-            .to_string();
-
-        let query = format!(
-            r#"mutation {{
-                applyNode(
-                    id: "{node_id}"
-                    node: {{
-                        name: "{hostname}"
-                        nameDraft: "{hostname}"
-                        profileDraft: {{ customerId: {cid}, description: "", hostname: "{hostname}" }}
-                        agents: []
-                        externalServices: []
-                    }}
-                )
-            }}"#,
-        );
-        let res = self.execute_as_system_admin(&query).await;
-        assert!(res.errors.is_empty(), "apply node: {:?}", res.errors);
-
-        cid
     }
 
     fn request_with_guard(
