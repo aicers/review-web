@@ -1,8 +1,8 @@
 use async_graphql::{
-    Context, ID, Object, Result, SimpleObject, StringNumber,
+    Context, Enum, ID, Object, Result, SimpleObject, StringNumber,
     connection::{Connection, Edge, EmptyFields, OpaqueCursor},
 };
-use review_database::event::Direction;
+use review_database::{AgentKind, Node, event::Direction, sensor_role};
 
 use super::super::customer_access::{is_member, users_customers};
 
@@ -24,6 +24,40 @@ pub(super) struct Sensor {
     /// The sensor names events emitted by this node's sensors carry in
     /// `Event.sensor`, each `<service>.<hostFqdn>`.
     event_sensor_names: Vec<String>,
+
+    /// What the node's sensor agents do with the packets they receive: their
+    /// common role, or `INTEGRATED` if they differ.
+    role: SensorRole,
+}
+
+/// What a sensor does with the packets it receives: the `role` in its applied
+/// configuration. A role that is only in a draft has no effect.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::SensorRole")]
+enum SensorRole {
+    /// It makes traffic records and stores no packets.
+    Collector,
+    /// It makes traffic records and stores packets. This is also the role of
+    /// a sensor whose configuration names none or an unknown one.
+    Integrated,
+    /// It stores packets and makes no traffic records.
+    Storage,
+}
+
+/// Returns the common role of the sensor agents of `node`, or `Integrated` if
+/// they differ or it has none.
+fn node_role(node: &Node) -> review_database::SensorRole {
+    let mut roles = node
+        .agents
+        .iter()
+        .filter(|agent| agent.kind == AgentKind::Sensor)
+        .map(sensor_role);
+    let first = roles.next().unwrap_or_default();
+    if roles.all(|role| role == first) {
+        first
+    } else {
+        review_database::SensorRole::Integrated
+    }
 }
 
 pub(super) struct SensorTotalCount {
@@ -131,6 +165,7 @@ fn collect_sensors(
                 node_id: ID(node.id.to_string()),
                 host_fqdn: profile.hostname.clone(),
                 event_sensor_names: super::super::customer_access::event_sensor_names(&node),
+                role: node_role(&node).into(),
             },
         ));
     }
@@ -966,6 +1001,80 @@ mod tests {
                 { "node": { "hostFqdn": "a.example.com", "eventSensorNames": ["piglet.a.example.com"] } },
                 { "node": { "hostFqdn": "b.example.com", "eventSensorNames": ["piglet.b.example.com"] } },
             ])
+        );
+    }
+
+    /// The applied configuration and the draft of a sensor agent.
+    type Configs = (Option<&'static str>, Option<&'static str>);
+
+    #[tokio::test]
+    async fn returns_the_applied_role_of_each_sensor() {
+        const ROLES: &str = r"{ customerSensorList(first: 100) {
+            edges { node { hostFqdn eventSensorNames role } }
+        } }";
+
+        let storage = Some(r#"role = "storage""#);
+        let collector = Some(r#"role = "collector""#);
+        let integrated = Some(r#"role = "integrated""#);
+        let cases: [(&[Configs], &str); 12] = [
+            (&[(collector, None)], "COLLECTOR"),
+            (&[(integrated, None)], "INTEGRATED"),
+            (&[(storage, None)], "STORAGE"),
+            (&[(Some(""), None)], "INTEGRATED"),
+            (&[(Some(r#"role = "recorder""#), None)], "INTEGRATED"),
+            (&[(Some("role = 1"), None)], "INTEGRATED"),
+            // Only the draft has another role.
+            (&[(Some(""), storage)], "INTEGRATED"),
+            (&[(storage, collector)], "STORAGE"),
+            // Several agents.
+            (&[(storage, None), (storage, collector)], "STORAGE"),
+            (&[(storage, None), (collector, None)], "INTEGRATED"),
+            (&[(collector, None), (integrated, None)], "INTEGRATED"),
+            (&[(storage, None), (None, storage)], "INTEGRATED"),
+        ];
+        let schema = TestSchema::new().await;
+        for (index, (agents, _)) in cases.iter().enumerate() {
+            let mut agents: Vec<_> = agents
+                .iter()
+                .zip(1..)
+                .map(|((config, draft), instance)| {
+                    let key = format!("{instance:03}.piglet");
+                    agent(AgentKind::Sensor, &key, *config, *draft)
+                })
+                .collect();
+            // The configuration of an agent of another kind has no role.
+            agents.push(agent(
+                AgentKind::Unsupervised,
+                "001.reconverge",
+                collector,
+                None,
+            ));
+            insert_node(
+                &schema.store(),
+                &format!("node-{index}"),
+                Some(profile(1, &format!("host{index:02}.example.com"))),
+                None,
+                agents,
+            );
+        }
+
+        let res = schema.execute_as_system_admin(ROLES).await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+        let expected: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (_, role))| {
+                let host = format!("host{index:02}.example.com");
+                json!({ "node": {
+                    "hostFqdn": host,
+                    "eventSensorNames": [format!("piglet.{host}")],
+                    "role": role,
+                } })
+            })
+            .collect();
+        assert_eq!(
+            res.data.into_json().unwrap()["customerSensorList"]["edges"],
+            json!(expected)
         );
     }
 }

@@ -5,7 +5,7 @@ async fn result_preserves_order_hosts_enums_timestamps_and_persisted_state() {
     let test_store = TestStore::new();
     let node_id = put_active_node(&test_store, 7, "z.example");
     put_customer_network_data(&test_store, 7);
-    put_dns_event(&test_store, "piglet.z.example", 1);
+    put_dns_event(&test_store, 7, "piglet.z.example", 1);
     let error = "failure: café\n\t\"unchanged\" ";
     let results = vec![
         CustomerDataDeletionServiceResult {
@@ -574,6 +574,8 @@ async fn worker_errors_and_panics_persist_failure_without_changing_requested_at(
         run_review_worker_and_persist(
             Arc::clone(&test_store.store),
             Arc::default(),
+            Arc::default(),
+            agents(),
             endpoints(),
             1,
             targets,

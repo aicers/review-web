@@ -7,14 +7,18 @@
 //! The rules on names, members and tags are the `channels` table's. The one
 //! rule added here is that a member being added names a sensor of the
 //! customer, which the table does not check.
+//!
+//! A channel also says whether sensors store its packets. After a change that
+//! can affect what a sensor stores, the agent manager is told to send the
+//! sensor its rules.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use async_graphql::{
     Context, Enum, ErrorExtensions, InputObject, Object, Result, SimpleObject, Value, types::ID,
 };
 use review_database::{self as database, ChannelError, Store};
-use tracing::info;
+use tracing::{error, info};
 
 use super::customer_access::{check_customer_membership, customer_sensor_names};
 use super::customer_deletion_guard;
@@ -22,7 +26,7 @@ use super::customer_network::parse_customer_id;
 use super::dai::{coded, object};
 use super::store_failure::store_failure;
 use super::{Role, RoleGuard};
-use crate::info_with_caller;
+use crate::{backend::SharedAgentManager, info_with_caller};
 
 const CHANNEL_NAME_EMPTY: &str = "CHANNEL_NAME_EMPTY";
 const CHANNEL_NAME_TAKEN: &str = "CHANNEL_NAME_TAKEN";
@@ -101,24 +105,30 @@ impl ChannelMutation {
     ) -> Result<ID> {
         check_customer_membership(ctx, &customer_id)?;
         let customer_id = parse_customer_id(&customer_id)?;
-        let store = crate::graphql::get_store(ctx)?;
-        customer_deletion_guard::check_customers(&store, [customer_id])?;
+        let (id, channel) = {
+            let store = crate::graphql::get_store(ctx)?;
+            customer_deletion_guard::check_customers(&store, [customer_id])?;
 
-        let channel = channel.into_fields()?;
-        check_added_members(&store, customer_id, &[], &channel.members)?;
-        let id = store
-            .channels_map()
-            .add(customer_id, &channel)
-            .map_err(|e| channel_refusal(&e))?;
+            let channel = channel.into_fields()?;
+            check_added_members(&store, customer_id, &[], &channel.members)?;
+            let id = store
+                .channels_map()
+                .add(customer_id, &channel)
+                .map_err(|e| channel_refusal(&e))?;
+            (id, channel)
+        };
         info_with_caller!(ctx, "Channel {id} of customer {customer_id} has been added");
+        tell_rules_changed(ctx, &channel.members).await;
         Ok(ID(id.to_string()))
     }
 
-    /// Replaces the name, segment and members of a capture channel of the
-    /// customer together, returning the channel's ID, which does not change.
+    /// Replaces the name, segment, members and `storeAll` of a capture channel
+    /// of the customer together, returning the channel's ID, which does not
+    /// change.
     ///
     /// `old` is the channel as the caller last read it, its members in the
-    /// order they were read. If the stored channel differs from it, nothing
+    /// order they were read. An `old` without `storeAll` states that it was
+    /// read as null. If the stored channel differs from it, nothing
     /// is written, so an edit cannot silently undo another operator's; read
     /// the channel again and repeat the edit.
     ///
@@ -168,27 +178,38 @@ impl ChannelMutation {
         check_customer_membership(ctx, &customer_id)?;
         let customer_id = parse_customer_id(&customer_id)?;
         let id = parse_channel_id(&id)?;
-        let store = crate::graphql::get_store(ctx)?;
-        customer_deletion_guard::check_customers(&store, [customer_id])?;
+        let (stored, new) = {
+            let store = crate::graphql::get_store(ctx)?;
+            customer_deletion_guard::check_customers(&store, [customer_id])?;
 
-        let map = store.channels_map();
-        let stored = map
-            .get(customer_id, id)
-            .map_err(|e| store_failure("cannot read a channel", &e))?
-            .ok_or_else(not_found)?;
-        if !old.is(&stored) {
-            return Err(changed());
-        }
-        let new = new.into_fields()?;
-        // The kept members are the stored ones, never those `old` claims, and
-        // the table compares the stored channel with them again as it writes.
-        check_added_members(&store, customer_id, &stored.members, &new.members)?;
-        map.update(customer_id, &stored, &new)
-            .map_err(|e| channel_refusal(&e))?;
+            let map = store.channels_map();
+            let stored = map
+                .get(customer_id, id)
+                .map_err(|e| store_failure("cannot read a channel", &e))?
+                .ok_or_else(not_found)?;
+            if !old.is(&stored) {
+                return Err(changed());
+            }
+            let new = new.into_fields()?;
+            // The kept members are the stored ones, never those `old` claims,
+            // and the table compares the stored channel with them again as it
+            // writes.
+            check_added_members(&store, customer_id, &stored.members, &new.members)?;
+            map.update(customer_id, &stored, &new)
+                .map_err(|e| channel_refusal(&e))?;
+            (stored, new)
+        };
         info_with_caller!(
             ctx,
             "Channel {id} of customer {customer_id} has been updated"
         );
+        // The order of the members changes no rule.
+        if stored.store_all != new.store_all
+            || stored.members.iter().collect::<HashSet<_>>()
+                != new.members.iter().collect::<HashSet<_>>()
+        {
+            tell_rules_changed(ctx, stored.members.iter().chain(&new.members)).await;
+        }
         Ok(ID(id.to_string()))
     }
 
@@ -211,17 +232,19 @@ impl ChannelMutation {
         check_customer_membership(ctx, &customer_id)?;
         let customer_id = parse_customer_id(&customer_id)?;
         let id = parse_channel_id(&id)?;
-        let store = crate::graphql::get_store(ctx)?;
-        customer_deletion_guard::check_customers(&store, [customer_id])?;
-
-        store
-            .channels_map()
-            .remove(customer_id, id)
-            .map_err(|e| channel_refusal(&e))?;
+        let removed = {
+            let store = crate::graphql::get_store(ctx)?;
+            customer_deletion_guard::check_customers(&store, [customer_id])?;
+            store
+                .channels_map()
+                .remove(customer_id, id)
+                .map_err(|e| channel_refusal(&e))?
+        };
         info_with_caller!(
             ctx,
             "Channel {id} of customer {customer_id} has been removed"
         );
+        tell_rules_changed(ctx, &removed.members).await;
         Ok(ID(id.to_string()))
     }
 }
@@ -241,6 +264,16 @@ struct Channel {
     segment: ChannelSegment,
     /// The capture points the channel names, in the order they were given.
     members: Vec<ChannelMember>,
+    /// Whether sensors store every packet of the channel. What it means
+    /// depends on the role of each sensor, which `customerSensorList` returns:
+    ///
+    /// - `INTEGRATED`: with true, every packet of the channel is stored. With
+    ///   false, a packet is stored or not according to the result of parsing
+    ///   it. Null is as false.
+    /// - `STORAGE`: with true, every packet of the channel is stored. With
+    ///   false, nothing of the channel is stored. Null is as true.
+    /// - `COLLECTOR`: no value has an effect.
+    store_all: Option<bool>,
 }
 
 impl From<database::Channel> for Channel {
@@ -250,6 +283,7 @@ impl From<database::Channel> for Channel {
             name: channel.name,
             segment: channel.segment.into(),
             members: channel.members.into_iter().map(Into::into).collect(),
+            store_all: channel.store_all,
         }
     }
 }
@@ -293,7 +327,8 @@ impl From<database::ChannelMember> for ChannelMember {
     }
 }
 
-/// The name, segment and members of a capture channel.
+/// The name, segment, members and packet storage setting of a capture
+/// channel.
 #[derive(InputObject)]
 struct ChannelInput {
     /// The name of the channel. It must not be empty, must be unique within
@@ -304,6 +339,17 @@ struct ChannelInput {
     /// The capture points the channel names; may be empty. A member may be
     /// listed once, and belongs to one channel of the customer only.
     members: Vec<ChannelMemberInput>,
+    /// Whether sensors store every packet of the channel. Null, or left out,
+    /// means that the role of each sensor decides. The role is that which
+    /// `customerSensorList` returns:
+    ///
+    /// - `INTEGRATED`: with true, every packet of the channel is stored. With
+    ///   false, a packet is stored or not according to the result of parsing
+    ///   it. Null is as false.
+    /// - `STORAGE`: with true, every packet of the channel is stored. With
+    ///   false, nothing of the channel is stored. Null is as true.
+    /// - `COLLECTOR`: no value has an effect.
+    store_all: Option<bool>,
 }
 
 impl ChannelInput {
@@ -312,6 +358,7 @@ impl ChannelInput {
     fn is(&self, stored: &database::Channel) -> bool {
         self.name == stored.name
             && database::ChannelSegment::from(self.segment) == stored.segment
+            && self.store_all == stored.store_all
             && self.members.len() == stored.members.len()
             && self
                 .members
@@ -330,6 +377,7 @@ impl ChannelInput {
         Ok(database::ChannelFields {
             name: self.name,
             segment: self.segment.into(),
+            store_all: self.store_all,
             members: self
                 .members
                 .into_iter()
@@ -421,6 +469,32 @@ fn check_added_members(
         )
         .extend_with(|_, extensions| extensions.set("sensor", member.sensor.as_str()))),
         None => Ok(()),
+    }
+}
+
+/// Tells the agent manager that the rules by which the sensors of `members`
+/// store packets may have changed. Nothing is sent if there are none.
+///
+/// It runs after the change is stored, so it fails nothing: a sensor also gets
+/// its rules when it connects.
+async fn tell_rules_changed(
+    ctx: &Context<'_>,
+    members: impl IntoIterator<Item = &database::ChannelMember>,
+) {
+    let sensors: BTreeSet<&str> = members
+        .into_iter()
+        .map(|member| member.sensor.as_str())
+        .collect();
+    if sensors.is_empty() {
+        return;
+    }
+    let sensors: Vec<String> = sensors.into_iter().map(ToString::to_string).collect();
+    let told = match ctx.data::<SharedAgentManager>() {
+        Ok(manager) => manager.packet_storage_rules_changed(&sensors).await,
+        Err(e) => Err(anyhow::anyhow!("{}", e.message)),
+    };
+    if let Err(e) = told {
+        error!("cannot send {sensors:?} their packet storage rules: {e:#}");
     }
 }
 

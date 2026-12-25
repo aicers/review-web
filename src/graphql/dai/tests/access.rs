@@ -448,7 +448,7 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
             super::accounts::assert_refusal(
                 &res.errors[0],
                 &format!(
-                    "the data of customer {CUSTOMER} is being deleted; its nodes, services, channels, time series generation policies, models and training definitions cannot change until the deletion completes"
+                    "the data of customer {CUSTOMER} is being deleted; its nodes, services, channels, packet holds, time series generation policies, models and training definitions cannot change until the deletion completes"
                 ),
                 &serde_json::json!({"code": "CUSTOMER_DELETION_IN_PROGRESS"}),
                 &["PC$@CORP.EXAMPLE"],

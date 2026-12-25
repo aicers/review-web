@@ -9,7 +9,8 @@ use ipnet::IpNet;
 use review_database::{
     Agent, AgentStatus, Channel, ChannelFields, ChannelMember, ChannelSegment, ExternalService,
     ExternalServiceStatus, HostNetworkGroup, NetworkListEntry, NodeProfile, OperationFailureKind,
-    OperationPhase, OperationRetryPolicy, OwnedNetwork, SentaEndpointIpHistory, event::NetworkType,
+    OperationPhase, OperationRetryPolicy, OwnedNetwork, PacketHold, SentaEndpointIpHistory,
+    event::NetworkType,
 };
 use rocksdb::{OptimisticTransactionDB, Options, SingleThreaded};
 
@@ -103,6 +104,11 @@ struct RecordingAgentManager {
     jobs_at_send: std::sync::Mutex<Vec<CustomerDataDeletionJob>>,
     /// Every Data Store result read, and when it was made.
     read_at: std::sync::Mutex<Vec<(String, tokio::time::Instant)>>,
+    /// Every call that told of changed packet holds: the sensors, and how many
+    /// holds and which Review status customer 1 had then.
+    holds_changed: std::sync::Mutex<Vec<(Vec<String>, usize, CustomerDataDeletionStatus)>>,
+    /// Whether that call fails.
+    fail_holds_changed: bool,
     /// The order of the dispatch and the Data Store requests.
     log: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -264,6 +270,21 @@ impl_test_agent_manager! { RecordingAgentManager {
         read.or_else(|| self.default_read.clone())
             .unwrap_or(Ok(Some(CustomerDataDeletionStatus::Succeeded)))
             .map_err(|error| anyhow!(error))
+    }
+
+    async fn packet_holds_changed(&self, sensors: &[String]) -> anyhow::Result<()> {
+        if let Some(store) = &self.store {
+            let left = packet_holds(&read_store(store).unwrap(), 1).len();
+            let review = review_of(&job(store, 1)).status;
+            self.holds_changed
+                .lock()
+                .unwrap()
+                .push((sensors.to_vec(), left, review));
+        }
+        if self.fail_holds_changed {
+            bail!("cannot start sending");
+        }
+        Ok(())
     }
 
     async fn send_agent_specific_internal_networks(
@@ -981,6 +1002,11 @@ impl crate::backend::EndpointManager for RecordingEndpointManager {
     }
 }
 
+/// Returns an agent manager for a Review stage that removes no packet hold.
+fn agents() -> SharedAgentManager {
+    Arc::new(RecordingAgentManager::default())
+}
+
 /// Returns an endpoint manager that succeeds every time it is told a
 /// customer's endpoint data is deleted.
 fn endpoints() -> SharedEndpointManager {
@@ -1133,6 +1159,7 @@ fn put_channels(test_store: &TestStore, customer_id: u32) {
                     name: name.to_string(),
                     segment,
                     members,
+                    store_all: None,
                 },
             )
             .unwrap();
@@ -1142,6 +1169,34 @@ fn put_channels(test_store: &TestStore, customer_id: u32) {
 /// Returns the channels of `customer_id`.
 fn channels(store: &Store, customer_id: u32) -> Vec<Channel> {
     store.channels_map().list(customer_id).unwrap()
+}
+
+/// Gives `customer_id` two packet holds. Their IDs and sensor are the same for
+/// every customer.
+fn put_packet_holds(test_store: &TestStore, customer_id: u32) {
+    let store = read_store(&test_store.store).unwrap();
+    for id in [1, 2] {
+        store
+            .packet_holds_map()
+            .add(
+                customer_id,
+                &PacketHold {
+                    id: Uuid::from_u128(id),
+                    sensors: vec!["piglet.one.example".to_string()],
+                    start: jiff::Timestamp::from_second(1).unwrap(),
+                    end: jiff::Timestamp::from_second(2).unwrap(),
+                    memo: String::new(),
+                    marked_by: "alice".to_string(),
+                    marked_at: jiff::Timestamp::from_second(3).unwrap(),
+                },
+            )
+            .unwrap();
+    }
+}
+
+/// Returns the packet holds of `customer_id`.
+fn packet_holds(store: &Store, customer_id: u32) -> Vec<PacketHold> {
+    store.packet_holds_map().list(customer_id).unwrap()
 }
 
 /// The length of a device identification slot, in nanoseconds.
@@ -1188,6 +1243,7 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
             customer_id,
             &format!("site of {customer_id}"),
             &[(*site_sensor).to_string()],
+            &[],
         )
         .unwrap();
     // An hour after the writes above, which take the real clock, so the
@@ -1218,6 +1274,7 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
             first_seen: seen,
             last_seen: seen,
             count: 1,
+            channel: None,
             body: DaiObservationBody::DhcpLease {
                 time: seen,
                 msg: DaiDhcpMsg::Ack,
@@ -1352,12 +1409,18 @@ fn assert_dai_rows(rows: &[(String, bool)], held: bool) {
     assert!(wrong.is_empty(), "held is not {held}: {wrong:?}");
 }
 
-fn put_dns_event(test_store: &TestStore, sensor: &str, second: i64) {
-    put_detection_event(test_store, Some(sensor), second);
+fn put_dns_event(test_store: &TestStore, customer_id: u32, sensor: &str, second: i64) {
+    put_detection_event(test_store, customer_id, Some(sensor), second);
 }
 
-/// Stores a detection event of `sensor`, or of no sensor, at `second`.
-fn put_detection_event(test_store: &TestStore, sensor: Option<&str>, second: i64) {
+/// Stores a detection event of `customer_id` and `sensor`, or no sensor, at
+/// `second`.
+fn put_detection_event(
+    test_store: &TestStore,
+    customer_id: u32,
+    sensor: Option<&str>,
+    second: i64,
+) {
     let mut event = crate::graphql::event_test_support::dns_event(
         jiff::Timestamp::from_second(second).unwrap(),
         IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -1369,7 +1432,13 @@ fn put_detection_event(test_store: &TestStore, sensor: Option<&str>, second: i64
     read_store(&test_store.store)
         .unwrap()
         .events()
-        .put(&event, &crate::graphql::event_test_support::stamp())
+        .put(
+            &event,
+            &review_database::DetectionEventStamp {
+                customer_id,
+                ..crate::graphql::event_test_support::stamp()
+            },
+        )
         .unwrap();
 }
 
@@ -1387,10 +1456,14 @@ pub(crate) enum Stage {
     NetworkLists,
     Channels,
     Nodes,
+    /// Before the customer is forgotten in the history of the sensors.
+    SensorCustomers,
     ConfigHistory,
     Unsupervised,
     /// Before the deletion of the customer's endpoint rows.
     Endpoints,
+    /// Before the deletion of the customer's packet holds, whose lock is held.
+    PacketHolds,
     DataStoreRecorded,
     /// Before the write recording overdue Sensor and Semi-supervised
     /// results `Failed`.
@@ -1635,6 +1708,7 @@ fn put_policy(store: &Store, name: &str, customer_id: u32, sensor: &str) -> u32 
             sensors: vec![sensor.to_string()],
             time_series_type: None,
             customer_id,
+            site: None,
         })
         .unwrap()
 }
@@ -3223,17 +3297,19 @@ fn put_endpoint_detection_customers(test_store: &TestStore, with_node: bool) -> 
         job.endpoint_ids = vec![LISTED_WITH_ROW, LISTED_ONLY];
         store.customer_data_deletion_map().put(&job).unwrap();
     }
-    let mut sensors: Vec<String> = OWN_ENDPOINTS
+    let mut sensors: Vec<(u32, String)> = OWN_ENDPOINTS
         .iter()
-        .chain([&OTHER_ENDPOINT])
-        .map(Uuid::to_string)
-        .chain([OTHER_NODE_SENSOR.to_string()])
+        .map(|endpoint_id| (7, endpoint_id.to_string()))
+        .chain([
+            (8, OTHER_ENDPOINT.to_string()),
+            (8, OTHER_NODE_SENSOR.to_string()),
+        ])
         .collect();
     if with_node {
-        sensors.extend(OWN_NODE_SENSORS.map(ToString::to_string));
+        sensors.extend(OWN_NODE_SENSORS.map(|sensor| (7, sensor.to_string())));
     }
-    for (second, sensor) in (100..).zip(&sensors) {
-        put_detection_event(test_store, Some(sensor.as_str()), second);
+    for (second, (customer_id, sensor)) in (100..).zip(&sensors) {
+        put_detection_event(test_store, *customer_id, Some(sensor), second);
     }
     hosts.iter().map(ToString::to_string).collect()
 }
@@ -3270,6 +3346,8 @@ async fn run_customer_7_review_stage(
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         Arc::new(RecordingEndpointManager::with_store(&test_store.store)),
         7,
         targets,
@@ -3363,6 +3441,7 @@ fn ip_history(store: &Store, customer_id: u32) -> Vec<SentaEndpointIpHistory> {
 mod customer_numbers;
 mod data_store;
 mod module_removal;
+mod packet_holds;
 mod planning;
 mod recovery;
 mod review;

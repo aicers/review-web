@@ -50,6 +50,7 @@ mod network_list;
 mod node;
 mod operation_attempt;
 mod outlier;
+mod packet_hold;
 #[cfg(test)]
 mod push_test_support;
 mod qualifier;
@@ -128,6 +129,7 @@ pub use self::node::{
     agent_lookup_key_service_token, agent_lookup_keys_by_customer_id, gen_agent_lookup_key,
 };
 pub(crate) use self::operation_attempt::operator_installs;
+pub(crate) use self::packet_hold::{PacketHoldOperations, tell_packet_holds_changed};
 pub(crate) use self::time_series_generation::TimeSeriesGenerationPoliciesLock;
 pub use self::time_series_generation::{
     SlotSize, TimeSeriesGenerationPolicy, WindowSize, time_series_generation_policies_for_generator,
@@ -241,6 +243,9 @@ fn build_schema(
     .data(Arc::clone(
         customer_data_deletion_manager.time_series_generation_policies_lock(),
     ))
+    .data(Arc::clone(
+        customer_data_deletion_manager.packet_hold_operations(),
+    ))
     .data(customer_data_deletion_manager)
     .data(network_lists_lock)
     .data(engine_config_lock)
@@ -292,6 +297,8 @@ struct SubQueryOneB(
     network::NetworkQuery,
     node::NodeQuery,
     node::NodeStatusQuery,
+    packet_hold::PacketClosedTimeQuery,
+    packet_hold::PacketHoldQuery,
     qualifier::QualifierQuery,
     outlier::OutlierQuery,
 );
@@ -357,6 +364,7 @@ struct SubMutationOneB(
     node::NodeControlMutation,
     node::NodeMutation,
     outlier::OutlierMutation,
+    packet_hold::PacketHoldMutation,
 );
 
 #[derive(MergedObject, Default)]
@@ -1685,6 +1693,8 @@ struct TestSchema {
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     time_series_generation_policies_lock:
         Arc<time_series_generation::TimeSeriesGenerationPoliciesLock>,
+    packet_hold_operations: Arc<PacketHoldOperations>,
+    maintenance_gate: MaintenanceGate,
 }
 
 #[cfg(test)]
@@ -1814,6 +1824,9 @@ impl TestSchema {
         let customer_data_deletion_manager = Arc::new(CustomerDataDeletionTaskManager::default());
         let time_series_generation_policies_lock =
             Arc::clone(customer_data_deletion_manager.time_series_generation_policies_lock());
+        let packet_hold_operations =
+            Arc::clone(customer_data_deletion_manager.packet_hold_operations());
+        let maintenance_gate = MaintenanceGate::new();
 
         let cert_manager = Arc::new(TestCertManager::default());
         let tls_reload_handle = Arc::new(Notify::new());
@@ -1829,7 +1842,7 @@ impl TestSchema {
             Arc::new(MockEndpointManager),
             manager_node_hostname,
             Arc::clone(&tls_reload_handle),
-            MaintenanceGate::new(),
+            maintenance_gate.clone(),
             active_query_send_gate.clone(),
             customer_data_deletion_manager,
             detection_arrivals,
@@ -1854,6 +1867,8 @@ impl TestSchema {
             dai_writes_lock,
             active_query_send_gate,
             time_series_generation_policies_lock,
+            packet_hold_operations,
+            maintenance_gate,
         }
     }
 

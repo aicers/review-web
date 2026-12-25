@@ -175,7 +175,7 @@ fn desk(schema: &TestSchema) -> (i64, String) {
 fn north(store: &Store) -> (String, String) {
     let sensor = sensor(store, "b.example.com", CUSTOMER);
     let site = store
-        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&sensor))
+        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&sensor), &[])
         .unwrap();
     (site, sensor)
 }

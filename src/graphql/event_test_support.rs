@@ -46,6 +46,7 @@ pub(crate) fn stamp() -> DetectionEventStamp {
             node_id: 1,
             agent_key: "semi-supervised".to_string(),
         },
+        customer_id: 1,
         clustering_model_id: None,
         trained_at: None,
         installed_version: None,
@@ -133,6 +134,7 @@ pub(crate) fn raw_event(
         score: DEFAULT_SCORE,
         detail,
         origin: None,
+        site: None,
     }
 }
 
@@ -182,6 +184,7 @@ pub(crate) fn subject_event(
         score: DEFAULT_SCORE,
         detail,
         origin: None,
+        site: None,
     }
 }
 

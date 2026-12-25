@@ -1329,6 +1329,166 @@ pub trait AgentManager: Send + Sync {
     ) -> Result<(), anyhow::Error> {
         Err(anyhow!("Not supported"))
     }
+
+    /// Asks one sensor to hold the packets of `range`: not to delete them
+    /// until the hold `id` is released.
+    ///
+    /// `sensor` is the sensor name that events carry, such as
+    /// `piglet.sensor.example.com`. The hold is not in the `packet_holds`
+    /// table yet. It is stored only once every sensor it lists accepted it;
+    /// otherwise [`release_packets`](Self::release_packets) is called for each
+    /// sensor that accepted it or whose answer is not known.
+    ///
+    /// **From this call on, `id` and `range` must be in every list of holds
+    /// sent to the sensor, until the hold is stored or its release is asked
+    /// for.** A sensor replaces its holds with the list it is sent, so a list
+    /// read from the table alone would let it drop a hold it accepted. This
+    /// applies also when the sensor connects again meanwhile and is sent its
+    /// list for that reason.
+    ///
+    /// The answer's `remaining` holds the parts of `range` for which the
+    /// sensor still has packets: the time for which it still stores the
+    /// packets of at least one channel, without time in which the sensor was
+    /// stopped. An implementation finds them in the times the sensor reports
+    /// to have stored: it takes those in which the packets of at least one
+    /// channel were stored, whether all of them or only the ones the sensor
+    /// parsed, leaves out those in which the sensor was stopped, cuts them to
+    /// `range` and joins those that touch. It returns them in order of time,
+    /// to the nanosecond.
+    ///
+    /// The caller waits 10 seconds for the answer, then drops the returned
+    /// future and takes the answer for [`PacketHoldFailure::NoAnswer`]. It
+    /// asks all sensors of a hold at the same time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`PacketHoldFailure`] that tells why the sensor did not
+    /// accept the hold. The default implementation always returns
+    /// [`PacketHoldFailure::Unsupported`].
+    async fn hold_packets(
+        &self,
+        _sensor: &str,
+        _id: Uuid,
+        _range: &PacketTimeRange,
+    ) -> Result<AcceptedPacketHold, PacketHoldFailure> {
+        Err(PacketHoldFailure::Unsupported)
+    }
+
+    /// Asks one sensor to release the hold `id`, so that it may delete the
+    /// packets only that hold keeps.
+    ///
+    /// It is called for a hold that was removed from the `packet_holds` table,
+    /// and for one that was not stored after
+    /// [`hold_packets`](Self::hold_packets). From this call on, the hold must
+    /// not be in a list sent to the sensor any more, also if the release does
+    /// not arrive. A sensor does not release a hold at once that is only
+    /// missing from the list it is sent: it keeps it for 24 more hours in
+    /// which it is connected. A hold the sensor does not know is a success.
+    ///
+    /// The caller waits 10 seconds, then drops the returned future.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sensor could not be asked or did not confirm
+    /// the release. The caller logs it. The default implementation always
+    /// returns an error.
+    async fn release_packets(&self, _sensor: &str, _id: Uuid) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Tells the manager that the holds of `sensors` changed in the
+    /// `packet_holds` table: one was stored or removed, or the deletion of a
+    /// customer's data removed all of the customer's.
+    ///
+    /// The implementation sends each connected one its complete list of holds
+    /// from the table, whichever customer they are of, with those
+    /// [`hold_packets`](Self::hold_packets) says must stay in it. It starts
+    /// the sending and returns without waiting for the sensors. A sensor also
+    /// gets its list when it connects, so one that is not connected is left
+    /// out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sending cannot be started. The caller logs it;
+    /// the change is already stored. The default implementation always returns
+    /// an error.
+    async fn packet_holds_changed(&self, _sensors: &[String]) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Tells the manager that the rules `sensors` store packets by may have
+    /// changed in the `channels` table: the members or `store_all` of a
+    /// channel.
+    ///
+    /// The implementation sends each connected one its complete list of rules
+    /// from the channels. It starts the sending and returns without waiting
+    /// for the sensors. A sensor also gets its list when it connects, so one
+    /// that is not connected is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sending cannot be started. The caller logs it;
+    /// the change is already stored. The default implementation always returns
+    /// an error.
+    async fn packet_storage_rules_changed(&self, _sensors: &[String]) -> Result<(), anyhow::Error> {
+        Err(anyhow!("Not supported"))
+    }
+}
+
+/// A range of time of the packets a sensor stores.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PacketTimeRange {
+    /// The start, which is in the range.
+    pub start: jiff::Timestamp,
+    /// The end, which is not in the range.
+    pub end: jiff::Timestamp,
+}
+
+/// The answer of a sensor that accepted a packet hold.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcceptedPacketHold {
+    /// All bytes the sensor now holds, those of its other holds included.
+    pub held_bytes: u64,
+    /// The parts of the hold's range for which the sensor still has packets;
+    /// see [`AgentManager::hold_packets`].
+    pub remaining: Vec<PacketTimeRange>,
+}
+
+/// Why a sensor did not accept a packet hold.
+#[derive(Debug, thiserror::Error)]
+pub enum PacketHoldFailure {
+    /// The hold would exceed the sensor's limit. The sensor did not take it.
+    #[error(
+        "the hold needs {required_bytes} bytes held, more than the limit of {limit_bytes}; \
+         {held_bytes} are held now, {unlisted_bytes} of them only by unlisted holds"
+    )]
+    LimitExceeded {
+        /// The bytes held now.
+        held_bytes: u64,
+        /// The bytes that would be held with this hold.
+        required_bytes: u64,
+        /// The most bytes the sensor holds.
+        limit_bytes: u64,
+        /// How many of `held_bytes` only unlisted holds keep: those the
+        /// sensor still has although the list it was sent lacks them.
+        unlisted_bytes: u64,
+    },
+    /// The sensor is not connected, so nothing was sent to it.
+    #[error("the sensor is not connected")]
+    NotConnected,
+    /// The sensor was asked and did not answer in time. It may have taken the
+    /// hold.
+    #[error("the sensor did not answer")]
+    NoAnswer,
+    /// The sensor or the manager does not support holds. The sensor did not
+    /// take it.
+    #[error("packet holds are not supported")]
+    Unsupported,
+    /// Anything else, such as a connection lost after the request was sent.
+    /// The sensor may have taken the hold. The text is shown to the user who
+    /// makes the hold.
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
 }
 
 /// The refusal of a run or run once request an Unsupervised Engine instance

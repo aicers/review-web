@@ -483,7 +483,7 @@ async fn a_remote_address_at_a_known_site_of_several_has_the_site_in_its_subject
     let (device, site) = {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
-        let site = store.create_dai_site(CUSTOMER, "East", &[b]).unwrap();
+        let site = store.create_dai_site(CUSTOMER, "East", &[b], &[]).unwrap();
         (host(&store, 1, 1, "10.0.0.50", time), site)
     };
     data(

@@ -869,10 +869,23 @@ type Channel {
 	The capture points the channel names, in the order they were given.
 	"""
 	members: [ChannelMember!]!
+	"""
+	Whether sensors store every packet of the channel. What it means
+	depends on the role of each sensor, which `customerSensorList` returns:
+	
+	- `INTEGRATED`: with true, every packet of the channel is stored. With
+	false, a packet is stored or not according to the result of parsing
+	it. Null is as false.
+	- `STORAGE`: with true, every packet of the channel is stored. With
+	false, nothing of the channel is stored. Null is as true.
+	- `COLLECTOR`: no value has an effect.
+	"""
+	storeAll: Boolean
 }
 
 """
-The name, segment and members of a capture channel.
+The name, segment, members and packet storage setting of a capture
+channel.
 """
 input ChannelInput {
 	"""
@@ -889,6 +902,19 @@ input ChannelInput {
 	listed once, and belongs to one channel of the customer only.
 	"""
 	members: [ChannelMemberInput!]!
+	"""
+	Whether sensors store every packet of the channel. Null, or left out,
+	means that the role of each sensor decides. The role is that which
+	`customerSensorList` returns:
+	
+	- `INTEGRATED`: with true, every packet of the channel is stored. With
+	false, a packet is stored or not according to the result of parsing
+	it. Null is as false.
+	- `STORAGE`: with true, every packet of the channel is stored. With
+	false, nothing of the channel is stored. Null is as true.
+	- `COLLECTOR`: no value has an effect.
+	"""
+	storeAll: Boolean
 }
 
 """
@@ -10907,6 +10933,20 @@ type IndicatorVersionSummary {
 }
 
 """
+The hold that was added, and the answer of each of its sensors.
+"""
+type InsertPacketHoldResult {
+	"""
+	The hold as it was stored.
+	"""
+	hold: PacketHold!
+	"""
+	The answer of each sensor of the hold, in the order they were given.
+	"""
+	sensors: [PacketHoldSensor!]!
+}
+
+"""
 What `installService` answers with.
 """
 union InstallServiceResult = InstallServiceSuccess | PortAllocationConflict | HostPortOccupied | HostOccupancyUnavailable | RequestKeyReused | CleanupPending | RollbackUnsupported | BuildNotServable | ConfigTemplateRequired | ConfigTemplateNotApplicable | UnknownConfigTemplate | ManifestFormatUnsupported
@@ -12032,11 +12072,13 @@ type Mutation {
 	"""
 	insertChannel(customerId: ID!, channel: ChannelInput!): ID!
 	"""
-	Replaces the name, segment and members of a capture channel of the
-	customer together, returning the channel's ID, which does not change.
+	Replaces the name, segment, members and `storeAll` of a capture channel
+	of the customer together, returning the channel's ID, which does not
+	change.
 	
 	`old` is the channel as the caller last read it, its members in the
-	order they were read. If the stored channel differs from it, nothing
+	order they were read. An `old` without `storeAll` states that it was
+	read as null. If the stored channel differs from it, nothing
 	is written, so an edit cannot silently undo another operator's; read
 	the channel again and repeat the edit.
 	
@@ -12520,6 +12562,86 @@ type Mutation {
 	names no model.
 	"""
 	preserveOutliers(input: [PreserveOutliersInput!]!): [PreserveOutliersOutput!]!
+	"""
+	Marks a time range whose packets the listed sensors must not delete,
+	until the hold is removed, and returns the hold and the answer of each
+	sensor.
+	
+	Every listed sensor is asked at the same time to hold the range, and
+	the hold is stored only if all accept. Otherwise nothing is stored, and
+	each sensor that accepted, or whose answer is not known, is asked to
+	release it. The hold is stored also when a sensor lacks packets of a
+	part of the range; `remaining` tells which parts it still has.
+	
+	`account` is the account name of the user who makes the hold, as the
+	caller knows it; it is stored trimmed as `markedBy`, and an empty one
+	is refused.
+	
+	Additions and removals of one customer's holds run one at a time, so a
+	call may wait for others. A call goes on to its end if its caller
+	disconnects. A caller scoped to customers may add a hold only to a
+	customer in scope.
+	
+	A refused call stores nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `PACKET_HOLD_SENSORS_EMPTY`: no sensor is listed.
+	- `PACKET_HOLD_SENSOR_DUPLICATED`: a sensor is listed twice. The
+	`sensor` extension holds it.
+	- `PACKET_HOLD_RANGE_INVALID`: the start is not before the end, the end
+	is later than now, or the start is before 1970.
+	- `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
+	of the customer: one that a node whose applied profile belongs to the
+	customer gives to its events. The `sensor` extension holds it.
+	- `PACKET_HOLD_RANGE_NOT_OWNED`: a sensor did not belong to the
+	customer for the whole range, because it belonged to another customer
+	or was not registered yet. The `sensor` extension holds it, the first
+	such sensor in the order given, and `parts` the parts of the range in
+	which it belonged to the customer, each as `{ start, end }`, empty if
+	there is none.
+	- `PACKET_HOLD_FAILED`: a sensor did not accept the hold. The `sensors`
+	extension lists each sensor that failed as `{ sensor, reason }`, with
+	further values for some reasons, which are listed below.
+	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
+	unfinished, also while it is stopped, or started while the sensors
+	were asked, whatever they answered.
+	
+	With `PACKET_HOLD_FAILED`, the `reason` of a sensor is one of these:
+	
+	- `LIMIT_EXCEEDED`: the hold would exceed the sensor's limit. The entry
+	also has four sizes in bytes, as decimal strings: `heldBytes`, held
+	now; `requiredBytes`, held with this hold; `limitBytes`; and
+	`unlistedBytes`, how much of `heldBytes` only unlisted holds keep,
+	which the sensor still has although the list it was sent lacks them.
+	- `NOT_CONNECTED`: the sensor is not connected.
+	- `NO_ANSWER`: the sensor did not answer within 10 seconds.
+	- `UNSUPPORTED`: the sensor or the manager does not support holds.
+	- `ERROR`: anything else. The entry also has the text in `message`.
+	"""
+	insertPacketHold(customerId: ID!, hold: PacketHoldInput!, account: String!): InsertPacketHoldResult!
+	"""
+	Removes a packet hold of the customer, and returns the removed hold's
+	ID.
+	
+	The hold is removed whether or not its sensors are connected or still
+	belong to the customer. Each of them is then asked to release it. A
+	sensor this does not reach keeps the hold for 24 more hours in which it
+	is connected.
+	
+	Additions and removals of one customer's holds run one at a time, so a
+	call may wait for others. A call goes on to its end if its caller
+	disconnects. A caller scoped to customers may remove only a hold of a
+	customer in scope.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `PACKET_HOLD_NOT_FOUND`: the customer has no hold with this `id`,
+	also when another customer has one.
+	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
+	unfinished, also while it is stopped.
+	"""
+	removePacketHold(customerId: ID!, id: ID!): ID!
 	"""
 	Adds a new qualifier.
 	"""
@@ -14603,6 +14725,108 @@ input PacketAttrInput {
 }
 
 """
+A mark on a time range whose packets the listed sensors must not delete.
+
+A sensor deletes its oldest packets when its disk fills up. It keeps those
+of a hold until the hold is removed.
+"""
+type PacketHold {
+	"""
+	The ID of the hold, a UUID.
+	"""
+	id: ID!
+	"""
+	The names of the sensors that keep the packets, in the order they were
+	given: the sensor names that events carry, such as
+	`piglet.sensor.example.com`. A sensor may since have been removed or
+	moved to another customer.
+	"""
+	sensors: [String!]!
+	"""
+	The start of the time range, which is in the range.
+	"""
+	start: DateTime!
+	"""
+	The end of the time range, which is not in the range.
+	"""
+	end: DateTime!
+	"""
+	A text on the hold; may be empty.
+	"""
+	memo: String!
+	"""
+	The account that made the hold.
+	"""
+	markedBy: String!
+	"""
+	When the hold was made.
+	"""
+	markedAt: DateTime!
+}
+
+"""
+The sensors, the time range and the memo of a packet hold to add.
+"""
+input PacketHoldInput {
+	"""
+	The names of the sensors that must keep the packets, at least one and
+	each once: the sensor names that events carry, such as
+	`piglet.sensor.example.com`. A sensor of every role is accepted,
+	because a collector that was an integrated sensor before may still
+	have packets.
+	"""
+	sensors: [String!]!
+	"""
+	The start of the time range, which is in the range; not before 1970.
+	"""
+	start: DateTime!
+	"""
+	The end of the time range, which is not in the range; not later than
+	now.
+	"""
+	end: DateTime!
+	"""
+	A text on the hold; may be empty.
+	"""
+	memo: String!
+}
+
+"""
+The answer of a sensor that accepted a packet hold.
+"""
+type PacketHoldSensor {
+	"""
+	The sensor name.
+	"""
+	sensor: String!
+	"""
+	All bytes the sensor now holds, those of its other holds included.
+	"""
+	heldBytes: StringNumber!
+	"""
+	The parts of the hold's range for which the sensor still has packets,
+	in order of time. The packets of a part of the range that is missing
+	were already deleted or never stored. Time in which the sensor was
+	stopped is missing too.
+	"""
+	remaining: [PacketTimeRange!]!
+}
+
+"""
+A range of time.
+"""
+type PacketTimeRange {
+	"""
+	The start, which is in the range.
+	"""
+	start: DateTime!
+	"""
+	The end, which is not in the range.
+	"""
+	end: DateTime!
+}
+
+"""
 Information about pagination in a connection
 """
 type PageInfo {
@@ -15397,6 +15621,35 @@ type Query {
 	A list of status of nodes.
 	"""
 	nodeStatusList(after: String, before: String, first: Int, last: Int): NodeStatusConnection!
+	"""
+	The times in which sensors that belong to the customer now belonged to
+	another customer, whose packets this customer can't hold or extract.
+	
+	The answer has one entry per sensor, in the order given, a sensor
+	named twice once. An empty list gives an empty answer.
+	
+	The answer comes from the history of customers this server keeps. No
+	sensor is asked, and it says neither whether a sensor has or had
+	packets of such a time nor whose the time was.
+	
+	A caller scoped to customers may name only a customer in scope. For
+	every caller, a sensor that is not a sensor name of the customer now
+	refuses the whole query. A sensor name of the customer is one that a
+	node whose applied profile belongs to the customer gives to its
+	events. The refusal has this error code in `extensions.code`:
+	
+	- `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
+	of the customer. The `sensor` extension holds it.
+	"""
+	packetClosedTimes(customerId: ID!, sensors: [String!]!): [SensorClosedTimes!]!
+	"""
+	All packet holds of the customer, the latest mark first, or an empty
+	list if it has none.
+	
+	A caller scoped to customers may read only those of a customer in
+	scope.
+	"""
+	packetHolds(customerId: ID!): [PacketHold!]!
 	"""
 	A list of qualifiers.
 	"""
@@ -16947,6 +17200,34 @@ type Sensor {
 	`Event.sensor`, each `<service>.<hostFqdn>`.
 	"""
 	eventSensorNames: [String!]!
+	"""
+	What the node's sensor agents do with the packets they receive: their
+	common role, or `INTEGRATED` if they differ.
+	"""
+	role: SensorRole!
+}
+
+"""
+The times in which a sensor belonged to another customer.
+"""
+type SensorClosedTimes {
+	"""
+	The sensor name that events carry, such as
+	`piglet.sensor.example.com`.
+	"""
+	sensor: String!
+	"""
+	Since when this server knows the sensor name. Packets from before
+	can't be held or extracted by anyone, because it is not known whose
+	they are. Null if there is no such limit.
+	"""
+	registeredAt: DateTime
+	"""
+	From `registeredAt`, or from 1970 without it, until now, the ranges in
+	which the sensor belonged to another customer, in order of time,
+	joined where they touch. Empty for a sensor that never moved.
+	"""
+	closed: [PacketTimeRange!]!
 }
 
 type SensorConnection {
@@ -16980,6 +17261,26 @@ type SensorEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+What a sensor does with the packets it receives: the `role` in its applied
+configuration. A role that is only in a draft has no effect.
+"""
+enum SensorRole {
+	"""
+	It makes traffic records and stores no packets.
+	"""
+	COLLECTOR
+	"""
+	It makes traffic records and stores packets. This is also the role of
+	a sensor whose configuration names none or an unknown one.
+	"""
+	INTEGRATED
+	"""
+	It stores packets and makes no traffic records.
+	"""
+	STORAGE
 }
 
 """

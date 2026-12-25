@@ -7,16 +7,19 @@
 //! run as usual.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 
 use async_graphql::{
-    ErrorExtensionValues, ErrorExtensions, Response, ServerError, ServerResult, Variables,
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery},
+    ErrorExtensionValues, ErrorExtensions, Request, Response, ServerError, ServerResult, Variables,
+    extensions::{
+        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
+        NextPrepareRequest,
+    },
     parser::types::{ExecutableDocument, OperationType},
 };
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 /// The `extensions.code` of the error a mutation is refused with while the
 /// gate is closed.
@@ -35,6 +38,9 @@ pub(crate) const MAINTENANCE_ERROR_MESSAGE: &str =
 /// the state, and closing the gate takes the write lock. Acquiring the write
 /// lock therefore waits for every admitted mutation, and the lock's fairness
 /// makes a mutation that arrives meanwhile wait behind it and then be refused.
+///
+/// A mutation that goes on after its caller disconnected, such as one that
+/// changes packet holds, stays admitted until it is done.
 #[derive(Clone, Debug, Default)]
 pub struct MaintenanceGate {
     /// `true` while the gate is closed.
@@ -128,6 +134,31 @@ fn refusal() -> ServerError {
     error
 }
 
+/// The admission of the running mutation, among the data of its request.
+///
+/// A mutation that hands its work to a task, which goes on if the caller
+/// disconnects, gives the task a [`share`](Self::share), so that closing the
+/// gate waits for the task too.
+#[derive(Clone, Default)]
+pub(crate) struct MutationAdmission(Arc<Mutex<Option<AdmissionShare>>>);
+
+/// Keeps the gate from being closed while it lives.
+pub(crate) type AdmissionShare = Arc<OwnedRwLockReadGuard<bool>>;
+
+impl MutationAdmission {
+    /// Returns a share of the admission, or `None` if no mutation runs.
+    pub(crate) fn share(&self) -> Option<AdmissionShare> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, admission: Option<AdmissionShare>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = admission;
+    }
+}
+
 /// Refuses GraphQL documents containing a mutation while the gate is closed.
 pub(crate) struct MaintenanceExtension {
     gate: MaintenanceGate,
@@ -144,6 +175,7 @@ impl ExtensionFactory for MaintenanceExtension {
         Arc::new(MaintenanceAdmission {
             gate: self.gate.clone(),
             has_mutation: AtomicBool::new(false),
+            admission: MutationAdmission::default(),
         })
     }
 }
@@ -158,10 +190,21 @@ struct MaintenanceAdmission {
     /// operation run in sequence on the same task, so relaxed ordering
     /// suffices.
     has_mutation: AtomicBool,
+    /// Set while the operation executes a mutation.
+    admission: MutationAdmission,
 }
 
 #[async_trait::async_trait]
 impl Extension for MaintenanceAdmission {
+    async fn prepare_request(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        request: Request,
+        next: NextPrepareRequest<'_>,
+    ) -> ServerResult<Request> {
+        next.run(ctx, request.data(self.admission.clone())).await
+    }
+
     async fn parse_query(
         &self,
         ctx: &ExtensionContext<'_>,
@@ -193,12 +236,14 @@ impl Extension for MaintenanceAdmission {
         if !self.has_mutation.load(Ordering::Relaxed) {
             return next.run(ctx, operation_name).await;
         }
-        let admission = self.gate.state.read().await;
+        let admission = Arc::clone(&self.gate.state).read_owned().await;
         if *admission {
             return Response::from_errors(vec![refusal()]);
         }
+        // Dropping this future instead drops the admission with the request.
+        self.admission.set(Some(Arc::new(admission)));
         let response = next.run(ctx, operation_name).await;
-        drop(admission);
+        self.admission.set(None);
         response
     }
 }

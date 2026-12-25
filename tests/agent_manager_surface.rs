@@ -495,3 +495,29 @@ async fn classification_pack_surface() {
         assert_ne!(error.to_string(), "");
     }
 }
+
+/// An implementer that has none of the methods for stored packets still is
+/// one, and answers each that it does not support it.
+#[tokio::test]
+async fn an_outside_manager_without_packet_storage_answers_that_it_is_unsupported() {
+    use review_web::backend::{PacketHoldFailure, PacketTimeRange};
+
+    let manager = OutsideAgentManager::default();
+    let sensors = ["piglet.sensor.example.com".to_string()];
+    let id = uuid::Uuid::from_u128(1);
+    let range = PacketTimeRange {
+        start: jiff::Timestamp::UNIX_EPOCH,
+        end: jiff::Timestamp::from_second(1).unwrap(),
+    };
+    assert!(matches!(
+        manager.hold_packets(&sensors[0], id, &range).await,
+        Err(PacketHoldFailure::Unsupported)
+    ));
+    for answer in [
+        manager.release_packets(&sensors[0], id).await,
+        manager.packet_holds_changed(&sensors).await,
+        manager.packet_storage_rules_changed(&sensors).await,
+    ] {
+        assert_eq!(answer.unwrap_err().to_string(), "Not supported");
+    }
+}

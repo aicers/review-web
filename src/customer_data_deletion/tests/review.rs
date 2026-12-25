@@ -48,6 +48,8 @@ async fn a_failed_policy_removal_fails_the_review_stage_naming_it() {
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         endpoints(),
         1,
         targets,
@@ -82,6 +84,8 @@ async fn the_review_stage_refuses_while_a_numbered_row_remains() {
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         endpoints(),
         7,
         targets,
@@ -262,6 +266,8 @@ async fn a_failed_endpoint_deletion_fails_the_review_stage_without_telling_revie
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         notified.clone(),
         7,
         targets,

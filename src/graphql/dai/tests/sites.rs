@@ -137,7 +137,6 @@ async fn a_sensor_is_in_one_site_of_its_customer() {
         .as_str()
         .unwrap()
         .to_string();
-    let stored = schema.store().dai_sites(CUSTOMER).unwrap();
 
     // Another site holding the sensor is named.
     let error = refused(&schema, &create("South", &[&b, &a])).await;
@@ -148,9 +147,22 @@ async fn a_sensor_is_in_one_site_of_its_customer() {
         "{}",
         error.message
     );
+    // An update is refused the same way, and one that keeps the site's own
+    // sensor is not.
+    let south = data(&schema, &create("South", &[&b])).await["createDaiSite"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let error = refused(&schema, &update(&south, "South", &[&b, &a])).await;
+    assert_eq!(
+        error.message,
+        format!("sensor {a:?} is in site \"North\" ({north})")
+    );
+    data(&schema, &update(&north, "North", &[&a])).await;
+    let stored = schema.store().dai_sites(CUSTOMER).unwrap();
     // A name that is not a sensor of the customer.
     for name in [c.as_str(), "piglet.nowhere.example.com"] {
-        let error = refused(&schema, &create("South", &[name])).await;
+        let error = refused(&schema, &create("West", &[name])).await;
         assert!(error.message.contains(name), "{}", error.message);
     }
     assert_eq!(schema.store().dai_sites(CUSTOMER).unwrap(), stored);
@@ -303,7 +315,7 @@ async fn shared_ips_replace_the_set_keep_declaration_times_and_use_store_order()
     let default = default_site(&schema.store(), CUSTOMER);
     let north = schema
         .store()
-        .create_dai_site(CUSTOMER, "North", &[])
+        .create_dai_site(CUSTOMER, "North", &[], &[])
         .unwrap();
     let now = super::wall_clock();
     assert_eq!(

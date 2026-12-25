@@ -438,6 +438,8 @@ async fn deletion_waits_for_a_held_time_series_generation_policies_lock() {
     let worker = tokio::spawn(run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::clone(&lock),
+        Arc::default(),
+        agents(),
         endpoints(),
         1,
         targets,
@@ -549,11 +551,13 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
         put_channels(&test_store, 1);
         put_dns_event(
             &test_store,
+            1,
             "piglet.one.example",
             i64::try_from(index * 2 + 10).unwrap(),
         );
         put_dns_event(
             &test_store,
+            2,
             "piglet.one.example.extra",
             i64::try_from(index * 2 + 11).unwrap(),
         );
@@ -604,6 +608,8 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
         run_review_worker_and_persist(
             Arc::clone(&test_store.store),
             Arc::default(),
+            Arc::default(),
+            agents(),
             endpoints(),
             1,
             targets,
@@ -903,6 +909,7 @@ fn final_associated_record_failures_stop_before_the_next_node() {
     let error = delete_review_data(
         &test_store.store,
         &TimeSeriesGenerationPoliciesLock::default(),
+        &PacketHoldOperations::default(),
         1,
         &ReviewDeletionTargets {
             node_ids: vec![first_node, second_node],

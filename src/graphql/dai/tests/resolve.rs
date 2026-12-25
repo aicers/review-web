@@ -1,6 +1,8 @@
 //! Point-in-time resolve.
 
-use review_database::{DaiImportOutcome, DaiImportRow, DaiSearchTarget, Store, event::NetworkType};
+use review_database::{
+    DaiImportOutcome, DaiImportRow, DaiSearchTarget, DaiSiteUpdate, Store, event::NetworkType,
+};
 use review_protocol::types::DaiObservationKind as Kind;
 use serde_json::{Value, json};
 
@@ -65,7 +67,7 @@ async fn sensors_choose_the_site_from_history_and_errors_keep_their_position() {
     let before = agent.at(0);
     let north = schema
         .store()
-        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b))
+        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b), &[])
         .unwrap();
     let after = agent.at(10);
     let sensors = json!([b]).to_string();
@@ -109,7 +111,7 @@ async fn an_endpoint_id_among_the_sensors_gives_no_site_only_for_a_multi_site_cu
     let b = sensor(&schema.store(), "b.example.com", CUSTOMER);
     schema
         .store()
-        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b))
+        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b), &[])
         .unwrap();
     let value = data_at(&schema, &query, agent.start).await;
     assert_eq!(answers(&value)[0]["code"], json!("NO_SITE"));
@@ -151,7 +153,7 @@ async fn sensors_resolve_the_device_at_their_site_when_another_site_has_the_same
         let store = schema.store();
         let sensor = sensor(&store, "north.example.com", CUSTOMER);
         let site = store
-            .create_dai_site(CUSTOMER, "North office", std::slice::from_ref(&sensor))
+            .create_dai_site(CUSTOMER, "North office", std::slice::from_ref(&sensor), &[])
             .unwrap();
         (Agent::start(&store, &sensor, CUSTOMER), site)
     };
@@ -237,7 +239,7 @@ async fn answers_expose_site_and_representative_device_names() {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
         let north = store
-            .create_dai_site(CUSTOMER, "North office", std::slice::from_ref(&b))
+            .create_dai_site(CUSTOMER, "North office", std::slice::from_ref(&b), &[])
             .unwrap();
         (north, b)
     };
@@ -254,7 +256,15 @@ async fn answers_expose_site_and_representative_device_names() {
     // A single site in use can also be a non-default site.
     schema
         .store()
-        .update_dai_site(CUSTOMER, &north, "North office", &[agent.sensor, b])
+        .update_dai_site(
+            CUSTOMER,
+            &north,
+            &DaiSiteUpdate {
+                name: Some("North office"),
+                sensors: Some(&[agent.sensor, b]),
+                channels: None,
+            },
+        )
         .unwrap();
     let value = data_at(
         &schema,
@@ -504,7 +514,7 @@ async fn item_errors_fail_only_their_item() {
     {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
-        store.create_dai_site(CUSTOMER, "North", &[b]).unwrap();
+        store.create_dai_site(CUSTOMER, "North", &[b], &[]).unwrap();
     }
     let value = data_at(
         &schema,
@@ -564,7 +574,7 @@ async fn the_ip_subject_names_the_site_only_where_the_ip_is_ambiguous_across_sit
     {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
-        store.create_dai_site(CUSTOMER, "North", &[b]).unwrap();
+        store.create_dai_site(CUSTOMER, "North", &[b], &[]).unwrap();
     }
     let value = data_at(&schema, &query("10.0.0.9"), now).await;
     assert_eq!(subject(&value), json!(format!("ip:{site}/10.0.0.9")));
@@ -699,7 +709,7 @@ async fn an_evidence_gap_keeps_the_subject_the_evidence_gives_and_names_its_caus
     {
         let store = schema.store();
         let b = sensor_of(&store, "b.example.com");
-        store.create_dai_site(CUSTOMER, "North", &[b]).unwrap();
+        store.create_dai_site(CUSTOMER, "North", &[b], &[]).unwrap();
     }
     let value = data_at(
         &schema,
@@ -1106,7 +1116,7 @@ async fn resolve_maps_optional_accounts_past_ips_certainty_and_multi_site() {
     let b = sensor(&schema.store(), "b.example.com", CUSTOMER);
     schema
         .store()
-        .create_dai_site(CUSTOMER, "North", &[b])
+        .create_dai_site(CUSTOMER, "North", &[b], &[])
         .unwrap();
     let got = data_at(
         &schema,

@@ -274,7 +274,7 @@ async fn ranges_are_networks_each_once_in_order_and_outlive_their_site() {
     let site = default_site(&schema.store(), CUSTOMER);
     let gone = schema
         .store()
-        .create_dai_site(CUSTOMER, "Gone", &[])
+        .create_dai_site(CUSTOMER, "Gone", &[], &[])
         .unwrap();
     let given = mobile(
         true,
@@ -672,7 +672,7 @@ async fn a_device_whose_endpoint_cannot_be_told_is_counted_by_the_reason() {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
         store
-            .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b))
+            .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&b), &[])
             .unwrap();
         let mut north = Agent::start(&store, &b, CUSTOMER);
         let seen = |minute: i64| -> Vec<_> {

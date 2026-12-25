@@ -102,6 +102,29 @@ pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<H
     sensor_names_of_customer(nodes, customer_id)
 }
 
+/// Returns the [`event_sensor_names`] of the nodes of each customer. A name
+/// that nodes of two customers yield is a name of both.
+///
+/// Only applied profiles are considered; draft-only nodes contribute nothing.
+///
+/// # Errors
+///
+/// Returns an error if a database iteration error occurs.
+pub(crate) fn sensor_names_by_customer(store: &Store) -> Result<HashMap<u32, HashSet<String>>> {
+    let mut names = HashMap::<u32, HashSet<String>>::new();
+    for node in store.node_map().iter(Direction::Forward, None) {
+        let node =
+            node.map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
+        if let Some(profile) = &node.profile {
+            names
+                .entry(profile.customer_id)
+                .or_default()
+                .extend(event_sensor_names(&node));
+        }
+    }
+    Ok(names)
+}
+
 /// Returns the [`event_sensor_names`] of every node of `nodes` whose applied
 /// profile belongs to `customer_id`, whatever other customer's nodes yield
 /// the same name.

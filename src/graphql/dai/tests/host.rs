@@ -517,7 +517,7 @@ async fn addresses_whose_site_is_unknown_are_counted_by_network_until_24_hours_p
         let store = schema.store();
         // Two sites in use, so an address alone does not tell its site.
         let b = sensor(&store, "b.example.com", CUSTOMER);
-        let site = store.create_dai_site(CUSTOMER, "East", &[b]).unwrap();
+        let site = store.create_dai_site(CUSTOMER, "East", &[b], &[]).unwrap();
         controller(&store, CUSTOMER, 1, time, "corp.example");
         send(
             &store,

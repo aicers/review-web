@@ -11,12 +11,15 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
     put_customer_network_data(&test_store, 2);
     put_channels(&test_store, 1);
     put_channels(&test_store, 2);
+    put_packet_holds(&test_store, 1);
+    put_packet_holds(&test_store, 2);
+    let other_holds = packet_holds(&read_store(&test_store.store).unwrap(), 2);
     let other_channels = channels(&read_store(&test_store.store).unwrap(), 2);
     assert_eq!(other_channels.len(), 2);
-    put_dns_event(&test_store, "piglet.one.example", 1);
-    put_dns_event(&test_store, "piglet.one.example.extra", 2);
-    put_dns_event(&test_store, "piglet.other.example", 3);
-    put_detection_event(&test_store, None, 4);
+    put_dns_event(&test_store, 1, "piglet.one.example", 1);
+    put_dns_event(&test_store, 2, "piglet.one.example.extra", 2);
+    put_dns_event(&test_store, 2, "piglet.other.example", 3);
+    put_detection_event(&test_store, 2, None, 4);
     {
         let store = read_store(&test_store.store).unwrap();
         for hostname in ["one.example", "one.example.extra", "other.example"] {
@@ -32,6 +35,7 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
     delete_review_data(
         &test_store.store,
         &TimeSeriesGenerationPoliciesLock::default(),
+        &PacketHoldOperations::default(),
         1,
         &targets,
     )
@@ -39,6 +43,7 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
     delete_review_data(
         &test_store.store,
         &TimeSeriesGenerationPoliciesLock::default(),
+        &PacketHoldOperations::default(),
         1,
         &targets,
     )
@@ -51,6 +56,8 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
     assert!(store.network_lists_map().get(2).unwrap().is_some());
     assert_eq!(channels(&store, 1), []);
     assert_eq!(channels(&store, 2), other_channels);
+    assert_eq!(packet_holds(&store, 1), []);
+    assert_eq!(packet_holds(&store, 2), other_holds);
     assert!(
         store
             .traffic_filter_map()
@@ -199,6 +206,8 @@ async fn deletion_removes_the_customers_time_series_generation_policies_even_in_
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         endpoints(),
         1,
         targets,
@@ -338,6 +347,8 @@ async fn deletion_removes_the_customers_configuration_history() {
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         endpoints(),
         1,
         targets,
@@ -360,6 +371,8 @@ async fn deletion_removes_the_customers_configuration_history() {
     run_review_worker_and_persist(
         Arc::clone(&test_store.store),
         Arc::default(),
+        Arc::default(),
+        agents(),
         endpoints(),
         1,
         targets,

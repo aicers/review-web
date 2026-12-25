@@ -170,7 +170,7 @@ async fn each_active_address_counts_by_what_it_resolves_to() {
     let empty = {
         let store = schema.store();
         observe_each_kind(&store, &mut agent, &site);
-        store.create_dai_site(CUSTOMER, "Empty", &[]).unwrap()
+        store.create_dai_site(CUSTOMER, "Empty", &[], &[]).unwrap()
     };
     let now = agent.at(5);
     let expected = counts(&json!({
@@ -328,7 +328,7 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
             &["10.0.2.1", "10.0.3.3", "10.0.8.1", "fd00:0:0:1::2"],
             agent.at(3),
         );
-        store.create_dai_site(CUSTOMER, "Other", &[]).unwrap()
+        store.create_dai_site(CUSTOMER, "Other", &[], &[]).unwrap()
     };
     let now = agent.at(5);
     assert_eq!(
