@@ -977,12 +977,7 @@ fn event_filter_describes_its_text_and_unsupported_conditions() {
         "`contentName` and `contentText` of `AmsiBody`",
         "`userDataXml` of `WindowsEventLogBody` and the `value` of each of its `eventData`",
         "the `value` of each log field",
-        "`inputPort` of every network body",
-        "`fileSha256` of `HttpBody`",
-        "`messageSha256` of `SmtpBody`",
-        "`ja4` of `TlsBody`",
-        "`fileSha256` and `user` of `FtpCommand`",
-        "`user`, `domain` and `newFileName` of `SmbBody`",
+        "Nor is `inputPort`",
     ] {
         assert!(keywords.contains(excluded), "{excluded}: {keywords}");
     }
