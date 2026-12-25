@@ -9,6 +9,10 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
     put_customer_network_data(&test_store, 1);
     // The same network values belong to both customers; only the ID selects deletion.
     put_customer_network_data(&test_store, 2);
+    put_channels(&test_store, 1);
+    put_channels(&test_store, 2);
+    let other_channels = channels(&read_store(&test_store.store).unwrap(), 2);
+    assert_eq!(other_channels.len(), 2);
     put_dns_event(&test_store, "piglet.one.example", 1);
     put_dns_event(&test_store, "piglet.one.example.extra", 2);
     put_dns_event(&test_store, "piglet.other.example", 3);
@@ -45,6 +49,8 @@ fn local_deletion_removes_exact_customer_data_and_is_idempotent() {
     assert!(store.network_lists_map().get(1).unwrap().is_none());
     assert!(store.customer_networks_map().get(2).unwrap().is_some());
     assert!(store.network_lists_map().get(2).unwrap().is_some());
+    assert_eq!(channels(&store, 1), []);
+    assert_eq!(channels(&store, 2), other_channels);
     assert!(
         store
             .traffic_filter_map()

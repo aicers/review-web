@@ -529,20 +529,24 @@ async fn deletion_fails_while_another_customer_names_its_indicator() {
 async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
     const DAI_SENSOR: &str = "piglet.one.example";
     const DAI_IP: Ipv4Addr = Ipv4Addr::new(10, 1, 0, 1);
-    const STAGES: [Stage; 8] = [
+    const STAGES: [Stage; 9] = [
         Stage::Events,
         Stage::Dai,
         Stage::TrafficFilters,
         Stage::CustomerNetworks,
         Stage::NetworkLists,
+        Stage::Channels,
         Stage::Nodes,
         Stage::ConfigHistory,
         Stage::Unsupervised,
     ];
     let test_store = TestStore::new();
+    put_channels(&test_store, 2);
+    let other_channels = channels(&read_store(&test_store.store).unwrap(), 2);
     for (index, fail_stage) in STAGES.into_iter().enumerate() {
         let node = put_active_node(&test_store, 1, "one.example");
         put_customer_network_data(&test_store, 1);
+        put_channels(&test_store, 1);
         put_dns_event(
             &test_store,
             "piglet.one.example",
@@ -633,6 +637,7 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
             Stage::Dai => Some("deleting device identification data for customer 1"),
             Stage::CustomerNetworks => Some("deleting customer networks for customer 1"),
             Stage::NetworkLists => Some("deleting network lists for customer 1"),
+            Stage::Channels => Some("deleting channels for customer 1"),
             Stage::ConfigHistory => Some("deleting configuration history for customer 1"),
             Stage::Unsupervised => Some("deleting Unsupervised Engine records for customer 1"),
             _ => None,
@@ -697,6 +702,12 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
                         | Stage::NetworkLists
                 )
             );
+            let channels_kept = !matches!(
+                fail_stage,
+                Stage::Nodes | Stage::ConfigHistory | Stage::Unsupervised
+            );
+            assert_eq!(channels(&store, 1).len(), if channels_kept { 2 } else { 0 });
+            assert_eq!(channels(&store, 2), other_channels);
             let nodes_kept = !matches!(fail_stage, Stage::ConfigHistory | Stage::Unsupervised);
             assert_eq!(
                 store.node_map().get_by_id(node).unwrap().is_some(),
@@ -768,6 +779,8 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
         let store = read_store(&test_store.store).unwrap();
         assert!(store.customer_networks_map().get(1).unwrap().is_none());
         assert!(store.network_lists_map().get(1).unwrap().is_none());
+        assert_eq!(channels(&store, 1), []);
+        assert_eq!(channels(&store, 2), other_channels);
         assert_dai_rows(&dai_rows(&store, 1, &[DAI_SENSOR], DAI_IP, dai_now), false);
         assert!(
             store

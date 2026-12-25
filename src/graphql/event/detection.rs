@@ -185,6 +185,26 @@ impl DetectionEvent {
             .collect()
     }
 
+    /// The capture channel of the event's `sensor` that every raw event the
+    /// event covers came from.
+    ///
+    /// It is set only when the event covers several raw events that all came
+    /// from the same channel of `sensor`. It is null when channels are mixed,
+    /// when the detection model does not track them, and when `sensor` is
+    /// absent or is not a network sensor. For an event about a single raw
+    /// event it is null, and the body's own `inputPort` and `channelVlan`
+    /// name the channel.
+    async fn origin(&self) -> Option<DetectionOrigin<'_>> {
+        self.record
+            .event()
+            .origin
+            .as_ref()
+            .map(|origin| DetectionOrigin {
+                input_port: &origin.input_port,
+                channel_vlan: origin.channel_vlan,
+            })
+    }
+
     /// The scores of the inline triage policies the event qualifies for, or
     /// null if none was given or none qualifies.
     async fn triage_scores(&self) -> Option<Vec<TriageScore<'_>>> {
@@ -192,6 +212,17 @@ impl DetectionEvent {
             .as_ref()
             .map(|scores| scores.iter().map(Into::into).collect())
     }
+}
+
+/// The capture channel of a detection event, on the event's `sensor`.
+#[derive(SimpleObject)]
+pub(super) struct DetectionOrigin<'a> {
+    /// The device name of the sensor's input port, such as `0000:3b:00.0`.
+    /// Empty when there is none.
+    input_port: &'a str,
+    /// The ID of the outermost VLAN tag when the sensor reads it as a channel
+    /// tag, else null.
+    channel_vlan: Option<u16>,
 }
 
 /// The version of the engine installed when an event was received.

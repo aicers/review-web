@@ -139,6 +139,13 @@ pub(super) fn delete_review_data(
         .network_lists_map()
         .remove(customer_id)
         .with_context(|| format!("deleting network lists for customer {customer_id}"))?;
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::Channels, customer_id)
+        .with_context(|| format!("deleting channels for customer {customer_id}"))?;
+    store
+        .channels_map()
+        .remove_all(customer_id)
+        .with_context(|| format!("deleting channels for customer {customer_id}"))?;
     for node_id in &targets.node_ids {
         #[cfg(test)]
         tests::checkpoint(&store, tests::Stage::Nodes, customer_id)?;

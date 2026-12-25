@@ -500,10 +500,23 @@ type ArpBody {
 	senderIp: String!
 	targetMac: String!
 	targetIp: String!
-	vlan: Int
 	ethSrcMac: String
 	ethDstMac: String
 	gratuitous: Boolean!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type ArpDhcpLease {
@@ -700,6 +713,20 @@ type BootpBody {
 	chaddr: [Int!]!
 	sname: String!
 	file: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 """
@@ -1278,6 +1305,35 @@ type ConnBody {
 	respPkts: StringNumber!
 	origL2Bytes: StringNumber!
 	respL2Bytes: StringNumber!
+	"""
+	Whether this TCP record continues an earlier record of the same
+	connection that the idle timer closed. False when unknown.
+	"""
+	continued: Boolean!
+	"""
+	The bytes from the originator that the sensor did not see, 0 when
+	unknown. For TCP, `origBytes` includes them.
+	"""
+	origMissedBytes: StringNumber!
+	"""
+	The bytes from the responder that the sensor did not see, 0 when
+	unknown. For TCP, `respBytes` includes them.
+	"""
+	respMissedBytes: StringNumber!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 """
@@ -7615,6 +7671,20 @@ type DceRpcBody {
 	respL2Bytes: StringNumber!
 	context: [DceRpcContext!]!
 	request: [String!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type DceRpcContext {
@@ -7800,6 +7870,18 @@ type DetectionEvent {
 	each related IP in order.
 	"""
 	endpointCountries: [EndpointCountry!]!
+	"""
+	The capture channel of the event's `sensor` that every raw event the
+	event covers came from.
+	
+	It is set only when the event covers several raw events that all came
+	from the same channel of `sensor`. It is null when channels are mixed,
+	when the detection model does not track them, and when `sensor` is
+	absent or is not a network sensor. For an event about a single raw
+	event it is null, and the body's own `inputPort` and `channelVlan`
+	name the channel.
+	"""
+	origin: DetectionOrigin
 	"""
 	The scores of the inline triage policies the event qualifies for, or
 	null if none was given or none qualifies.
@@ -8058,6 +8140,22 @@ enum DetectionModelSubjectKind {
 }
 
 """
+The capture channel of a detection event, on the event's `sensor`.
+"""
+type DetectionOrigin {
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+}
+
+"""
 The status of one source of a detector.
 """
 type DetectorSourceStatus {
@@ -8229,6 +8327,20 @@ type DhcpBody {
 	clientIdType: Int!
 	clientId: [Int!]!
 	options: [DhcpOption!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 """
@@ -8299,6 +8411,20 @@ type DnsBody {
 	The EDNS OPT pseudo-record, carried here and never in `additionals`.
 	"""
 	edns: DnsEdns
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type DnsCovertChannelDetail {
@@ -9078,7 +9204,11 @@ input EventListFilterInput {
 	of an `EndpointVerdictBody` and of DNS record data, but not DNS TXT
 	data. Numbers, addresses, UUIDs, times, byte fields and enumerated
 	values are not searched, even where the API returns them as strings,
-	such as `reason` of `EndpointVerdictBody`.
+	such as `reason` of `EndpointVerdictBody`. These string fields are
+	not searched either: `inputPort` of every network body; `fileSha256`
+	of `HttpBody`; `messageSha256` of `SmtpBody`; `ja4` of `TlsBody`;
+	`fileSha256` and `user` of `FtpCommand`; and `user`, `domain` and
+	`newFileName` of `SmbBody`.
 	
 	Fields that can carry credentials are never searched, wherever the
 	record occurs, also as the evidence record of an `EndpointVerdictBody`:
@@ -9777,6 +9907,20 @@ type FtpBody {
 	user: String!
 	password: String!
 	commands: [FtpCommand!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type FtpBruteForceDetail {
@@ -9797,6 +9941,19 @@ type FtpCommand {
 	file: String!
 	fileSize: StringNumber!
 	fileId: String!
+	"""
+	The time of the command. The Unix epoch when unknown.
+	"""
+	time: DateTime!
+	"""
+	The SHA-256 of the file the command transferred, as 64 lowercase
+	hexadecimal characters. Empty when unknown.
+	"""
+	fileSha256: String!
+	"""
+	The user logged in when the command was issued. Empty when unknown.
+	"""
+	user: String!
 }
 
 type FtpPlainTextDetail {
@@ -10088,6 +10245,25 @@ type HttpBody {
 	mimeTypes: [String!]!
 	body: [Int!]!
 	state: String!
+	"""
+	The SHA-256 of each file, as 64 lowercase hexadecimal characters, at
+	the same position as in `filenames`. An empty string where unknown.
+	"""
+	fileSha256: [String!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type IcmpBody {
@@ -10106,6 +10282,20 @@ type IcmpBody {
 	seqNum: Int!
 	dataLen: Int!
 	payload: [Int!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type ImageLoadBody {
@@ -10688,6 +10878,20 @@ type KerberosBody {
 	realm: String!
 	snameType: Int!
 	sname: [String!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type LabelDb {
@@ -10804,6 +11008,25 @@ type LdapBody {
 	diagnosticMessage: [String!]!
 	object: [String!]!
 	argument: [String!]!
+	"""
+	The time of each operation, at the same position as in `opcode`. An
+	empty list when unknown.
+	"""
+	times: [DateTime!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type LdapBruteForceDetail {
@@ -10955,6 +11178,20 @@ type MalformedDnsBody {
 	respBytes: StringNumber!
 	queryBody: [[Int!]!]!
 	respBody: [[Int!]!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 """
@@ -11305,6 +11542,20 @@ type MqttBody {
 	connackReason: Int!
 	subscribe: [String!]!
 	subackReason: [Int!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type MultiHostPortScanDetail {
@@ -13364,6 +13615,20 @@ type NfsBody {
 	respL2Bytes: StringNumber!
 	readFiles: [String!]!
 	writeFiles: [String!]!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type Node {
@@ -13631,6 +13896,20 @@ type NtlmBody {
 	hostname: String!
 	domainname: String!
 	success: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 """
@@ -15821,6 +16100,20 @@ type RadiusBody {
 	nasId: [Int!]!
 	nasPortType: StringNumber!
 	message: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type RankedOutlier {
@@ -15982,6 +16275,20 @@ type RdpBody {
 	origL2Bytes: StringNumber!
 	respL2Bytes: StringNumber!
 	cookie: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type RdpBruteForceDetail {
@@ -17434,6 +17741,10 @@ type SmbBody {
 	respPkts: StringNumber!
 	origL2Bytes: StringNumber!
 	respL2Bytes: StringNumber!
+	"""
+	The SMB1 or SMB2 command number; `dialect` tells which. 65535 when
+	encryption hides it.
+	"""
 	command: Int!
 	path: String!
 	service: String!
@@ -17441,14 +17752,104 @@ type SmbBody {
 	fileSize: StringNumber!
 	resourceType: Int!
 	"""
-	The first two bytes of the file id, little-endian: the whole id for
-	SMB1, and only a part of the 16 bytes for SMB2.
+	The file ID: the 16 bytes in order, as 32 lowercase hexadecimal
+	digits. An SMB1 file ID is the first 2 bytes, little-endian, and the
+	rest are 0. All 0 when the record is not about a file.
 	"""
-	fid: Int!
+	fid: String!
 	createTime: StringNumber!
 	accessTime: StringNumber!
 	writeTime: StringNumber!
 	changeTime: StringNumber!
+	"""
+	The negotiated dialect: 1 for SMB1, 0 when unknown.
+	"""
+	dialect: Int!
+	"""
+	The NT status of the final response to the command that started the
+	record. 4294967295 when unknown.
+	"""
+	status: StringNumber!
+	"""
+	The session ID, the UID in SMB1. 0 when unknown.
+	"""
+	sessionId: StringNumber!
+	"""
+	The tree connect ID, the TID in SMB1. 0 when unknown.
+	"""
+	treeId: StringNumber!
+	"""
+	The account name seen in the session setup. Empty when unknown.
+	"""
+	user: String!
+	"""
+	The account domain seen in the session setup. Empty when unknown.
+	"""
+	domain: String!
+	"""
+	The access mask requested by the open. 0 when unknown.
+	"""
+	desiredAccess: StringNumber!
+	"""
+	The create disposition requested by the open. 0 when unknown, which is
+	also a real value (supersede).
+	"""
+	createDisposition: StringNumber!
+	"""
+	The result of the open: 0 superseded, 1 opened, 2 created, 3
+	overwritten. 4294967295 when unknown.
+	"""
+	createAction: StringNumber!
+	"""
+	The bytes read from the file during this record. 0 when unknown.
+	"""
+	readBytes: StringNumber!
+	"""
+	The bytes written to the file during this record. 0 when unknown.
+	"""
+	writeBytes: StringNumber!
+	"""
+	The new name, if the server accepted a rename. Empty otherwise.
+	"""
+	newFileName: String!
+	"""
+	Whether the server accepted a request to delete the file. False when
+	unknown.
+	"""
+	deleted: Boolean!
+	"""
+	Whether SMB3 encryption hides the content. False when unknown.
+	"""
+	encrypted: Boolean!
+	"""
+	Whether this record does not start something new. When true, it is not
+	a newly opened file or a new logon. False when unknown.
+	"""
+	continued: Boolean!
+	"""
+	The ID of the lost session that this session setup replaces. 0 when
+	there is none.
+	"""
+	previousSessionId: StringNumber!
+	"""
+	The GUID of the server: the 16 bytes in order, as 32 lowercase
+	hexadecimal digits. All 0 when unknown.
+	"""
+	serverGuid: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type SmtpBody {
@@ -17470,6 +17871,25 @@ type SmtpBody {
 	subject: String!
 	agent: String!
 	state: String!
+	"""
+	The SHA-256 of the whole mail message, not of an attachment, as 64
+	lowercase hexadecimal characters. Empty when unknown.
+	"""
+	messageSha256: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 """
@@ -17592,6 +18012,20 @@ type SshBody {
 	hasshServer: String!
 	clientShka: String!
 	serverShka: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type Status {
@@ -18575,6 +19009,24 @@ type TlsBody {
 	issuerOrgUnitName: String!
 	issuerCommonName: String!
 	lastAlert: Int!
+	"""
+	The JA4 TLS client fingerprint. Empty when unknown.
+	"""
+	ja4: String!
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	Empty when there is none.
+	"""
+	inputPort: String!
+	"""
+	The ID of the outermost VLAN tag when the sensor reads it as a channel
+	tag, else null.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN ID of the original network. Null when untagged.
+	"""
+	vlan: Int
 }
 
 type TopColumnsOfCluster {

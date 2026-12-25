@@ -7,9 +7,9 @@ use async_graphql::{EmptySubscription, Request, Schema};
 use async_trait::async_trait;
 use ipnet::IpNet;
 use review_database::{
-    Agent, AgentStatus, ExternalService, ExternalServiceStatus, HostNetworkGroup, NetworkListEntry,
-    NodeProfile, OperationFailureKind, OperationPhase, OperationRetryPolicy, OwnedNetwork,
-    SentaEndpointIpHistory, event::NetworkType,
+    Agent, AgentStatus, Channel, ChannelFields, ChannelMember, ChannelSegment, ExternalService,
+    ExternalServiceStatus, HostNetworkGroup, NetworkListEntry, NodeProfile, OperationFailureKind,
+    OperationPhase, OperationRetryPolicy, OwnedNetwork, SentaEndpointIpHistory, event::NetworkType,
 };
 use rocksdb::{OptimisticTransactionDB, Options, SingleThreaded};
 
@@ -1108,6 +1108,42 @@ fn put_customer_network_data(test_store: &TestStore, customer_id: u32) {
         .unwrap();
 }
 
+/// Gives `customer_id` a channel with a tagged and an untagged member, and one
+/// without members. The names and members are the same for every customer.
+fn put_channels(test_store: &TestStore, customer_id: u32) {
+    let store = read_store(&test_store.store).unwrap();
+    let member = |channel_vlan| ChannelMember {
+        sensor: "piglet.one.example".to_string(),
+        input_port: "0000:3b:00.0".to_string(),
+        channel_vlan,
+    };
+    for (name, segment, members) in [
+        (
+            "inside",
+            ChannelSegment::Decrypted,
+            vec![member(Some(300)), member(None)],
+        ),
+        ("planned", ChannelSegment::Unspecified, Vec::new()),
+    ] {
+        store
+            .channels_map()
+            .add(
+                customer_id,
+                &ChannelFields {
+                    name: name.to_string(),
+                    segment,
+                    members,
+                },
+            )
+            .unwrap();
+    }
+}
+
+/// Returns the channels of `customer_id`.
+fn channels(store: &Store, customer_id: u32) -> Vec<Channel> {
+    store.channels_map().list(customer_id).unwrap()
+}
+
 /// The length of a device identification slot, in nanoseconds.
 const DAI_SLOT_NANOS: i64 = 300 * 1_000_000_000;
 /// The DHCP server of the DHCP ACK [`seed_dai`] stores.
@@ -1349,6 +1385,7 @@ pub(crate) enum Stage {
     TrafficFilters,
     CustomerNetworks,
     NetworkLists,
+    Channels,
     Nodes,
     ConfigHistory,
     Unsupervised,

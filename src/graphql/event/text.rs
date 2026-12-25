@@ -8,8 +8,8 @@
 //! is marked `credential` and is never visited: a client may hide its value
 //! from its users, and a substring search would let them recover it piece by
 //! piece. The text fields review-protocol 0.52.0 added, such as the capture
-//! origin and the SMB user, are not visited either: no GraphQL field returns
-//! them yet, so a match on one could not be explained.
+//! origin and the SMB user, are returned but not visited either: searching
+//! them would change what an existing condition selects.
 
 use std::borrow::Cow;
 
