@@ -267,6 +267,49 @@ async fn a_table_not_received_one_without_rows_and_one_without_columns_differ() 
 }
 
 #[tokio::test]
+async fn a_hardware_table_is_returned_as_stored_when_partial_and_however_old() {
+    let schema = TestSchema::new().await;
+    let (device, _, agent) = two_on_one(&schema).await;
+    let (t2, t3) = (agent.at(2), agent.at(3));
+    {
+        let store = schema.store();
+        // The model is missing from the partial table.
+        let cut = DaiHostHardwareRow {
+            vendor: Some("Acme Incorporated".to_string()),
+            r#virtual: Some(false),
+            ..HARDWARE_ROW
+        };
+        let whole = DaiHostHardwareRow {
+            vendor: Some("Zed".to_string()),
+            model: Some("Z9".to_string()),
+            r#virtual: Some(true),
+        };
+        for (n, time, row, partial) in [(1, t2, cut, true), (2, t3, whole, false)] {
+            let rows = DaiHostRows::Hardware(vec![row]);
+            table_as(&store, CUSTOMER, n, time, "pc", rows, partial);
+        }
+    }
+    // At the last of these both tables are older than 30 days.
+    for now in [agent.at(5), t3 + 30 * DAY + 1] {
+        let value = info(&schema, &device, now).await;
+        assert_eq!(
+            value["hosts"][0]["hardware"],
+            json!({
+                "confirmedAt": rfc3339(t2), "partial": true,
+                "vendor": "Acme Incorporated", "model": null, "virtual": false,
+            })
+        );
+        assert_eq!(
+            value["hosts"][1]["hardware"],
+            json!({
+                "confirmedAt": rfc3339(t3), "partial": false,
+                "vendor": "Zed", "model": "Z9", "virtual": true,
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_device_without_an_endpoint_has_no_host_and_an_unknown_one_no_info() {
     let schema = TestSchema::new().await;
     let (device, _, agent) = two_on_one(&schema).await;
@@ -531,6 +574,41 @@ async fn a_linux_host_names_its_administrators_with_their_user_ids() {
             json!({ "name": "ann", "sid": null, "uid": "4294967294", "account": null }),
             json!({ "name": "root", "sid": null, "uid": "0", "account": account(&schema, "ROOT").await }),
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_partial_user_table_gives_administrators_and_is_named_as_partial() {
+    let schema = TestSchema::new().await;
+    let (device, _, agent) = two_on_one(&schema).await;
+    let time = agent.at(2);
+    let sid = |rid: u32| format!("{MACHINE_SID}-{rid}");
+    let users = vec![
+        user("Administrator", Some(&sid(500)), None, true),
+        user("guest", Some(&sid(501)), None, false),
+    ];
+    table_as(
+        &schema.store(),
+        CUSTOMER,
+        2,
+        time,
+        "pc-2",
+        DaiHostRows::User(users),
+        true,
+    );
+    let value = info(&schema, &device, agent.at(5)).await;
+    assert_eq!(value["hosts"][0]["administrators"], Value::Null);
+    assert_eq!(
+        value["hosts"][1]["administrators"],
+        json!({
+            "userTable": {
+                "endpointId": id(2).to_string(), "confirmedAt": rfc3339(time), "partial": true,
+            },
+            "groupTable": null,
+            "administrators": [
+                { "name": "Administrator", "sid": sid(500), "uid": null, "account": null },
+            ],
+        })
     );
 }
 
@@ -1148,6 +1226,41 @@ async fn a_product_has_the_versions_the_hosts_report_under_its_display_name() {
     assert_eq!(read(now).await, products(&["3.1"]));
     install(9, &[Some("3.1"), None, Some("2.9")]);
     assert_eq!(read(now).await, products(&["2.9", "3.1"]));
+
+    // A table older than 30 days gives no version, though its programs are
+    // still listed as installed.
+    let confirmed = agent.at(9);
+    let last = confirmed + 30 * DAY;
+    assert_eq!(read(last).await, products(&["2.9", "3.1"]));
+    assert_eq!(read(last + 1).await, products(&[]));
+    let page = software_page(&device, r#", namePart: "acme agent""#);
+    let installed = async |now| data_at(&schema, &page, now).await["listing"].clone();
+    let listed = installed(last + 1).await;
+    let mut versions: Vec<_> = listed["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            assert_eq!(row["name"], "ACME agent");
+            row["version"].as_str()
+        })
+        .collect();
+    versions.sort_unstable();
+    assert_eq!(versions, [None, Some("2.9"), Some("3.1")]);
+    assert_eq!(
+        listed["tables"],
+        json!([{
+            "endpointId": id(1).to_string(), "confirmedAt": rfc3339(confirmed), "partial": false,
+        }])
+    );
+
+    // Nor does one from before the endpoint's key last counted as duplicated.
+    schema
+        .store()
+        .record_dai_duplicate_key(id(1), now, now)
+        .unwrap();
+    assert_eq!(read(now).await, products(&[]));
+    assert_eq!(installed(now).await, listed);
 }
 
 #[tokio::test]

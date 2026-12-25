@@ -4813,8 +4813,8 @@ type DaiHostAdministrator {
 The accounts and groups that are administrators of one host. That is no
 account privilege: it says nothing about any other host or a domain.
 
-They come from the user and the group table of the endpoint, and, unlike
-everything else its hosts report, only from one confirmed in the last 30
+They come from the user and the group table of the endpoint, and, unlike the
+operating system and the hardware, only from one confirmed in the last 30
 days and after the endpoint's key last counted as duplicated. The list can
 be taken as complete only if both tables are there and neither is partial.
 """
@@ -6960,8 +6960,11 @@ type DaiSoftwareProduct {
 	displayName: String!
 	"""
 	The versions the device's hosts report for the product, those of the
-	programs installed under its display name, in store order; empty if
-	there are none. Show them before `versions`.
+	programs installed under its display name, in store order. Only software
+	tables confirmed in the last 30 days and after the endpoint's key last
+	counted as duplicated count, so this can be empty while
+	`daiDeviceInstalledSoftware` still lists the program. Show them before
+	`versions`.
 	"""
 	hostVersions: [String!]!
 	"""
