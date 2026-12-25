@@ -26,6 +26,8 @@ pub(super) mod test_support;
 #[cfg(test)]
 mod time_series_generation_tests;
 mod time_sync;
+#[cfg(test)]
+mod traffic_filter_tests;
 
 use std::borrow::Cow;
 
@@ -34,6 +36,7 @@ use async_graphql::{
     ComplexObject, Context, Enum, Object, Result, SimpleObject, StringNumber, types::ID,
 };
 use bincode::Options;
+pub(super) use control::applied_customer_and_hostname;
 #[allow(clippy::module_name_repetitions)]
 pub use crud::agent_lookup_keys_by_customer_id;
 pub(crate) use data_store_endpoint::listed_rows;

@@ -13,7 +13,7 @@ use tracing::info;
 use super::{
     super::{
         Role, RoleGuard, customer_access, customer_deletion_guard,
-        engine_config::lock_engine_config,
+        engine_config::lock_engine_config, traffic_filter,
     },
     ExternalServiceKind, Node, NodeInput, NodeMutation, NodeQuery, NodeTotalCount,
     customer_sensor_list,
@@ -321,6 +321,10 @@ impl NodeMutation {
     /// any requested node holds an installed instance, which only `removeService` removes, or
     /// lists a row that cannot be found.
     ///
+    /// The traffic filter rules stored for the applied hostname of each removed node are deleted,
+    /// and the Sensor the node had is sent an empty list of rules, also when a later removal of the
+    /// request fails. A failure of either is logged and does not fail the removal.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the applied customer
     /// of any requested node is unfinished, also while it is stopped.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -330,53 +334,71 @@ impl NodeMutation {
         ctx: &Context<'_>,
         #[graphql(validator(min_items = 1))] ids: Vec<ID>,
     ) -> Result<Vec<String>> {
-        let removed =
-            {
-                let store = crate::graphql::get_store(ctx)?;
-                let users_customers = customer_access::users_customers(ctx)?;
-                let map = store.node_map();
-                let ids = ids
-                    .into_iter()
-                    .map(|id| id.as_str().parse::<u32>().map_err(|_| "invalid ID".into()))
-                    .collect::<Result<Vec<u32>>>()?;
+        // Held from before the removals until the Sensors have been sent their empty lists, so that
+        // no rules are added or sent in between.
+        let traffic_filters = traffic_filter::lock_traffic_filters(ctx).await?;
+        let (removed, sensor_hosts) = {
+            let store = crate::graphql::get_store(ctx)?;
+            let users_customers = customer_access::users_customers(ctx)?;
+            let map = store.node_map();
+            let ids = ids
+                .into_iter()
+                .map(|id| id.as_str().parse::<u32>().map_err(|_| "invalid ID".into()))
+                .collect::<Result<Vec<u32>>>()?;
 
-                let mut nodes = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    // Check customer scoping before removing
-                    let Some(entry) = map.get_by_id(*id)? else {
-                        return Err("no such node".into());
-                    };
-                    if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
-                        return Err("Forbidden".into());
-                    }
-                    nodes.push(entry);
+            let mut nodes = Vec::with_capacity(ids.len());
+            for id in ids {
+                // Check customer scoping before removing
+                let Some(entry) = map.get_by_id(id)? else {
+                    return Err("no such node".into());
+                };
+                if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
+                    return Err("Forbidden".into());
                 }
-                customer_deletion_guard::check_customers(
-                    &store,
-                    nodes
-                        .iter()
-                        .filter_map(|(node, _, _)| node.profile.as_ref())
-                        .map(|profile| profile.customer_id),
-                )?;
-                // Only `removeService` removes an installed instance. Refuse a node that
-                // holds one or whose rows cannot all be read.
-                installed_guard::check_removal(nodes.iter().map(|(node, agents, services)| {
-                    (node, agents.as_slice(), services.as_slice())
-                }))?;
+                nodes.push(entry);
+            }
+            customer_deletion_guard::check_customers(
+                &store,
+                nodes
+                    .iter()
+                    .filter_map(|(node, _, _)| node.profile.as_ref())
+                    .map(|profile| profile.customer_id),
+            )?;
+            // Only `removeService` removes an installed instance. Refuse a node that
+            // holds one or whose rows cannot all be read.
+            installed_guard::check_removal(
+                nodes
+                    .iter()
+                    .map(|(node, agents, services)| (node, agents.as_slice(), services.as_slice())),
+            )?;
 
-                let mut removed = Vec::<String>::with_capacity(ids.len());
-                for id in ids {
-                    let (key, _invalid_agents, _invalid_external_services) = map.remove(id)?;
+            let mut sensor_hosts = Vec::new();
+            let removed = nodes
+                .iter()
+                .map(|(node, _, _)| {
+                    let (key, _invalid_agents, _invalid_external_services) = map.remove(node.id)?;
+                    sensor_hosts.extend(traffic_filter::delete_rules_of_changed_node(
+                        ctx,
+                        &traffic_filters,
+                        &store,
+                        node,
+                        None,
+                    ));
 
                     let name = match String::from_utf8(key) {
                         Ok(key) => key,
                         Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
                     };
                     info_with_caller!(ctx, "Node {name} has been deleted");
-                    removed.push(name);
-                }
-                removed
-            };
+                    Ok(name)
+                })
+                .collect::<Result<Vec<String>>>();
+            (removed, sensor_hosts)
+        };
+        // Also when a removal failed: the nodes before it are gone.
+        traffic_filter::send_empty_rules(ctx, &traffic_filters, &sensor_hosts).await;
+        drop(traffic_filters);
+        let removed = removed?;
         super::host_address::distribute(ctx).await;
         Ok(removed)
     }

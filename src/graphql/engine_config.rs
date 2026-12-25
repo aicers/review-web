@@ -32,7 +32,9 @@ use async_graphql::{Context, Result};
 /// writes `insertNode`, `updateNodeDraft`, `applyNode` and `applyNodeDraft`,
 /// the last two of which also check the uses of a Time Series Generator's
 /// policies before its Data Store changes. The time series generation policy
-/// and node writers release it before any agent is notified.
+/// and node writers release it before any agent is notified. `applyNode` and
+/// `applyNodeDraft` also take the traffic filters lock after it, and keep that
+/// one until the Sensor has been sent its empty list of rules.
 ///
 /// Take it before [`get_store`](super::get_store): the store guard is a
 /// `std::sync::RwLockReadGuard`, which cannot be held across the lock's
