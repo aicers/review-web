@@ -565,7 +565,8 @@ struct DaiDeviceFilterInput {
     without_owner: Option<bool>,
     /// Matches a device that matches at least one of these checks as of their
     /// last evaluation; an empty list matches none. A check that is off is
-    /// matched by no device.
+    /// matched by no device, and neither is `PRIVILEGED_GROUP_ADDED`, which is
+    /// not about devices.
     checks: Option<Vec<DaiCheckKind>>,
     /// True selects the devices named in at least one conflict whose state is
     /// `OPEN`, whether they hold the identifier or claimed it, false selects
@@ -783,12 +784,7 @@ impl DaiDevice {
     /// The checks the device matches as of their last evaluation, in the
     /// order of `DaiCheckKind`, without those that are off.
     async fn checks(&self) -> Vec<DaiCheckKind> {
-        self.inner
-            .checks
-            .iter()
-            .copied()
-            .filter_map(DaiCheckKind::of)
-            .collect()
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 
     /// The identifiers the device held before and does not hold now, those no
@@ -1186,12 +1182,7 @@ impl DaiDeviceDetails {
     /// The checks the device matches as of their last evaluation, in the
     /// order of `DaiCheckKind`, without those that are off.
     async fn checks(&self) -> Vec<DaiCheckKind> {
-        self.inner
-            .checks
-            .iter()
-            .copied()
-            .filter_map(DaiCheckKind::of)
-            .collect()
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 
     /// The device version, incremented by every substantive change.

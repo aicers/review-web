@@ -1,12 +1,11 @@
 //! The collection status of device identification and the candidate
-//! unregistered internal ranges.
+//! unregistered ranges.
 
 use async_graphql::{Context, Enum, Object, Result, SimpleObject, StringNumber, types::ID};
 use ipnet::IpNet;
 use review_database::{
     DaiCatchupGap, DaiCollectionStatus, DaiCursorLag, DaiDailyCount, DaiIgnoredRange,
-    DaiKindReceipt, DaiRangeCandidate, DaiRangeCandidateEvidence, DaiSensorCollection,
-    DaiSiteCollection, Store,
+    DaiKindReceipt, DaiRangeCandidate, DaiSensorCollection, DaiSiteCollection,
 };
 
 use super::{
@@ -19,9 +18,6 @@ use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 /// The number of seconds in a day.
 const SECS_PER_DAY: i64 = 86_400;
-/// The fewest values from sensors that a candidate range has: a sensor has one
-/// value a date, and the store asks for three dates.
-const MIN_SENSOR_VALUES: u64 = 3;
 
 #[derive(Default)]
 pub(super) struct DaiCollectionQuery;
@@ -44,19 +40,20 @@ impl DaiCollectionQuery {
         let inner = store
             .dai_collection_status(customer_id, now)
             .map_err(dai_refusal)?;
-        Ok(DaiCollection {
-            customer_id,
-            now,
-            inner,
-        })
+        Ok(DaiCollection { inner })
     }
 
-    /// The customer's candidate unregistered internal ranges now, the
-    /// ignored ones left out.
+    /// The customer's candidate unregistered ranges now, the ignored ones left
+    /// out: ranges that sensors saw or endpoints reported addresses of, but
+    /// that are not in the customer's networks.
     ///
-    /// Only ranges that sensors saw are listed. If endpoints reported addresses
-    /// of such a range too, its `seenAddrs`, `seenAddrsAtLeast`, `firstDate`,
-    /// `lastDate` and `sites` cover these as well.
+    /// A range is a candidate if one kind of evidence alone has it on at least
+    /// 3 of the last 14 complete UTC dates, the window. The fields of a
+    /// candidate cover all its evidence in the window, also that below this
+    /// threshold.
+    ///
+    /// A range of public addresses can be a candidate, but only from `DC_LOG` or
+    /// `HOST_STATE`. While device identification is off, only `SENSOR` counts.
     ///
     /// A candidate is accepted by adding it to the customer's networks with
     /// `replaceCustomerNetworks`.
@@ -72,7 +69,9 @@ impl DaiCollectionQuery {
         let customer_id = accessible_customer(ctx, &customer_id)?;
         let now = request_time(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        Ok(sensor_candidates(&store, customer_id, now)?
+        Ok(store
+            .dai_range_candidates(customer_id, now)
+            .map_err(dai_refusal)?
             .into_iter()
             .map(|inner| DaiRangeCandidateEntry { inner })
             .collect())
@@ -157,30 +156,6 @@ impl DaiCollectionMutation {
     }
 }
 
-/// Returns the customer's candidate ranges at the time `now` that sensors
-/// suggest.
-///
-/// The store also suggests ranges, public ones among them, from what endpoints
-/// report, which the API does not expose. It tells how many (sensor, date)
-/// values a range has but not on how many dates, so a range with enough values
-/// on fewer than three dates stays if endpoints alone make it a candidate.
-fn sensor_candidates(store: &Store, customer_id: u32, now: i64) -> Result<Vec<DaiRangeCandidate>> {
-    let mut candidates = store
-        .dai_range_candidates(customer_id, now)
-        .map_err(dai_refusal)?;
-    candidates.retain(|candidate| sensor_values(candidate) >= MIN_SENSOR_VALUES);
-    Ok(candidates)
-}
-
-/// Returns the number of (sensor, date) values of `candidate`.
-fn sensor_values(candidate: &DaiRangeCandidate) -> u64 {
-    candidate
-        .values
-        .get(&DaiRangeCandidateEvidence::Sensor)
-        .copied()
-        .unwrap_or_default()
-}
-
 /// Parses `text` as an IP network.
 fn parse_range(text: &str) -> Result<IpNet> {
     text.trim()
@@ -197,9 +172,6 @@ pub(super) fn date_text(date: i32) -> Result<String> {
 
 /// The customer's collection status.
 struct DaiCollection {
-    customer_id: u32,
-    /// The time the status is of.
-    now: i64,
     inner: DaiCollectionStatus,
 }
 
@@ -277,14 +249,8 @@ impl DaiCollection {
     }
 
     /// The number of candidate unregistered ranges.
-    async fn candidate_ranges(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
-        // The store's own number includes the ranges only endpoints suggest.
-        if self.inner.candidate_ranges == 0 {
-            return Ok(StringNumber(0));
-        }
-        let store = crate::graphql::get_store(ctx)?;
-        let candidates = sensor_candidates(&store, self.customer_id, self.now)?;
-        Ok(StringNumber(candidates.len()))
+    async fn candidate_ranges(&self) -> StringNumber<usize> {
+        StringNumber(self.inner.candidate_ranges)
     }
 }
 
@@ -473,22 +439,35 @@ impl DaiCatchupGapEntry<'_> {
     }
 }
 
-/// The evidence a range count comes from.
+/// The kind of evidence that shows that a customer uses a range. All but
+/// `SENSOR` are host evidence, which endpoints report.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiRangeCandidateEvidence")]
 enum DaiRangeEvidence {
-    /// The sensor's own records.
+    /// Addresses seen by a sensor.
     Sensor,
+    /// Addresses of clients in the logs of domain controllers.
+    DcLog,
+    /// Remote addresses of successful logons to Windows and Linux hosts.
+    Logon,
+    /// A server's own addresses.
+    HostState,
 }
 
-/// The number of values of a candidate range from one evidence.
+/// How much evidence of one kind a candidate range has.
 #[derive(SimpleObject)]
 struct DaiRangeEvidenceCount {
     evidence: DaiRangeEvidence,
-    /// The number of (sensor, date) values of the range in the window.
+    /// For `SENSOR`, the number of (sensor, date) values of the range in the
+    /// window; for every other kind, the number of dates of the window it has
+    /// the range on.
     count: StringNumber<u64>,
 }
 
-/// A candidate unregistered internal range of a customer.
+/// A candidate unregistered range of a customer.
+///
+/// Its fields cover all evidence of the range in the last 14 complete UTC
+/// dates, the window.
 struct DaiRangeCandidateEntry {
     inner: DaiRangeCandidate,
 }
@@ -500,8 +479,8 @@ impl DaiRangeCandidateEntry {
         self.inner.range.to_string()
     }
 
-    /// The largest number of distinct addresses one sensor saw in the range
-    /// on one date of the window.
+    /// The largest number of distinct addresses in the range on one date of the
+    /// window, of one sensor or of one kind of host evidence.
     async fn seen_addrs(&self) -> StringNumber<u64> {
         StringNumber(self.inner.seen_addrs)
     }
@@ -511,28 +490,45 @@ impl DaiRangeCandidateEntry {
         self.inner.seen_addrs_at_least
     }
 
-    /// The number of values of the range per evidence; every evidence is
-    /// listed.
+    /// How much evidence of each kind the range has: always the four kinds, in
+    /// the order of `DaiRangeEvidence`, also those with a `count` of 0.
     async fn values(&self) -> Vec<DaiRangeEvidenceCount> {
-        vec![DaiRangeEvidenceCount {
-            evidence: DaiRangeEvidence::Sensor,
-            count: StringNumber(sensor_values(&self.inner)),
-        }]
+        self.inner
+            .values
+            .iter()
+            .map(|(&evidence, &count)| DaiRangeEvidenceCount {
+                evidence: evidence.into(),
+                count: StringNumber(count),
+            })
+            .collect()
     }
 
-    /// The first UTC date of the window with a value, as `YYYY-MM-DD`.
+    /// The first UTC date of the window with any evidence, as `YYYY-MM-DD`.
     async fn first_date(&self) -> Result<String> {
         date_text(self.inner.first_date)
     }
 
-    /// The last UTC date of the window with a value, as `YYYY-MM-DD`.
+    /// The last UTC date of the window with any evidence, as `YYYY-MM-DD`.
     async fn last_date(&self) -> Result<String> {
         date_text(self.inner.last_date)
     }
 
-    /// The tokens of the sites the contributing sensors were in, sorted.
+    /// The tokens of the sites of the evidence, sorted: those the contributing
+    /// sensors were in, and those decided for the addresses of host evidence. An
+    /// address whose site could not be decided adds none, not even the default
+    /// site; see `siteUnknown`.
     async fn sites(&self) -> &[String] {
         &self.inner.sites
+    }
+
+    /// Whether the site of at least one address from host evidence could not be
+    /// decided. `sites` can have entries at the same time.
+    ///
+    /// The network-to-site table decides the sites of such addresses. This can
+    /// stay true after the table was completed (`replaceDaiNetworkSites`), until
+    /// the earlier dates have left the window.
+    async fn site_unknown(&self) -> bool {
+        self.inner.site_unknown
     }
 
     /// Whether the range lies within `100.64.0.0/10`.

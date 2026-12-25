@@ -1,7 +1,8 @@
 //! The change feed of a customer: what changed on its devices, as pages of
 //! numbered changes.
 //!
-//! No error and no log line here holds the name of a device or an account.
+//! No error and no log line here holds the name of a device or an account, or
+//! a SID.
 
 use async_graphql::{
     Context, Enum, InputType, Object, Result, SimpleObject, StringNumber, Value, types::ID,
@@ -60,7 +61,9 @@ enum DaiFeedChangeKind {
     /// the same time have the same hardware identifier, or a further device
     /// joined such a conflict.
     ConflictOpened,
-    /// A device matches a check that it did not match before.
+    /// A device matches a check that it did not match before or, for
+    /// `PRIVILEGED_GROUP_ADDED`, a member was added to a privileged group. There
+    /// is one change for each group.
     CheckMatched,
     /// Too few of a site's active IPs resolve to a device: the share was
     /// below the threshold in three evaluations in a row.
@@ -145,7 +148,7 @@ impl DaiChangeQuery {
             changes: page
                 .changes
                 .into_iter()
-                .filter_map(|entry| DaiFeedChange::new(entry, &gone))
+                .map(|entry| DaiFeedChange::new(entry, &gone))
                 .collect(),
             next_seq: page.next_number.map(StringNumber),
             last_seq: StringNumber(page.last_number),
@@ -211,10 +214,13 @@ struct DaiFeedChange {
     kind: DaiFeedChangeKind,
     /// The devices of the change, as they are now: several only for
     /// `CONFLICT_OPENED`, which can also have one, and none for
-    /// `COVERAGE_LOW` and `COVERAGE_RECOVERED`.
+    /// `COVERAGE_LOW`, `COVERAGE_RECOVERED` and a `CHECK_MATCHED` whose `check`
+    /// is `PRIVILEGED_GROUP_ADDED`.
     devices: Vec<DaiDeviceRef>,
     /// For `ACCOUNT_FIRST_DEVICE` and `PRIVILEGED_ACCOUNT_FIRST_DEVICE`: the
-    /// account, as it is now.
+    /// account, as it is now. For `CHECK_MATCHED` with `PRIVILEGED_GROUP_ADDED`:
+    /// the account of the member, as it is now; null if it was not known when
+    /// the change was recorded.
     account: Option<DaiAccountRef>,
     /// The value before: for `DEVICE_TYPE_CHANGED` the name of a
     /// `DaiDeviceType` value, and for `OS_CHANGED` of a `DaiOsFamily` value.
@@ -238,7 +244,7 @@ struct DaiFeedChange {
     /// For `CONFLICT_OPENED`: the id `daiConflicts` lists the conflict with
     /// while it exists.
     conflict_id: Option<ID>,
-    /// For `CHECK_MATCHED`: the check the device matches.
+    /// For `CHECK_MATCHED`: the check that the device or the member matches.
     check: Option<DaiCheckKind>,
     /// For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the site token.
     site: Option<String>,
@@ -248,17 +254,24 @@ struct DaiFeedChange {
     /// For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the percent below which
     /// the coverage was low.
     threshold: Option<u8>,
+    /// For `CHECK_MATCHED` with `PRIVILEGED_GROUP_ADDED`: the SID of the group
+    /// the member was added to.
+    group_sid: Option<String>,
+    /// For `SERVICE_NEW`: whether an endpoint detection reported the same port
+    /// and protocol as newly opened at most 24 hours before or after
+    /// `observedAt`, on an endpoint the device had then or has now.
+    ///
+    /// This is decided at each read and can become true later, because the
+    /// detection often arrives after the change. A client that notifies of new
+    /// services should read the change again just before it does.
+    covered_by_detection: Option<bool>,
 }
 
 impl DaiFeedChange {
     /// Returns the change `entry`, of whose devices `gone` tells which no
-    /// longer exist, or `None` for a match of the check of the members of
-    /// privileged groups, which the API does not have.
-    ///
-    /// Leaving a change out keeps to what a page promises: it may hold fewer
-    /// changes than its limit while `nextSeq` is set.
-    #[allow(clippy::too_many_lines)] // One arm for each of the twelve kinds.
-    fn new(entry: DaiFeedEntry, gone: &GoneDevices) -> Option<Self> {
+    /// longer exist.
+    #[allow(clippy::too_many_lines)] // One arm for each change.
+    fn new(entry: DaiFeedEntry, gone: &GoneDevices) -> Self {
         let change = |kind, devices: Vec<DaiFeedDevice>| Self {
             seq: StringNumber(entry.number),
             recorded_at: timestamp(entry.recorded_at),
@@ -283,8 +296,10 @@ impl DaiFeedChange {
             site: None,
             percent: None,
             threshold: None,
+            group_sid: None,
+            covered_by_detection: None,
         };
-        Some(match entry.change {
+        match entry.change {
             db::DaiFeedChange::NewDevice { device } => {
                 change(DaiFeedChangeKind::NewDevice, vec![device])
             }
@@ -319,10 +334,11 @@ impl DaiFeedChange {
                 device,
                 port,
                 protocol,
-                covered_by_detection: _,
+                covered_by_detection,
             } => Self {
                 port: Some(port),
                 proto: Some(protocol),
+                covered_by_detection: Some(covered_by_detection),
                 ..change(DaiFeedChangeKind::ServiceNew, vec![device])
             },
             db::DaiFeedChange::SoftwareVersionNew {
@@ -355,7 +371,7 @@ impl DaiFeedChange {
                 ..change(DaiFeedChangeKind::ConflictOpened, devices)
             },
             db::DaiFeedChange::CheckMatched { check, device } => Self {
-                check: DaiCheckKind::of(check),
+                check: Some(check.into()),
                 ..change(DaiFeedChangeKind::CheckMatched, vec![device])
             },
             db::DaiFeedChange::CoverageLow {
@@ -378,8 +394,17 @@ impl DaiFeedChange {
                 threshold: Some(threshold),
                 ..change(DaiFeedChangeKind::CoverageRecovered, Vec::new())
             },
-            db::DaiFeedChange::AccountCheckMatched { .. } => return None,
-        })
+            db::DaiFeedChange::AccountCheckMatched {
+                check,
+                group,
+                account,
+            } => Self {
+                check: Some(check.into()),
+                group_sid: Some(group),
+                account: account.map(Into::into),
+                ..change(DaiFeedChangeKind::CheckMatched, Vec::new())
+            },
+        }
     }
 }
 

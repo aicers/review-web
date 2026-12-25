@@ -36,6 +36,9 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiCheckMatches(customerId: "{customer}", check: EOL_OS, first: 1) {{ totalCount nodes {{ device {{ deviceId name currentAddresses {{ site ip }} }} }} }} }}"#
         ),
         format!(
+            r#"{{ daiCheckMatches(customerId: "{customer}", check: PRIVILEGED_GROUP_ADDED, first: 1) {{ totalCount nodes {{ account {{ accountId name }} group {{ domainSid sid name }} addedAt changedBy {{ name domain sid }} memberIsGroup }} }} }}"#
+        ),
+        format!(
             r#"{{ daiCoverage(customerId: "{customer}") {{ alertPercent sites {{ site alertSince days {{ date }} }} }} }}"#
         ),
         format!(
@@ -114,7 +117,7 @@ fn queries(customer: u32) -> Vec<String> {
         ),
         format!(r#"{{ daiSearch(customerId: "{customer}", text: "printer") {{ truncated }} }}"#),
         format!(r#"{{ daiCollectionStatus(customerId: "{customer}") {{ candidateRanges }} }}"#),
-        format!(r#"{{ daiRangeCandidates(customerId: "{customer}") {{ range }} }}"#),
+        format!(r#"{{ daiRangeCandidates(customerId: "{customer}") {{ range siteUnknown }} }}"#),
         format!(r#"{{ daiIgnoredRanges(customerId: "{customer}") {{ range }} }}"#),
         format!(
             r#"{{ daiUnknownFingerprints(customerId: "{customer}", kind: DHCP, labeled: false, first: 10) {{ totalCount }} }}"#
@@ -123,7 +126,7 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiSharedIpCandidates(customerId: "{customer}", includeDismissed: true) {{ ip }} }}"#
         ),
         format!(
-            r#"{{ daiChanges(customerId: "{customer}", order: OLDEST_FIRST, limit: 1) {{ lastSeq nextSeq changes {{ seq }} }} }}"#
+            r#"{{ daiChanges(customerId: "{customer}", order: OLDEST_FIRST, limit: 1) {{ lastSeq nextSeq changes {{ seq groupSid coveredByDetection }} }} }}"#
         ),
         format!(
             r#"{{ daiNames(customerId: "{customer}", deviceIds: ["{DEVICE}"], accountIds: ["{DEVICE}"]) {{ devices {{ name }} accounts {{ name }} }} }}"#
@@ -220,8 +223,9 @@ fn mutations(customer: u32) -> Vec<String> {
                 eolOs: {{ enabled: true, gradeFloor: MEDIUM }},
                 endpointMissing: {{ enabled: false, days: 7, gradeFloor: MEDIUM }},
                 criticalWithoutOwner: {{ enabled: true }},
-                mobileInServerRange: {{ enabled: false, ranges: [], gradeFloor: MEDIUM }}
-            }}) {{ revision checks {{ kind }} }} }}"#
+                mobileInServerRange: {{ enabled: false, ranges: [], gradeFloor: MEDIUM }},
+                privilegedGroupAdded: {{ enabled: true, days: 7 }}
+            }}) {{ revision checks {{ kind days }} }} }}"#
         ),
         format!(
             r#"mutation {{ createDaiSite(customerId: "{customer}", name: "North", sensors: []) {{ token }} }}"#

@@ -524,12 +524,7 @@ impl DaiResolveSubject {
     /// off. Empty then means that it matches none. Always empty for every
     /// other subject, an address declared shared included.
     async fn checks(&self) -> Vec<DaiCheckKind> {
-        self.inner
-            .checks
-            .iter()
-            .copied()
-            .filter_map(DaiCheckKind::of)
-            .collect()
+        self.inner.checks.iter().copied().map(Into::into).collect()
     }
 
     /// High or low for a device answer; null for an IP subject, an ambiguous
@@ -917,7 +912,7 @@ impl DaiResolveHostAnswer {
             .iter()
             .flat_map(|device| &device.checks)
             .copied()
-            .filter_map(DaiCheckKind::of)
+            .map(Into::into)
             .collect()
     }
 }

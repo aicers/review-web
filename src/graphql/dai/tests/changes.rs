@@ -11,27 +11,38 @@ use std::collections::BTreeSet;
 use bincode::Options;
 use review_database::{
     DaiDeviceCheck, DaiDeviceRole, DaiDeviceType, DaiFeedOrder, DaiFeedRequest, DaiOsFamily,
+    DetectionEventStamp, ModelInstance, Store,
 };
-use review_protocol::types::DaiObservationKind as Kind;
+use review_protocol::types::{
+    DaiObservationKind as Kind, Detail, HostStateChange, HostStateChangeDetail, PrimarySubject,
+    RawEventKind, ThreatRole,
+    raw_event::{HostStateValue, NetStateSource},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::device_endpoints::join;
 use super::devices::{collecting, device_of_mac};
+use super::endpoints::{id, office};
 use super::names::{account_named, merge_accounts};
 use super::{
-    CUSTOMER, OTHER, REALM, ack, apply_all, data, data_at, edited, kerberos, named_ack, ntlm,
-    refused, rfc3339,
+    CUSTOMER, DAY, MINUTE, OTHER, REALM, ack, apply_all, data, data_at, edited, kerberos,
+    named_ack, ntlm, refused, rfc3339,
 };
 use crate::graphql::TestSchema;
 use crate::graphql::dai::{change::page_devices, name::GoneDevices};
+use crate::graphql::event_test_support::{stamp, subject_event};
+use crate::graphql::time_series_generation_test_support::insert_generator_node;
 
 /// A device id no device has.
 const GONE: Uuid = Uuid::from_u128(0x6b7d_2c4e_9a1f_4c3b_8e5d_0f1a_2b3c_4d5e);
+/// The SID of a privileged group.
+const GROUP: &str = "S-1-5-21-1-2-3-512";
 const ALL_FIELDS: &str = "seq recordedAt observedAt kind
     devices { deviceId name currentAddresses { site ip } } account { accountId name }
     before after addedRoles removedRoles port proto product version
-    identifierKind conflictId check site percent threshold";
+    identifierKind conflictId check site percent threshold groupSid coveredByDetection";
 
 /// A row of the feed as review-database stores it.
 #[derive(Serialize)]
@@ -206,6 +217,15 @@ fn low(percent: u8) -> Change {
 
 const NEW: Change = Change::NewDevice { device: GONE };
 
+/// Returns a match of a member of [`GROUP`] whose account is `account`.
+fn member(account: Option<Uuid>) -> Change {
+    Change::AccountCheckMatched {
+        check: DaiDeviceCheck::PrivilegedGroupAdded,
+        group: GROUP.to_string(),
+        account,
+    }
+}
+
 fn conflict(identifier_kind: IdentifierKind, devices: &[Uuid]) -> Change {
     Change::ConflictOpened {
         conflict: Uuid::from_u128(7),
@@ -221,7 +241,7 @@ fn only(kind: &str, seq: u64, devices: &Value, fields: &Value) -> Value {
         "kind": kind, "devices": devices, "account": null, "before": null, "after": null,
         "addedRoles": null, "removedRoles": null, "port": null, "proto": null, "product": null,
         "version": null, "identifierKind": null, "conflictId": null, "check": null, "site": null,
-        "percent": null, "threshold": null,
+        "percent": null, "threshold": null, "groupSid": null, "coveredByDetection": null,
     });
     for (name, value) in fields.as_object().unwrap() {
         assert!(change.get(name).is_some(), "{name}");
@@ -337,6 +357,8 @@ async fn each_kind_has_exactly_its_fields() {
                     threshold: 98,
                 },
             ),
+            (13, member(Some(user))),
+            (14, member(None)),
         ],
     )
     .await;
@@ -375,7 +397,7 @@ async fn each_kind_has_exactly_its_fields() {
             "SERVICE_NEW",
             5,
             &one,
-            &json!({ "port": 65_535, "proto": 17 }),
+            &json!({ "port": 65_535, "proto": 17, "coveredByDetection": false }),
         ),
         only(
             "SOFTWARE_VERSION_NEW",
@@ -419,57 +441,136 @@ async fn each_kind_has_exactly_its_fields() {
             &json!([]),
             &json!({ "site": "hq", "percent": 100, "threshold": 98 }),
         ),
+        only(
+            "CHECK_MATCHED",
+            13,
+            &json!([]),
+            &json!({ "check": "PRIVILEGED_GROUP_ADDED", "groupSid": GROUP, "account": holder }),
+        ),
+        only(
+            "CHECK_MATCHED",
+            14,
+            &json!([]),
+            &json!({ "check": "PRIVILEGED_GROUP_ADDED", "groupSid": GROUP }),
+        ),
     ];
     let query = changes("order: OLDEST_FIRST, limit: 500", ALL_FIELDS);
     let value = data_at(&schema, &query, now).await;
     let page = &value["daiChanges"];
     assert_eq!(page["nextSeq"], Value::Null);
-    assert_eq!(page["lastSeq"], json!("12"));
+    assert_eq!(page["lastSeq"], json!("14"));
     for (change, expected) in page["changes"].as_array().unwrap().iter().zip(&expected) {
         assert_eq!(change, expected);
     }
     assert_eq!(page["changes"].as_array().unwrap().len(), expected.len());
 
     // Each kind alone, and all the others.
-    for (n, change) in (1..).zip(&expected) {
+    for change in &expected {
         let filter = format!(", kinds: [{}]", change["kind"].as_str().unwrap());
+        let of_kind = (1..)
+            .zip(&expected)
+            .filter(|(_, other)| other["kind"] == change["kind"])
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(
             walk(&schema, "OLDEST_FIRST", 1, &filter).await,
-            (vec![n], 0)
+            (of_kind, 0)
         );
     }
 }
 
-#[tokio::test]
-async fn a_match_of_the_check_of_group_members_is_left_out_and_read_past() {
-    let member = |account| Change::AccountCheckMatched {
-        check: DaiDeviceCheck::PrivilegedGroupAdded,
-        group: "S-1-5-21-1-2-3-512".to_string(),
-        account,
+/// Stores the detection that the port `port` of `protocol` was opened on
+/// endpoint `n` at `time`, made by the engine `engine`.
+fn opened(store: &Store, engine: &ModelInstance, n: u8, (protocol, port): (&str, i64), time: i64) {
+    let key = [
+        ("protocol", HostStateValue::Text(protocol.to_string())),
+        ("address", HostStateValue::Text("0.0.0.0".to_string())),
+        ("port", HostStateValue::Int(port)),
+    ];
+    let mut event = subject_event(
+        jiff::Timestamp::from_nanosecond(i128::from(time)).unwrap(),
+        None,
+        PrimarySubject::Endpoint {
+            endpoint_id: id(n),
+            ips: Vec::new(),
+            default_route_ip: None,
+            net_state_source: NetStateSource::Unknown,
+            role: ThreatRole::Target,
+        },
+        Vec::new(),
+        Detail::HostStateChange(HostStateChangeDetail {
+            table: "listening_port".to_string(),
+            change: HostStateChange::Added,
+            key: key
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
+            before: None,
+            after: Vec::new(),
+            baseline_snapshot: 1,
+            baseline_time: time,
+            snapshot: 2,
+            truncated: 0,
+        }),
+    );
+    event.raw_event_kind = RawEventKind::HostState;
+    let stamp = DetectionEventStamp {
+        engine_instance: engine.clone(),
+        ..stamp()
     };
-    let of_device = Change::CheckMatched {
-        check: DaiDeviceCheck::EolOs,
-        device: GONE,
+    store
+        .put_endpoint_detection_event(&event, &stamp, id(n))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_new_service_is_covered_once_a_detection_of_its_port_is_stored() {
+    const TCP: u8 = 6;
+    const UDP: u8 = 17;
+    let schema = TestSchema::new().await;
+    let (agent, _) = office(&schema);
+    let (device, other, engine) = {
+        let store = schema.store();
+        let engine = insert_generator_node(&store, "engine.example.com", CUSTOMER);
+        let device = join(&store, 1, 9, agent.at(0));
+        let other = join(&store, 2, 8, agent.at(1));
+        // Each change was observed at second 0.
+        opened(&store, &engine, 1, ("tcp", 443), DAY);
+        opened(&store, &engine, 1, ("tcp", 25), DAY + 1);
+        (
+            device.parse::<Uuid>().unwrap(),
+            other.parse::<Uuid>().unwrap(),
+            engine,
+        )
+    };
+    let service = |device, port, protocol| Change::ServiceNew {
+        device,
+        port,
+        protocol,
     };
     let rows = [
-        of_device.clone(),
-        member(None),
-        member(Some(GONE)),
+        service(device, 443, TCP),
+        service(device, 443, UDP),
+        service(device, 25, TCP),
+        service(other, 443, TCP),
+        service(device, 53, UDP),
         NEW,
-        of_device,
     ];
-    let schema = seeded(TestSchema::new().await, (1..).zip(rows).collect()).await;
-    for (order, all, matches) in [
-        ("OLDEST_FIRST", [1, 4, 5], [1, 5]),
-        ("NEWEST_FIRST", [5, 4, 1], [5, 1]),
-    ] {
-        for limit in [1, 2, 500] {
-            let (read, _) = walk(&schema, order, limit, "").await;
-            assert_eq!(read, all, "{order} {limit}");
-            let (read, _) = walk(&schema, order, limit, ", kinds: [CHECK_MATCHED]").await;
-            assert_eq!(read, matches, "{order} {limit}");
-        }
-    }
+    let schema = seeded(schema, (1..).zip(rows).collect()).await;
+    let read = async || {
+        let query = changes("order: OLDEST_FIRST, limit: 500", "coveredByDetection");
+        let value = data(&schema, &query).await;
+        let changes = value["daiChanges"]["changes"].as_array().unwrap();
+        let covered = changes.iter().map(|c| c["coveredByDetection"].clone());
+        Value::Array(covered.collect())
+    };
+    assert_eq!(
+        read().await,
+        json!([true, false, false, false, false, null])
+    );
+    // One that arrives after the change was read.
+    opened(&schema.store(), &engine, 1, ("udp", 53), MINUTE);
+    assert_eq!(read().await, json!([true, false, false, false, true, null]));
 }
 
 #[tokio::test]
