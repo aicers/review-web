@@ -2233,6 +2233,21 @@ type DaiChangePage {
 }
 
 """
+What led to an automatic merge of two devices: an endpoint on one of them
+reported a MAC address the other one held.
+"""
+type DaiChangeReason {
+	"""
+	The endpoint that reported the MAC address.
+	"""
+	endpointId: ID!
+	"""
+	The MAC address, as lowercase colon-separated hex.
+	"""
+	mac: String!
+}
+
+"""
 What made a device change.
 """
 enum DaiChangeSource {
@@ -2557,7 +2572,8 @@ type DaiClassificationCandidate {
 }
 
 """
-Evidence in the store's order; observed text is never logged.
+Evidence of a pack value in the store's order; observed text is never
+logged.
 """
 type DaiClassificationEvidence {
 	input: DaiClassificationInput!
@@ -2627,7 +2643,9 @@ enum DaiClassificationOrigin {
 	DEVICE_OPERATOR
 	FINGERPRINT_OPERATOR
 	"""
-	A value an endpoint of the device reports about its host.
+	A value an endpoint of the device reports about its host. It ranks
+	below an operator's and above one of the pack, always has the grade
+	`HIGH`, and has neither evidence nor conflict candidates.
 	"""
 	SELF_REPORT
 }
@@ -2839,7 +2857,8 @@ type DaiClassificationVocabulary {
 }
 
 """
-A classified role in store order; operator roles have no grade or evidence.
+A classified role in store order; operator roles have no grade or evidence,
+and self-reported ones have the grade `HIGH` and no evidence.
 """
 type DaiClassifiedRole {
 	role: DaiDeviceRole!
@@ -2849,7 +2868,8 @@ type DaiClassifiedRole {
 }
 
 """
-A stored value with evidence and conflicts, all in store order.
+A stored value with evidence and conflicts, all in store order. A value an
+operator gave or an endpoint of the device reported has neither.
 """
 type DaiClassifiedValue {
 	"""
@@ -3370,6 +3390,13 @@ type DaiDevice {
 	classificationMarks: DaiClassificationMarks!
 	deviceId: ID!
 	"""
+	The endpoints the device has now, ordered by id; empty if it has none.
+	
+	They are read for each device on its own, so select the field for many
+	devices only when it is needed.
+	"""
+	endpoints: [DaiDeviceEndpoint!]!
+	"""
 	Every old id that leads to this device, including alias chains,
 	in review-database order; empty when the device has no aliases.
 	"""
@@ -3493,6 +3520,11 @@ type DaiDeviceChange {
 	source: DaiChangeSource!
 	fromPackVersion: String
 	toPackVersion: String
+	"""
+	What led to an automatic merge; null for any other change, an
+	operator's merge included.
+	"""
+	reason: DaiChangeReason
 	"""
 	The observation kind of a change an observation, or what an endpoint
 	reported, made.
@@ -3639,6 +3671,10 @@ type DaiDeviceDetail {
 	"""
 	softwareProducts: [DaiSoftwareProduct!]!
 	"""
+	The endpoints the device has now, ordered by id; empty if it has none.
+	"""
+	endpoints: [DaiDeviceEndpoint!]!
+	"""
 	The id asked for.
 	"""
 	requestedId: ID!
@@ -3753,6 +3789,34 @@ type DaiDeviceEdge {
 }
 
 """
+An endpoint of a device.
+"""
+type DaiDeviceEndpoint {
+	endpointId: ID!
+	"""
+	The host name the endpoint gave when it last connected; null if it gave
+	none or is not enrolled any more.
+	"""
+	hostName: String
+	"""
+	When its latest status report was received.
+	"""
+	lastReport: DateTime!
+	"""
+	Whether the endpoint is a virtual desktop; null if that is not known.
+	"""
+	vdi: Boolean
+	"""
+	Until when the endpoint's key counts as duplicated; null if it does not
+	at the time of the request.
+	
+	Two machines then use one endpoint key, and what they report is not used
+	as evidence until that time.
+	"""
+	keyDuplicatedUntil: DateTime
+}
+
+"""
 The filter of the device list; each field absent matches every device.
 """
 input DaiDeviceFilterInput {
@@ -3826,6 +3890,26 @@ input DaiDeviceFilterInput {
 	the others; absent selects all.
 	"""
 	openConflict: Boolean
+}
+
+"""
+What the hosts of a device report about themselves.
+"""
+type DaiDeviceHostInfo {
+	"""
+	The current device id.
+	"""
+	deviceId: ID!
+	"""
+	One entry for each of the device's endpoints, ordered by endpoint id.
+	"""
+	hosts: [DaiHostInfo!]!
+	"""
+	The MAC addresses that endpoints of this device reported in the last 30
+	days and endpoints of other devices did too, such as that of a docking
+	station, ordered by MAC address.
+	"""
+	sharedAdapters: [DaiSharedAdapter!]!
 }
 
 type DaiDeviceIdentifier {
@@ -4700,6 +4784,56 @@ A cause of an evidence gap.
 union DaiGapCause = DaiAfterComparedTime | DaiSkippedByCatchup
 
 """
+An account or a group that is an administrator of a host.
+"""
+type DaiHostAdministrator {
+	"""
+	The name the host gives, or the canonical name of an account that is an
+	administrator through a group of its domain; null if the host gives only
+	a SID.
+	"""
+	name: String
+	"""
+	The SID, on Windows. For an account that is an administrator through a
+	group of its domain, the one by which it is a member of that group.
+	"""
+	sid: String
+	"""
+	The user ID, on Linux.
+	"""
+	uid: StringNumber
+	"""
+	The account, if known. An entry without one can be a group or an account
+	that was never seen logging on.
+	"""
+	account: DaiAccountRef
+}
+
+"""
+The accounts and groups that are administrators of one host. That is no
+account privilege: it says nothing about any other host or a domain.
+
+They come from the user and the group table of the endpoint, and, unlike
+everything else its hosts report, only from one confirmed in the last 30
+days and after the endpoint's key last counted as duplicated. The list can
+be taken as complete only if both tables are there and neither is partial.
+"""
+type DaiHostAdministrators {
+	"""
+	The user table used; null if none was.
+	"""
+	userTable: DaiHostTable
+	"""
+	The group table used; null if none was.
+	"""
+	groupTable: DaiHostTable
+	"""
+	Empty if the tables used name none.
+	"""
+	administrators: [DaiHostAdministrator!]!
+}
+
+"""
 The state of the collection of a customer's evidence from endpoints.
 """
 type DaiHostCollection {
@@ -4829,6 +4963,61 @@ enum DaiHostGapCause {
 }
 
 """
+The hardware of a host, as its endpoint reports it. A text is not translated
+to a name of the classification pack, and what the endpoint did not report
+is null.
+"""
+type DaiHostHardware {
+	"""
+	The last time the endpoint is known to have had this content. It can lag
+	by up to an hour, and however old it is, the content is returned.
+	"""
+	confirmedAt: DateTime!
+	"""
+	Whether text or the whole row may be missing. Always true if the
+	endpoint sent the table without a row, as every host has hardware.
+	"""
+	partial: Boolean!
+	vendor: String
+	model: String
+	"""
+	Whether the host is a virtual machine.
+	"""
+	virtual: Boolean
+}
+
+"""
+What an endpoint reports of its host.
+"""
+type DaiHostInfo {
+	endpointId: ID!
+	"""
+	The host name sent with the endpoint's latest table; null if there is
+	none.
+	"""
+	hostName: String
+	"""
+	Whether the stored classification of the device uses the report of this
+	endpoint, also if operator values hide all of it. At most one host has
+	it.
+	"""
+	selfReportUsed: Boolean!
+	"""
+	The operating system; null if the endpoint never sent that table.
+	"""
+	os: DaiHostOs
+	"""
+	The hardware; null if the endpoint never sent that table.
+	"""
+	hardware: DaiHostHardware
+	"""
+	The administrators of this host; null if neither its user nor its group
+	table can be used, see `DaiHostAdministrators`.
+	"""
+	administrators: DaiHostAdministrators
+}
+
+"""
 The recent evidence of a kind.
 """
 type DaiHostKindCollection {
@@ -4883,6 +5072,63 @@ type DaiHostObservationKindSetting {
 	When collection was enabled; null while off or without a stored time.
 	"""
 	enabledAt: DateTime
+}
+
+"""
+The operating system of a host, as its endpoint reports it. A text is not
+translated to a name of the classification pack, and what the endpoint did
+not report is null.
+"""
+type DaiHostOs {
+	"""
+	The last time the endpoint is known to have had this content. It can lag
+	by up to an hour, and however old it is, the content is returned.
+	"""
+	confirmedAt: DateTime!
+	"""
+	Whether text or the whole row may be missing. Always true if the
+	endpoint sent the table without a row, as every host has an operating
+	system.
+	"""
+	partial: Boolean!
+	name: String
+	version: String
+	build: String
+	"""
+	Reported for Windows only.
+	"""
+	edition: String
+	kernelRelease: String
+	"""
+	The domain the host belongs to; reported for Windows only.
+	"""
+	domain: String
+	"""
+	The role of the host in its domain, in the endpoint's own words;
+	reported for Windows only.
+	"""
+	domainRole: String
+	lastBoot: DateTime
+	"""
+	When the operating system was installed; reported for Windows only.
+	"""
+	installTime: DateTime
+}
+
+"""
+A table an endpoint sent, without its rows.
+"""
+type DaiHostTable {
+	endpointId: ID!
+	"""
+	The last time the endpoint is known to have had this content, which can
+	lag by up to an hour.
+	"""
+	confirmedAt: DateTime!
+	"""
+	Whether rows or text may be missing.
+	"""
+	partial: Boolean!
 }
 
 """
@@ -5102,6 +5348,65 @@ input DaiImportRowInput {
 	whitespace; null keeps the stored one, and an empty one clears it.
 	"""
 	criticality: String
+}
+
+"""
+A program installed on a host.
+"""
+type DaiInstalledSoftware {
+	"""
+	The endpoint of the host.
+	"""
+	endpointId: ID!
+	name: String!
+	"""
+	Null if the endpoint did not report it.
+	"""
+	version: String
+	"""
+	Null if the endpoint did not report it.
+	"""
+	publisher: String
+}
+
+type DaiInstalledSoftwareConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiInstalledSoftwareEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiInstalledSoftware!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+	"""
+	The table of every endpoint of the device that ever sent it, ordered by
+	endpoint id, on every page and whatever the filter. An endpoint listed
+	here without rows sent an empty table, or one without a match, and one
+	not listed never sent it.
+	"""
+	tables: [DaiHostTable!]!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiInstalledSoftwareEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiInstalledSoftware!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
 }
 
 type DaiIpActiveKind {
@@ -5328,8 +5633,10 @@ type DaiLogonSession {
 	"""
 	remoteIp: String
 	"""
-	The subject of `remoteIp` when the session was recorded, as in
-	`DaiLogon.sourceSubject`; null exactly when `remoteIp` is.
+	The subject of `remoteIp` when the session was recorded; null exactly
+	when `remoteIp` is. If its device was merged into another one since, this
+	names the current device, while `DaiLogon.sourceSubject` keeps the
+	recorded one.
 	"""
 	remoteSubject: String
 	start: DateTime!
@@ -5701,6 +6008,70 @@ An attribute attached to a device through an address binding.
 union DaiObservedAttribute = DaiMdnsAttribute | DaiSynFingerprintAttribute | DaiSsdpAttribute | DaiDhcpv6PrefixAttribute
 
 """
+A port a host has open, whether or not anyone uses it.
+"""
+type DaiOpenPort {
+	"""
+	The endpoint of the host.
+	"""
+	endpointId: ID!
+	"""
+	The transport protocol, in the endpoint's own words.
+	"""
+	protocol: String!
+	"""
+	The address the port is open on.
+	"""
+	address: String!
+	port: Int!
+	"""
+	The file name of the process that has the port open; null if the
+	endpoint did not report it.
+	"""
+	processName: String
+}
+
+type DaiOpenPortConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiOpenPortEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiOpenPort!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+	"""
+	The table of every endpoint of the device that ever sent it, ordered by
+	endpoint id, on every page and whatever the filter. An endpoint listed
+	here without rows sent an empty table, or one without a match, and one
+	not listed never sent it.
+	"""
+	tables: [DaiHostTable!]!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiOpenPortEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiOpenPort!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
 The stored operator override, with roles in store order.
 """
 type DaiOperatorClassification {
@@ -5830,7 +6201,9 @@ type DaiPrivilegedDomain {
 	five privileged groups left out as there.
 	
 	Such a group is not expanded, so the accounts in it are not marked as
-	privileged.
+	privileged. A member that is a group of a domain without a reporting
+	domain controller cannot be told from an unknown account, so it counts in
+	`members` but not here.
 	"""
 	groupMembers: StringNumber!
 }
@@ -6189,9 +6562,10 @@ type DaiResolvedAccount {
 }
 
 """
-Current reliable values: medium/high pack values and values of origin
-`DEVICE_OPERATOR`, `FINGERPRINT_OPERATOR` or `SELF_REPORT`, never low pack
-values or conflicts.
+Current reliable values: medium/high pack values, values of origin
+`DEVICE_OPERATOR` or `FINGERPRINT_OPERATOR`, and those of origin
+`SELF_REPORT`, which always have the grade `HIGH`; never low pack values or
+conflicts.
 """
 type DaiResolvedClassification {
 	deviceType: DaiDeviceType
@@ -6353,6 +6727,21 @@ type DaiService {
 	Whether it was last seen more than 30 days ago.
 	"""
 	notSeen: Boolean!
+}
+
+"""
+A MAC address that endpoints of several devices reported.
+"""
+type DaiSharedAdapter {
+	"""
+	The MAC address, as lowercase colon-separated hex.
+	"""
+	mac: String!
+	"""
+	Every endpoint that reported it, those of this device included, ordered
+	by id.
+	"""
+	endpointIds: [ID!]!
 }
 
 type DaiSharedIp {
@@ -6569,6 +6958,15 @@ A canonical software product, in store order.
 type DaiSoftwareProduct {
 	product: String!
 	displayName: String!
+	"""
+	The versions the device's hosts report for the product, those of the
+	programs installed under its display name, in store order; empty if
+	there are none. Show them before `versions`.
+	"""
+	hostVersions: [String!]!
+	"""
+	The versions observed in traffic.
+	"""
 	versions: [DaiSoftwareProductVersion!]!
 }
 
@@ -14626,6 +15024,16 @@ type Query {
 	"""
 	daiDevice(customerId: ID!, deviceId: ID!): DaiDeviceDetail
 	"""
+	The device the endpoint `endpointId` is on now, as `daiDevicesById`
+	gives it.
+	
+	Null for an endpoint without a device, an unknown one, one of another
+	customer and a malformed id, without telling them apart. An endpoint
+	has no device before it has sent its network interfaces, unless it was
+	recognized as a reinstalled one.
+	"""
+	daiDeviceByEndpoint(customerId: ID!, endpointId: ID!): DaiDevice
+	"""
 	The change history of the device `deviceId` names, newest first, with
 	the entries of every device that was merged into it.
 	
@@ -14648,6 +15056,49 @@ type Query {
 	`truncated` is set if there were more.
 	"""
 	daiSearch(customerId: ID!, text: String!, includeAccounts: Boolean! = false): DaiSearchResult!
+	"""
+	What the hosts of the device `deviceId` names report about themselves,
+	or null if it names no device of the customer.
+	
+	An old id, one a merge made an alias, is followed to the current device;
+	a malformed one is refused. Apart from the administrators, what is
+	stored is returned however old it is, also while `HOST_STATE` or device
+	identification is off, so show `confirmedAt` with the values.
+	"""
+	daiDeviceHostInfo(customerId: ID!, deviceId: ID!): DaiDeviceHostInfo
+	"""
+	The programs installed on the hosts of the device `deviceId` names,
+	ordered by name ignoring case. Each row names its endpoint, so a program
+	on two endpoints is two rows; equal rows of one endpoint are one.
+	
+	An old id, one a merge made an alias, is followed to the current device,
+	and an id that names no device of the customer gives an empty
+	connection; a malformed one is refused. What is stored is returned
+	however old it is, also while `HOST_STATE` or device identification is
+	off, so show the `confirmedAt` of `tables` with the rows. A cursor stays
+	valid when a table is replaced between two pages.
+	"""
+	daiDeviceInstalledSoftware(		customerId: ID!,		deviceId: ID!,
+		"""
+		Keeps the programs whose name contains it, ignoring case; absent, null or empty, all are listed.
+		"""
+		namePart: String,		after: String,		first: Int
+	): DaiInstalledSoftwareConnection!
+	"""
+	The ports the hosts of the device `deviceId` names have open, ordered by
+	port. Each row names its endpoint; equal rows of one endpoint are one.
+	
+	These are ports a host has open, whether or not anyone uses them, while
+	the `services` of a device are those seen in traffic.
+	
+	An old id, one a merge made an alias, is followed to the current device,
+	and an id that names no device of the customer gives an empty
+	connection; a malformed one is refused. What is stored is returned
+	however old it is, also while `HOST_STATE` or device identification is
+	off, so show the `confirmedAt` of `tables` with the rows. A cursor stays
+	valid when a table is replaced between two pages.
+	"""
+	daiDeviceOpenPorts(customerId: ID!, deviceId: ID!, after: String, first: Int): DaiOpenPortConnection!
 	"""
 	Returns the tags the customer's devices have, ordered by tag ignoring
 	case.

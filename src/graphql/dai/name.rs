@@ -1,6 +1,7 @@
 //! What device and account ids name now: the names lookup, and the references
 //! to devices and accounts that the change feed, the identifier conflicts, the
-//! check matches, the duplicate candidates, the logons and the accounts give.
+//! check matches, the duplicate candidates, the logons, the accounts and the
+//! administrators of hosts give.
 //!
 //! No error and no log line here holds the name of a device or an account.
 

@@ -356,8 +356,10 @@ impl DaiLogonSession {
         self.inner.remote_ip.map(|ip| ip.to_string())
     }
 
-    /// The subject of `remoteIp` when the session was recorded, as in
-    /// `DaiLogon.sourceSubject`; null exactly when `remoteIp` is.
+    /// The subject of `remoteIp` when the session was recorded; null exactly
+    /// when `remoteIp` is. If its device was merged into another one since, this
+    /// names the current device, while `DaiLogon.sourceSubject` keeps the
+    /// recorded one.
     async fn remote_subject(&self) -> Option<&str> {
         self.inner.remote_subject.as_deref()
     }

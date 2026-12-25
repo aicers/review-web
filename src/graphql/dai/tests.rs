@@ -19,6 +19,8 @@ mod collection;
 mod conflicts;
 mod context;
 mod coverage;
+mod device_endpoints;
+mod device_hosts;
 mod devices;
 mod duplicates;
 mod earlier;
