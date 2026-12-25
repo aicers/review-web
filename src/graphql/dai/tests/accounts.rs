@@ -206,7 +206,7 @@ async fn account_edits_and_search() {
     let id = row.account.to_string();
     let updated = data(
         &schema,
-        &edit(&id, row.revision, "kind: SERVICE privileged: true"),
+        &edit(&id, row.revision, "kind: SERVICE privilege: PRIVILEGED"),
     )
     .await;
     assert_eq!(updated["updateDaiAccount"]["kind"], "SERVICE");
@@ -219,7 +219,11 @@ async fn account_edits_and_search() {
     let read =
         format!(r#"{{ daiAccount(customerId: "{CUSTOMER}", accountId: "{id}") {{ {ROW} }} }}"#);
     let stored = data(&schema, &read).await;
-    let error = refused(&schema, &edit(&id, row.revision, "privileged: false")).await;
+    let error = refused(
+        &schema,
+        &edit(&id, row.revision, "privilege: NOT_PRIVILEGED"),
+    )
+    .await;
     assert_refusal(
         &error,
         "stale revision",
@@ -229,12 +233,16 @@ async fn account_edits_and_search() {
     assert_eq!(data(&schema, &read).await, stored);
     for (query, message) in [
         (
-            edit("private-account-form", 0, "privileged: true"),
+            edit("private-account-form", 0, "privilege: PRIVILEGED"),
             "invalid account id",
         ),
         (
             edit(&id, row.revision + 1, ""),
-            "at least one of kind and privileged is required",
+            "at least one of kind and privilege is required",
+        ),
+        (
+            edit(&id, row.revision + 1, "kind: null privilege: null"),
+            "at least one of kind and privilege is required",
         ),
         (
             edit(&id, row.revision + 1, "kind: MACHINE"),
@@ -244,7 +252,7 @@ async fn account_edits_and_search() {
             edit(
                 "00000000-0000-0000-0000-000000000000",
                 0,
-                "privileged: true",
+                "privilege: PRIVILEGED",
             ),
             "no account has id 00000000-0000-0000-0000-000000000000",
         ),
@@ -856,7 +864,7 @@ async fn both_administrator_roles_can_complete_every_new_mutation() {
         let edited = run(edit(
             &row.account.to_string(),
             row.revision,
-            "privileged: true",
+            "privilege: PRIVILEGED",
         ))
         .await;
         assert_eq!(edited["updateDaiAccount"]["kind"], "USER");

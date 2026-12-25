@@ -6,10 +6,11 @@
 //! names of devices and accounts, the checks with their settings and matches,
 //! the share of active IPs that resolve to a device, the collection status,
 //! that of the host evidence with its domain controllers and the candidate
-//! unregistered ranges, account reads and edits, device machine account marks
-//! and `NetBIOS` realm mappings, the unknown fingerprints with their labels
-//! and export, the shared-IP candidates, and the pairs of devices that may be
-//! the same one.
+//! unregistered ranges, account reads and edits, the change history of accounts,
+//! the domains with privileged groups, the logon sessions and network logons,
+//! device machine account marks and `NetBIOS` realm mappings, the unknown
+//! fingerprints with their labels and export, the shared-IP candidates, and the
+//! pairs of devices that may be the same one.
 //!
 //! Every rule is review-database's: each resolver checks the caller and the
 //! input it parses, calls the `Store::dai_*` method that holds the rule, and
@@ -26,6 +27,7 @@
 //! unfinished.
 
 mod account;
+mod account_change;
 mod active_query;
 mod change;
 mod check;
@@ -38,10 +40,12 @@ mod device;
 mod duplicate;
 mod fingerprint;
 mod host;
+mod logon;
 mod name;
 mod netbios;
 mod operator;
 mod pack;
+mod privilege;
 mod resolve;
 mod settings;
 mod site;
@@ -110,12 +114,25 @@ pub(super) struct DaiQuery(
     name::DaiNameQuery,
     check::DaiCheckQuery,
     coverage::DaiCoverageQuery,
-    account::DaiAccountQuery,
+    DaiAccountQueries,
     netbios::DaiNetbiosQuery,
     collection::DaiCollectionQuery,
     host::DaiHostQuery,
     fingerprint::DaiFingerprintQuery,
     duplicate::DaiDuplicateQuery,
+);
+
+/// The queries of accounts, their privilege, their changes and their logons.
+///
+/// They are merged on their own because each member of [`DaiQuery`] nests the
+/// type of the query root deeper, and with these as members a crate that uses
+/// the schema would exceed the compiler's default recursion limit.
+#[derive(MergedObject, Default)]
+struct DaiAccountQueries(
+    account::DaiAccountQuery,
+    account_change::DaiAccountChangeQuery,
+    privilege::DaiPrivilegeQuery,
+    logon::DaiLogonQuery,
 );
 
 /// The device identification mutations.

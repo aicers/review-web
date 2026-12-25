@@ -89,6 +89,22 @@ impl PageRequest {
     where
         N: async_graphql::OutputType,
     {
+        self.connection_with(page, |total| total, cursor, node)
+    }
+
+    /// Returns the connection of `page` as [`connection`](Self::connection)
+    /// does, with the additional fields `fields` makes of the total count.
+    pub(super) fn connection_with<T, N, F>(
+        &self,
+        page: DaiPage<T>,
+        fields: impl FnOnce(DaiTotalCount) -> F,
+        cursor: impl Fn(&T) -> Vec<u8>,
+        node: impl Fn(T) -> N,
+    ) -> Connection<OpaqueCursor<Vec<u8>>, N, F, EmptyFields>
+    where
+        N: async_graphql::OutputType,
+        F: async_graphql::ObjectType,
+    {
         let (has_previous, has_next) = match self.direction {
             DaiPageDirection::Forward => (self.from.is_some(), page.has_more),
             DaiPageDirection::Backward => (page.has_more, self.from.is_some()),
@@ -96,9 +112,9 @@ impl PageRequest {
         let mut connection = Connection::with_additional_fields(
             has_previous,
             has_next,
-            DaiTotalCount {
+            fields(DaiTotalCount {
                 total_count: StringNumber(page.total),
-            },
+            }),
         );
         connection.edges.extend(
             page.rows
@@ -106,6 +122,16 @@ impl PageRequest {
                 .map(|row| Edge::new(OpaqueCursor(cursor(&row)), node(row))),
         );
         connection
+    }
+}
+
+/// Returns the page of a listing without rows, such as that of a device or an
+/// account the customer does not have.
+pub(super) fn empty_page<T>() -> DaiPage<T> {
+    DaiPage {
+        rows: Vec::new(),
+        has_more: false,
+        total: 0,
     }
 }
 
@@ -1189,7 +1215,7 @@ impl DaiDeviceDetails {
 }
 
 /// An IP address at a site.
-#[derive(SimpleObject)]
+#[derive(Clone, SimpleObject)]
 pub(super) struct DaiSiteIp {
     /// The site token.
     pub(super) site: String,

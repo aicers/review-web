@@ -5,7 +5,8 @@ use async_graphql::{Context, Enum, Object, Result, SimpleObject, StringNumber, t
 use ipnet::IpNet;
 use review_database::{
     DaiCatchupGap, DaiCollectionStatus, DaiCursorLag, DaiDailyCount, DaiIgnoredRange,
-    DaiKindReceipt, DaiRangeCandidate, DaiSensorCollection, DaiSiteCollection,
+    DaiKindReceipt, DaiRangeCandidate, DaiRangeCandidateEvidence, DaiSensorCollection,
+    DaiSiteCollection, Store,
 };
 
 use super::{
@@ -18,6 +19,9 @@ use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 /// The number of seconds in a day.
 const SECS_PER_DAY: i64 = 86_400;
+/// The fewest values from sensors that a candidate range has: a sensor has one
+/// value a date, and the store asks for three dates.
+const MIN_SENSOR_VALUES: u64 = 3;
 
 #[derive(Default)]
 pub(super) struct DaiCollectionQuery;
@@ -40,11 +44,19 @@ impl DaiCollectionQuery {
         let inner = store
             .dai_collection_status(customer_id, now)
             .map_err(dai_refusal)?;
-        Ok(DaiCollection { inner })
+        Ok(DaiCollection {
+            customer_id,
+            now,
+            inner,
+        })
     }
 
     /// The customer's candidate unregistered internal ranges now, the
     /// ignored ones left out.
+    ///
+    /// Only ranges that sensors saw are listed. If endpoints reported addresses
+    /// of such a range too, its `seenAddrs`, `seenAddrsAtLeast`, `firstDate`,
+    /// `lastDate` and `sites` cover these as well.
     ///
     /// A candidate is accepted by adding it to the customer's networks with
     /// `replaceCustomerNetworks`.
@@ -60,9 +72,7 @@ impl DaiCollectionQuery {
         let customer_id = accessible_customer(ctx, &customer_id)?;
         let now = request_time(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        Ok(store
-            .dai_range_candidates(customer_id, now)
-            .map_err(dai_refusal)?
+        Ok(sensor_candidates(&store, customer_id, now)?
             .into_iter()
             .map(|inner| DaiRangeCandidateEntry { inner })
             .collect())
@@ -147,6 +157,30 @@ impl DaiCollectionMutation {
     }
 }
 
+/// Returns the customer's candidate ranges at the time `now` that sensors
+/// suggest.
+///
+/// The store also suggests ranges, public ones among them, from what endpoints
+/// report, which the API does not expose. It tells how many (sensor, date)
+/// values a range has but not on how many dates, so a range with enough values
+/// on fewer than three dates stays if endpoints alone make it a candidate.
+fn sensor_candidates(store: &Store, customer_id: u32, now: i64) -> Result<Vec<DaiRangeCandidate>> {
+    let mut candidates = store
+        .dai_range_candidates(customer_id, now)
+        .map_err(dai_refusal)?;
+    candidates.retain(|candidate| sensor_values(candidate) >= MIN_SENSOR_VALUES);
+    Ok(candidates)
+}
+
+/// Returns the number of (sensor, date) values of `candidate`.
+fn sensor_values(candidate: &DaiRangeCandidate) -> u64 {
+    candidate
+        .values
+        .get(&DaiRangeCandidateEvidence::Sensor)
+        .copied()
+        .unwrap_or_default()
+}
+
 /// Parses `text` as an IP network.
 fn parse_range(text: &str) -> Result<IpNet> {
     text.trim()
@@ -163,6 +197,9 @@ pub(super) fn date_text(date: i32) -> Result<String> {
 
 /// The customer's collection status.
 struct DaiCollection {
+    customer_id: u32,
+    /// The time the status is of.
+    now: i64,
     inner: DaiCollectionStatus,
 }
 
@@ -240,8 +277,14 @@ impl DaiCollection {
     }
 
     /// The number of candidate unregistered ranges.
-    async fn candidate_ranges(&self) -> StringNumber<usize> {
-        StringNumber(self.inner.candidate_ranges)
+    async fn candidate_ranges(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
+        // The store's own number includes the ranges only endpoints suggest.
+        if self.inner.candidate_ranges == 0 {
+            return Ok(StringNumber(0));
+        }
+        let store = crate::graphql::get_store(ctx)?;
+        let candidates = sensor_candidates(&store, self.customer_id, self.now)?;
+        Ok(StringNumber(candidates.len()))
     }
 }
 
@@ -432,7 +475,6 @@ impl DaiCatchupGapEntry<'_> {
 
 /// The evidence a range count comes from.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_protocol::types::DaiRangeEvidence")]
 enum DaiRangeEvidence {
     /// The sensor's own records.
     Sensor,
@@ -472,14 +514,10 @@ impl DaiRangeCandidateEntry {
     /// The number of values of the range per evidence; every evidence is
     /// listed.
     async fn values(&self) -> Vec<DaiRangeEvidenceCount> {
-        self.inner
-            .values
-            .iter()
-            .map(|(evidence, count)| DaiRangeEvidenceCount {
-                evidence: (*evidence).into(),
-                count: StringNumber(*count),
-            })
-            .collect()
+        vec![DaiRangeEvidenceCount {
+            evidence: DaiRangeEvidence::Sensor,
+            count: StringNumber(sensor_values(&self.inner)),
+        }]
     }
 
     /// The first UTC date of the window with a value, as `YYYY-MM-DD`.

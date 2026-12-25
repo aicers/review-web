@@ -2041,6 +2041,192 @@ fn dai_host_observation_api_keeps_its_signatures() {
     }
 }
 
+/// The names of the fields, or of the values, of the definition that starts
+/// with `header`, without their descriptions.
+fn members<'a>(sdl: &'a str, header: &str) -> Vec<&'a str> {
+    let mut in_description = false;
+    definition(sdl, header)
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            if *line == "\"\"\"" {
+                in_description = !in_description;
+                return false;
+            }
+            !in_description && !line.is_empty()
+        })
+        .collect()
+}
+
+/// The logon sessions, the privilege of accounts and their change history cross
+/// with the names and the nullability a client relies on.
+#[test]
+#[allow(clippy::too_many_lines)] // One entry for each type and enum of the API.
+fn dai_logon_and_account_privilege_api_keeps_its_signatures() {
+    let sdl = rendered_sdl();
+    for (header, expected) in [
+        (
+            "type DaiLogonSession {",
+            &[
+                "endpointId: ID!",
+                "device: DaiDeviceRef",
+                "account: DaiAccountRef!",
+                "system: DaiLogonSystem!",
+                "way: DaiLogonWay!",
+                "remoteIp: String",
+                "remoteSubject: String",
+                "start: DateTime!",
+                "end: DateTime",
+                "endReason: DaiLogonEndReason",
+                "administrator: Boolean",
+            ][..],
+        ),
+        (
+            "type DaiLogonSessionConnection {",
+            &[
+                "pageInfo: PageInfo!",
+                "edges: [DaiLogonSessionEdge!]!",
+                "nodes: [DaiLogonSession!]!",
+                "totalCount: StringNumber!",
+                "gaps: [DaiHostGap!]!",
+                "gapCount: StringNumber!",
+            ],
+        ),
+        (
+            "type DaiDeviceNetworkLogon {",
+            &[
+                "date: String!",
+                "account: DaiAccountRef!",
+                "sourceSubject: String",
+                "success: StringNumber!",
+                "firstSeen: DateTime!",
+                "lastSeen: DateTime!",
+            ],
+        ),
+        (
+            "type DaiAccountPrivilege {",
+            &[
+                "effective: Boolean!",
+                "operator: DaiOperatorPrivilege!",
+                "groups: [DaiPrivilegedGroup!]!",
+            ],
+        ),
+        (
+            "type DaiPrivilegedGroup {",
+            &[
+                "domainSid: String!",
+                "sid: String!",
+                "name: String",
+                "since: DateTime!",
+                "lastConfirmed: DateTime",
+            ],
+        ),
+        (
+            "type DaiPrivilegedDomain {",
+            &[
+                "domainSid: String!",
+                "dnsName: String",
+                "baseline: DateTime",
+                "members: StringNumber!",
+                "groupMembers: StringNumber!",
+            ],
+        ),
+        (
+            "type DaiAccountChange {",
+            &[
+                "accountId: ID!",
+                "time: DateTime!",
+                "causedAt: DateTime",
+                "kind: DaiAccountChangeKind!",
+                "origin: DaiAccountChangeOrigin!",
+                "privilegeBefore: DaiAccountPrivilegeState",
+                "privilegeAfter: DaiAccountPrivilegeState",
+                "kindBefore: DaiAccountKind",
+                "kindAfter: DaiAccountKind",
+                "otherAccount: DaiAccountRef",
+                "otherIsNewName: Boolean",
+                "nameBefore: String",
+                "nameAfter: String",
+                "mergedAccountId: ID",
+                "mergedAccountName: String",
+                "discardedOperatorPrivilege: DaiOperatorPrivilege",
+            ],
+        ),
+        (
+            "type DaiAccountPrivilegeState {",
+            &[
+                "effective: Boolean!",
+                "operator: DaiOperatorPrivilege!",
+                "groups: [DaiPrivilegedGroupId!]!",
+            ],
+        ),
+        (
+            "type DaiPrivilegedGroupId {",
+            &["domainSid: String!", "sid: String!"],
+        ),
+    ] {
+        assert_eq!(members(&sdl, header), expected, "{header}");
+    }
+    for header in ["type DaiAccount {", "type DaiAccountDetail {"] {
+        let fields = members(&sdl, header);
+        for field in [
+            "privileged: Boolean!",
+            "privilege: DaiAccountPrivilege!",
+            "localEndpointId: ID",
+            "localDevice: DaiDeviceRef",
+        ] {
+            assert!(fields.contains(&field), "{header} {field}");
+        }
+    }
+    assert!(members(&sdl, "type DaiLogon {").contains(&"sourceSubject: String"));
+    for (name, expected) in [
+        ("DaiLogonSystem", &["WINDOWS", "LINUX"][..]),
+        ("DaiLogonWay", &["CONSOLE", "REMOTE", "SSH"]),
+        (
+            "DaiLogonEndReason",
+            &["LOGOFF", "REBOOT", "REUSED", "EXPIRED"],
+        ),
+        (
+            "DaiOperatorPrivilege",
+            &["UNSET", "PRIVILEGED", "NOT_PRIVILEGED"],
+        ),
+        (
+            "DaiAccountChangeKind",
+            &[
+                "PRIVILEGE",
+                "KIND",
+                "RENAMED_IN_DIRECTORY",
+                "RENAMED_BY_MAPPING",
+                "MERGED",
+            ],
+        ),
+        (
+            "DaiAccountChangeOrigin",
+            &["OBSERVATION", "OPERATOR", "MAPPING"],
+        ),
+        (
+            "DaiLogonProtocol",
+            &[
+                "KERBEROS",
+                "NTLM",
+                "RDP",
+                "LDAP",
+                "HTTP",
+                "FTP",
+                "WINDOWS_CONSOLE",
+                "WINDOWS_REMOTE",
+                "WINDOWS_NETWORK",
+                "SSH",
+                "LINUX_CONSOLE",
+                "SUDO",
+                "KERBEROS_DC",
+            ],
+        ),
+    ] {
+        assert_eq!(enum_values(&sdl, name), expected, "{name}");
+    }
+}
+
 #[test]
 fn dai_name_sources_have_exactly_the_ranked_values() {
     assert_eq!(

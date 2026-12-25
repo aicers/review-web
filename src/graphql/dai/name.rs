@@ -1,14 +1,15 @@
 //! What device and account ids name now: the names lookup, and the references
 //! to devices and accounts that the change feed, the identifier conflicts, the
-//! check matches and the duplicate candidates give.
+//! check matches, the duplicate candidates, the logons and the accounts give.
 //!
 //! No error and no log line here holds the name of a device or an account.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_graphql::{Context, Object, Result, SimpleObject, types::ID};
 use review_database::{
-    DAI_NAMES_BY_ID_MAX_IDS, DaiFeedAccount, DaiFeedDevice, DaiNameById, DaiNamesByIdError, Store,
+    DAI_DEVICES_BY_ID_MAX_IDS, DAI_NAMES_BY_ID_MAX_IDS, DaiCurrentIp, DaiFeedAccount,
+    DaiFeedDevice, DaiNameById, DaiNamesByIdError, Store,
 };
 use uuid::Uuid;
 
@@ -174,7 +175,7 @@ struct DaiAccountNameLookup {
 
 /// A device as it is at the time of the request. For a device that no longer
 /// exists only the id is set.
-#[derive(SimpleObject)]
+#[derive(Clone, SimpleObject)]
 pub(super) struct DaiDeviceRef {
     /// The current device id.
     device_id: ID,
@@ -187,7 +188,7 @@ pub(super) struct DaiDeviceRef {
 
 /// An account as it is at the time of the request. For an account that no
 /// longer exists only the id is set.
-#[derive(SimpleObject)]
+#[derive(Clone, SimpleObject)]
 pub(super) struct DaiAccountRef {
     /// The current account id.
     account_id: ID,
@@ -281,17 +282,107 @@ impl GoneDevices {
         DaiDeviceRef {
             device_id: ID(device.device.to_string()),
             name: device.representative_name,
-            current_addresses: exists.then(|| {
-                device
-                    .current_ips
-                    .into_iter()
-                    .map(|current| DaiSiteIp {
-                        site: current.site,
-                        ip: current.ip.to_string(),
-                    })
-                    .collect()
-            }),
+            current_addresses: exists.then(|| addresses(device.current_ips)),
         }
+    }
+}
+
+/// Returns the addresses of `current_ips`, in their order.
+fn addresses(current_ips: Vec<DaiCurrentIp>) -> Vec<DaiSiteIp> {
+    current_ips
+        .into_iter()
+        .map(|current| DaiSiteIp {
+            site: current.site,
+            ip: current.ip.to_string(),
+        })
+        .collect()
+}
+
+/// The devices some ids name, as one read of the store found them.
+pub(super) struct CurrentDevices(BTreeMap<Uuid, DaiDeviceRef>);
+
+impl CurrentDevices {
+    /// Reads the devices of `customer_id` that `ids` name at `now`, each once,
+    /// following those merged away.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database operation fails.
+    pub(super) fn read(
+        store: &Store,
+        customer_id: u32,
+        ids: impl IntoIterator<Item = Uuid>,
+        now: i64,
+    ) -> Result<Self> {
+        let ids: Vec<Uuid> = BTreeSet::from_iter(ids).into_iter().collect();
+        let mut devices = BTreeMap::new();
+        for ids in ids.chunks(DAI_DEVICES_BY_ID_MAX_IDS) {
+            let rows = store
+                .dai_devices_by_id(customer_id, ids, now)
+                .map_err(dai_refusal)?;
+            devices.extend(rows.into_iter().filter_map(|(id, row)| {
+                let row = row?;
+                let device = DaiDeviceRef {
+                    device_id: ID(row.device.to_string()),
+                    name: row.representative_name,
+                    current_addresses: Some(addresses(row.current_ips)),
+                };
+                Some((id, device))
+            }));
+        }
+        Ok(Self(devices))
+    }
+
+    /// Returns the reference to the device `id`, one of the ids this was read
+    /// for, with only the id set if the device no longer exists.
+    pub(super) fn reference(&self, id: Uuid) -> DaiDeviceRef {
+        self.0.get(&id).cloned().unwrap_or_else(|| DaiDeviceRef {
+            device_id: ID(id.to_string()),
+            name: None,
+            current_addresses: None,
+        })
+    }
+}
+
+/// The accounts some ids name, as one read of the store found them.
+pub(super) struct CurrentAccounts(BTreeMap<Uuid, DaiAccountRef>);
+
+impl CurrentAccounts {
+    /// Reads the accounts of `customer_id` that `ids` name now, each once,
+    /// following those merged away.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database operation fails.
+    pub(super) fn read(
+        store: &Store,
+        customer_id: u32,
+        ids: impl IntoIterator<Item = Uuid>,
+    ) -> Result<Self> {
+        let ids: Vec<Uuid> = BTreeSet::from_iter(ids).into_iter().collect();
+        let mut accounts = BTreeMap::new();
+        for ids in ids.chunks(DAI_NAMES_BY_ID_MAX_IDS) {
+            let names = store
+                .dai_names_by_id(customer_id, &[], ids)
+                .map_err(dai_refusal)?;
+            accounts.extend(names.accounts.into_iter().filter_map(|account| {
+                let current = DaiAccountRef {
+                    account_id: ID(account.current?.to_string()),
+                    name: account.name,
+                };
+                Some((account.requested, current))
+            }));
+        }
+        Ok(Self(accounts))
+    }
+
+    /// Returns the reference to the account `id`, one of the ids this was read
+    /// for, with only the id set if the account no longer exists.
+    pub(super) fn reference(&self, id: Uuid) -> DaiAccountRef {
+        self.0.get(&id).cloned().unwrap_or_else(|| DaiAccountRef {
+            account_id: ID(id.to_string()),
+            name: None,
+        })
     }
 }
 

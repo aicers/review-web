@@ -960,7 +960,7 @@ async fn resolve_maps_optional_accounts_past_ips_certainty_and_multi_site() {
                 account.account,
                 account.revision,
                 Some(review_database::DaiAccountKind::Service),
-                Some(true),
+                Some(review_database::DaiOperatorPrivilege::Privileged),
             )
             .unwrap();
     }

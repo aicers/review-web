@@ -50,10 +50,10 @@ enum DaiFeedChangeKind {
     /// An SSH server of a device shows a version of a product that none of
     /// the device's SSH servers was seen with before.
     SoftwareVersionNew,
-    /// An account not marked privileged then was used on a device for the
+    /// An account not privileged then was used on a device for the
     /// first time.
     AccountFirstDevice,
-    /// An account marked privileged then was used on a device for the first
+    /// An account privileged then was used on a device for the first
     /// time.
     PrivilegedAccountFirstDevice,
     /// Several devices claim one identifier, or several endpoints in use at

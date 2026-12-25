@@ -1559,10 +1559,33 @@ type CustomerFirstSeenBinaryDetail {
 type DaiAccount {
 	accountId: ID!
 	aliasIds: [ID!]!
+	"""
+	The canonical name, or the plain name of an account that exists only on
+	one host. Each host can have an account of that name, so a client should
+	show `localDevice` with it.
+	"""
 	name: String!
+	"""
+	The id of the endpoint of the host the account exists on; null for an
+	account that is not local to one host.
+	"""
+	localEndpointId: ID
+	"""
+	The current device of the endpoint `localEndpointId`; null if it has
+	none, or for an account that is not local to one host.
+	"""
+	localDevice: DaiDeviceRef
 	kind: DaiAccountKind!
 	kindSource: DaiAccountKindSource!
+	"""
+	The same as `privilege.effective`.
+	"""
 	privileged: Boolean!
+	"""
+	Whether the account is privileged, and why. An administrator of a single
+	host is not privileged by that.
+	"""
+	privilege: DaiAccountPrivilege!
 	machineDeviceId: ID
 	firstSeen: DateTime!
 	lastSeen: DateTime!
@@ -1575,6 +1598,158 @@ type DaiAccountBinding {
 	start: DateTime!
 	end: DateTime
 	endEstimated: Boolean!
+}
+
+"""
+A change of an account. A field that does not belong to the `kind` is null.
+"""
+type DaiAccountChange {
+	"""
+	The id the change was recorded under, which is an old one if that
+	account was merged into this one since.
+	"""
+	accountId: ID!
+	"""
+	When the change was made here.
+	"""
+	time: DateTime!
+	"""
+	The time of the event, table or record behind the change; set only for
+	the origin `OBSERVATION`.
+	"""
+	causedAt: DateTime
+	kind: DaiAccountChangeKind!
+	origin: DaiAccountChangeOrigin!
+	"""
+	Set for `PRIVILEGE`.
+	"""
+	privilegeBefore: DaiAccountPrivilegeState
+	"""
+	Set for `PRIVILEGE`.
+	"""
+	privilegeAfter: DaiAccountPrivilegeState
+	"""
+	Set for `KIND`.
+	"""
+	kindBefore: DaiAccountKind
+	"""
+	Set for `KIND`.
+	"""
+	kindAfter: DaiAccountKind
+	"""
+	The other of the two accounts of a rename in the directory, with its
+	current id and name; only the id if it no longer exists. Set for
+	`RENAMED_IN_DIRECTORY`.
+	"""
+	otherAccount: DaiAccountRef
+	"""
+	Whether `otherAccount` is the one with the new name, as it is on the old
+	account. Set for `RENAMED_IN_DIRECTORY`.
+	"""
+	otherIsNewName: Boolean
+	"""
+	Set for `RENAMED_BY_MAPPING`.
+	"""
+	nameBefore: String
+	"""
+	Set for `RENAMED_BY_MAPPING`.
+	"""
+	nameAfter: String
+	"""
+	The id of the account merged into this one, as recorded. Set for
+	`MERGED`.
+	"""
+	mergedAccountId: ID
+	"""
+	The name of the account merged into this one, as recorded. Set for
+	`MERGED`.
+	"""
+	mergedAccountName: String
+	"""
+	The operator's decision on the merged account that the merge dropped,
+	because this account had one of its own. Null if the merge dropped none;
+	set only for `MERGED`.
+	"""
+	discardedOperatorPrivilege: DaiOperatorPrivilege
+}
+
+type DaiAccountChangeConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiAccountChangeEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiAccountChange!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiAccountChangeEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiAccountChange!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+What changed of an account.
+"""
+enum DaiAccountChangeKind {
+	"""
+	The operator's decision or the privileged groups of the account.
+	"""
+	PRIVILEGE
+	"""
+	The kind of the account.
+	"""
+	KIND
+	"""
+	The account has another name in the directory. That makes a new account
+	here, and both have this change.
+	"""
+	RENAMED_IN_DIRECTORY
+	"""
+	An operator's `NetBIOS` mapping changed the name of the account.
+	"""
+	RENAMED_BY_MAPPING
+	"""
+	Another account was merged into this one.
+	"""
+	MERGED
+}
+
+"""
+What made a change of an account.
+"""
+enum DaiAccountChangeOrigin {
+	"""
+	A table a domain controller sent, or a record of its log.
+	"""
+	OBSERVATION
+	"""
+	An operator: an edit of the account, the mark of an endpoint as not a
+	domain controller, or a change of the settings.
+	"""
+	OPERATOR
+	"""
+	An operator's `NetBIOS` mapping.
+	"""
+	MAPPING
 }
 
 type DaiAccountConnection {
@@ -1599,10 +1774,33 @@ type DaiAccountConnection {
 type DaiAccountDetail {
 	accountId: ID!
 	aliasIds: [ID!]!
+	"""
+	The canonical name, or the plain name of an account that exists only on
+	one host. Each host can have an account of that name, so a client should
+	show `localDevice` with it.
+	"""
 	name: String!
+	"""
+	The id of the endpoint of the host the account exists on; null for an
+	account that is not local to one host.
+	"""
+	localEndpointId: ID
+	"""
+	The current device of the endpoint `localEndpointId`; null if it has
+	none, or for an account that is not local to one host.
+	"""
+	localDevice: DaiDeviceRef
 	kind: DaiAccountKind!
 	kindSource: DaiAccountKindSource!
+	"""
+	The same as `privilege.effective`.
+	"""
 	privileged: Boolean!
+	"""
+	Whether the account is privileged, and why. An administrator of a single
+	host is not privileged by that.
+	"""
+	privilege: DaiAccountPrivilege!
 	machineDeviceId: ID
 	firstSeen: DateTime!
 	lastSeen: DateTime!
@@ -1648,6 +1846,9 @@ enum DaiAccountEvidenceSource {
 
 input DaiAccountFilterInput {
 	kinds: [DaiAccountKind!]
+	"""
+	The effective privilege, as `DaiAccountPrivilege.effective`.
+	"""
 	privileged: Boolean
 	namePart: String
 }
@@ -1690,6 +1891,44 @@ type DaiAccountNameLookup {
 	one host; null for an unknown or malformed id.
 	"""
 	name: String
+}
+
+"""
+Whether an account is privileged, and why.
+
+An administrator of a single host is not privileged by that.
+"""
+type DaiAccountPrivilege {
+	"""
+	The operator's decision if there is one, and otherwise whether `groups`
+	has any entry.
+	"""
+	effective: Boolean!
+	operator: DaiOperatorPrivilege!
+	"""
+	The privileged groups of a domain that have the account as a direct
+	member, listed also if the operator decided otherwise: Domain Admins,
+	Schema Admins and Enterprise Admins, and Administrators and Backup
+	Operators of the domain controllers. Ordered by domain and group.
+	"""
+	groups: [DaiPrivilegedGroup!]!
+}
+
+"""
+The privilege of an account before or after a change.
+"""
+type DaiAccountPrivilegeState {
+	"""
+	The operator's decision if there was one, and otherwise whether `groups`
+	has any entry.
+	"""
+	effective: Boolean!
+	operator: DaiOperatorPrivilege!
+	"""
+	The privileged groups that had the account as a direct member, ordered
+	by domain and group.
+	"""
+	groups: [DaiPrivilegedGroupId!]!
 }
 
 """
@@ -3656,6 +3895,67 @@ type DaiDeviceNameLookup {
 }
 
 """
+The network logons of an account to a device from one source on a UTC date.
+"""
+type DaiDeviceNetworkLogon {
+	"""
+	The UTC date, as `YYYY-MM-DD`.
+	"""
+	date: String!
+	account: DaiAccountRef!
+	"""
+	The subject the account logged on from, as in `DaiLogon.sourceSubject`;
+	null if the host recorded no source.
+	"""
+	sourceSubject: String
+	"""
+	The number of successful logons.
+	"""
+	success: StringNumber!
+	"""
+	The time of the first of the logons.
+	"""
+	firstSeen: DateTime!
+	"""
+	The time of the last of the logons.
+	"""
+	lastSeen: DateTime!
+}
+
+type DaiDeviceNetworkLogonConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiDeviceNetworkLogonEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiDeviceNetworkLogon!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiDeviceNetworkLogonEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiDeviceNetworkLogon!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
 A device as it is at the time of the request. For a device that no longer
 exists only the id is set.
 """
@@ -4261,12 +4561,12 @@ enum DaiFeedChangeKind {
 	"""
 	SOFTWARE_VERSION_NEW
 	"""
-	An account not marked privileged then was used on a device for the
+	An account not privileged then was used on a device for the
 	first time.
 	"""
 	ACCOUNT_FIRST_DEVICE
 	"""
-	An account marked privileged then was used on a device for the first
+	An account privileged then was used on a device for the first
 	time.
 	"""
 	PRIVILEGED_ACCOUNT_FIRST_DEVICE
@@ -4893,7 +5193,11 @@ type DaiKindReceipt {
 
 type DaiLogon {
 	date: String!
-	sourceSubject: String!
+	"""
+	The subject the account logged on from; null for a logon without a
+	source.
+	"""
+	sourceSubject: String
 	targetSubject: String
 	protocol: DaiLogonProtocol!
 	success: StringNumber!
@@ -4936,6 +5240,34 @@ type DaiLogonEdge {
 	cursor: String!
 }
 
+"""
+What a logon session ended by. The end is an estimate for every reason but
+`LOGOFF`.
+"""
+enum DaiLogonEndReason {
+	"""
+	The host recorded the logoff.
+	"""
+	LOGOFF
+	"""
+	The host started again. The end is an estimate.
+	"""
+	REBOOT
+	"""
+	The host used the number of the session for a new one. The end is an
+	estimate.
+	"""
+	REUSED
+	"""
+	30 days passed since the start. The end is an estimate.
+	"""
+	EXPIRED
+}
+
+"""
+What a logon was counted by. The values up to `FTP` are what sensors saw on
+the network, those from `WINDOWS_CONSOLE` on what hosts recorded themselves.
+"""
 enum DaiLogonProtocol {
 	KERBEROS
 	NTLM
@@ -4943,6 +5275,152 @@ enum DaiLogonProtocol {
 	LDAP
 	HTTP
 	FTP
+	"""
+	A logon at a Windows host.
+	"""
+	WINDOWS_CONSOLE
+	"""
+	A remote desktop logon to a Windows host.
+	"""
+	WINDOWS_REMOTE
+	"""
+	A network logon to a Windows host, such as to a file share.
+	"""
+	WINDOWS_NETWORK
+	"""
+	An SSH logon to a Linux host.
+	"""
+	SSH
+	"""
+	A logon at a Linux host.
+	"""
+	LINUX_CONSOLE
+	"""
+	A use of `sudo` on a Linux host.
+	"""
+	SUDO
+	"""
+	A Kerberos ticket in the log of a domain controller. Sensors can count
+	the same authentication under `KERBEROS`, so the two must not be added
+	up.
+	"""
+	KERBEROS_DC
+}
+
+"""
+The session of an account that logged on to a host, at the host itself or
+from another one.
+"""
+type DaiLogonSession {
+	"""
+	The endpoint of the host.
+	"""
+	endpointId: ID!
+	"""
+	The current device of the endpoint; null if it has none.
+	"""
+	device: DaiDeviceRef
+	account: DaiAccountRef!
+	system: DaiLogonSystem!
+	way: DaiLogonWay!
+	"""
+	The address the account logged on from; null if the host recorded none.
+	"""
+	remoteIp: String
+	"""
+	The subject of `remoteIp` when the session was recorded, as in
+	`DaiLogon.sourceSubject`; null exactly when `remoteIp` is.
+	"""
+	remoteSubject: String
+	start: DateTime!
+	"""
+	When the session ended; null while it is open. It is an estimate unless
+	`endReason` is `LOGOFF`.
+	"""
+	end: DateTime
+	"""
+	What the session ended by; null while it is open. Every reason but
+	`LOGOFF` makes the end an estimate: the host started again, its session
+	number was used for a new session, or 30 days passed.
+	"""
+	endReason: DaiLogonEndReason
+	"""
+	Whether the account is an administrator of the host by the tables the
+	host sent last, not by those of the time of the session. Null means that
+	it is unknown.
+	"""
+	administrator: Boolean
+}
+
+type DaiLogonSessionConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiLogonSessionEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiLogonSession!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+	"""
+	The times in which host records may be missing, for all endpoints of the
+	customer together: those that overlap the range asked for, also if they
+	start before it, latest start first, at most 100, the same on every
+	page.
+	
+	A time in which the collection was switched off, or before it was first
+	on, is no gap.
+	"""
+	gaps: [DaiHostGap!]!
+	"""
+	The number of all gaps that overlap the range, also those `gaps` leaves
+	out.
+	"""
+	gapCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiLogonSessionEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiLogonSession!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+The operating system of a host.
+"""
+enum DaiLogonSystem {
+	WINDOWS
+	LINUX
+}
+
+"""
+How an account logged on to a host.
+"""
+enum DaiLogonWay {
+	"""
+	At the host itself.
+	"""
+	CONSOLE
+	"""
+	Through a remote desktop.
+	"""
+	REMOTE
+	SSH
 }
 
 """
@@ -5258,6 +5736,24 @@ input DaiOperatorClassificationInput {
 }
 
 """
+What an operator decided on the privilege of an account.
+"""
+enum DaiOperatorPrivilege {
+	"""
+	Nothing, so the privileged groups of the account decide.
+	"""
+	UNSET
+	"""
+	The account is privileged, whatever its groups are.
+	"""
+	PRIVILEGED
+	"""
+	The account is not privileged, whatever its groups are.
+	"""
+	NOT_PRIVILEGED
+}
+
+"""
 How a device came to be.
 """
 enum DaiOrigin {
@@ -5296,6 +5792,92 @@ type DaiPastIp {
 	ip: String!
 	start: DateTime!
 	end: DateTime!
+}
+
+"""
+A directory domain with its privileged groups: Domain Admins, Schema Admins
+and Enterprise Admins, and Administrators and Backup Operators of its
+domain controllers.
+"""
+type DaiPrivilegedDomain {
+	"""
+	The SID of the domain.
+	"""
+	domainSid: String!
+	"""
+	The DNS name of the domain, in upper case; null if it is not known.
+	"""
+	dnsName: String
+	"""
+	When the first complete group table of the domain arrived since device
+	identification and the collection of host state were last both turned
+	on; null if none has. Turning either off clears it, also while the
+	members stay.
+	"""
+	baseline: DateTime
+	"""
+	The number of current members of the privileged groups. A member of
+	several of them counts once.
+	
+	The five privileged groups themselves are not counted, because every
+	domain has some of them in others by default, such as Domain Admins in
+	Administrators. They are those with the SIDs `<domain SID>-512`, `-518`
+	and `-519`, `S-1-5-32-544` and `S-1-5-32-551`.
+	"""
+	members: StringNumber!
+	"""
+	How many of `members` are groups themselves, each counted once and the
+	five privileged groups left out as there.
+	
+	Such a group is not expanded, so the accounts in it are not marked as
+	privileged.
+	"""
+	groupMembers: StringNumber!
+}
+
+"""
+A privileged group of a domain that an account is a direct member of.
+"""
+type DaiPrivilegedGroup {
+	"""
+	The SID of the domain. It tells groups such as Administrators apart,
+	which have the same SID in every domain.
+	"""
+	domainSid: String!
+	"""
+	The SID of the group.
+	"""
+	sid: String!
+	"""
+	The name of the group; null if no domain controller gave one.
+	"""
+	name: String
+	"""
+	When the account was added or, where that is not known, first seen in
+	the group.
+	"""
+	since: DateTime!
+	"""
+	When a domain controller last confirmed the membership; null if none
+	has. A membership stays while no domain controller reports, so a client
+	should show this time.
+	"""
+	lastConfirmed: DateTime
+}
+
+"""
+What identifies a privileged group of a domain.
+"""
+type DaiPrivilegedGroupId {
+	"""
+	The SID of the domain. It tells groups such as Administrators apart,
+	which have the same SID in every domain.
+	"""
+	domainSid: String!
+	"""
+	The SID of the group.
+	"""
+	sid: String!
 }
 
 type DaiRangeCandidate {
@@ -11710,10 +12292,17 @@ type Mutation {
 	updateDaiCheckSettings(customerId: ID!, revision: StringNumber!, input: DaiCheckSettingsInput!): DaiChecks!
 	"""
 	Edits kind or privilege given the stored revision and returns the stored row.
-	Requires at least one edit. Machine account kinds cannot be edited.
+	Requires at least one edit; a null or absent one keeps what is stored.
+	Machine account kinds cannot be edited. A change of the privileged groups of
+	the account raises the revision too.
 	Refused while customer data deletion is in progress.
 	"""
-	updateDaiAccount(customerId: ID!, accountId: ID!, revision: StringNumber!, kind: DaiAccountKindInput, privileged: Boolean): DaiAccount!
+	updateDaiAccount(		customerId: ID!,		accountId: ID!,		revision: StringNumber!,		kind: DaiAccountKindInput,
+		"""
+		The operator's decision on the privilege. `UNSET` removes it, so that the groups of the account decide again.
+		"""
+		privilege: DaiOperatorPrivilege
+	): DaiAccount!
 	"""
 	Sets the device's only machine account, trimmed and ASCII-uppercased.
 	The store requires NAME$@REALM, with a single name component of at least
@@ -14205,6 +14794,74 @@ type Query {
 	"""
 	daiAccountsById(customerId: ID!, accountIds: [ID!]!): [DaiAccountLookup!]!
 	"""
+	The change history of the account `accountId` names, newest first, with
+	the changes of every account that was merged into it.
+	
+	An old id, one a merge made an alias, is followed to the current
+	account, and an id that names no account of the customer gives an empty
+	connection; a malformed one is refused. A cursor stays valid when the
+	account is merged into another between two pages.
+	"""
+	daiAccountChanges(		customerId: ID!,
+		"""
+		The account, by its current or an old id.
+		"""
+		accountId: ID!,		after: String,		first: Int
+	): DaiAccountChangeConnection!
+	"""
+	The customer's directory domains whose privileged groups are known,
+	ordered by SID.
+	"""
+	daiPrivilegedDomains(customerId: ID!): [DaiPrivilegedDomain!]!
+	"""
+	The logon sessions on the hosts of a device or of an account, newest
+	start first: those that started at or before `to` and are open or ended
+	at or after `from`.
+	
+	Exactly one of `deviceId` and `accountId` is given, else the query is
+	refused, and so it is if `from` is later than `to`. The sessions of a
+	device are those of the endpoints it has now. An old id is followed to
+	the current device or account, and an id that names none of the customer
+	gives a connection without sessions; a malformed one is refused. A
+	cursor stays valid when the account is merged into another between two
+	pages.
+	"""
+	daiLogonSessions(		customerId: ID!,
+		"""
+		The device, by its current or an old id. Excludes `accountId`.
+		"""
+		deviceId: ID,
+		"""
+		The account, by its current or an old id. Excludes `deviceId`.
+		"""
+		accountId: ID,
+		"""
+		The start of the range, itself included.
+		"""
+		from: DateTime!,
+		"""
+		The end of the range, itself included.
+		"""
+		to: DateTime!,		after: String,		first: Int
+	): DaiLogonSessionConnection!
+	"""
+	The daily counts of the network logons to a device, such as to its file
+	shares, in the 30 UTC days ending on the request date, newest date
+	first. They are the `WINDOWS_NETWORK` counts of `DaiAccountDetail.logons`
+	whose target is the device or one merged into it.
+	
+	They stay with the device they were counted on when an endpoint leaves
+	it. An old id is followed to the current device, and an id that names no
+	device of the customer gives an empty connection; a malformed one is
+	refused.
+	"""
+	daiDeviceNetworkLogons(		customerId: ID!,
+		"""
+		The device, by its current or an old id.
+		"""
+		deviceId: ID!,		after: String,		first: Int
+	): DaiDeviceNetworkLogonConnection!
+	"""
 	Returns operator mappings and learned proposals in stored order.
 	"""
 	daiNetbiosRealms(customerId: ID!): DaiNetbiosRealms!
@@ -14215,6 +14872,10 @@ type Query {
 	"""
 	The customer's candidate unregistered internal ranges now, the
 	ignored ones left out.
+	
+	Only ranges that sensors saw are listed. If endpoints reported addresses
+	of such a range too, its `seenAddrs`, `seenAddrsAtLeast`, `firstDate`,
+	`lastDate` and `sites` cover these as well.
 	
 	A candidate is accepted by adding it to the customer's networks with
 	`replaceCustomerNetworks`.
