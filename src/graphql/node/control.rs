@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 
 use async_graphql::{Context, Enum, ID, Object, Result, SimpleObject};
 use futures::future::join_all;
@@ -9,7 +10,7 @@ use tracing::{error, info, warn};
 use super::{
     super::{
         Role, RoleGuard, SharedAgentManager, customer_access, engine_config::lock_engine_config,
-        time_series_generation,
+        time_series_generation, traffic_filter,
     },
     AgentKind, Node, NodeControlMutation, SEMI_SUPERVISED_AGENT,
     deploy::{FailurePolicy, check_rollback_support},
@@ -286,6 +287,10 @@ impl NodeControlMutation {
     /// holding a time series generation policy any of whose sensors or whose assignee is on the
     /// node is told that its policies changed.
     ///
+    /// When the apply changes the node's applied customer or hostname, the traffic filter rules
+    /// stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
+    /// is sent an empty list of rules. A failure of either is logged and does not fail the apply.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -485,6 +490,10 @@ impl NodeControlMutation {
     /// holding a time series generation policy any of whose sensors or whose assignee is on the
     /// node is told that its policies changed.
     ///
+    /// When the apply changes the node's applied customer or hostname, the traffic filter rules
+    /// stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
+    /// is sent an empty list of rules. A failure of either is logged and does not fail the apply.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -599,8 +608,8 @@ impl NodeControlMutation {
                         return Err(format!("Duplicate agent key: {key}").into());
                     }
                 }
-                let mut candidate_index: std::collections::HashMap<&str, &ApplyTarget<'_>> =
-                    std::collections::HashMap::with_capacity(candidates.len());
+                let mut candidate_index: HashMap<&str, &ApplyTarget<'_>> =
+                    HashMap::with_capacity(candidates.len());
                 for candidate in &candidates {
                     candidate_index.entry(candidate.key).or_insert(candidate);
                 }
@@ -1012,14 +1021,38 @@ async fn update_db(
         .external_services
         .retain(|service| service.draft.is_some());
 
-    let mut old = node.clone().try_into()?;
-    let mut new = update.try_into()?;
+    let old = node.clone().try_into()?;
+    let new = update.try_into()?;
     engine_write::check_agent_keys(&old, &new)?;
     let addrs = engine_write::lookup_addrs(ctx, &old, &new, Slot::Config).await;
 
     // Held from the checks below through the store write, and released before the caller notifies
     // any agent.
-    let _lock = lock_engine_config(ctx).await?;
+    let engine_config = lock_engine_config(ctx).await?;
+    // Held from before the write until the Sensor has been sent its empty list, so that no rules
+    // are added or sent in between.
+    let traffic_filters = traffic_filter::lock_traffic_filters(ctx).await?;
+    let (applied, sensor_host) =
+        store_applied_node(ctx, &traffic_filters, i, node, old, new, &addrs)?;
+    drop(engine_config);
+    traffic_filter::send_empty_rules(ctx, &traffic_filters, sensor_host.as_slice()).await;
+    Ok(applied)
+}
+
+/// Checks the apply of `input` that updates node `i` from `old` to `new`, stores it and deletes the
+/// traffic filter rules it leaves behind.
+///
+/// Returns the node it stored, and the hostname whose Sensor is to be sent an empty list of traffic
+/// filter rules, if any. The caller holds the engine configuration lock.
+fn store_applied_node(
+    ctx: &Context<'_>,
+    traffic_filters: &traffic_filter::TrafficFiltersGuard<'_>,
+    i: u32,
+    input: &NodeInput,
+    mut old: review_database::NodeUpdate,
+    mut new: review_database::NodeUpdate,
+    addrs: &HashMap<String, Vec<IpAddr>>,
+) -> Result<(AppliedNode, Option<String>)> {
     let system_admin = customer_access::is_system_admin(ctx);
     let store = crate::graphql::get_store(ctx)?;
     let mut map = store.node_map();
@@ -1036,7 +1069,7 @@ async fn update_db(
         &stored,
         &changed,
         Slot::Config,
-        &addrs,
+        addrs,
         system_admin,
     )?;
     engine_write::validate_hog_documents(
@@ -1066,7 +1099,14 @@ async fn update_db(
             engine_write::completion_refusal(&e, &store, &stored, &new)
                 .unwrap_or_else(|| engine_write::store_refusal(e, &old, &documents))
         })?;
-    let completed_drafts = completed_empty_drafts(node, &stored, &updated);
+    let sensor_host = traffic_filter::delete_rules_of_changed_node(
+        ctx,
+        traffic_filters,
+        &store,
+        &stored,
+        Some(&updated),
+    );
+    let completed_drafts = completed_empty_drafts(input, &stored, &updated);
 
     // Still under the lock: an assignment checks the policy's uses.
     time_series_generation::refresh_data_stores(&store, &data_store_changes);
@@ -1086,11 +1126,14 @@ async fn update_db(
             Vec::new()
         })
     };
-    Ok(AppliedNode {
-        node: updated,
-        generators,
-        completed_drafts,
-    })
+    Ok((
+        AppliedNode {
+            node: updated,
+            generators,
+            completed_drafts,
+        },
+        sensor_host,
+    ))
 }
 
 /// Returns the keys of the Semi-supervised Engine agents of `input` whose draft is empty and whose
@@ -1138,7 +1181,9 @@ struct AppliedNode {
 }
 
 /// Returns the customer and the hostname of `node`'s applied profile.
-fn applied_customer_and_hostname(node: &review_database::Node) -> Option<(u32, &str)> {
+pub(in crate::graphql) fn applied_customer_and_hostname(
+    node: &review_database::Node,
+) -> Option<(u32, &str)> {
     node.profile
         .as_ref()
         .map(|profile| (profile.customer_id, profile.hostname.as_str()))

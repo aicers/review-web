@@ -11,8 +11,8 @@ pub(crate) use event_sensor::{
     event_sensor_customer_id_map, event_sensor_names,
 };
 pub(crate) use hostname::{
-    check_hostname_access, derive_customer_id_from_hostname, hostname_customer_id_map,
-    sensor_from_key,
+    check_hostname_access, check_hostnames_access, derive_customer_id_from_hostname,
+    hostname_customer_id_map, sensor_from_key,
 };
 pub(crate) use model::{
     can_access_model, load_accessible_model, load_accessible_model_by_name, model_by_name,

@@ -63,6 +63,34 @@ pub(crate) fn check_hostname_access(ctx: &Context<'_>, hostname: &str) -> Result
     }
 }
 
+/// Checks whether the requester can access every one of `hostnames`, each as
+/// [`check_hostname_access`] does, reading the nodes only once.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - Context data is missing.
+/// - Node iteration fails.
+/// - The requester is not allowed to access one of the hostnames.
+pub(crate) fn check_hostnames_access(ctx: &Context<'_>, hostnames: &[String]) -> Result<()> {
+    let users_customers = users_customers(ctx)?;
+    let Some(users_customers) = users_customers.as_deref() else {
+        return Ok(());
+    };
+
+    let store = crate::graphql::get_store(ctx)?;
+    let customer_ids = hostname_customer_id_map(&store)?;
+    if hostnames.iter().all(|hostname| {
+        customer_ids
+            .get(hostname)
+            .is_some_and(|customer_id| is_member(Some(users_customers), *customer_id))
+    }) {
+        Ok(())
+    } else {
+        Err("Forbidden".into())
+    }
+}
+
 /// Builds a hostname-to-customer map from the node profiles.
 ///
 /// The map includes only active profiles (excluding drafts).

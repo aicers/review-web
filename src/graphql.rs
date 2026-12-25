@@ -192,6 +192,7 @@ where
         product_version,
         Arc::new(network_list::NetworkListsLock::default()),
         Arc::new(engine_config::EngineConfigLock::default()),
+        Arc::new(traffic_filter::TrafficFiltersLock::default()),
         Arc::new(dai::DaiWritesLock::default()),
     )
 }
@@ -218,6 +219,7 @@ fn build_schema(
     product_version: String,
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
+    traffic_filters_lock: Arc<traffic_filter::TrafficFiltersLock>,
     dai_writes_lock: Arc<dai::DaiWritesLock>,
 ) -> Schema {
     let mut builder = Schema::build(
@@ -241,6 +243,7 @@ fn build_schema(
     .data(customer_data_deletion_manager)
     .data(network_lists_lock)
     .data(engine_config_lock)
+    .data(traffic_filters_lock)
     .data(dai_writes_lock)
     .data(dai::ProductVersion(product_version))
     .extension(install_state::LatestBuildMemoExtension)
@@ -1679,6 +1682,7 @@ struct TestSchema {
     next_customer_id: AtomicU32,   // handed out by `setup_customer_and_node`
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
+    traffic_filters_lock: Arc<traffic_filter::TrafficFiltersLock>,
     dai_writes_lock: Arc<dai::DaiWritesLock>,
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     time_series_generation_policies_lock:
@@ -1806,6 +1810,7 @@ impl TestSchema {
         let store = Arc::new(RwLock::new(store));
         let network_lists_lock = Arc::new(network_list::NetworkListsLock::default());
         let engine_config_lock = Arc::new(engine_config::EngineConfigLock::default());
+        let traffic_filters_lock = Arc::new(traffic_filter::TrafficFiltersLock::default());
         let dai_writes_lock = Arc::new(dai::DaiWritesLock::default());
         let active_query_send_gate = crate::active_query::ActiveQuerySendGate::default();
         let customer_data_deletion_manager = Arc::new(CustomerDataDeletionTaskManager::default());
@@ -1833,6 +1838,7 @@ impl TestSchema {
             TEST_PRODUCT_VERSION.to_string(),
             Arc::clone(&network_lists_lock),
             Arc::clone(&engine_config_lock),
+            Arc::clone(&traffic_filters_lock),
             Arc::clone(&dai_writes_lock),
         );
 
@@ -1847,6 +1853,7 @@ impl TestSchema {
             next_customer_id: AtomicU32::new(0),
             network_lists_lock,
             engine_config_lock,
+            traffic_filters_lock,
             dai_writes_lock,
             active_query_send_gate,
             time_series_generation_policies_lock,
@@ -1873,6 +1880,11 @@ impl TestSchema {
     /// lock.
     fn engine_config_lock_users(&self) -> usize {
         self.engine_config_lock.users()
+    }
+
+    /// Returns how many operations hold or wait for the traffic filters lock.
+    fn traffic_filters_lock_users(&self) -> usize {
+        self.traffic_filters_lock.users()
     }
 
     /// Takes the device identification writes lock, as a DAI write holding it

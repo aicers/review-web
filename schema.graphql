@@ -11621,6 +11621,10 @@ type Mutation {
 	holding a time series generation policy any of whose sensors or whose assignee is on the
 	node is told that its policies changed.
 	
+	When the apply changes the node's applied customer or hostname, the traffic filter rules
+	stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
+	is sent an empty list of rules. A failure of either is logged and does not fail the apply.
+	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -11715,6 +11719,10 @@ type Mutation {
 	holding a time series generation policy any of whose sensors or whose assignee is on the
 	node is told that its policies changed.
 	
+	When the apply changes the node's applied customer or hostname, the traffic filter rules
+	stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
+	is sent an empty list of rules. A failure of either is logged and does not fail the apply.
+	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -11781,6 +11789,10 @@ type Mutation {
 	Validates all requested nodes before deleting any of them. Refuses the whole request when
 	any requested node holds an installed instance, which only `removeService` removes, or
 	lists a row that cannot be found.
+	
+	The traffic filter rules stored for the applied hostname of each removed node are deleted,
+	and the Sensor the node had is sent an empty list of rules, also when a later removal of the
+	request fails. A failure of either is logged and does not fail the removal.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the applied customer
 	of any requested node is unfinished, also while it is stopped.
@@ -12416,22 +12428,33 @@ type Mutation {
 	removeTrustedDomains(names: [String!]!): [String!]!
 	"""
 	inserts traffic filtering rules
+	
+	Refused with `Forbidden` if the host does not belong to a customer the caller is limited to.
 	"""
 	insertTrafficFilterRules(hostFqdn: String!, network: String!, tcpPorts: [Int!], udpPorts: [Int!], description: String): Int!
 	"""
 	updates traffic filtering rules
+	
+	Refused with `Forbidden` if the host does not belong to a customer the caller is limited to.
 	"""
 	updateTrafficFilterRules(hostFqdn: String!, network: String!, tcpPorts: [Int!], udpPorts: [Int!], description: String): Int!
 	"""
 	clears traffic filtering rules
+	
+	Refused with `Forbidden` if the host does not belong to a customer the caller is limited to.
 	"""
 	clearTrafficFilterRules(hostFqdn: String!): Int!
 	"""
 	removes traffic filtering rules from the agent
+	
+	Refused with `Forbidden` if the host does not belong to a customer the caller is limited to.
 	"""
 	removeTrafficFilterRules(hostFqdn: String!, networks: [String!]!): Int!
 	"""
 	applies traffic filtering rules to the agents if it is connected
+	
+	Refused with `Forbidden`, before anything is sent, if any of the hosts does not belong to a
+	customer the caller is limited to.
 	"""
 	applyTrafficFilterRules(hostFqdns: [String!]!): [String!]!
 	"""
@@ -14974,6 +14997,10 @@ type Query {
 	trustedDomainList(after: String, before: String, first: Int, last: Int): TrustedDomainConnection!
 	"""
 	traffic filtering rules of agents.
+	
+	Without `hostFqdns`, a caller limited to customers gets the rules of the hosts of these
+	customers only. With it, the request is refused with `Forbidden` if any of the hosts is not
+	theirs. A host belongs to the customer of the node whose applied profile has its name.
 	"""
 	trafficFilterList(hostFqdns: [String!]): [TrafficFilter!]
 	"""
