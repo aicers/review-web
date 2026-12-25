@@ -839,36 +839,27 @@ fn arrived_event_keys(test_store: &TestStore) -> Vec<i128> {
     keys
 }
 
-/// The store's reads leave out an event whose detection model they do not
-/// know, but a customer of which only such events are left is deleted too.
-#[tokio::test]
-async fn a_customer_with_only_events_of_an_unknown_model_is_deleted() {
+/// Closes the store, gives the event of each arrival index row that `chosen`
+/// picks from the number of rows an unknown detection model, and opens the
+/// store again. The events are stored with `value` if there is one, and as
+/// they are otherwise.
+fn give_unknown_model(
+    test_store: TestStore,
+    chosen: impl Fn(usize) -> Vec<usize>,
+    value: Option<&[u8]>,
+) -> TestStore {
     const STATES_DIRECTORY: &str = "states.db";
     const ARRIVAL_COLUMN_FAMILY: &str = "detection event arrival";
     const UNKNOWN_MODEL: u32 = 9999;
-    /// More events than one read of the arrival index goes past.
-    const READABLE_EVENTS: i64 = 1001;
 
     let TestStore {
         _permit: permit,
         _db_dir: db_dir,
         _backup_dir: backup_dir,
         store,
-    } = {
-        let test_store = TestStore::new();
-        for second in 1..=READABLE_EVENTS {
-            put_detection_event(&test_store, 8, None, second);
-        }
-        // The two events that get the unknown model below.
-        put_detection_event(&test_store, 7, None, READABLE_EVENTS + 1);
-        put_detection_event(&test_store, 8, None, READABLE_EVENTS + 2);
-        assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
-        test_store
-    };
+    } = test_store;
     drop(store);
     {
-        // Give the last two events, with their arrival index rows, a key
-        // naming the unknown model. The stored customers stay as they are.
         let path = db_dir.path().join(STATES_DIRECTORY);
         let options = Options::default();
         let families = OptimisticTransactionDB::<SingleThreaded>::list_cf(&options, &path).unwrap();
@@ -876,30 +867,69 @@ async fn a_customer_with_only_events_of_an_unknown_model_is_deleted() {
             OptimisticTransactionDB::<SingleThreaded>::open_cf(&options, &path, families).unwrap();
         let arrival = db.cf_handle(ARRIVAL_COLUMN_FAMILY).unwrap();
         let rows: Vec<_> = db
-            .iterator_cf(arrival, rocksdb::IteratorMode::End)
-            .take(2)
+            .iterator_cf(arrival, rocksdb::IteratorMode::Start)
             .map(|row| row.unwrap().0)
             .collect();
-        for row in rows {
+        for index in chosen(rows.len()) {
             // A row's key is the arrival time and the event's key, in which
             // the model's number follows the time.
+            let row = &rows[index];
             let mut unknown = row.clone();
             unknown[16..20].copy_from_slice(&UNKNOWN_MODEL.to_be_bytes());
-            let value = db.get(&row[8..]).unwrap().unwrap();
+            let stored = db.get(&row[8..]).unwrap().unwrap();
             db.delete(&row[8..]).unwrap();
-            db.put(&unknown[8..], value).unwrap();
-            db.delete_cf(arrival, &row).unwrap();
+            db.put(&unknown[8..], value.unwrap_or(&stored)).unwrap();
+            db.delete_cf(arrival, row).unwrap();
             db.put_cf(arrival, &unknown, []).unwrap();
         }
     }
-    let test_store = TestStore {
-        store: Arc::new(RwLock::new(
-            Store::new(db_dir.path(), backup_dir.path(), None).unwrap(),
-        )),
+    let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
+    TestStore {
         _permit: permit,
         _db_dir: db_dir,
         _backup_dir: backup_dir,
-    };
+        store: Arc::new(RwLock::new(store)),
+    }
+}
+
+/// Whose an event of an unknown model is may be unreadable as well, and then
+/// the request fails and records nothing.
+#[tokio::test]
+async fn an_event_of_an_unknown_model_without_a_readable_customer_fails_the_search() {
+    let test_store = TestStore::new();
+    put_detection_event(&test_store, 8, None, 1);
+    put_detection_event(&test_store, 7, None, 2);
+    let test_store = give_unknown_model(test_store, |rows| vec![rows - 1], Some(&[0xff]));
+    let keys = arrived_event_keys(&test_store);
+
+    let error = format!(
+        "{:#}",
+        collect_initial_plan(&test_store.store, 7).unwrap_err()
+    );
+    assert!(
+        error.starts_with("deleting detection events for customer 7: "),
+        "{error}"
+    );
+    assert_eq!(arrived_event_keys(&test_store), keys);
+}
+
+/// The store's reads leave out an event whose detection model they do not
+/// know, but a customer of which only such events are left is deleted too.
+#[tokio::test]
+async fn a_customer_with_only_events_of_an_unknown_model_is_deleted() {
+    /// More events than one read of the arrival index goes past.
+    const READABLE_EVENTS: i64 = 1001;
+
+    // The first and the last event get the unknown model, so that both reads
+    // of the arrival index go past one.
+    let test_store = TestStore::new();
+    put_detection_event(&test_store, 7, None, 1);
+    for second in 2..READABLE_EVENTS + 2 {
+        put_detection_event(&test_store, 8, None, second);
+    }
+    put_detection_event(&test_store, 8, None, READABLE_EVENTS + 2);
+    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
+    let test_store = give_unknown_model(test_store, |rows| vec![0, rows - 1], None);
 
     // The reads return neither event, and the index holds both.
     let readable = detection_events(&test_store.store);
@@ -917,7 +947,7 @@ async fn a_customer_with_only_events_of_an_unknown_model_is_deleted() {
     assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
     let deleted = job(&test_store.store, 7);
     assert!(all_succeeded(&deleted), "{deleted:?}");
-    keys.remove(1001);
+    keys.remove(0);
     assert_eq!(arrived_event_keys(&test_store), keys);
 
     // The event of customer 8 that is left still makes no other target.
