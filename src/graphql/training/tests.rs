@@ -159,6 +159,27 @@ fn custom(text: &str) -> String {
     )
 }
 
+/// Returns the `http_url` definition `text` as version 2 had it: without the
+/// last ten columns, from `request_header_names` on, and their
+/// `numbers_of_top_n`.
+fn http_url_version_2(text: &str) -> String {
+    const FIRST_ADDED_COLUMN: &str = "  { name = \"request_header_names\"";
+    const ADDED_COLUMNS: usize = 10;
+
+    let (kept, added) = text.split_once(FIRST_ADDED_COLUMN).unwrap();
+    let (added, rest) = added.split_once("\n]\n").unwrap();
+    assert_eq!(added.lines().count(), ADDED_COLUMNS);
+    let earlier = format!("{kept}]\n{rest}")
+        .replacen("type_version = 3\n", "type_version = 2\n", 1)
+        .replacen(&", 30".repeat(ADDED_COLUMNS), "", 1);
+
+    let table: toml::Table = earlier.parse().unwrap();
+    assert_eq!(table["type_version"].as_integer(), Some(2));
+    assert_eq!(table["csv"]["format"].as_array().unwrap().len(), 33);
+    assert_eq!(table["numbers_of_top_n"].as_array().unwrap().len(), 33);
+    earlier
+}
+
 /// Returns `text` as a GraphQL string literal.
 fn gql(text: &str) -> String {
     serde_json::to_string(text).unwrap()
@@ -2955,6 +2976,61 @@ async fn training_refuses_a_definition_stored_at_an_earlier_type_version_first()
     );
     assert_eq!(f.store().model_runs("def").unwrap(), []);
     assert_eq!(f.relay.calls(), Vec::new());
+}
+
+/// A complete definition of the version before the current one, valid until
+/// the catalog moved on, is refused for its version and nothing else, and one
+/// stored before stays as it is.
+#[tokio::test]
+async fn a_complete_http_url_version_2_definition_is_refused_for_its_version() {
+    let f = fixture().await;
+    let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+    let earlier = http_url_version_2(&text);
+    f.define(&f.engine_a, "def", &text).await;
+    store_text(&f.store(), "def", &earlier);
+
+    for query in [
+        insert(&f.engine_a, "new", &earlier),
+        update("def", &earlier),
+        train("def"),
+    ] {
+        assert_eq!(
+            refused(&f.sys(&query).await),
+            (
+                "MODEL_TYPE_VERSION_MISMATCH".into(),
+                "type_version".into(),
+                "2".into()
+            ),
+            "{query}"
+        );
+    }
+    assert!(stored(&f.store(), "new").is_none());
+    assert_eq!(stored(&f.store(), "def").unwrap().definition, earlier);
+    assert_eq!(f.store().model_runs("def").unwrap(), []);
+    assert_eq!(f.relay.calls(), Vec::new());
+
+    // It trains again once updated to the current version.
+    let res = f.sys(&update("def", &text)).await;
+    assert_eq!(data(res), json!({ "updateTrainingDefinition": "def" }));
+    f.train("def").await;
+}
+
+#[tokio::test]
+async fn a_custom_definition_with_the_columns_of_http_url_version_2_is_trained() {
+    let f = fixture().await;
+    let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+    let earlier = http_url_version_2(&text).replacen(
+        "type = \"http_url\"\ntype_version = 2\n",
+        "type = \"custom\"\n",
+        1,
+    );
+    f.define(&f.engine_a, "def", &earlier).await;
+    let res = f.sys(&update("def", &earlier)).await;
+    assert_eq!(data(res), json!({ "updateTrainingDefinition": "def" }));
+    let stored = stored(&f.store(), "def").unwrap();
+    assert_eq!(stored.definition, earlier);
+    assert_eq!(stored.clustering_model_type, ClusteringModelTypeRef::Custom);
+    f.train("def").await;
 }
 
 #[tokio::test]
