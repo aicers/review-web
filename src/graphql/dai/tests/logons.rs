@@ -91,7 +91,7 @@ impl Logon {
     }
 
     /// The end of the session at `time`.
-    fn ended(self, time: i64) -> Self {
+    pub(super) fn ended(self, time: i64) -> Self {
         Self {
             phase: DaiHostLogonPhase::End,
             way: DaiHostLogonWay::Console,
@@ -200,7 +200,7 @@ pub(super) fn group_table(
 
 /// Returns the group `sudo` of a Linux host, which makes `members`
 /// administrators.
-fn sudo_group(members: &[&str]) -> Vec<DaiHostGroupRow> {
+pub(super) fn sudo_group(members: &[&str]) -> Vec<DaiHostGroupRow> {
     vec![DaiHostGroupRow {
         name: Some("sudo".to_string()),
         sid: None,
@@ -1161,7 +1161,7 @@ async fn network_logons_are_paged_with_those_of_merged_devices_for_30_days() {
 
 /// Runs `query`, and returns its data and how often it read the devices of
 /// local accounts.
-async fn with_reads(schema: &TestSchema, query: &str) -> (Value, usize) {
+pub(super) async fn with_reads(schema: &TestSchema, query: &str) -> (Value, usize) {
     let reads = LocalDeviceReads::default();
     let res = schema
         .execute_as_system_admin_with_data(query, reads.clone())

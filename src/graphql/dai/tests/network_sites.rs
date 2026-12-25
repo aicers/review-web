@@ -7,9 +7,9 @@ use super::{CUSTOMER, OTHER, code, data, default_site, enable, extension, refuse
 use crate::graphql::TestSchema;
 
 /// A row to store: its network, the text of its `server` and its site.
-type Row<'a> = (&'a str, Option<&'a str>, &'a str);
+pub(super) type Row<'a> = (&'a str, Option<&'a str>, &'a str);
 
-fn replace(revision: u64, rows: &[Row<'_>]) -> String {
+pub(super) fn replace(revision: u64, rows: &[Row<'_>]) -> String {
     let rows = rows
         .iter()
         .map(|(network, server, site)| {

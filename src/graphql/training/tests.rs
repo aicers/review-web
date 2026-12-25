@@ -153,7 +153,7 @@ fn definition_text(sources: &[&str], server_name: &str, address: &str, extra: &s
 /// Returns the `http_url` definition `text` as a custom one.
 fn custom(text: &str) -> String {
     text.replacen(
-        "type = \"http_url\"\ntype_version = 2\n",
+        "type = \"http_url\"\ntype_version = 3\n",
         "type = \"custom\"\n",
         1,
     )
@@ -2834,11 +2834,11 @@ async fn a_definition_stores_and_shows_the_clustering_model_type_it_names() {
     f.define(&f.engine_a, "catalog", &text).await;
     assert_eq!(
         stored(&f.store(), "catalog").unwrap().clustering_model_type,
-        http_url(2)
+        http_url(3)
     );
     assert_eq!(
         clustering_model_type_of(&f, "catalog").await,
-        json!({ "id": "http_url", "version": "2" })
+        json!({ "id": "http_url", "version": "3" })
     );
 
     f.define(&f.engine_a, "custom", &custom(&text)).await;
@@ -2856,7 +2856,7 @@ async fn a_definition_stores_and_shows_the_clustering_model_type_it_names() {
     assert_eq!(data(res), json!({ "updateTrainingDefinition": "custom" }));
     assert_eq!(
         clustering_model_type_of(&f, "custom").await,
-        json!({ "id": "http_url", "version": "2" })
+        json!({ "id": "http_url", "version": "3" })
     );
 }
 
@@ -2876,7 +2876,7 @@ async fn insert_and_update_refuse_with_the_type_check_refusal() {
             ("UNKNOWN_MODEL_TYPE", "type", "no_such_type"),
         ),
         (
-            text.replace("type_version = 2", "type_version = 1"),
+            text.replace("type_version = 3", "type_version = 1"),
             ("MODEL_TYPE_VERSION_MISMATCH", "type_version", "1"),
         ),
         (
@@ -2919,7 +2919,7 @@ async fn access_and_deletion_are_answered_before_the_definition_is_checked() {
     let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
     f.define(&f.engine_a, "def", &text).await;
     // Refused for its type, were it checked.
-    let stale = text.replace("type_version = 2", "type_version = 1");
+    let stale = text.replace("type_version = 3", "type_version = 1");
     store_text(&f.store(), "def", &stale);
 
     forbidden(&f.sec(&insert(&f.engine_a, "new", &stale), &[B]).await);
@@ -2941,7 +2941,7 @@ async fn training_refuses_a_definition_stored_at_an_earlier_type_version_first()
     // A definition stored before the catalog moved on, which also holds a
     // fixed value the type no longer has.
     let stale = text
-        .replace("type_version = 2", "type_version = 1")
+        .replace("type_version = 3", "type_version = 1")
         .replace("eps = 5.0", "eps = 4.0");
     store_text(&f.store(), "def", &stale);
     let res = f.sys(&train("def")).await;
@@ -2962,7 +2962,7 @@ async fn a_clone_of_a_model_of_an_earlier_type_version_keeps_its_type() {
     let f = fixture().await;
     let trained = f
         .definition(&[&f.sensor_a], OWN_ADDRESS, "")
-        .replace("type_version = 2", "type_version = 1");
+        .replace("type_version = 3", "type_version = 1");
     f.store()
         .replace_model(
             review_database::Model {

@@ -94,14 +94,14 @@ const TYPES: &str = "{
 }";
 
 #[tokio::test]
-async fn http_url_version_2_is_returned_with_every_field() {
+async fn http_url_version_3_is_returned_with_every_field() {
     let data = query(TYPES).await;
     let types = data["clusteringModelTypes"].as_array().unwrap();
     assert_eq!(types.len(), database::clustering_model_types().len());
     let http_url = database::clustering_model_type("http_url").unwrap();
     let entry = types.first().unwrap();
     assert_eq!(entry["id"], "http_url");
-    assert_eq!(entry["version"], "2");
+    assert_eq!(entry["version"], "3");
     assert_eq!(entry["order"], "0");
     assert_eq!(entry["rawEventKind"], "HTTP");
     assert_eq!(entry["method"], "MULTIDIMENSION");

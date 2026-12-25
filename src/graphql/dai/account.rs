@@ -7,6 +7,7 @@ use async_graphql::{
     connection::{Connection, EmptyFields, OpaqueCursor},
     types::ID,
 };
+use review_database::DaiLocalAccount;
 use uuid::Uuid;
 
 use super::device::{DaiTotalCount, PageRequest, cursor_text};
@@ -107,7 +108,7 @@ impl DaiAccountQuery {
                     now,
                 )
                 .map_err(dai_refusal)?;
-            let local_devices = LocalDevices::new(customer, &page.rows);
+            let local_devices = LocalDevices::new(customer, page.rows.iter().map(|row| row.local));
             Ok::<_, async_graphql::Error>(request.connection(
                 page,
                 |r| r.account.to_string().into_bytes(),
@@ -134,7 +135,7 @@ impl DaiAccountQuery {
             .dai_account(customer, id, now)
             .map_err(dai_refusal)?
             .map(|inner| DaiAccountDetail {
-                local_devices: LocalDevices::new(customer, [&inner.row]),
+                local_devices: LocalDevices::new(customer, [inner.row.local]),
                 inner,
                 customer,
                 now,
@@ -173,7 +174,7 @@ impl DaiAccountQuery {
             .dai_accounts_by_id(customer, &valid, now)
             .map_err(dai_refusal)?;
         let local_devices =
-            LocalDevices::new(customer, rows.iter().filter_map(|(_, row)| row.as_ref()));
+            LocalDevices::new(customer, rows.iter().map(|(_, row)| row.as_ref()?.local));
         let mut rows = rows.into_iter();
         asked
             .into_iter()
@@ -212,40 +213,41 @@ impl DaiAccount {
 /// The devices of the local accounts one resolver returns, read together when
 /// `localDevice` is first resolved, so that a request that does not select the
 /// field does not read them.
-struct LocalDevices {
+pub(super) struct LocalDevices {
     customer: u32,
     ids: Vec<Uuid>,
     read: OnceLock<CurrentDevices>,
 }
 
 impl LocalDevices {
-    /// Returns those of the accounts `rows` of `customer`, not read yet.
-    fn new<'a>(
+    /// Returns those of the accounts of `customer` with the endpoints
+    /// `locals`, `None` for one that is not local, not read yet.
+    pub(super) fn new(
         customer: u32,
-        rows: impl IntoIterator<Item = &'a review_database::DaiAccountListRow>,
+        locals: impl IntoIterator<Item = Option<DaiLocalAccount>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             customer,
-            ids: rows
+            ids: locals
                 .into_iter()
-                .filter_map(|row| row.local?.device)
+                .filter_map(|local| local?.device)
                 .collect(),
             read: OnceLock::new(),
         })
     }
 
-    /// Returns the device of the endpoint of the account `row`, one of those
+    /// Returns the device of the endpoint `local` of an account, one of those
     /// this was made for.
     ///
     /// # Errors
     ///
     /// Returns an error if the database operation fails.
-    fn of(
+    pub(super) fn of(
         &self,
         ctx: &Context<'_>,
-        row: &review_database::DaiAccountListRow,
+        local: Option<DaiLocalAccount>,
     ) -> Result<Option<DaiDeviceRef>> {
-        let Some(device) = row.local.and_then(|local| local.device) else {
+        let Some(device) = local.and_then(|local| local.device) else {
             return Ok(None);
         };
         if let Some(devices) = self.read.get() {
@@ -299,7 +301,7 @@ impl DaiAccount {
     /// The current device of the endpoint `localEndpointId`; null if it has
     /// none, or for an account that is not local to one host.
     async fn local_device(&self, ctx: &Context<'_>) -> Result<Option<DaiDeviceRef>> {
-        self.local_devices.of(ctx, &self.inner)
+        self.local_devices.of(ctx, self.inner.local)
     }
     async fn kind(&self) -> DaiAccountKind {
         self.inner.kind.into()
@@ -359,7 +361,7 @@ impl DaiAccountDetail {
     /// The current device of the endpoint `localEndpointId`; null if it has
     /// none, or for an account that is not local to one host.
     async fn local_device(&self, ctx: &Context<'_>) -> Result<Option<DaiDeviceRef>> {
-        self.local_devices.of(ctx, &self.inner.row)
+        self.local_devices.of(ctx, self.inner.row.local)
     }
     async fn kind(&self) -> DaiAccountKind {
         self.inner.row.kind.into()
@@ -610,7 +612,7 @@ impl DaiAccountMutation {
                 privilege.map(Into::into),
             )
             .map_err(dai_refusal)?;
-        let local_devices = LocalDevices::new(customer, [&row]);
+        let local_devices = LocalDevices::new(customer, [row.local]);
         Ok(DaiAccount::new(row, &local_devices))
     }
     /// Sets the device's only machine account, trimmed and ASCII-uppercased.

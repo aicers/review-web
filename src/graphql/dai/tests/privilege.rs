@@ -26,7 +26,7 @@ const ACCOUNT: &str = "accountId name kind kindSource privileged revision privil
 const CHANGE: &str = "accountId time causedAt kind origin privilegeBefore { effective operator groups { domainSid sid } } privilegeAfter { effective operator groups { domainSid sid } } kindBefore kindAfter otherAccount { accountId name } otherIsNewName nameBefore nameAfter mergedAccountId mergedAccountName discardedOperatorPrivilege";
 
 /// Returns the SID of `rid` in the domain [`DOMAIN_SID`].
-fn sid(rid: u32) -> String {
+pub(super) fn sid(rid: u32) -> String {
     format!("{DOMAIN_SID}-{rid}")
 }
 
@@ -52,7 +52,7 @@ fn group(group: &str, members: &[String]) -> DaiHostGroupRow {
 
 /// Has endpoint `n` be a domain controller of [`DOMAIN_SID`] at `time` whose
 /// groups are `groups`, with Domain Admins, empty, if they lack it.
-fn domain_controller(store: &Store, n: u8, time: i64, groups: &[(&str, &[String])]) {
+pub(super) fn domain_controller(store: &Store, n: u8, time: i64, groups: &[(&str, &[String])]) {
     os_table(
         store,
         CUSTOMER,
@@ -77,7 +77,7 @@ fn group_rows(store: &Store, n: u8, domain: &str, time: i64, groups: &[(&str, &[
 
 /// Has the log of the domain controller `n` name the account `name` of
 /// `domain` with the SID of `rid` at `time`.
-fn named(store: &Store, n: u8, (domain, name): (&str, &str), rid: u32, time: i64) {
+pub(super) fn named(store: &Store, n: u8, (domain, name): (&str, &str), rid: u32, time: i64) {
     let ticket = DaiHostObservation {
         endpoint: id(n),
         first_seen: time,

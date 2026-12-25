@@ -744,12 +744,12 @@ fn refusal_cases(f: &Fixture) -> Vec<Refused> {
         case(
             format!(
                 "{}\n[detectors.detection_models.label_db_match]\ncolumns = [{{ column_ids = \
-                 [33], db = \"{LABEL_DB}\" }}]\n",
+                 [43], db = \"{LABEL_DB}\" }}]\n",
                 f.doc(URL_MODEL, &[&f.sensor_a], "")
             ),
             "BOUND_VIOLATED",
             "detectors[0].detection_models.label_db_match.columns[0].column_ids",
-            "33",
+            "43",
             1,
         ),
         case(

@@ -73,6 +73,10 @@ pub(crate) fn conn_body(orig: IpAddr, resp: IpAddr) -> raw_event::Conn {
         resp_pkts: 0,
         orig_l2_bytes: 0,
         resp_l2_bytes: 0,
+        continued: false,
+        orig_missed_bytes: 0,
+        resp_missed_bytes: 0,
+        origin: raw_event::CaptureOrigin::default(),
     }
 }
 
@@ -106,6 +110,7 @@ pub(crate) fn dns_body(orig: IpAddr, resp: IpAddr) -> raw_event::Dns {
         authorities: Vec::new(),
         additionals: Vec::new(),
         edns: None,
+        origin: raw_event::CaptureOrigin::default(),
     }
 }
 
@@ -127,6 +132,7 @@ pub(crate) fn raw_event(
         target: Target::RawEvent { time, body },
         score: DEFAULT_SCORE,
         detail,
+        origin: None,
     }
 }
 
@@ -175,6 +181,7 @@ pub(crate) fn subject_event(
         },
         score: DEFAULT_SCORE,
         detail,
+        origin: None,
     }
 }
 

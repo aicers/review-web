@@ -1,17 +1,25 @@
-//! Point-in-time resolve: the subject an IP address names at a site, at a
-//! time or over a window.
+//! Point-in-time resolve: the subject an IP address names at a site, and the
+//! device an endpoint was on, at a time or over a window.
+//!
+//! No error and no log line here holds the name of an account, a device or a
+//! host.
+
+use std::sync::Arc;
 
 use async_graphql::{Context, Enum, InputObject, Object, Result, Union, types::ID};
 use review_database::{
-    DAI_RESOLVE_MAX_ITEMS, DaiComparedValue, DaiDecidingBinding, DaiEvidenceRef, DaiExplanation,
-    DaiGapCause, DaiResolveAnswer, DaiResolveError, DaiResolveItem, DaiResolveItemError,
-    DaiResolveOptions, DaiResolveWhen,
+    self as db, DAI_RESOLVE_MAX_ITEMS, DaiComparedValue, DaiDecidingBinding,
+    DaiEndpointResolveItem, DaiEvidenceRef, DaiExplanation, DaiGapCause, DaiResolveAnswer,
+    DaiResolveError, DaiResolveItem, DaiResolveItemError, DaiResolveOptions, DaiResolveWhen,
+    DaiResolvedEndpoint,
 };
+use uuid::Uuid;
 
-use super::account::DaiAccountKind;
+use super::account::{DaiAccountKind, LocalDevices};
 use super::check::DaiCheckKind;
 use super::classification::DaiResolvedClassification;
 use super::context::DaiCriticality;
+use super::name::DaiDeviceRef;
 use super::{
     DaiObservationKind, ObservationKind, accessible_customer, dai_refusal, nanos, parse_ip,
     request_time, timestamp,
@@ -38,6 +46,15 @@ impl DaiResolveQuery {
     /// carries the bindings that decided it and the causes of an evidence
     /// gap. `withAccounts` and `withPastIps` request account and past IP lists
     /// for every answer in the call.
+    ///
+    /// `sensors` also takes endpoint ids. For a customer with one site in
+    /// use, an endpoint id gives that site. Otherwise the network-to-site
+    /// table decides (`daiNetworkSites`), as it is now, with the endpoint as
+    /// `server`. If the table has no matching row, or the endpoint is
+    /// unknown, the item is `NO_SITE`; it is not answered from the default
+    /// site. An address outside the customer's internal networks is never
+    /// refused for this: its subject is `ip:<IP>`, and its `site` then means
+    /// nothing. To resolve an endpoint id itself, use `daiResolveHost`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -74,7 +91,7 @@ impl DaiResolveQuery {
             .collect();
         let store = crate::graphql::get_store(ctx)?;
         let tables = store.classification_tables();
-        let mut answers = store
+        let answers = store
             .dai_resolve(
                 customer_id,
                 &valid,
@@ -85,8 +102,12 @@ impl DaiResolveQuery {
                 },
                 now,
             )
-            .map_err(dai_refusal)?
-            .into_iter();
+            .map_err(dai_refusal)?;
+        let local_devices = local_devices(
+            customer_id,
+            answers.iter().flatten().map(|answer| &answer.accounts),
+        );
+        let mut answers = answers.into_iter();
         failures
             .into_iter()
             .map(|failure| match failure {
@@ -97,6 +118,7 @@ impl DaiResolveQuery {
                             .classification
                             .as_ref()
                             .map(|c| DaiResolvedClassification::new(c, &tables)),
+                        local_devices: Arc::clone(&local_devices),
                         inner: Box::new(inner),
                     })),
                     Some(Err(error)) => Ok(DaiResolveOutcome::Error(error.into())),
@@ -104,6 +126,160 @@ impl DaiResolveQuery {
                 },
             })
             .collect()
+    }
+
+    /// Resolves each of `requests`, an endpoint id at a time or over a window,
+    /// to the device that had the endpoint, and returns one outcome per
+    /// request, in the order given: an answer, or the request's own error.
+    ///
+    /// A detection made on an enrolled endpoint knows its endpoint id, while
+    /// its addresses can be private ones of any network.
+    ///
+    /// A request gives exactly one of `at`, or both `from` and `to`, a closed
+    /// window. Anything else, and a time outside the years 1677 to 2262, is
+    /// `INVALID_TIME`, and a `from` later than `to` is `INVERTED_WINDOW`. Both
+    /// fail only their request, whatever its endpoint id is, and no other
+    /// error code occurs. More than 1,000 requests refuse the whole call,
+    /// those with an error of their own counted too.
+    ///
+    /// A window in which the endpoint changed its device gives the device at
+    /// its end, so there is no ambiguous answer. A time before the endpoint
+    /// first had a device gives that first device. There is no evidence gap,
+    /// because the answer does not depend on how far the sensors are. This
+    /// query also answers while device identification is off.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_resolve_host(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        #[graphql(desc = "Up to 1,000 requests; an endpoint may be repeated.")] requests: Vec<
+            DaiResolveHostRequestInput,
+        >,
+        #[graphql(
+            default = false,
+            desc = "Whether every answer in the call lists its accounts."
+        )]
+        with_accounts: bool,
+    ) -> Result<Vec<DaiResolveHostOutcome>> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        if requests.len() > DAI_RESOLVE_MAX_ITEMS {
+            return Err(DaiResolveError::TooManyItems {
+                count: requests.len(),
+            }
+            .to_string()
+            .into());
+        }
+        let now = request_time(ctx)?;
+        // The requests that name an endpoint go to review-database; each
+        // other one keeps its place, with its failure or as unknown.
+        let mut asked: Vec<DaiEndpointResolveItem> = Vec::with_capacity(requests.len());
+        let places: Vec<Result<bool, DaiResolveItemFailure>> = requests
+            .into_iter()
+            .map(|request| {
+                let item = request.parse()?;
+                asked.extend(item);
+                Ok(item.is_some())
+            })
+            .collect();
+        let store = crate::graphql::get_store(ctx)?;
+        let tables = store.classification_tables();
+        let answers = store
+            .dai_resolve_endpoints(customer_id, &asked, with_accounts, now)
+            .map_err(dai_refusal)?;
+        let local_devices = local_devices(
+            customer_id,
+            answers.iter().flatten().map(|answer| &answer.accounts),
+        );
+        let mut answers = answers.into_iter();
+        places
+            .into_iter()
+            .map(|place| {
+                let answer = match place {
+                    Err(failure) => return Ok(DaiResolveHostOutcome::Error(failure)),
+                    Ok(false) => db::DaiEndpointResolveAnswer {
+                        device: None,
+                        accounts: with_accounts.then(Vec::new),
+                    },
+                    Ok(true) => match answers.next() {
+                        Some(Ok(answer)) => answer,
+                        Some(Err(error)) => return Ok(DaiResolveHostOutcome::Error(error.into())),
+                        None => {
+                            return Err(
+                                "review-database answered fewer requests than it was given".into(),
+                            );
+                        }
+                    },
+                };
+                Ok(DaiResolveHostOutcome::Answer(DaiResolveHostAnswer {
+                    classification: answer.device.as_ref().map(|device| {
+                        DaiResolvedClassification::new(&device.classification, &tables)
+                    }),
+                    device: answer.device.map(Box::new),
+                    accounts: answer.accounts,
+                    local_devices: Arc::clone(&local_devices),
+                }))
+            })
+            .collect()
+    }
+}
+
+/// Returns the devices of the local accounts among `accounts`, the lists of
+/// the answers of one call, not read yet.
+fn local_devices<'a>(
+    customer: u32,
+    accounts: impl Iterator<Item = &'a Option<Vec<db::DaiResolvedAccount>>>,
+) -> Arc<LocalDevices> {
+    LocalDevices::new(
+        customer,
+        accounts.flatten().flatten().map(|account| account.local),
+    )
+}
+
+/// Returns the accounts of an answer for GraphQL, `None` if none were asked
+/// for.
+fn resolved_accounts<'a>(
+    accounts: Option<&'a Vec<db::DaiResolvedAccount>>,
+    local_devices: &'a LocalDevices,
+) -> Option<Vec<DaiResolvedAccount<'a>>> {
+    accounts.map(|accounts| {
+        accounts
+            .iter()
+            .map(|inner| DaiResolvedAccount {
+                inner,
+                local_devices,
+            })
+            .collect()
+    })
+}
+
+/// Returns the time or the window that `asker`, such as "an item", gives.
+///
+/// # Errors
+///
+/// Returns the `INVALID_TIME` failure if it gives neither exactly `at` nor
+/// both `from` and `to`, or a time outside the years 1677 to 2262.
+fn parse_when(
+    at: Option<Timestamp>,
+    from: Option<Timestamp>,
+    to: Option<Timestamp>,
+    asker: &str,
+) -> Result<DaiResolveWhen, DaiResolveItemFailure> {
+    let invalid_time = |message: String| DaiResolveItemFailure {
+        code: DaiResolveItemErrorCode::InvalidTime,
+        message,
+    };
+    match (at, from, to) {
+        (Some(at), None, None) => Ok(DaiResolveWhen::At(nanos(at, "at").map_err(invalid_time)?)),
+        (None, Some(from), Some(to)) => Ok(DaiResolveWhen::Window {
+            from: nanos(from, "from").map_err(invalid_time)?,
+            to: nanos(to, "to").map_err(invalid_time)?,
+        }),
+        _ => Err(invalid_time(format!(
+            "{asker} gives exactly one of `at`, or both `from` and `to`"
+        ))),
     }
 }
 
@@ -119,6 +295,15 @@ struct DaiResolveItemInput {
     /// The sensors that saw the address; their site history selects one
     /// site at the time or over the window. Null and empty mean no sensors.
     /// Cannot be non-empty when `site` is given.
+    ///
+    /// An entry can also be an endpoint id. It gives the customer's one site
+    /// in use, or else the site of the matching row of the network-to-site
+    /// table as it is now, with the endpoint as `server`. With several
+    /// entries, one endpoint without a site makes the item `NO_SITE`;
+    /// otherwise entries at different sites make it `SITE_AMBIGUOUS`. An
+    /// address outside the customer's internal networks is never refused
+    /// because an endpoint has no site: its subject is `ip:<IP>`, and its
+    /// `site` then means nothing.
     sensors: Option<Vec<String>>,
     /// The IP address.
     ip: String,
@@ -138,22 +323,7 @@ impl DaiResolveItemInput {
             code: DaiResolveItemErrorCode::InvalidIp,
             message,
         })?;
-        let invalid_time = |message: String| DaiResolveItemFailure {
-            code: DaiResolveItemErrorCode::InvalidTime,
-            message,
-        };
-        let when = match (self.at, self.from, self.to) {
-            (Some(at), None, None) => DaiResolveWhen::At(nanos(at, "at").map_err(invalid_time)?),
-            (None, Some(from), Some(to)) => DaiResolveWhen::Window {
-                from: nanos(from, "from").map_err(invalid_time)?,
-                to: nanos(to, "to").map_err(invalid_time)?,
-            },
-            _ => {
-                return Err(invalid_time(
-                    "an item gives exactly one of `at`, or both `from` and `to`".to_string(),
-                ));
-            }
-        };
+        let when = parse_when(self.at, self.from, self.to, "an item")?;
         Ok(DaiResolveItem {
             site: self.site,
             sensors: self.sensors.unwrap_or_default(),
@@ -180,11 +350,17 @@ enum DaiResolveItemErrorCode {
     SiteRequired,
     /// The item gives both a site token and a non-empty sensor list.
     SiteAndSensors,
-    /// The sensors do not agree on one site at the time or over the window.
+    /// The entries of `sensors`, sensors and endpoint ids, do not agree on one
+    /// site at the time or over the window. If one of the endpoints has no
+    /// site, the item is `NO_SITE` instead.
     SiteAmbiguous,
     /// The item has no site token and no site can be chosen for it: the
-    /// customer has no site at all, or is multi-site and `sensors` holds an
-    /// endpoint id whose site is not known.
+    /// customer has no site at all, or has several in use and `sensors` holds
+    /// an endpoint id that gives none, because the endpoint is unknown or no
+    /// row of the network-to-site table matches it and the address. Such an
+    /// item is not answered from the default site. An address outside the
+    /// customer's internal networks is never refused for an endpoint id
+    /// without a site.
     NoSite,
     /// The window's `from` is after its `to`.
     InvertedWindow,
@@ -321,6 +497,7 @@ impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
 /// [`DaiResolveOutcome`] as large as an answer.
 struct DaiResolveSubject {
     classification: Option<DaiResolvedClassification>,
+    local_devices: Arc<LocalDevices>,
     inner: Box<DaiResolveAnswer>,
 }
 
@@ -347,7 +524,12 @@ impl DaiResolveSubject {
     /// off. Empty then means that it matches none. Always empty for every
     /// other subject, an address declared shared included.
     async fn checks(&self) -> Vec<DaiCheckKind> {
-        self.inner.checks.iter().copied().map(Into::into).collect()
+        self.inner
+            .checks
+            .iter()
+            .copied()
+            .filter_map(DaiCheckKind::of)
+            .collect()
     }
 
     /// High or low for a device answer; null for an IP subject, an ambiguous
@@ -361,21 +543,31 @@ impl DaiResolveSubject {
         self.inner.multi_site
     }
 
-    /// At most 16 accounts, newest evidence first; null unless `withAccounts`.
-    /// For a device answer, includes the address's account bindings, the
+    /// At most 16 accounts in all, each listed once with all its sources; null
+    /// unless `withAccounts`. Accounts with a logon session open at the time or
+    /// in the window come first, the latest session start first. The others
+    /// follow by the newest evidence.
+    ///
+    /// A session that ended by a logoff counts as open until then. Any other
+    /// counts until 10 hours after its start, or until its estimated end if
+    /// that is earlier, because its logoff may have been missed; one without
+    /// an end counts for the 10 hours. Only a device answer, an evidence gap
+    /// on a device included, has accounts from sessions, those of all
+    /// endpoints the device has now. IP subjects, declared shared addresses
+    /// and ambiguous answers have none.
+    ///
+    /// For a device answer, also includes the address's account bindings, the
     /// device's account sessions and Kerberos and NTLM logons at the address
     /// while the device was bound there. Kerberos tickets in the log of a
-    /// domain controller count as logons at the address of their client. For
+    /// domain controller (`DC_KERBEROS`) count as logons at the address of
+    /// their client, by the rules that hold for `KERBEROS`. For
     /// an IP subject, includes the address's account bindings and logons at
     /// times with no device bound there. At a declared shared address,
     /// includes account bindings only. An ambiguous answer has an empty list.
     /// Logons are read over [t − 10 hours, t] for a time and [from − 10 hours,
     /// to] for a window.
     async fn accounts(&self) -> Option<Vec<DaiResolvedAccount<'_>>> {
-        self.inner
-            .accounts
-            .as_ref()
-            .map(|accounts| accounts.iter().map(DaiResolvedAccount).collect())
+        resolved_accounts(self.inner.accounts.as_ref(), &self.local_devices)
     }
 
     /// The device's other addresses over the 14 days before the time (the
@@ -501,35 +693,231 @@ enum DaiAccountEvidenceSource {
     /// A Kerberos ticket in the log of a domain controller, issued to a client
     /// at the address.
     DcKerberos,
+    /// A logon session: the account was logged on to a host of the device.
+    LogonSession,
 }
 
 /// An account associated with the resolved subject.
-struct DaiResolvedAccount<'a>(&'a review_database::DaiResolvedAccount);
+struct DaiResolvedAccount<'a> {
+    inner: &'a db::DaiResolvedAccount,
+    local_devices: &'a LocalDevices,
+}
 
 #[Object]
 impl DaiResolvedAccount<'_> {
     async fn account_id(&self) -> ID {
-        ID(self.0.account.to_string())
+        ID(self.inner.account.to_string())
     }
 
+    /// The canonical name, or the plain name of an account that exists only on
+    /// one host. Each host can have an account of that name, so a client should
+    /// show `localDevice` with it.
     async fn name(&self) -> &str {
-        &self.0.name
+        &self.inner.name
+    }
+
+    /// The id of the endpoint of the host the account exists on; null for an
+    /// account that is not local to one host.
+    async fn local_endpoint_id(&self) -> Option<ID> {
+        self.inner.local.map(|local| ID(local.endpoint.to_string()))
+    }
+
+    /// The current device of the endpoint `localEndpointId`; null if it has
+    /// none, or for an account that is not local to one host.
+    async fn local_device(&self, ctx: &Context<'_>) -> Result<Option<DaiDeviceRef>> {
+        self.local_devices.of(ctx, self.inner.local)
     }
 
     async fn kind(&self) -> DaiAccountKind {
-        self.0.kind.into()
+        self.inner.kind.into()
     }
 
+    /// The operator's decision if there is one, and otherwise whether a
+    /// privileged group of a domain has the account. Being an administrator of
+    /// the host does not count.
     async fn privileged(&self) -> bool {
-        self.0.privileged
+        self.inner.privileged
     }
 
     async fn evidence_sources(&self) -> Vec<DaiAccountEvidenceSource> {
-        self.0
+        self.inner
             .evidence_sources
             .iter()
             .copied()
             .map(Into::into)
+            .collect()
+    }
+}
+
+/// An endpoint id to resolve, at a time or over a closed window.
+#[derive(InputObject)]
+struct DaiResolveHostRequestInput {
+    /// The endpoint id. One that is not a UUID is answered with
+    /// `UNKNOWN_ENDPOINT`.
+    endpoint_id: ID,
+    /// The time; given alone, without `from` and `to`.
+    at: Option<Timestamp>,
+    /// The start of the window; given with `to` and without `at`.
+    from: Option<Timestamp>,
+    /// The end of the window, inclusive; given with `from` and without
+    /// `at`.
+    to: Option<Timestamp>,
+}
+
+impl DaiResolveHostRequestInput {
+    /// Returns the item review-database takes, `None` for an id that can name
+    /// no endpoint, or the request's error.
+    ///
+    /// The window is checked here, although review-database does so too, since
+    /// a request with such an id never gets there.
+    fn parse(self) -> Result<Option<DaiEndpointResolveItem>, DaiResolveItemFailure> {
+        let when = parse_when(self.at, self.from, self.to, "a request")?;
+        if let DaiResolveWhen::Window { from, to } = when
+            && from > to
+        {
+            return Err(DaiResolveItemError::InvertedWindow { from, to }.into());
+        }
+        let endpoint: Option<Uuid> = self.endpoint_id.trim().parse().ok();
+        Ok(endpoint.map(|endpoint| DaiEndpointResolveItem { endpoint, when }))
+    }
+}
+
+/// The outcome of one request of `daiResolveHost`.
+#[derive(Union)]
+enum DaiResolveHostOutcome {
+    Answer(DaiResolveHostAnswer),
+    Error(DaiResolveItemFailure),
+}
+
+/// The kind of an answer for an endpoint.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+enum DaiResolveHostKind {
+    /// The device that had the endpoint at the time or at the end of the
+    /// window.
+    Device,
+    /// The endpoint does not exist, belongs to another customer or has no
+    /// device, or the id is not a UUID. The answer does not tell these apart.
+    /// A client then has to choose the subject itself, for example from the
+    /// addresses in the event.
+    UnknownEndpoint,
+}
+
+/// The answer to one request, whose device is boxed so that it does not make
+/// every [`DaiResolveHostOutcome`] as large.
+struct DaiResolveHostAnswer {
+    /// `None` for an unknown endpoint.
+    device: Option<Box<DaiResolvedEndpoint>>,
+    classification: Option<DaiResolvedClassification>,
+    accounts: Option<Vec<db::DaiResolvedAccount>>,
+    local_devices: Arc<LocalDevices>,
+}
+
+/// The answer for an endpoint id. For `UNKNOWN_ENDPOINT` the lists are empty,
+/// `accounts` only with `withAccounts`, and every other field but `kind` is
+/// null.
+#[Object]
+impl DaiResolveHostAnswer {
+    async fn kind(&self) -> DaiResolveHostKind {
+        if self.device.is_some() {
+            DaiResolveHostKind::Device
+        } else {
+            DaiResolveHostKind::UnknownEndpoint
+        }
+    }
+
+    /// `dev:<device id>`, with the id of `deviceId`.
+    async fn subject_id(&self) -> Option<&str> {
+        self.device.as_ref().map(|device| device.subject.as_str())
+    }
+
+    /// The current id of the device that had the endpoint at the time or at
+    /// the end of the window: after a merge, that of the surviving device.
+    async fn device_id(&self) -> Option<ID> {
+        self.device
+            .as_ref()
+            .map(|device| ID(device.device.to_string()))
+    }
+
+    /// The representative name the device has now; null also if it has none.
+    async fn device_name(&self) -> Option<&str> {
+        self.device.as_ref()?.device_name.as_deref()
+    }
+
+    /// The token of the site where the endpoint's addresses were at the time
+    /// or in the window. Null if no site is known or there were several; a
+    /// null `site` is not the default site, which has its own token.
+    async fn site(&self) -> Option<&str> {
+        self.device.as_ref()?.site.as_deref()
+    }
+
+    /// The display name of `site`; null without a `site`, at the default site
+    /// and for a customer that is not multi-site.
+    async fn site_name(&self) -> Option<&str> {
+        self.device.as_ref()?.site_name.as_deref()
+    }
+
+    /// `HIGH`, unless it is in doubt which machine the endpoint id is of. It
+    /// is `LOW` if
+    ///
+    /// - the endpoint's key counts as duplicated at the time of the call. It
+    ///   does until 24 hours after the last event that showed two machines
+    ///   using it. After that, it is still `LOW` for a time, or a window with a
+    ///   time, in those last 24 hours; or
+    /// - one of the endpoint's identifiers has a conflict that was not
+    ///   dismissed.
+    async fn certainty(&self) -> Option<DaiCertainty> {
+        self.device.as_ref().map(|device| device.certainty.into())
+    }
+
+    /// `ENDPOINT_REPORT` alone; empty for `UNKNOWN_ENDPOINT`.
+    async fn evidence_sources(&self) -> Vec<DaiEvidenceSource> {
+        self.device
+            .iter()
+            .flat_map(|device| &device.evidence_sources)
+            .copied()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// At most 16 accounts in all, each listed once with all its sources; null
+    /// unless `withAccounts`. Accounts with a logon session open at the time or
+    /// in the window come first, the latest session start first. The others
+    /// follow by the newest evidence.
+    ///
+    /// A session that ended by a logoff counts as open until then. Any other
+    /// counts until 10 hours after its start, or until its estimated end if
+    /// that is earlier, because its logoff may have been missed; one without
+    /// an end counts for the 10 hours. The sessions are those of all endpoints
+    /// the device has now and of the endpoint asked about.
+    ///
+    /// The others are the accounts of the device's RADIUS sessions. Evidence
+    /// that only names an address is not used.
+    async fn accounts(&self) -> Option<Vec<DaiResolvedAccount<'_>>> {
+        resolved_accounts(self.accounts.as_ref(), &self.local_devices)
+    }
+
+    /// The device's reliable classification now, not at the time asked about;
+    /// set for every `DEVICE` answer, even when no value is reliable.
+    async fn classification(&self) -> Option<&DaiResolvedClassification> {
+        self.classification.as_ref()
+    }
+
+    /// The criticality the device has now, not at the time asked about. Null
+    /// for a `DEVICE` answer means that no operator set one, which is not the
+    /// same as `NORMAL`.
+    async fn criticality(&self) -> Option<DaiCriticality> {
+        self.device.as_ref()?.criticality.map(Into::into)
+    }
+
+    /// The checks the device matches now, as of their last evaluation and not
+    /// at the time asked about, in the order of `DaiCheckKind`, without those
+    /// that are off. Empty also for `UNKNOWN_ENDPOINT`.
+    async fn checks(&self) -> Vec<DaiCheckKind> {
+        self.device
+            .iter()
+            .flat_map(|device| &device.checks)
+            .copied()
+            .filter_map(DaiCheckKind::of)
             .collect()
     }
 }

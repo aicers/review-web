@@ -27,14 +27,14 @@ const ANSWER: &str = "__typename
     }
     ... on DaiResolveItemError { code message }";
 
-fn resolve(customer: u32, items: &[String], explain: bool) -> String {
+pub(super) fn resolve(customer: u32, items: &[String], explain: bool) -> String {
     format!(
         r#"{{ daiResolve(customerId: "{customer}", items: [{}], withExplanation: {explain}) {{ {ANSWER} }} }}"#,
         items.join(", ")
     )
 }
 
-fn at(addr: &str, time: i64) -> String {
+pub(super) fn at(addr: &str, time: i64) -> String {
     format!(r#"{{ ip: "{addr}", at: "{}" }}"#, rfc3339(time))
 }
 
@@ -53,7 +53,7 @@ fn window(addr: &str, from: i64, to: i64) -> String {
     )
 }
 
-fn with_sensors(item: &str, sensors: &str) -> String {
+pub(super) fn with_sensors(item: &str, sensors: &str) -> String {
     item.replacen('{', &format!("{{ sensors: {sensors},"), 1)
 }
 
@@ -286,7 +286,7 @@ fn device_of_mac(store: &Store, n: u8) -> String {
 
 /// Imports a device of `asset_id` holding `macs` with the fixed IP `addr`
 /// at `site`, and returns its id.
-fn fixed(store: &Store, asset_id: &str, macs: &[u8], site: &str, addr: &str) -> String {
+pub(super) fn fixed(store: &Store, asset_id: &str, macs: &[u8], site: &str, addr: &str) -> String {
     let outcome = store
         .import_dai_devices(
             CUSTOMER,
@@ -590,7 +590,7 @@ async fn the_ip_subject_names_the_site_only_where_the_ip_is_ambiguous_across_sit
 }
 
 /// Turns device account identification of [`CUSTOMER`] on or off.
-fn set_enabled(store: &Store, enabled: bool) {
+pub(super) fn set_enabled(store: &Store, enabled: bool) {
     let stored = store.dai_settings(CUSTOMER).unwrap();
     store
         .set_dai_settings(
@@ -878,7 +878,7 @@ pub(super) fn radius(time: i64, addr: &str, user: &str, device: Option<u8>) -> s
     }
 }
 
-const DETAILS: &str = "certainty multiSite accounts { accountId name kind privileged evidenceSources } pastIps { site ip start end }";
+const DETAILS: &str = "certainty multiSite accounts { accountId name localEndpointId localDevice { deviceId } kind privileged evidenceSources } pastIps { site ip start end }";
 
 fn detailed(items: &[String], flags: &str) -> String {
     format!(
@@ -887,15 +887,17 @@ fn detailed(items: &[String], flags: &str) -> String {
     )
 }
 
-fn expected_accounts(accounts: &[review_database::DaiResolvedAccount]) -> Value {
+pub(super) fn expected_accounts(accounts: &[review_database::DaiResolvedAccount]) -> Value {
     use review_database::{DaiAccountEvidenceSource as Source, DaiAccountKind as Kind};
     json!(accounts.iter().map(|row| json!({
         "accountId": row.account.to_string(), "name": row.name,
+        "localEndpointId": row.local.map(|local| local.endpoint.to_string()),
+        "localDevice": row.local.and_then(|local| local.device).map(|device| json!({ "deviceId": device.to_string() })),
         "kind": match row.kind { Kind::User => "USER", Kind::Service => "SERVICE", Kind::Machine => "MACHINE" },
         "privileged": row.privileged,
         "evidenceSources": row.evidence_sources.iter().map(|s| match s {
             Source::RadiusSession => "RADIUS_SESSION", Source::Kerberos => "KERBEROS", Source::Ntlm => "NTLM",
-            Source::DcKerberos => "DC_KERBEROS",
+            Source::DcKerberos => "DC_KERBEROS", Source::LogonSession => "LOGON_SESSION",
         }).collect::<Vec<_>>(),
     })).collect::<Vec<_>>())
 }
