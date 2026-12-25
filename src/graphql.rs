@@ -10,6 +10,7 @@ mod logging_tests;
 
 mod category;
 mod cert;
+mod channel;
 mod cluster;
 mod clustering_model_type;
 mod config_revision;
@@ -283,6 +284,7 @@ struct SubQueryOneA(
 #[derive(MergedObject, Default)]
 struct SubQueryOneB(
     customer_network::CustomerNetworkQuery,
+    channel::ChannelQuery,
     network_list::NetworkListQuery,
     indicator::IndicatorQuery,
     ip_location::IpLocationQuery,
@@ -349,6 +351,7 @@ struct SubMutationOneA(
 #[derive(MergedObject, Default)]
 struct SubMutationOneB(
     customer_network::CustomerNetworkMutation,
+    channel::ChannelMutation,
     network_list::NetworkListMutation,
     indicator::IndicatorMutation,
     model::ModelMutation,

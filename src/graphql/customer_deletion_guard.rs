@@ -3,10 +3,12 @@
 //! From the first write of a customer's deletion job until every result of it
 //! is `Succeeded`, also while the deletion is stopped, the writes that would
 //! change what it works from are refused with `CUSTOMER_DELETION_IN_PROGRESS`:
-//! those of the customer's nodes, services, time series generation policies,
-//! models and training definitions, and any node write that takes a host name
-//! saved in the job. A retry rebuilds its targets from those saved names, so a
-//! name another node took in the meantime would have that node's data deleted.
+//! those of the customer's nodes, services, channels, time series generation
+//! policies, models and training definitions, and any node write that takes a
+//! host name saved in the job. A retry rebuilds its targets from those saved
+//! names, so a name another node took in the meantime would have that node's
+//! data deleted. A channel written after the deletion removed the customer's
+//! channels would outlive the customer's data.
 //!
 //! The check is a read before the resolver's write, not one transaction with
 //! it. The deletion's own stages write through the store and the deployer,
@@ -96,8 +98,8 @@ pub(super) fn check_customers(
         {
             return Err(in_progress(format!(
                 "the data of customer {customer_id} is being deleted; its nodes, services, \
-                 time series generation policies, models and training definitions cannot \
-                 change until the deletion completes"
+                 channels, time series generation policies, models and training definitions \
+                 cannot change until the deletion completes"
             )));
         }
     }

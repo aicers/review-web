@@ -666,7 +666,7 @@ fn active_query_refusal(refusal: review_database::DaiActiveQueryError) -> async_
 }
 
 /// Returns the error with `message` and the `extensions.code` `code`.
-fn coded(message: String, code: &'static str) -> async_graphql::Error {
+pub(super) fn coded(message: String, code: &'static str) -> async_graphql::Error {
     async_graphql::Error::new(message).extend_with(|_, extensions| {
         extensions.set("code", code);
     })
@@ -727,7 +727,7 @@ fn site_change_breaks_policy(message: String, policies: &[(u32, String)]) -> asy
 }
 
 /// Returns the object value of `fields`.
-fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+pub(super) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(
         fields
             .into_iter()
