@@ -136,8 +136,10 @@ impl CustomerDataDeletionMutation {
                 async_graphql::Error::new(message).extend_with(|_, extensions| {
                     extensions.set("code", CUSTOMER_DATA_ALREADY_DELETED);
                 })
+            } else if let Some(GiveUpError(message)) = error.downcast_ref() {
+                async_graphql::Error::new(*message)
             } else {
-                async_graphql::Error::new(format!("{error:#}"))
+                store_failure("cannot start customer data deletion", &error)
             }
         })
     }

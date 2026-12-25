@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 use super::{
     customer_access::derive_customer_id_from_hostname, engine_document::EngineDocument,
-    node::listed_rows, time_series_generation::giganto_name, training::TrainingDocument,
+    node::listed_rows, store_failure::store_failure, time_series_generation::giganto_name,
+    training::TrainingDocument,
 };
 use crate::customer_data_deletion::data_store_server_name;
 
@@ -90,7 +91,9 @@ pub(super) fn check_customers(
     customer_ids: impl IntoIterator<Item = u32>,
 ) -> Result<()> {
     for customer_id in customer_ids {
-        if customer_deletion_in_progress(store, customer_id).map_err(|e| format!("{e:#}"))? {
+        if customer_deletion_in_progress(store, customer_id)
+            .map_err(|e| store_failure("cannot check for a customer data deletion", &e))?
+        {
             return Err(in_progress(format!(
                 "the data of customer {customer_id} is being deleted; its nodes, services, \
                  time series generation policies, models and training definitions cannot \
@@ -127,7 +130,7 @@ pub(super) fn check_hostnames<'a>(
         .customer_data_deletion_map()
         .iter(Direction::Forward, None)
     {
-        let job = job.map_err(|e| format!("reading the customer deletion jobs: {e:#}"))?;
+        let job = job.map_err(|e| store_failure("reading the customer deletion jobs", &e))?;
         if !unfinished(&job) {
             continue;
         }

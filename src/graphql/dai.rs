@@ -73,6 +73,7 @@ pub(super) use self::unechoed::UnechoedCriticalityExtension;
 use super::customer_access::check_customer_membership;
 use super::customer_deletion_guard;
 use super::customer_network::{parse_customer_id, stale_revision, stale_version};
+use super::store_failure::store_failure;
 use crate::graphql::timestamp::Timestamp;
 
 /// The `extensions.code` of a time series generation policy refused because
@@ -536,8 +537,8 @@ where
         .map_err(|e| format!("{field} {id:?} is not a device id: {e}").into())
 }
 
-/// Maps a refusal of a DAI write or read to the error a resolver returns,
-/// passing every other error through with its context.
+/// Maps a refusal of a DAI write or read to the error a resolver returns, and
+/// every other error to the fixed text of [`store_failure`], which logs it.
 fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     let error = match error.downcast::<review_database::DaiActiveQueryError>() {
         Ok(refusal) => return active_query_refusal(refusal),
@@ -620,7 +621,7 @@ fn dai_refusal(error: anyhow::Error) -> async_graphql::Error {
     };
     match error.downcast::<DaiResolveError>() {
         Ok(refusal) => refusal.to_string().into(),
-        Err(error) => format!("{error:#}").into(),
+        Err(error) => store_failure("cannot complete a DAI read or write", &error),
     }
 }
 

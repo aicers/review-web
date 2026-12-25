@@ -34,6 +34,7 @@ use crate::backend::{
 };
 use crate::graphql::customer_access::check_customer_membership;
 use crate::graphql::customer_deletion_guard::unfinished;
+use crate::graphql::store_failure::store_failure;
 use crate::graphql::{
     Role, RoleGuard, get_store, hex, signature::SignatureSource, timestamp::Timestamp,
 };
@@ -513,7 +514,8 @@ impl EndpointRulePackMutation {
 }
 
 /// Converts a refused signed-pack record into the error it crosses GraphQL
-/// with.
+/// with, and any other error into the fixed text of [`store_failure`], which
+/// logs it.
 fn marker_error(store: &Store, customer_id: u32, error: &anyhow::Error) -> async_graphql::Error {
     match error.downcast_ref::<database::EndpointPackError>() {
         Some(database::EndpointPackError::PackNotFound { .. }) => {
@@ -536,7 +538,10 @@ fn marker_error(store: &Store, customer_id: u32, error: &anyhow::Error) -> async
             };
             graphql_error(refusal.into())
         }
-        _ => async_graphql::Error::new(format!("{error:#}")),
+        Some(database::EndpointPackError::HashMismatch) => {
+            async_graphql::Error::new(format!("{error:#}"))
+        }
+        None => store_failure("cannot record the signed endpoint rule pack", error),
     }
 }
 

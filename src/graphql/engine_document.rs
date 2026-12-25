@@ -31,6 +31,7 @@ use super::{
     customer_access::{customer_source_names, model_by_name},
     model::TIMESERIES_KIND,
     refusal::{RefusalCode, refusal},
+    store_failure::store_failure,
     time_series_generation::{
         check_policy_sources, policy_id, stored_policies, time_series_type_of, trained_shape,
     },
@@ -369,9 +370,12 @@ impl EngineDocument {
             if model.kind == TIMESERIES_KIND {
                 let shape =
                     trained_shape(store, &model.name, &model.trained_sources).map_err(|e| {
-                        format!(
-                            "cannot read the sources model {:?} was trained on: {e:#}",
-                            model.name
+                        store_failure(
+                            format_args!(
+                                "cannot read the sources model {:?} was trained on",
+                                model.name
+                            ),
+                            &e,
                         )
                     })?;
                 let refused = check_policy_sources(
@@ -383,7 +387,7 @@ impl EngineDocument {
                     None,
                     &detector.data_store.server_name,
                 )
-                .map_err(|e| format!("cannot read time series generation policies: {e:#}"))?;
+                .map_err(|e| store_failure("cannot read time series generation policies", &e))?;
                 if let Some(refused) = refused {
                     let id = detector.id;
                     return Err(refused
@@ -572,8 +576,12 @@ fn check_source_scope(
     Ok(())
 }
 
-/// Locates a shared scope refusal inside its detector and retains its id.
+/// Locates a shared scope refusal inside its detector and retains its id. An
+/// error with no extensions is no refusal, and is returned as it is.
 fn with_detector_path(error: async_graphql::Error, index: usize, id: i32) -> async_graphql::Error {
+    if error.extensions.is_none() {
+        return error;
+    }
     let field = error
         .extensions
         .as_ref()
@@ -751,7 +759,7 @@ fn check_label_columns(
         if let Some(db) = entry.get(DB).and_then(toml::Value::as_str)
             && label_dbs
                 .get(db)
-                .map_err(|e| format!("cannot read label DB {db:?}: {e:#}"))?
+                .map_err(|e| store_failure(format_args!("cannot read label DB {db:?}"), &e))?
                 .is_none()
         {
             return Err(detector_refusal(
@@ -806,7 +814,12 @@ fn check_source_sensors(
             match policy_id(key) {
                 Some(id) => map
                     .get_by_id(id)
-                    .map_err(|e| format!("cannot read time series generation policy {id}: {e:#}"))?
+                    .map_err(|e| {
+                        store_failure(
+                            format_args!("cannot read time series generation policy {id}"),
+                            &e,
+                        )
+                    })?
                     .map(|policy| policy.sensors),
                 None => None,
             }

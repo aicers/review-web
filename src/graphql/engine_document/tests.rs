@@ -3,7 +3,9 @@ use serde_json::Value;
 
 use super::*;
 use crate::graphql::{
+    logging_test_support::CapturedEvents,
     model_test_support::{TestModel, http_url, insert_engine_node, insert_label_db},
+    store_failure::test_support::{answered, assert_fixed_answer, assert_store_failure},
     time_series_generation_test_support::{
         OWN_ADDRESS, POLICY_CUSTOMER, PolicyFixture, PolicyShape, generator_config,
         insert_assigned_policy_of, insert_generator_node_with, insert_internal_network,
@@ -11,6 +13,9 @@ use crate::graphql::{
     },
     training_test_support::HTTP_URL_CSV,
 };
+
+/// The name of the policy table in review-database.
+const POLICIES_TABLE: &str = "time series generation policy";
 
 const VALID: &str = r#"
 cpus = 4
@@ -868,6 +873,12 @@ fn a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error()
     const NODES_TABLE: &str = "nodes";
     const BROKEN_HOST: &str = "gen-broken.example.com";
 
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error",
+    ) {
+        return;
+    }
     let Detectors { policies, instance } = Detectors::new();
     let generator = insert_generator_node_with(
         &policies.store,
@@ -882,15 +893,124 @@ fn a_timeseries_detector_whose_source_cannot_be_read_is_refused_with_the_error()
         policies: policies.with_undecodable_row(NODES_TABLE, BROKEN_HOST),
         instance,
     };
+    let (events, _guard) = CapturedEvents::start();
     let error = f
         .check(&f.document(TIMESERIES_MODEL, &[source.to_string()], ""))
         .expect_err("a source that cannot be read refuses the document");
-    assert!(
-        error
-            .message
-            .starts_with("cannot read time series generation policies: "),
-        "{}",
-        error.message
+    assert_store_failure(
+        &answered(error),
+        &events,
+        "cannot read time series generation policies",
+    );
+}
+
+/// The check reads every policy before it gets to the sources of the model,
+/// but only the read of those looks a policy up by its ID, in the index of
+/// the table, which is kept under the empty key.
+#[test]
+fn a_trained_source_that_cannot_be_read_fails_the_check() {
+    const INDEX_KEY: &str = "";
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_trained_source_that_cannot_be_read_fails_the_check",
+    ) {
+        return;
+    }
+    let Detectors { policies, instance } = Detectors::new();
+    let source = policies.assigned[0].to_string();
+    let f = Detectors {
+        policies: policies.with_undecodable_row(POLICIES_TABLE, INDEX_KEY),
+        instance,
+    };
+    let (events, _guard) = CapturedEvents::start();
+    let error = f
+        .check(&f.document(TIMESERIES_MODEL, &[source], ""))
+        .expect_err("a trained source that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        &format!("cannot read the sources model {TIMESERIES_MODEL:?} was trained on"),
+    );
+}
+
+/// The check of a whole document reads the same policies before it gets to
+/// `source_sensors`, so this calls the check of that key by itself.
+#[test]
+fn a_policy_that_cannot_be_read_fails_the_source_sensors_check() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_policy_that_cannot_be_read_fails_the_source_sensors_check",
+    ) {
+        return;
+    }
+    let f = TlsDetectors::new();
+    let source = &f.typed[0];
+    let line = TlsDetectors::source_sensors(&[(source.as_str(), f.sensors[0].as_slice())]);
+    let text = f.document(TLS_MODEL, std::slice::from_ref(source), &line);
+    let document = EngineDocument::parse_and_validate(&text).unwrap();
+    let policies = f
+        .detectors
+        .policies
+        .with_undecodable_row(POLICIES_TABLE, "tls-1");
+    let model = model_by_name(&policies.store, TLS_MODEL).unwrap().unwrap();
+    let (events, _guard) = CapturedEvents::start();
+    let error = check_source_sensors(&policies.store, 0, &document.detectors[0], &model)
+        .expect_err("a policy that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        &format!("cannot read time series generation policy {source}"),
+    );
+}
+
+#[test]
+fn a_label_db_that_cannot_be_read_fails_the_check() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "a_label_db_that_cannot_be_read_fails_the_check",
+    ) {
+        return;
+    }
+    let Detectors { policies, instance } = sections_fixture();
+    let f = Detectors {
+        policies: policies.with_undecodable_row("label database", LABEL_DB),
+        instance,
+    };
+    let (events, _guard) = CapturedEvents::start();
+    let error = f
+        .check(&f.with_sections(URL_MODEL, &label_db_match(&column("[0]", ""))))
+        .expect_err("a label DB that cannot be read fails the check");
+    assert_store_failure(
+        &answered(error),
+        &events,
+        &format!("cannot read label DB {LABEL_DB:?}"),
+    );
+}
+
+#[test]
+fn a_detector_path_is_added_to_a_refusal_only() {
+    let failure = store_failure("cannot read a policy", &anyhow::anyhow!("cause"));
+    assert_fixed_answer(&answered(with_detector_path(failure, 0, 7)));
+
+    let refused = with_detector_path(
+        refusal(
+            RefusalCode::SourceNotAllowed,
+            "refused",
+            "endpoint_scope",
+            "x",
+        ),
+        0,
+        7,
+    );
+    assert_eq!(
+        parts(&refused),
+        (
+            "SOURCE_NOT_ALLOWED".to_string(),
+            "detectors[0].endpoint_scope".to_string(),
+            "x".to_string(),
+            7.into()
+        )
     );
 }
 
