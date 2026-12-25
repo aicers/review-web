@@ -192,15 +192,6 @@ impl From<database::Network> for Network {
     }
 }
 
-pub(super) fn id_args_into_uints(ids: &[ID]) -> Result<Vec<u32>> {
-    ids.iter()
-        .map(|id| {
-            let id = id.as_str().parse::<u32>().map_err(|_| "invalid ID")?;
-            Ok::<_, async_graphql::Error>(id)
-        })
-        .collect::<Result<Vec<_>, _>>()
-}
-
 struct NetworkTotalCount;
 
 #[Object]

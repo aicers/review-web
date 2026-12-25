@@ -1,19 +1,8 @@
-pub(super) mod response;
-
 use async_graphql::{Enum, InputObject};
 use review_database as database;
 use serde::Deserialize;
 
-use super::{
-    Role, RoleGuard,
-    filter::{DetectionModel, RawEventKind},
-};
-
-#[derive(Default)]
-pub(super) struct TriageResponseQuery;
-
-#[derive(Default)]
-pub(super) struct TriageResponseMutation;
+use super::filter::{DetectionModel, RawEventKind};
 
 #[derive(Clone, Copy, Enum, Eq, PartialEq, Deserialize)]
 #[graphql(remote = "database::ValueKind")]

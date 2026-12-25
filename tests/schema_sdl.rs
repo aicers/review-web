@@ -2245,3 +2245,23 @@ fn dai_name_sources_have_exactly_the_ranked_values() {
         ]
     );
 }
+
+/// Triage responses and event tags are gone, and the features named like them stay.
+#[test]
+fn triage_responses_and_event_tags_are_removed() {
+    let sdl = rendered_sdl();
+    for removed in ["triageResponse", "TriageResponse", "eventTag", "EventTag"] {
+        assert!(!sdl.contains(removed), "{removed} is still in the schema");
+    }
+    for kept in [
+        "\ninput SearchFilterInput {\n\ttime: OutlierTimeRange\n\tdistance: OutlierDistanceRange\n}\n",
+        "\ntype Tag {\n",
+        "\tworkflowTagList: [Tag!]!\n",
+        "\tinsertWorkflowTag(name: String!): ID!\n",
+        "\tremoveWorkflowTag(id: ID!): String\n",
+        "\tupdateWorkflowTag(id: ID!, old: String!, new: String!): Boolean!\n",
+        "\ninput EventTriagePolicyInput {\n",
+    ] {
+        assert!(sdl.contains(kept), "{kept} is missing from the schema");
+    }
+}

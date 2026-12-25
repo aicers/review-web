@@ -96,7 +96,7 @@ pub(crate) fn check_hostnames_access(ctx: &Context<'_>, hostnames: &[String]) ->
 /// The map includes only active profiles (excluding drafts).
 ///
 /// This helper exists primarily for performance: callers that need to
-/// resolve many sensors/hostnames (e.g., while iterating triage responses)
+/// resolve many sensors/hostnames (e.g., while iterating traffic filter rules)
 /// can build this map once and then do O(1) lookups instead of repeatedly
 /// scanning the node map.
 ///
@@ -116,24 +116,6 @@ pub(crate) fn hostname_customer_id_map(store: &Store) -> Result<HashMap<String, 
     }
 
     Ok(hostname_map)
-}
-
-/// Extracts the sensor hostname from a `TriageResponse` key.
-///
-/// The key is a composite of `sensor_bytes + 8_byte_timestamp`. This
-/// function strips the trailing 8 bytes and interprets the rest as UTF-8.
-///
-/// # Errors
-///
-/// Returns an error if the key is too short or contains invalid UTF-8.
-pub(crate) fn sensor_from_key(key: &[u8]) -> Result<String> {
-    const TIMESTAMP_LEN: usize = 8;
-    if key.len() <= TIMESTAMP_LEN {
-        return Err("TriageResponse key too short to extract sensor".into());
-    }
-    std::str::from_utf8(&key[..key.len() - TIMESTAMP_LEN])
-        .map(str::to_owned)
-        .map_err(|_| "TriageResponse key contains invalid UTF-8 sensor".into())
 }
 
 #[cfg(test)]
@@ -435,19 +417,5 @@ mod tests {
             "unexpected errors: {:?}",
             response.errors
         );
-    }
-
-    #[test]
-    fn test_sensor_from_key_valid() {
-        // "sensor1" = [115, 101, 110, 115, 111, 114, 49]
-        // + 8 bytes timestamp
-        let key = b"sensor1\x17\x43\xB8\xA0\x91\x4B\xDD\xB2";
-        assert_eq!(sensor_from_key(key).unwrap(), "sensor1".to_string());
-    }
-
-    #[test]
-    fn test_sensor_from_key_too_short() {
-        let key = b"\x01\x02\x03\x04\x05\x06\x07\x08";
-        assert!(sensor_from_key(key).is_err());
     }
 }

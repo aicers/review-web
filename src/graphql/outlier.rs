@@ -8,7 +8,7 @@ use async_graphql::{
     types::ID,
 };
 use bincode::Options;
-use review_database::{IndexedTable, OutlierInfo, TriageResponse, UniqueKey, event::Direction};
+use review_database::{OutlierInfo, UniqueKey, event::Direction};
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -98,8 +98,6 @@ pub struct OutlierDistanceRange {
 pub struct SearchFilterInput {
     pub time: Option<OutlierTimeRange>,
     distance: Option<OutlierDistanceRange>,
-    tag: Option<String>,
-    remark: Option<String>,
 }
 
 #[Object]
@@ -573,35 +571,14 @@ pub(crate) fn datetime_from_ts_nano(time: i64) -> Option<jiff::Timestamp> {
 fn check_filter_to_ranked_outlier(
     node: &OutlierInfo,
     filter: Option<&SearchFilterInput>,
-    tag_id_list: Option<&Vec<u32>>,
     time_range: Option<(Option<i64>, Option<i64>)>,
-    remarks_map: &IndexedTable<'_, TriageResponse>,
-) -> Result<bool> {
+) -> bool {
     if let Some(filter) = filter {
-        if filter.remark.is_some() || tag_id_list.is_some() {
-            if let Some(value) = remarks_map.get(
-                &node.sensor,
-                &review_database::timestamp::from_i64_nanos(node.id)?,
-            )? {
-                if let Some(remark) = &filter.remark
-                    && !value.remarks.contains(remark)
-                {
-                    return Ok(false);
-                }
-                if let Some(tag_ids) = &tag_id_list
-                    && !tag_ids.iter().any(|tag| value.tag_ids().contains(tag))
-                {
-                    return Ok(false);
-                }
-            } else {
-                return Ok(false);
-            }
-        }
         if let Some((start, end)) = time_range
             && (start.is_some_and(|start| node.timestamp < start)
                 || end.is_some_and(|end| node.timestamp > end))
         {
-            return Ok(false);
+            return false;
         }
 
         if let Some(distance) = &filter.distance
@@ -609,17 +586,17 @@ fn check_filter_to_ranked_outlier(
         {
             if let Some(end) = distance.end {
                 if node.distance < start || node.distance > end {
-                    return Ok(false);
+                    return false;
                 }
             } else if node.distance < start {
-                return Ok(false);
+                return false;
             }
         }
     }
-    Ok(true)
+    true
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 async fn load_ranked_outliers_with_filter(
     ctx: &Context<'_>,
     model_id: u32,
@@ -646,9 +623,6 @@ async fn load_ranked_outliers_with_filter(
     let store = crate::graphql::get_store(ctx)?;
     let table = training_result::outlier_map(&store, previous);
 
-    let remarks_map = store.triage_response_map();
-    let tags_map = store.event_tag_set()?;
-
     let mut has_more = false;
     let mut nodes = vec![];
     let additional = RankedOutlierTotalCount {
@@ -656,29 +630,6 @@ async fn load_ranked_outliers_with_filter(
         timestamp,
         check_saved: false,
         previous,
-    };
-
-    let tag_id_list = if let Some(filter) = &filter {
-        if let Some(pattern) = &filter.tag {
-            let tag_ids = tags_map
-                .tags()
-                .filter_map(|tag| {
-                    if tag.name.contains(pattern) {
-                        Some(tag.id)
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
-            if tag_ids.is_empty() {
-                return Ok(Connection::with_additional_fields(false, false, additional));
-            }
-            Some(tag_ids)
-        } else {
-            None
-        }
-    } else {
-        None
     };
 
     let mut ranked_outlier_iter = table.get(model_id, timestamp, direction, from);
@@ -693,13 +644,7 @@ async fn load_ranked_outliers_with_filter(
             if from != key {
                 return Err(anyhow!("invalid cursor").into());
             }
-        } else if check_filter_to_ranked_outlier(
-            &node,
-            filter.as_ref(),
-            tag_id_list.as_ref(),
-            time_range,
-            &remarks_map,
-        )? {
+        } else if check_filter_to_ranked_outlier(&node, filter.as_ref(), time_range) {
             nodes.push((OpaqueCursor(key), node));
         }
     }
@@ -708,13 +653,7 @@ async fn load_ranked_outliers_with_filter(
         let node = res?;
         let key = node.unique_key();
 
-        if check_filter_to_ranked_outlier(
-            &node,
-            filter.as_ref(),
-            tag_id_list.as_ref(),
-            time_range,
-            &remarks_map,
-        )? {
+        if check_filter_to_ranked_outlier(&node, filter.as_ref(), time_range) {
             if nodes.len() >= count {
                 has_more = true;
                 break;
@@ -798,11 +737,9 @@ mod tests {
             ));
         }
         for bound in ["start", "end"] {
-            for tag in ["", ", tag: \"no matching tag\""] {
-                queries.push(format!(
-                    "{{rankedOutliers(modelId: 3, filter: {{time: {{{bound}: \"{time}\"}}{tag}}}) {{nodes {{id}}}}}}"
-                ));
-            }
+            queries.push(format!(
+                "{{rankedOutliers(modelId: 3, filter: {{time: {{{bound}: \"{time}\"}}}}) {{nodes {{id}}}}}}"
+            ));
         }
         queries
     }
@@ -1243,5 +1180,100 @@ mod tests {
                 { "id": "10", "saved": true },
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn ranked_outliers_search_by_time_and_distance() {
+        let schema = schema_with_models_through(3).await;
+        let base = nanos("2025-01-01T00:00:00Z".parse().unwrap());
+        {
+            let store = schema.store();
+            // Each batch has the distances 0 to 4. An id is its batch's
+            // number followed by its distance.
+            for batch in 1..=3 {
+                for mut outlier in samples(3, base + batch, 0, 5) {
+                    outlier.id += batch * 10;
+                    store.outlier_map().insert(&outlier).unwrap();
+                }
+            }
+        }
+        let time = "time: {start: \"2025-01-01T00:00:00.000000002Z\", \
+                    end: \"2025-01-01T00:00:00.000000003Z\"}";
+        let distance = "distance: {start: 1.0, end: 3.0}";
+        for (filter, expected) in [
+            (
+                time.to_string(),
+                &["20", "21", "22", "23", "24", "30", "31", "32", "33", "34"][..],
+            ),
+            (
+                distance.to_string(),
+                &["11", "12", "13", "21", "22", "23", "31", "32", "33"][..],
+            ),
+            (
+                format!("{time}, {distance}"),
+                &["21", "22", "23", "31", "32", "33"][..],
+            ),
+            (
+                "distance: {start: 4.0}".to_string(),
+                &["14", "24", "34"][..],
+            ),
+        ] {
+            // Each direction starts at its own end of the matches and follows
+            // the cursors until no page is left.
+            for (count, cursor, more, edge) in [
+                ("first", "after", "hasNextPage", "endCursor"),
+                ("last", "before", "hasPreviousPage", "startCursor"),
+            ] {
+                let mut pages: Vec<Vec<String>> = Vec::new();
+                let mut position = String::new();
+                loop {
+                    let query = format!(
+                        "{{ rankedOutliers(modelId: 3, filter: {{{filter}}}, {count}: 2{position}) {{
+                            totalCount nodes {{ id }} pageInfo {{ {more} {edge} }} }} }}"
+                    );
+                    let response = schema.execute_as_system_admin(&query).await;
+                    assert!(response.errors.is_empty(), "{query}: {response:?}");
+                    let json = response.data.into_json().unwrap();
+                    let connection = &json["rankedOutliers"];
+                    // The total counts the model's outliers, not the matches.
+                    assert_eq!(connection["totalCount"], "15", "{query}");
+                    pages.push(
+                        connection["nodes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|node| node["id"].as_str().unwrap().to_string())
+                            .collect(),
+                    );
+                    if connection["pageInfo"][more] == false {
+                        break;
+                    }
+                    let edge = connection["pageInfo"][edge].as_str().unwrap();
+                    position = format!(", {cursor}: \"{edge}\"");
+                }
+                assert_eq!(pages.len(), expected.len().div_ceil(2), "{filter}, {count}");
+                if count == "last" {
+                    pages.reverse();
+                }
+                assert_eq!(pages.concat(), expected, "{filter}, {count}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ranked_outlier_search_refuses_the_removed_fields() {
+        let schema = schema_with_models_through(3).await;
+        for field in ["tag", "remark"] {
+            let query = format!(
+                "{{rankedOutliers(modelId: 3, filter: {{{field}: \"a\"}}) {{nodes {{id}}}}}}"
+            );
+            let response = schema.execute_as_system_admin(&query).await;
+            assert!(
+                response.errors.iter().any(|error| error
+                    .message
+                    .contains(&format!("unknown field \"{field}\""))),
+                "{query}: {response:?}"
+            );
+        }
     }
 }
