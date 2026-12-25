@@ -660,6 +660,36 @@ async fn an_account_logged_on_comes_first_with_all_its_sources() {
 }
 
 #[tokio::test]
+async fn an_account_with_a_logon_and_a_radius_session_is_listed_once_with_both() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = office(&schema);
+    let start = agent.start;
+    let t = |minutes: i64| start + minutes * MINUTE;
+    {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(t(1), DESK, 9),
+                radius(t(4), DESK, "alice@corp.example", Some(9)),
+            ],
+        );
+        apply_all(&store);
+        join(&store, 1, 9, t(2));
+        log_on(&store, [Logon::windows(1, 1, t(2))], t(6));
+    }
+    assert_eq!(both(&schema, t(6), t(8)).await, [ALICE]);
+    let of_host = answer(&schema, 1, time(t(6)), t(8)).await;
+    let sources = of_host["accounts"][0]["evidenceSources"]
+        .as_array()
+        .unwrap();
+    assert_eq!(sources.len(), 2, "{sources:?}");
+    for source in ["LOGON_SESSION", "RADIUS_SESSION"] {
+        assert!(sources.contains(&json!(source)), "{sources:?}");
+    }
+}
+
+#[tokio::test]
 async fn local_accounts_of_one_name_are_told_apart_and_their_devices_read_only_if_selected() {
     let schema = TestSchema::new().await;
     let (start, device) = desk(&schema);
