@@ -12,7 +12,7 @@ use super::endpoints::{controller, office, ticket};
 use super::logons::record;
 use super::{
     CUSTOMER, DAY, HOUR, MINUTE, NS, ack, apply_all, data_at, default_site, refused, rfc3339,
-    wall_clock,
+    sensor, wall_clock,
 };
 use crate::graphql::TestSchema;
 
@@ -235,6 +235,82 @@ async fn what_endpoints_report_makes_no_range_a_candidate() {
         json!({
             "daiRangeCandidates": [candidate("192.168.3.0/24"), candidate("192.168.4.0/24")],
             "daiCollectionStatus": { "candidateRanges": "2" },
+        })
+    );
+}
+
+/// The store gives what sensors and endpoints tell of a range as one, so the
+/// part of the sensors cannot be told. If a release of it gives them apart, the
+/// comparison of the two candidates here fails, and `sensor_candidates` can
+/// decide by the sensors alone.
+#[tokio::test]
+async fn a_range_that_sensors_and_endpoints_saw_covers_both() {
+    let schema = TestSchema::new().await;
+    let (agent, site) = office(&schema);
+    // At noon, so that each ticket is of a date of its own.
+    let first = agent.at(0) - agent.at(0).rem_euclid(DAY) + DAY + 12 * HOUR;
+    let now = first + 4 * DAY;
+    let dates = date_of(first)..date_of(now);
+    // One sensor saw the first range on three dates, three sensors saw the
+    // second on one, and endpoints told of both on the same three dates.
+    let three_dates = "192.168.1.0/24";
+    let three_sensors = "192.168.2.0/24";
+    // A sensor saw this one on three dates, and an endpoint on the one before.
+    let earlier = "192.168.3.0/24";
+    {
+        let store = schema.store();
+        controller(&store, CUSTOMER, 1, first, "corp.example");
+        record(&store, [ticket(1, first, "alice", "192.168.3.9")], first);
+        for day in 1..4 {
+            let time = first + day * DAY;
+            let clients = ["192.168.1.9", "192.168.2.9"];
+            let tickets = clients.map(|client| ticket(1, time, "alice", client));
+            record(&store, tickets, time);
+        }
+        let middle = dates.start + 2;
+        for date in dates.start + 1..dates.end {
+            let blocks = [three_dates, earlier, three_sensors];
+            let count = if date == middle { 3 } else { 2 };
+            range_day(&store, &agent.sensor, CUSTOMER, date, &blocks[..count], now);
+        }
+        for host in ["second", "third"] {
+            let sensor = sensor(&store, host, CUSTOMER);
+            range_day(&store, &sensor, CUSTOMER, middle, &[three_sensors], now);
+        }
+        let stored = store.dai_range_candidates(CUSTOMER, now).unwrap();
+        let find = |range: &str| {
+            let mut found = stored.iter().filter(|c| c.range.to_string() == range);
+            found.next().unwrap().clone()
+        };
+        let mut other = find(three_sensors);
+        other.range = find(three_dates).range;
+        assert_eq!(other, find(three_dates));
+    }
+    let query = format!(
+        r#"{{
+            daiRangeCandidates(customerId: "{CUSTOMER}") {{
+                range seenAddrs values {{ evidence count }} firstDate lastDate sites
+            }}
+            daiCollectionStatus(customerId: "{CUSTOMER}") {{ candidateRanges }}
+        }}"#
+    );
+    let candidate = |range: &str, first_date: i32| {
+        json!({
+            "range": range, "seenAddrs": "5",
+            "values": [{ "evidence": "SENSOR", "count": "3" }],
+            "firstDate": date_text(first_date), "lastDate": date_text(dates.end - 1),
+            "sites": [site],
+        })
+    };
+    assert_eq!(
+        data_at(&schema, &query, now).await,
+        json!({
+            "daiRangeCandidates": [
+                candidate(three_dates, dates.start + 1),
+                candidate(three_sensors, dates.start + 1),
+                candidate(earlier, dates.start),
+            ],
+            "daiCollectionStatus": { "candidateRanges": "3" },
         })
     );
 }
