@@ -732,6 +732,74 @@ async fn rules_changed_after_a_move_was_stored_wait_and_are_refused() {
     assert_eq!(fixture.sent(), [empty_list(HOST_A)]);
 }
 
+#[tokio::test]
+async fn a_list_requested_while_a_node_moves_waits_and_holds_no_rules_of_the_new_customer() {
+    const LIST: &str = "{ trafficFilterList { rules } }";
+    const OLD_RULES: &str = r#"{trafficFilterList: [{rules: ["10.0.0.0/8\t-\t-"]}]}"#;
+    const NEW_RULES: &str = r#"{trafficFilterList: [{rules: ["192.168.0.0/16\t-\t-"]}]}"#;
+    let (fixture, pause) = Fixture::paused().await;
+    let id = fixture.put(
+        "a",
+        Some(profile(7, HOST_A)),
+        Some(profile(8, HOST_A)),
+        vec![sensor()],
+    );
+    fixture.add_rules(&[HOST_A]);
+
+    let list_host = format!("{{ trafficFilterList(hostFqdns: [\"{HOST_A}\"]) {{ rules }} }}");
+    let apply = apply_rules(&[HOST_A]);
+    let insert = insert_rule(HOST_A, "192.168.0.0/16");
+    // The sending of customer 7 holds the lock. The move, the new rule of
+    // customer 8 and the lists wait for it, in this order.
+    let (applied, moved, inserted, host_of_old, all_of_old, all_of_new, ()) = tokio::join!(
+        fixture.execute(&apply, Some(&[7])),
+        async {
+            pause.entered.notified().await;
+            fixture.apply("applyNode", id).await
+        },
+        async {
+            fixture.wait_for_lock_users(2).await;
+            fixture.execute(&insert, Some(&[8])).await
+        },
+        async {
+            fixture.wait_for_lock_users(3).await;
+            fixture.execute(&list_host, Some(&[7])).await
+        },
+        async {
+            fixture.wait_for_lock_users(4).await;
+            fixture.execute(LIST, Some(&[7])).await
+        },
+        async {
+            fixture.wait_for_lock_users(5).await;
+            fixture.execute(LIST, Some(&[8])).await
+        },
+        async {
+            fixture.wait_for_lock_users(6).await;
+            // The host is still customer 7's while the lists wait. A caller
+            // without a limit doesn't wait.
+            assert_eq!(
+                stored_node(&fixture.schema.store(), id).profile,
+                Some(profile(7, HOST_A))
+            );
+            for list in [LIST, &list_host] {
+                let response = fixture.execute(list, None).await;
+                assert_ok(&response);
+                assert_eq!(response.data.to_string(), OLD_RULES);
+            }
+            pause.release.notify_one();
+        },
+    );
+    assert_ok(&applied);
+    assert_ok(&moved);
+    assert_ok(&inserted);
+    assert_forbidden(&host_of_old);
+    assert_ok(&all_of_old);
+    assert_eq!(all_of_old.data.to_string(), "{trafficFilterList: null}");
+    assert_ok(&all_of_new);
+    assert_eq!(all_of_new.data.to_string(), NEW_RULES);
+    assert_eq!(fixture.schema.traffic_filters_lock_users(), 0);
+}
+
 /// Returns the captured messages about traffic filter rules.
 fn rules_messages(events: &CapturedEvents) -> Vec<String> {
     events

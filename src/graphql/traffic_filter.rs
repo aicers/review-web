@@ -28,7 +28,7 @@ use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller, warn_with_caller};
 
 /// The lock that orders every write and every sending of traffic filter rules,
-/// one per schema.
+/// and every listing that is limited to customers, one per schema.
 ///
 /// A mutation of the rules holds it from before its access check until it has
 /// written or sent them. A write that may change the customer or the host name
@@ -36,6 +36,10 @@ use crate::{error_with_caller, info_with_caller, warn_with_caller};
 /// rules of the node's host are deleted and its Sensor has been sent an empty
 /// list. So a mutation either finishes before the node changes, and what it
 /// stored or sent is undone, or is checked against the changed node.
+///
+/// A listing for a caller limited to customers holds it from before its access
+/// check until it has read the rules, so it never returns the rules a host was
+/// given after the host went to another customer.
 ///
 /// Take it after
 /// [`lock_engine_config`](super::engine_config::lock_engine_config), in an
@@ -191,10 +195,17 @@ impl TrafficFilterQuery {
         ctx: &Context<'_>,
         host_fqdns: Option<Vec<String>>,
     ) -> Result<Option<Vec<TrafficFilter>>> {
+        let users_customers = users_customers(ctx)?;
+        // A caller without a limit has no access check that a move of a node
+        // could overtake, so their list doesn't wait for a slow Sensor.
+        let _lock = if users_customers.is_some() {
+            Some(lock_traffic_filters(ctx).await?)
+        } else {
+            None
+        };
         if let Some(host_fqdns) = &host_fqdns {
             check_hostnames_access(ctx, host_fqdns)?;
         }
-        let users_customers = users_customers(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
         let host_fqdns = match (host_fqdns, users_customers.as_deref()) {
             (None, Some(users_customers)) => {
