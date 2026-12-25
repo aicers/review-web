@@ -18,9 +18,13 @@ pub(super) struct CustomerNumbers {
     /// - customer networks, exclusion lists and watchlists;
     /// - models, training definitions and time series generation policies.
     ///
-    /// No other place is read. A number found only elsewhere, such as in
-    /// detection events, device identification data or capture channels, is
-    /// not returned.
+    /// No other place is searched for numbers. A number found only elsewhere,
+    /// such as in detection events, device identification data or capture
+    /// channels, is not returned.
+    ///
+    /// A node is read together with its agents and external services. They
+    /// add no number, and a missing one does not matter, but one that cannot
+    /// be read fails the request, as a record of the places above does.
     highest: Option<ID>,
     /// The numbers of the customers that hold data, in ascending order as
     /// numbers, each once.
@@ -37,6 +41,10 @@ pub(super) struct CustomerNumbers {
 impl CustomerNumbers {
     /// Reads the numbers from `store`, each table once and all of them under
     /// one read guard.
+    ///
+    /// The store has no way to list the nodes without looking up the agents
+    /// and external services of each, so an unreadable row of those is an
+    /// error too, although no number is taken from them.
     ///
     /// # Errors
     ///

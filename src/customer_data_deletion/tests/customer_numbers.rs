@@ -10,7 +10,7 @@ const UNDECODABLE: [u8; 1] = [0xff];
 /// The names in review-database of the tables the query reads, with what the
 /// log calls their rows.
 const TABLES: [(&str, &str); 9] = [
-    ("nodes", "nodes"),
+    ("nodes", "nodes with their agents and external services"),
     (
         "time series generation policy",
         "time series generation policies",
@@ -402,6 +402,47 @@ async fn agents_and_external_services_missing_from_a_node_do_not_matter() {
         }
     });
     assert_eq!(numbers(&test_store).await, answer(9, &[9]));
+}
+
+/// The store reads a node together with its agents and external services, so
+/// the query cannot answer without them, although it takes no number of them.
+#[tokio::test]
+async fn an_unreadable_agent_or_external_service_of_a_node_fails_the_query() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_unreadable_agent_or_external_service_of_a_node_fails_the_query",
+    ) {
+        return;
+    }
+    for table in ["agents", "external services"] {
+        let test_store = TestStore::new();
+        put_active_node(&test_store, 9, "a.example");
+        assert_eq!(numbers(&test_store).await, answer(9, &[9]));
+
+        let test_store = edited(test_store, |db| {
+            let family = db.cf_handle(table).unwrap();
+            let (key, _) = db
+                .iterator_cf(family, rocksdb::IteratorMode::End)
+                .next()
+                .unwrap()
+                .unwrap();
+            db.put_cf(family, key, UNDECODABLE).unwrap();
+        });
+        let (events, _guard) = CapturedEvents::start();
+        let response = result_schema(&test_store)
+            .execute(admin_request(NUMBERS_QUERY))
+            .await;
+        assert_store_failure(
+            &response.errors,
+            &events,
+            "cannot read the customer numbers: \
+             reading the nodes with their agents and external services",
+        );
+        let logged = events.rendered();
+        for private in ["example", "piglet", "hog", "giganto"] {
+            assert!(!logged.contains(private), "{table}: {logged}");
+        }
+    }
 }
 
 #[test]

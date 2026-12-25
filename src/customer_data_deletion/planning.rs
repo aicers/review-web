@@ -161,7 +161,9 @@ impl DataTable {
     /// Returns what the rows of the table are, for the context of an error.
     pub(super) fn rows_name(self) -> &'static str {
         match self {
-            Self::Nodes => "nodes",
+            // The store reads them together, and its error does not say which
+            // of them is unreadable.
+            Self::Nodes => "nodes with their agents and external services",
             Self::TimeSeriesGenerationPolicies => "time series generation policies",
             Self::Models => "models",
             Self::TrainingDefinitions => "training definitions",
@@ -192,7 +194,9 @@ impl DataTable {
     ///
     /// Returns an error, whose context the caller adds, if a row before that
     /// one cannot be read. The store returns the training definitions and the
-    /// endpoints as a whole, so any unreadable row of those is an error.
+    /// endpoints as a whole, so any unreadable row of those is an error. It
+    /// returns a node with its agents and external services, so an unreadable
+    /// one of those is an error as well; a missing one is not.
     pub(super) fn any_row(
         self,
         store: &Store,
