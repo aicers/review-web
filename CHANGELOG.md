@@ -4,6 +4,30 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.87.0](https://github.com/aicers/review-web/compare/0.86.0...0.87.0) - 2026-12-25
+
+### Added
+
+- *(event)* [**breaking**] return capture origins and new network fields, and delete a customer's channels with its data ([#1509](https://github.com/aicers/review-web/pull/1509))
+- *(dai)* [**breaking**] expose the privileged group check, new services covered by detections and host evidence of unregistered ranges ([#1508](https://github.com/aicers/review-web/pull/1508))
+- *(dai)* [**breaking**] resolve endpoint ids to devices and list logged-on accounts first in resolve answers ([#1494](https://github.com/aicers/review-web/pull/1494))
+- *(dai)* expose a device's endpoints, host details, installed software and open ports ([#1481](https://github.com/aicers/review-web/pull/1481))
+- *(dai)* [**breaking**] expose logon sessions, account privilege and account changes ([#1482](https://github.com/aicers/review-web/pull/1482))
+- *(dai)* [**breaking**] expose host observation settings, the network-to-site table, host collection health and domain controllers ([#1474](https://github.com/aicers/review-web/pull/1474))
+- *(event)* [**breaking**] apply keywords, hostnames and userNames in the event filter, and refuse userIds, userDepartments, os and devices ([#1472](https://github.com/aicers/review-web/pull/1472))
+
+### Fixed
+
+- answer an internal store error with one fixed text and log its cause ([#1490](https://github.com/aicers/review-web/pull/1490))
+
+### Other
+
+- *(dai)* cover an account with both sources in host answers ([#1506](https://github.com/aicers/review-web/pull/1506))
+- *(dai)* correct which host tables count toward software versions and administrators in the schema ([#1493](https://github.com/aicers/review-web/pull/1493))
+- satisfy the Clippy lints of Rust 1.101.0 ([#1479](https://github.com/aicers/review-web/pull/1479))
+- update shared instruction blocks to 0.7.4 ([#1473](https://github.com/aicers/review-web/pull/1473))
+- *(dai)* check that a device in a conflict lists every current address ([#1468](https://github.com/aicers/review-web/pull/1468))
+
 ## [0.86.0](https://github.com/aicers/review-web/compare/0.85.0...0.86.0) - 2026-12-23
 
 ### Added
