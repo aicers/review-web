@@ -5,8 +5,9 @@
 //! `TrainModelRequest::definition`, which is its single statement; the types
 //! here mirror it field for field. Every table refuses unknown keys, so no
 //! path field, nor any other key outside the schema, is accepted. The column
-//! `transform` and `[csv] mixed_distance` keys follow review-database's key
-//! table and `REconverge`'s `[csv]` configuration instead.
+//! `transform` and `[csv] mixed_distance` keys, and the `min_cluster_size` of
+//! a `multidimension` definition, follow review-database's key table and
+//! `REconverge`'s configuration instead.
 //!
 //! The rules of the definition's clustering model type, of its method's key
 //! table and of a custom definition are review-database's
@@ -175,7 +176,11 @@ pub(crate) struct TrainingDocument {
     /// The threat role of the detections of a catalog `timeseries` type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) threat_role: Option<ThreatRole>,
-    /// The smallest cluster a `timeseries` definition's model keeps.
+    /// The smallest cluster a `timeseries` definition's model keeps. A
+    /// `multidimension` definition may hold it too, as the number of records
+    /// that make a cluster; absent means 3 there.
+    /// [`check_training_definition`] decides where it may appear and which
+    /// values are valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) min_cluster_size: Option<u64>,
     /// The input transform of a `timeseries` definition's series.

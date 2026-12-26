@@ -4171,6 +4171,44 @@ async fn transform_and_mixed_distance_refusals_carry_review_databases_code_and_k
     }
 }
 
+/// Stores a custom model `name` of customer A trained with `trained`, clones
+/// it, and returns the definition text the clone's target stores.
+///
+/// `f` must have no run yet: the model names run 1 as the one that trained it.
+async fn cloned_text(f: &Fixture, name: &str, trained: &str) -> String {
+    f.store()
+        .replace_model(
+            review_database::Model {
+                clustering_model_type: ClusteringModelTypeRef::Custom,
+                ..upload(name, ("Multifield", "http"))
+            },
+            review_database::ModelOwner {
+                customer_id: A,
+                instance: f.engine_a.clone(),
+            },
+            jiff::Timestamp::now(),
+            review_database::TrainedWith {
+                run_id: 1,
+                definition: trained.to_string(),
+                sources: vec![f.sensor_a.clone()],
+            },
+        )
+        .unwrap();
+    let target = format!("{name}-copy");
+    let res = f
+        .sys(&clone(
+            name,
+            &target,
+            &f.engine_a2,
+            (&f.server_name, OWN_ADDRESS),
+            &[&f.sensor_a2],
+            "",
+        ))
+        .await;
+    assert!(res.errors.is_empty(), "{res:?}");
+    stored(&f.store(), &target).unwrap().definition
+}
+
 #[tokio::test]
 async fn a_clone_keeps_a_column_transform_and_mixed_distance() {
     use crate::graphql::training_test_support::custom_csv_definition;
@@ -4178,40 +4216,105 @@ async fn a_clone_keeps_a_column_transform_and_mixed_distance() {
     for (joint, name) in [(false, "transformed"), (true, "joint")] {
         let f = fixture().await;
         let trained = custom_csv_definition(&f.definition(&[&f.sensor_a], OWN_ADDRESS, ""), joint);
-        f.store()
-            .replace_model(
-                review_database::Model {
-                    clustering_model_type: ClusteringModelTypeRef::Custom,
-                    ..upload(name, ("Multifield", "http"))
-                },
-                review_database::ModelOwner {
-                    customer_id: A,
-                    instance: f.engine_a.clone(),
-                },
-                jiff::Timestamp::now(),
-                review_database::TrainedWith {
-                    run_id: 1,
-                    definition: trained.clone(),
-                    sources: vec![f.sensor_a.clone()],
-                },
-            )
-            .unwrap();
-        let target = format!("{name}-copy");
-        let res = f
-            .sys(&clone(
-                name,
-                &target,
-                &f.engine_a2,
-                (&f.server_name, OWN_ADDRESS),
-                &[&f.sensor_a2],
-                "",
-            ))
-            .await;
-        assert!(res.errors.is_empty(), "{res:?}");
-        let definition = stored(&f.store(), &target).unwrap();
-        let copied: toml::Table = definition.definition.parse().unwrap();
+        let copied: toml::Table = cloned_text(&f, name, &trained).await.parse().unwrap();
         let original: toml::Table = trained.parse().unwrap();
         assert_eq!(copied["csv"], original["csv"], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn insert_and_update_store_the_min_cluster_size_of_a_multidimension_definition() {
+    use crate::graphql::training_test_support::min_cluster_size_definition;
+
+    let f = fixture().await;
+    let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+    for (joint, name) in [(false, "centroid"), (true, "joint")] {
+        let without = min_cluster_size_definition(&text, joint, None);
+        let with = min_cluster_size_definition(&text, joint, Some(5));
+        assert!(!without.contains("min_cluster_size"));
+        assert!(with.lines().any(|line| line == "min_cluster_size = 5"));
+
+        f.define(&f.engine_a, name, &with).await;
+        assert_eq!(stored(&f.store(), name).unwrap().definition, with);
+        for definition in [&without, &with] {
+            let res = f.sys(&update(name, definition)).await;
+            assert_eq!(data(res), json!({ "updateTrainingDefinition": name }));
+            assert_eq!(&stored(&f.store(), name).unwrap().definition, definition);
+        }
+
+        let name = format!("{name}-without");
+        f.define(&f.engine_a, &name, &without).await;
+        assert_eq!(stored(&f.store(), &name).unwrap().definition, without);
+    }
+}
+
+#[tokio::test]
+async fn min_cluster_size_refusals_are_review_databases() {
+    use crate::graphql::training_test_support::min_cluster_size_definition;
+
+    let f = fixture().await;
+    let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+    f.define(&f.engine_a, "def", &text).await;
+    let with_key = f.definition(&[&f.sensor_a], OWN_ADDRESS, "min_cluster_size = 5");
+    let hdbscan = min_cluster_size_definition(&text, false, Some(1))
+        .replace("algorithm = \"dbscan\"", "algorithm = \"hdbscan\"");
+    assert!(hdbscan.contains("algorithm = \"hdbscan\""));
+    for (definition, code, value) in [
+        (
+            min_cluster_size_definition(&text, false, Some(0)),
+            "BOUND_VIOLATED",
+            "0",
+        ),
+        (
+            min_cluster_size_definition(&text, true, Some(0)),
+            "BOUND_VIOLATED",
+            "0",
+        ),
+        (hdbscan, "BOUND_VIOLATED", "1"),
+        // The prefix columns of `http_url` form the clusters.
+        (custom(&with_key), "FIELD_NOT_ALLOWED", "5"),
+        // No clustering model type takes the key.
+        (with_key, "FIELD_NOT_ALLOWED", "5"),
+    ] {
+        let expected = review_database::check_training_definition(&definition).unwrap_err();
+        assert_eq!(expected.key, "min_cluster_size", "{definition}");
+        assert_eq!(expected.value, value, "{definition}");
+        for query in [
+            insert(&f.engine_a, "refused", &definition),
+            update("def", &definition),
+        ] {
+            let res = f.sys(&query).await;
+            assert_eq!(
+                refused(&res),
+                (code.to_string(), expected.key.clone(), value.to_string()),
+                "{definition}"
+            );
+            assert_eq!(single_error(&res).0, expected.message);
+        }
+        assert!(stored(&f.store(), "refused").is_none());
+        assert_eq!(stored(&f.store(), "def").unwrap().definition, text);
+    }
+}
+
+#[tokio::test]
+async fn a_clone_keeps_min_cluster_size_and_its_absence() {
+    use crate::graphql::training_test_support::min_cluster_size_definition;
+
+    for (joint, size, name) in [
+        (false, Some(5), "centroid"),
+        (true, Some(5), "joint"),
+        (false, None, "centroid-without"),
+        (true, None, "joint-without"),
+    ] {
+        let f = fixture().await;
+        let text = f.definition(&[&f.sensor_a], OWN_ADDRESS, "");
+        let trained = min_cluster_size_definition(&text, joint, size);
+        let copied: toml::Table = cloned_text(&f, name, &trained).await.parse().unwrap();
+        assert_eq!(
+            copied.get("min_cluster_size"),
+            size.map(toml::Value::from).as_ref(),
+            "{name}"
+        );
     }
 }
 

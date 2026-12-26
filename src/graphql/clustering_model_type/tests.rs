@@ -512,6 +512,7 @@ async fn the_key_table_of_each_method_is_returned_in_order() {
     for (key, status) in [
         ("csv.mixed_distance", "ABSENT_MEANS"),
         ("csv.format", "REQUIRED"),
+        ("min_cluster_size", "ABSENT_MEANS"),
     ] {
         let row = rows.iter().find(|r| r["key"] == key).unwrap();
         let note = expected
@@ -596,6 +597,18 @@ async fn custom_defaults_are_returned_per_method_with_csv_only_for_a_multidimens
             }
         }
     }
+
+    let data = query(
+        "{ customTrainingDefaults(method: MULTIDIMENSION, rawEventKind: HTTP) { key value } }",
+    )
+    .await;
+    let entries = data["customTrainingDefaults"].as_array().unwrap();
+    let size = entries
+        .iter()
+        .position(|entry| entry["key"] == "min_cluster_size")
+        .unwrap();
+    assert_eq!(entries.get(size).unwrap()["value"], "3");
+    assert_eq!(entries.get(size + 1).unwrap()["key"], "csv");
 
     let data = query("{ customTrainingDefaults(method: PREFIX) { key value } }").await;
     assert_eq!(
