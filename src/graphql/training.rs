@@ -181,9 +181,21 @@ impl TrainingMutation {
     /// `UNKNOWN_FIELD`, `UNKNOWN_MODEL_TYPE`, `MODEL_TYPE_VERSION_MISMATCH`,
     /// `FIELD_FIXED`, `FIELD_NOT_ALLOWED`, `DUPLICATE_ENTRY`,
     /// `BOUND_VIOLATED`, `EVENT_KIND_NOT_ALLOWED`, `SOURCE_NOT_ALLOWED`,
-    /// `SOURCES_INCOMPATIBLE`, `DATA_STORE_NOT_INSTALLED`,
-    /// `ADDRESS_OVERRIDE_FORBIDDEN` and `INDICATOR_NOT_ALLOWED` for the
-    /// definition; `NAME_TAKEN`, `NAME_INVALID` and `INSTANCE_NOT_ELIGIBLE`.
+    /// `SOURCE_OF_ANOTHER_CUSTOMER`, `SOURCES_INCOMPATIBLE`,
+    /// `DATA_STORE_NOT_INSTALLED`, `ADDRESS_OVERRIDE_FORBIDDEN` and
+    /// `INDICATOR_NOT_ALLOWED` for the definition; `NAME_TAKEN`,
+    /// `NAME_INVALID` and `INSTANCE_NOT_ELIGIBLE`.
+    ///
+    /// A definition is refused with `SOURCE_OF_ANOTHER_CUSTOMER` if a source
+    /// that is a network sensor belonged to another customer in the window,
+    /// both ends included. Time before the sensor was registered counts as
+    /// such time unless the customer had the sensor first. `field` and
+    /// `value` are those of the first source concerned, and
+    /// `extensions.sources` lists every one, in the order of the definition,
+    /// each with `source`, its name, and `earliestStart`, the earliest
+    /// `window_start` this `window_end` allows for it, as RFC 3339 to the
+    /// nanosecond, or null if there is none. The latest `earliestStart` is
+    /// accepted for all of them.
     ///
     /// The window may span at most the `retention` of the Data Store
     /// `[data_store]` names, in its draft (90 days when it states none), and
@@ -253,6 +265,7 @@ impl TrainingMutation {
             &clustering_model_type,
             system_admin,
         )?;
+        document.check_source_times(&store, target.customer_id)?;
         document.check_retention(&store, jiff::Timestamp::now())?;
         let (raw_event_kind, log_kind) = document.record_kinds();
         store
@@ -333,6 +346,7 @@ impl TrainingMutation {
             &clustering_model_type,
             system_admin,
         )?;
+        document.check_source_times(&store, stored.customer_id)?;
         document.check_retention(&store, jiff::Timestamp::now())?;
         let (raw_event_kind, log_kind) = document.record_kinds();
         store
@@ -382,7 +396,8 @@ impl TrainingMutation {
     /// against its clustering model type first, as `insertTrainingDefinition`
     /// checks it, so that one stored at an earlier type version is refused
     /// with `MODEL_TYPE_VERSION_MISMATCH`; then again for its customer's
-    /// sources, an installed Data Store and the Data Store's retention; and
+    /// sources, an installed Data Store, a window in which its sensors
+    /// belonged to the customer and the Data Store's retention; and
     /// the definition text the run starts with is relayed to the instance. A
     /// retrain of a timeseries model keeps the shape of the policies it was
     /// trained on, and a timeseries definition's sources are checked against
@@ -392,7 +407,8 @@ impl TrainingMutation {
     /// clustering model type check, as `insertTrainingDefinition` lists
     /// them; `INVALID_DOCUMENT` if the stored definition does not parse;
     /// `SOURCE_NOT_ALLOWED`, `SOURCES_INCOMPATIBLE`,
-    /// `DATA_STORE_NOT_INSTALLED` and `BOUND_VIOLATED`;
+    /// `DATA_STORE_NOT_INSTALLED`, `SOURCE_OF_ANOTHER_CUSTOMER`, with the
+    /// extensions `insertTrainingDefinition` describes, and `BOUND_VIOLATED`;
     /// `INSTANCE_NOT_ELIGIBLE`,
     /// `INSTANCE_STOPPED` and `RUN_IN_PROGRESS`; and, once the run is
     /// stored, `ENGINE_REFUSED` with the engine's reason in `value` or
@@ -437,6 +453,7 @@ impl TrainingMutation {
                 &HashSet::from([document.data_store.pair()]),
                 system_admin,
             )?;
+            document.check_source_times(&store, stored.customer_id)?;
             document.check_retention(&store, jiff::Timestamp::now())?;
             let started = store
                 .start_training_run(&name)
@@ -564,7 +581,11 @@ impl TrainingMutation {
     /// An accessible host-kind source is refused before target validation
     /// with `HOST_MODEL_CLONE_UNSUPPORTED`, field `source` and the original
     /// model name as its value. This creates no target or run.
-    /// Refusals carry `extensions.code`: the codes of the definition, as
+    /// The window is that of the source's finished training and is not checked
+    /// again, neither against the retention nor for
+    /// `SOURCE_OF_ANOTHER_CUSTOMER`; `trainModel` checks it before the clone
+    /// is trained.
+    /// Refusals carry `extensions.code`: the other codes of the definition, as
     /// `insertTrainingDefinition` lists them; `NOT_FOUND`, `NAME_TAKEN`,
     /// `NAME_INVALID`, `INSTANCE_NOT_ELIGIBLE`, `INSTANCE_STOPPED`,
     /// `RUN_IN_PROGRESS` (also when the source was retrained while the clone

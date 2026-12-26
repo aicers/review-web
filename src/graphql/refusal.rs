@@ -88,6 +88,9 @@ pub(crate) enum RefusalCode {
     /// timeseries source that is not an assigned time series generation policy
     /// of it, or any detector on a node without an applied profile.
     SourceNotAllowed,
+    /// A source that is a network sensor and that belonged to another customer
+    /// in the training window, or at or after the detector's start.
+    SourceOfAnotherCustomer,
     /// Timeseries sources of different shapes, or not all kept in the Data
     /// Store the definition or detector reads.
     SourcesIncompatible,
@@ -132,6 +135,7 @@ impl RefusalCode {
             Self::RunInProgress => "RUN_IN_PROGRESS",
             Self::RunNotActive => "RUN_NOT_ACTIVE",
             Self::SourceNotAllowed => "SOURCE_NOT_ALLOWED",
+            Self::SourceOfAnotherCustomer => "SOURCE_OF_ANOTHER_CUSTOMER",
             Self::SourcesIncompatible => "SOURCES_INCOMPATIBLE",
             Self::UnknownField => "UNKNOWN_FIELD",
             Self::UnknownModelType => "UNKNOWN_MODEL_TYPE",

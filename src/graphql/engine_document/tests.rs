@@ -724,11 +724,16 @@ server_name = "{}"
     /// Checks `text` as a draft save on the instance by a Security
     /// Administrator does.
     fn check(&self, text: &str) -> Result<()> {
+        self.check_parsed(&EngineDocument::parse_and_validate(text)?, text)
+    }
+
+    /// Checks `document`, parsed from `text`, as [`Self::check`] does.
+    fn check_parsed(&self, document: &EngineDocument, text: &str) -> Result<()> {
         let addrs = HashMap::from([(
             self.policies.server_name.clone(),
             vec!["10.0.0.5".parse().unwrap()],
         )]);
-        EngineDocument::parse_and_validate(text)?.check_stored(
+        document.check_stored(
             text,
             &self.policies.store,
             &DocumentTarget {
@@ -1050,6 +1055,39 @@ fn a_multidimension_detector_refuses_a_policy() {
         "",
     ))
     .unwrap();
+}
+
+#[test]
+fn a_start_that_is_not_a_time_is_refused_by_the_check_of_the_sources_too() {
+    let f = Detectors::new();
+    let text = f.document(
+        MULTIDIMENSION_MODEL,
+        &[sensor_name("gen-a.example.com")],
+        "",
+    );
+    let mut document = EngineDocument::parse_and_validate(&text).unwrap();
+    f.check_parsed(&document, &text).unwrap();
+    for (start, message) in [
+        ("yesterday", "start is not RFC 3339 with an offset"),
+        (
+            "9999-12-31T00:00:00Z",
+            "start is not RFC 3339 with an offset: ",
+        ),
+    ] {
+        // The parse refuses such a start, so it is set past the parse.
+        document.detectors[0].start = start.to_string();
+        let error = f.check_parsed(&document, &text).expect_err(start);
+        assert_eq!(
+            parts(&error),
+            (
+                "INVALID_DOCUMENT".to_string(),
+                "detectors[0].start".to_string(),
+                start.to_string(),
+                Value::from(7)
+            )
+        );
+        assert!(error.message.contains(message), "{}", error.message);
+    }
 }
 
 // ---------------------------------------------------------------------------
