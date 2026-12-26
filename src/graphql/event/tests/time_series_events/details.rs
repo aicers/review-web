@@ -63,6 +63,7 @@ fn shift(second: i64, current_cluster_id: Option<u32>, pcap_truncated: Option<u6
         top_slots: vec![slot(second, 9.0, 1.0), slot(second + 600, 8.0, 0.5)],
         truncated: u64::MAX,
         pcap_truncated,
+        device_history: None,
     })
 }
 
@@ -88,6 +89,7 @@ fn deviation(second: i64, day_total: Option<DayTotal>, pcap_truncated: Option<u6
         co_deviating_hosts: 2,
         truncated: 0,
         pcap_truncated,
+        device_history: None,
     })
 }
 
@@ -103,6 +105,7 @@ fn first_seen(second: i64, last_seen: Option<Timestamp>, pcap_truncated: Option<
         new_hosts: 2,
         truncated: 9,
         pcap_truncated,
+        device_history: None,
     })
 }
 

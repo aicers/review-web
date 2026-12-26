@@ -106,6 +106,12 @@ pub(super) fn wall_clock() -> i64 {
     i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap()
 }
 
+/// Applies the DAI retention rules at the time `now`, step by step to the end.
+pub(super) fn apply_retention(store: &Store, now: i64) {
+    let mut run = review_database::DaiRetentionRun::new(now);
+    while !store.apply_dai_retention_step(&mut run).unwrap() {}
+}
+
 /// A raw key and value.
 type RawRow = (Box<[u8]>, Box<[u8]>);
 
@@ -136,6 +142,7 @@ impl Seen {
             DaiObservationBody::NbnsLlmnrName { .. } => Kind::NbnsLlmnrName,
             DaiObservationBody::SsdpAdvert { .. } => Kind::SsdpAdvert,
             DaiObservationBody::Dhcpv6Lease { .. } => Kind::Dhcpv6Lease,
+            DaiObservationBody::NeighborDiscovery { .. } => Kind::NeighborDiscovery,
         }
     }
 }
@@ -855,6 +862,11 @@ fn new_observation_kinds_convert_both_ways_and_keep_their_graphql_names() {
             Kind::Dhcpv6Lease,
             super::DaiObservationKind::Dhcpv6Lease,
             "DHCPV6_LEASE",
+        ),
+        (
+            Kind::NeighborDiscovery,
+            super::DaiObservationKind::NeighborDiscovery,
+            "NEIGHBOR_DISCOVERY",
         ),
         (Kind::DcLog, super::DaiObservationKind::DcLog, "DC_LOG"),
         (

@@ -19,7 +19,7 @@ const TABLES: [(&str, &str); 9] = [
     ("training definitions", "training definitions"),
     ("senta endpoint customers", "endpoint customers"),
     ("senta endpoints", "endpoints"),
-    ("customer deletion jobs", "customer data deletion jobs"),
+    ("customer data deletion jobs", "customer data deletion jobs"),
     ("customer networks", "customer networks"),
     ("network lists", "exclusion lists and watchlists"),
 ];

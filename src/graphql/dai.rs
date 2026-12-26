@@ -179,6 +179,7 @@ enum DaiObservationKind {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    NeighborDiscovery,
     /// The records of a domain controller's log, such as the Kerberos tickets
     /// it issued.
     DcLog,
@@ -214,6 +215,7 @@ impl From<ObservationKind> for DaiObservationKind {
             ObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
             ObservationKind::SsdpAdvert => Self::SsdpAdvert,
             ObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+            ObservationKind::NeighborDiscovery => Self::NeighborDiscovery,
             ObservationKind::DcLog => Self::DcLog,
             ObservationKind::WindowsLogon => Self::WindowsLogon,
             ObservationKind::LinuxLogon => Self::LinuxLogon,
@@ -243,6 +245,7 @@ impl From<DaiObservationKind> for ObservationKind {
             DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
             DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
             DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+            DaiObservationKind::NeighborDiscovery => Self::NeighborDiscovery,
             DaiObservationKind::DcLog => Self::DcLog,
             DaiObservationKind::WindowsLogon => Self::WindowsLogon,
             DaiObservationKind::LinuxLogon => Self::LinuxLogon,

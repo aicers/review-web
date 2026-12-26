@@ -107,7 +107,7 @@ async fn result_null_means_no_persisted_job_and_completed_jobs_remain_visible() 
 async fn result_propagates_persisted_job_decoding_failure() {
     const CUSTOMER_ID: u32 = 7;
     const STATES_DIRECTORY: &str = "states.db";
-    const JOB_COLUMN_FAMILY: &str = "customer deletion jobs";
+    const JOB_COLUMN_FAMILY: &str = "customer data deletion jobs";
 
     let permit = TEST_DB_LOCK
         .lock()

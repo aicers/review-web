@@ -38,7 +38,9 @@ impl DaiResolveQuery {
     /// An item gives exactly one of `at`, or both `from` and `to`, a closed
     /// window. An item with non-empty `sensors` and no `site` is resolved at
     /// the site their history selects at that time or over that window;
-    /// sensors spanning sites fail only that item. Giving both `site` and
+    /// sensors spanning sites fail only that item. A sensor stands for its own
+    /// site and the sites its capture channels are assigned to, so one sensor
+    /// can span sites; such an item needs `site` instead. Giving both `site` and
     /// non-empty `sensors` also fails only that item. Without either, the
     /// customer's one site in use is selected; a multi-site customer needs
     /// a site or sensors. Null and empty `sensors` mean no sensors. More
@@ -46,6 +48,13 @@ impl DaiResolveQuery {
     /// carries the bindings that decided it and the causes of an evidence
     /// gap. `withAccounts` and `withPastIps` request account and past IP lists
     /// for every answer in the call.
+    ///
+    /// While the customer's `deviceAccountIdentification` is off, every answer
+    /// is an IP subject, whatever time its item asks about. The site is chosen,
+    /// and an item refused, by the same rules, but nothing stored about devices,
+    /// accounts and addresses is used, and the requested account and past IP
+    /// lists and explanations are empty. The stored evidence decides the
+    /// answers again once the setting is back on.
     ///
     /// `sensors` also takes endpoint ids. For a customer with one site in
     /// use, an endpoint id gives that site. Otherwise the network-to-site
@@ -296,6 +305,10 @@ struct DaiResolveItemInput {
     /// site at the time or over the window. Null and empty mean no sensors.
     /// Cannot be non-empty when `site` is given.
     ///
+    /// A sensor stands for its own site and the sites its capture channels are
+    /// assigned to. If those differ, even one sensor alone makes the item
+    /// `SITE_AMBIGUOUS`; give `site` instead.
+    ///
     /// An entry can also be an endpoint id. It gives the customer's one site
     /// in use, or else the site of the matching row of the network-to-site
     /// table as it is now, with the endpoint as `server`. With several
@@ -327,6 +340,7 @@ impl DaiResolveItemInput {
         Ok(DaiResolveItem {
             site: self.site,
             sensors: self.sensors.unwrap_or_default(),
+            channels: Vec::new(),
             ip,
             when,
         })
@@ -351,8 +365,9 @@ enum DaiResolveItemErrorCode {
     /// The item gives both a site token and a non-empty sensor list.
     SiteAndSensors,
     /// The entries of `sensors`, sensors and endpoint ids, do not agree on one
-    /// site at the time or over the window. If one of the endpoints has no
-    /// site, the item is `NO_SITE` instead.
+    /// site at the time or over the window. A single sensor does not either if
+    /// one of its capture channels is assigned to another site than its own. If
+    /// one of the endpoints has no site, the item is `NO_SITE` instead.
     SiteAmbiguous,
     /// The item has no site token and no site can be chosen for it: the
     /// customer has no site at all, or has several in use and `sensors` holds
@@ -446,6 +461,7 @@ enum DaiEvidenceSource {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    NeighborDiscovery,
     /// The records of a domain controller's log.
     DcLog,
     /// The logons and logoffs a Windows endpoint recorded.
@@ -483,6 +499,7 @@ impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
                 DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
                 DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
                 DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+                DaiObservationKind::NeighborDiscovery => Self::NeighborDiscovery,
                 DaiObservationKind::DcLog => Self::DcLog,
                 DaiObservationKind::WindowsLogon => Self::WindowsLogon,
                 DaiObservationKind::LinuxLogon => Self::LinuxLogon,
@@ -501,6 +518,11 @@ struct DaiResolveSubject {
     inner: Box<DaiResolveAnswer>,
 }
 
+/// The answer to one resolve item.
+///
+/// While the customer's `deviceAccountIdentification` is off, it is always an
+/// IP subject: only `kind`, `subjectId`, `site`, `siteName` and `multiSite`
+/// say something, every other field is null or empty.
 #[Object(name = "DaiResolveAnswer")]
 impl DaiResolveSubject {
     /// The device's current reliable classification, including device evidence gaps.
@@ -560,7 +582,8 @@ impl DaiResolveSubject {
     /// times with no device bound there. At a declared shared address,
     /// includes account bindings only. An ambiguous answer has an empty list.
     /// Logons are read over [t − 10 hours, t] for a time and [from − 10 hours,
-    /// to] for a window.
+    /// to] for a window. While `deviceAccountIdentification` is off, the list
+    /// is empty.
     async fn accounts(&self) -> Option<Vec<DaiResolvedAccount<'_>>> {
         resolved_accounts(self.inner.accounts.as_ref(), &self.local_devices)
     }
@@ -578,7 +601,8 @@ impl DaiResolveSubject {
     }
 
     /// The kind of the answer. An answer at a declared shared address is an
-    /// IP subject.
+    /// IP subject, and so is every answer while `deviceAccountIdentification`
+    /// is off.
     async fn kind(&self) -> DaiSubjectKind {
         self.inner.kind.into()
     }
@@ -586,8 +610,9 @@ impl DaiResolveSubject {
     /// The subject id the evidence so far gives, also for an evidence gap:
     /// `dev:<device id>` when it selects exactly one device, the current id
     /// after merges; otherwise `ip:<site token>/<IP>` for a multi-site
-    /// customer with device account identification on and the IP in one of
-    /// its Intranet or Gateway networks, else `ip:<IP>`.
+    /// customer and the IP in one of its Intranet or Gateway networks, else
+    /// `ip:<IP>`. While `deviceAccountIdentification` is off, it never names a
+    /// device.
     async fn subject_id(&self) -> &str {
         &self.inner.subject
     }
@@ -612,8 +637,8 @@ impl DaiResolveSubject {
 
     /// The device that owns the address, with its current id, when the
     /// address is declared shared now and has an owner, an evidence gap
-    /// included; null otherwise. The answer stays an IP subject in every
-    /// other field.
+    /// included; null otherwise, and while `deviceAccountIdentification` is
+    /// off. The answer stays an IP subject in every other field.
     async fn shared_ip_owner(&self) -> Option<DaiSharedIpOwner<'_>> {
         self.inner.owner_device.map(|device| DaiSharedIpOwner {
             device,
@@ -1182,6 +1207,10 @@ mod tests {
             (Kind::NbnsLlmnrName, DaiEvidenceSource::NbnsLlmnrName),
             (Kind::SsdpAdvert, DaiEvidenceSource::SsdpAdvert),
             (Kind::Dhcpv6Lease, DaiEvidenceSource::Dhcpv6Lease),
+            (
+                Kind::NeighborDiscovery,
+                DaiEvidenceSource::NeighborDiscovery,
+            ),
             (Kind::IpActivity, DaiEvidenceSource::IpActivity),
             (Kind::DcLog, DaiEvidenceSource::DcLog),
             (Kind::WindowsLogon, DaiEvidenceSource::WindowsLogon),

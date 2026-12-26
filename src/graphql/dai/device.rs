@@ -1137,7 +1137,8 @@ impl DaiDeviceDetails {
         self.inner.representative_name.as_deref()
     }
 
-    /// Whether the device was seen serving DHCP.
+    /// Whether the device was seen serving DHCP within the customer's history,
+    /// the last `historyRetentionDays` days.
     async fn was_dhcp_server(&self) -> bool {
         self.inner.was_dhcp_server
     }

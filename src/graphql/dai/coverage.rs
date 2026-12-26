@@ -158,7 +158,8 @@ struct DaiCoverageSubnet {
 /// The active IP addresses of a site or a network, those seen within 24
 /// hours, by what they resolve to. Each is in exactly one of `dhcp`,
 /// `dhcpv6`, `arp`, `radius`, `endpoint`, `fixedIp`, `unresolved`,
-/// `accountOnly` and `shared`.
+/// `accountOnly` and `shared`, or was resolved by neighbor discovery, which
+/// only `resolved` counts.
 #[derive(SimpleObject)]
 struct DaiCoverageCounts {
     /// The coverage: `resolved` of `base`, as a percent rounded down; null if
@@ -168,7 +169,8 @@ struct DaiCoverageCounts {
     /// device.
     base: StringNumber<u64>,
     /// The addresses that resolve to a device: the sum of `dhcp`, `dhcpv6`,
-    /// `arp`, `radius`, `endpoint` and `fixedIp`.
+    /// `arp`, `radius`, `endpoint` and `fixedIp`, and those resolved by
+    /// neighbor discovery.
     resolved: StringNumber<u64>,
     /// Resolved by a DHCP lease.
     dhcp: StringNumber<u64>,

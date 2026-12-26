@@ -2842,6 +2842,9 @@ mod detection_event {
                 reason: 0,
             }],
             request: vec!["1:2".to_string()],
+            omitted_contexts: 3,
+            // Above the signed 32-bit range.
+            omitted_requests: (1 << 31) + 9,
             origin: raw_event::CaptureOrigin::default(),
         }
     }
@@ -2956,7 +2959,7 @@ mod detection_event {
             ... on BootpBody { xid chaddr yiaddr }
             ... on DceRpcBody {
                 context { id abstractSyntax transferSyntax abstractMajor }
-                request
+                request omittedContexts omittedRequests
             }
             ... on DhcpBody {
                 options { code value } router classId leaseTime paramReqList
@@ -3006,6 +3009,8 @@ mod detection_event {
                         "abstractMajor": 4,
                     }],
                     "request": ["1:2"],
+                    "omittedContexts": "3",
+                    "omittedRequests": "2147483657",
                 } },
                 "endpointCountries": [
                     { "ip": "192.0.2.20", "country": "XX" },

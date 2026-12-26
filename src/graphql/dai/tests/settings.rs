@@ -55,7 +55,8 @@ async fn settings_never_written_read_as_the_defaults_in_order() {
                 {"kind": "RADIUS_SESSION", "enabled": true, "enabledAt": null},
                 {"kind": "NBNS_LLMNR_NAME", "enabled": true, "enabledAt": null},
                 {"kind": "SSDP_ADVERT", "enabled": true, "enabledAt": null},
-                {"kind": "DHCPV6_LEASE", "enabled": true, "enabledAt": null}
+                {"kind": "DHCPV6_LEASE", "enabled": true, "enabledAt": null},
+                {"kind": "NEIGHBOR_DISCOVERY", "enabled": true, "enabledAt": null}
             ],
             "hostObservationKinds": [
                 {"kind": "DC_LOG", "enabled": true, "enabledAt": null},
@@ -205,6 +206,7 @@ async fn all_new_kinds_can_be_enabled_and_read_back_in_kind_order() {
         "NBNS_LLMNR_NAME",
         "SSDP_ADVERT",
         "DHCPV6_LEASE",
+        "NEIGHBOR_DISCOVERY",
     ];
     let input = names.iter().rev().copied().collect::<Vec<_>>().join(" ");
     let before = wall_clock();
@@ -234,7 +236,7 @@ async fn kind_settings_track_enable_disable_and_reenable_times() {
     let schema = TestSchema::new().await;
     let value = data(&schema, &with_kinds(0, "DHCP_FINGERPRINT SYN_FINGERPRINT")).await;
     let rows = kinds(&value).as_array().unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     assert_eq!(
         rows[0],
         json!({"kind": "DHCP_FINGERPRINT", "enabled": true, "enabledAt": null})

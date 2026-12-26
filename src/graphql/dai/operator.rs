@@ -331,6 +331,7 @@ fn site_in_use(store: &Store, customer_id: u32, now: i64) -> Result<SiteInUse> {
     let probe = DaiResolveItem {
         site: None,
         sensors: Vec::new(),
+        channels: Vec::new(),
         ip: Ipv4Addr::UNSPECIFIED.into(),
         when: DaiResolveWhen::At(now),
     };

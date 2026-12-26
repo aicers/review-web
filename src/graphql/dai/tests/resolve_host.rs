@@ -21,8 +21,8 @@ use super::network_sites::replace;
 use super::privilege::{domain_controller, named, sid};
 use super::resolve::{at, expected_accounts, fixed, radius, resolve, set_enabled, with_sensors};
 use super::{
-    CUSTOMER, DAY, HOUR, MINUTE, OTHER, ack, apply_all, data, data_at, default_site, enable,
-    kerberos, ntlm, refused, rfc3339, sensor,
+    CUSTOMER, DAY, HOUR, MINUTE, OTHER, ack, apply_all, apply_retention, data, data_at,
+    default_site, enable, kerberos, ntlm, refused, rfc3339, sensor,
 };
 use crate::graphql::TestSchema;
 
@@ -760,7 +760,7 @@ async fn a_local_account_of_an_endpoint_that_has_no_device_any_more_has_none() {
         let device = join(&store, 5, 5, agent.at(0));
         assert_eq!(fixed(&store, "VDI", &[5], &site, "10.0.0.5"), device);
         log_on(&store, [Logon::linux(5, 1, 10, when)], when);
-        store.apply_dai_retention(removed).unwrap();
+        apply_retention(&store, removed);
         assert_eq!(store.dai_endpoint_device(CUSTOMER, id(5)).unwrap(), None);
     }
     let answer = answer(&schema, 5, time(when), removed).await;
