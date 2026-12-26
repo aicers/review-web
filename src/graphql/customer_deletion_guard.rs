@@ -11,10 +11,12 @@
 //! that node's data deleted. A channel or packet hold written after the
 //! deletion removed those of the customer would outlive the customer's data.
 //!
-//! The check is a read before the resolver's write, not one transaction with
-//! it. Only a write of packet holds keeps a deletion from starting in between,
-//! with `PacketHoldOperations::block_deletion_start`. The deletion's own stages write through the store and the deployer,
-//! never through these resolvers, so they are never refused.
+//! These checks read before the resolver's write. The store also guards sensor
+//! ownership changes transactionally against deletion-job creation. A write of
+//! packet holds keeps a deletion from starting between its check and write,
+//! with `PacketHoldOperations::block_deletion_start`. The deletion's own stages
+//! write through the store and the deployer, never through these resolvers, so
+//! they are never refused.
 //!
 //! A deletion in turn is refused while a Data Store on one of the customer's
 //! nodes, which the deletion removes with the node, is used by another

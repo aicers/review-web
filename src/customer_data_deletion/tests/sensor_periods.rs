@@ -228,6 +228,96 @@ async fn an_offline_data_store_retry_keeps_periods_while_the_sensor_moves_on() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn shutdown_during_a_data_store_call_resends_saved_periods_after_another_customer_moves() {
+    for hang in [DataStoreCall::Send, DataStoreCall::Read] {
+        let test_store = TestStore::new();
+        let _clock = ClockGuard::install(&test_store);
+        let node = put_customer_node(&test_store, 7, "moved.example", vec![sensor_agent()]);
+        let boundary = move_sensor(&test_store, node, 8);
+        put_data_store(&test_store, "ds.example", 1);
+        let first = Arc::new(RecordingAgentManager {
+            hang: Some(hang),
+            ..RecordingAgentManager::with_store(&test_store.store)
+        });
+        let shared: SharedAgentManager = first.clone();
+        let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+        request_deletion(
+            7,
+            &test_store.store,
+            &shared,
+            &endpoints(),
+            &deployer(&test_store),
+            &manager,
+            GiveUp::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(DATA_STORE_TRANSPORT_ERROR_LIMIT, async {
+            loop {
+                let waiting = match hang {
+                    DataStoreCall::Send => !first.sent.lock().unwrap().is_empty(),
+                    DataStoreCall::Read => !first.read_at.lock().unwrap().is_empty(),
+                };
+                if waiting {
+                    break;
+                }
+                tokio::time::advance(DATA_STORE_POLL_INTERVAL).await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.shutdown_and_wait().await;
+        let stopped = job(&test_store.store, 7);
+        let expected = vec![sensor_periods(
+            "piglet.moved.example",
+            &[(None, Some(boundary))],
+        )];
+        assert_eq!(stopped.sensor_periods, expected);
+        assert_eq!(
+            data_store_result(&stopped, DATA_STORE).status,
+            CustomerDataDeletionStatus::InProgress
+        );
+        assert_ne!(
+            read_store(&test_store.store)
+                .unwrap()
+                .sensors_of_customer(7)
+                .unwrap(),
+            Vec::<review_database::CustomerSensor>::new()
+        );
+
+        move_sensor(&test_store, node, 9);
+        put_data_store(&test_store, "new.example", 2);
+        // A missing result on the original Data Store must cause the saved
+        // request to be sent again.
+        let second =
+            Arc::new(RecordingAgentManager::with_store(&test_store.store).reads([Ok(None)]));
+        let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+        recover_customer_data_deletion_on_startup(Arc::clone(&test_store.store))
+            .unwrap()
+            .start(
+                deployer(&test_store),
+                second.clone(),
+                endpoints(),
+                manager.clone(),
+            )
+            .await
+            .unwrap();
+        finish_supervisor(&manager).await;
+        assert_eq!(second.sent.lock().unwrap().len(), 2);
+        for agent in [&first, &second] {
+            for (target, _) in agent.sent.lock().unwrap().iter() {
+                assert_eq!(target.sensor_periods(), expected);
+            }
+        }
+        let done = job(&test_store.store, 7);
+        assert_eq!(done.sensor_periods, expected);
+        assert!(all_succeeded(&done));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn every_review_failure_retries_saved_periods_even_after_history_is_forgotten() {
     for fail_stage in [
         Stage::Worker,
