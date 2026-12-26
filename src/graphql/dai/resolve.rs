@@ -42,9 +42,8 @@ impl DaiResolveQuery {
     /// sensors spanning sites fail only that item. A sensor stands for its own
     /// site and the sites its capture channels are assigned to, so one sensor
     /// can span sites; such an item needs `site` or `channels` instead.
-    /// Giving both `site` and non-empty `sensors` also fails only that item.
-    /// `channels` selects the
-    /// site of the listed channels, or their sensors for unlisted channels.
+    /// `channels` selects the site of the listed channels, or their sensors
+    /// for unlisted channels.
     /// Give at most one of `site`, non-empty `sensors` and non-empty `channels`.
     /// Without any, the customer's one site in use is selected; a multi-site
     /// customer needs one of them. Null and empty lists mean none. More
@@ -358,12 +357,10 @@ impl DaiResolveItemInput {
         let channels = channels
             .into_iter()
             .map(|channel| {
-                channel
-                    .into_member()
-                    .map_err(|error| DaiResolveItemFailure {
-                        code: DaiResolveItemErrorCode::InvalidChannel,
-                        message: error.message,
-                    })
+                channel.into_member().map_err(|_| DaiResolveItemFailure {
+                    code: DaiResolveItemErrorCode::InvalidChannel,
+                    message: "channelVlan must be from 0 through 65535".to_string(),
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(DaiResolveItem {

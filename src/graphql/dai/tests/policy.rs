@@ -259,6 +259,25 @@ async fn explicit_policy_sites_and_omitted_update_sites_are_checked_by_kind() {
         .get_by_id(id)
         .unwrap()
         .unwrap();
+    let wrong_old = with_site(&policy_input("draft", &[&a]), &south);
+    let new = policy_input("renamed", &[&a]);
+    let error = refused(
+        &schema,
+        &format!(
+            r#"mutation {{ updateTimeSeriesGenerationPolicy(id: "{id}", old: {wrong_old}, new: {new}) }}"#
+        ),
+    )
+    .await;
+    crate::graphql::store_failure::test_support::assert_fixed_answer(std::slice::from_ref(&error));
+    assert_eq!(
+        schema
+            .store()
+            .time_series_generation_policy_map()
+            .get_by_id(id)
+            .unwrap()
+            .unwrap(),
+        before
+    );
     let c = sensor(&schema.store(), "c.example.com", CUSTOMER);
     for (site, expected, faulty) in [
         (None, "POLICY_SITE_REQUIRED", None),

@@ -49,36 +49,20 @@ impl DaiSiteQuery {
                 },
             );
         }
-        let listed: BTreeSet<String> = sites
-            .iter()
-            .filter(|site| !site.is_default)
-            .flat_map(|site| site.sensors.iter().cloned())
-            .collect();
-        let unlisted = || -> Result<Vec<String>> {
-            let mut sensors: Vec<String> = customer_sensor_names(&store, customer_id)?
-                .into_iter()
-                .filter(|sensor| !listed.contains(sensor))
-                .collect();
-            sensors.sort_unstable();
-            Ok(sensors)
-        };
-        sites
+        let default_sensors = default_site_sensors(&store, customer_id, &sites)?;
+        if let Some(default) = sites.iter_mut().find(|site| site.is_default) {
+            default.sensors = default_sensors;
+        }
+        Ok(sites
             .into_iter()
-            .map(|site| {
-                let sensors = if site.is_default {
-                    unlisted()?
-                } else {
-                    site.sensors
-                };
-                Ok(DaiSite {
-                    token: (!site.token.is_empty()).then_some(site.token),
-                    name: site.name,
-                    is_default: site.is_default,
-                    sensors,
-                    channels: site.channels.into_iter().map(Into::into).collect(),
-                })
+            .map(|site| DaiSite {
+                token: (!site.token.is_empty()).then_some(site.token),
+                name: site.name,
+                is_default: site.is_default,
+                sensors: site.sensors,
+                channels: site.channels.into_iter().map(Into::into).collect(),
             })
-            .collect()
+            .collect())
     }
 
     /// Checks a proposed site creation or update without writing anything.
@@ -106,14 +90,7 @@ impl DaiSiteQuery {
         channels: Option<Vec<ChannelMemberInput>>,
     ) -> Result<DaiSiteChangeCheck> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        let channels = channels
-            .map(|channels| {
-                channels
-                    .into_iter()
-                    .map(ChannelMemberInput::into_member)
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()?;
+        let channels = site_channels(channels)?;
         let check = if let Some(token) = token {
             let update = site_update(
                 &store,
@@ -242,8 +219,10 @@ impl DaiSiteMutation {
     /// customer. A sensor or channel listed by another site moves here; a
     /// client should ask for confirmation first. Changes take effect from the
     /// next 5-minute boundary after the write. Policies may follow their records
-    /// or keep their site and count different records. A change leaving a
-    /// policy without its records is refused with the error code
+    /// or keep their site and count different records. Unless a policy can
+    /// follow its records to another site, a change is refused when any of
+    /// its sensors would have neither itself nor a listed channel in the
+    /// policy's site. The error code is
     /// `SITE_CHANGE_BREAKS_POLICY`, whose `policies` extension lists each
     /// such policy as `{ id, name }`, sorted by id.
     ///
@@ -263,11 +242,7 @@ impl DaiSiteMutation {
         channels: Option<Vec<ChannelMemberInput>>,
     ) -> Result<DaiSite> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        let channels = channels
-            .unwrap_or_default()
-            .into_iter()
-            .map(ChannelMemberInput::into_member)
-            .collect::<Result<Vec<_>>>()?;
+        let channels = site_channels(channels)?.unwrap_or_default();
         let token = store
             .create_dai_site(customer_id, &name, &sensors, &channels)
             .map_err(dai_refusal)?;
@@ -301,14 +276,7 @@ impl DaiSiteMutation {
         channels: Option<Vec<ChannelMemberInput>>,
     ) -> Result<DaiSite> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        let channels = channels
-            .map(|channels| {
-                channels
-                    .into_iter()
-                    .map(ChannelMemberInput::into_member)
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()?;
+        let channels = site_channels(channels)?;
         let update = site_update(
             &store,
             customer_id,
@@ -511,6 +479,39 @@ impl DaiSiteMutation {
     }
 }
 
+/// Converts an optional channel list, preserving omitted or null updates.
+fn site_channels(
+    channels: Option<Vec<ChannelMemberInput>>,
+) -> Result<Option<Vec<review_database::ChannelMember>>> {
+    channels
+        .map(|channels| {
+            channels
+                .into_iter()
+                .map(ChannelMemberInput::into_member)
+                .collect()
+        })
+        .transpose()
+}
+
+/// Returns the customer's sensors that no named site lists, in name order.
+fn default_site_sensors(
+    store: &Store,
+    customer_id: u32,
+    sites: &[review_database::DaiSite],
+) -> Result<Vec<String>> {
+    let listed: BTreeSet<_> = sites
+        .iter()
+        .filter(|site| !site.is_default)
+        .flat_map(|site| &site.sensors)
+        .collect();
+    let mut sensors: Vec<_> = customer_sensor_names(store, customer_id)?
+        .into_iter()
+        .filter(|sensor| !listed.contains(sensor))
+        .collect();
+    sensors.sort_unstable();
+    Ok(sensors)
+}
+
 /// Applies the API's required fields for updates of named sites.
 fn site_update<'a>(
     store: &Store,
@@ -549,17 +550,7 @@ fn stored_site(store: &Store, customer_id: u32, token: &str) -> Result<DaiSite> 
         .ok_or_else(|| format!("site {token:?} was removed by another write"))?;
     let sensors = if site.is_default {
         let sites = store.dai_sites(customer_id).map_err(dai_refusal)?;
-        let listed: BTreeSet<_> = sites
-            .iter()
-            .filter(|site| !site.is_default)
-            .flat_map(|site| &site.sensors)
-            .collect();
-        let mut sensors: Vec<_> = customer_sensor_names(store, customer_id)?
-            .into_iter()
-            .filter(|sensor| !listed.contains(sensor))
-            .collect();
-        sensors.sort_unstable();
-        sensors
+        default_site_sensors(store, customer_id, &sites)?
     } else {
         site.sensors
     };
@@ -621,6 +612,9 @@ struct DaiSiteChangeCheck {
     /// Policies that would keep their site and count more or fewer records.
     count_changing: Vec<DaiSiteChangePolicy>,
     /// Policies that would refuse the write, leaving the store unchanged.
+    /// A policy blocks if any of its sensors would have neither itself nor
+    /// a listed channel in the policy's site and it cannot follow its records
+    /// to another site.
     blocking: Vec<DaiSiteChangePolicy>,
 }
 

@@ -79,7 +79,9 @@ use crate::graphql::timestamp::Timestamp;
 /// The refusal code for removing a site a policy uses now or later.
 const SITE_USED_BY_POLICY: &str = "SITE_USED_BY_POLICY";
 /// The `extensions.code` of a site change refused because it would make an
-/// existing time series generation policy lose its records.
+/// existing time series generation policy lose a sensor's presence in its
+/// site, both the sensor itself and its listed channels, without following
+/// its records to another site.
 const SITE_CHANGE_BREAKS_POLICY: &str = "SITE_CHANGE_BREAKS_POLICY";
 /// The refusal code for overlapping active query ranges.
 const ACTIVE_QUERY_RANGES_OVERLAP: &str = "ACTIVE_QUERY_RANGES_OVERLAP";
@@ -639,6 +641,11 @@ fn config_refusal(refusal: &DaiConfigError) -> async_graphql::Error {
         } => "invalid hostObservationKinds".into(),
         DaiConfigError::StaleRevision { stored } => stale_revision(*stored),
         DaiConfigError::UnknownEndpoint { .. } => host::unknown_endpoint(),
+        DaiConfigError::ChannelVlanOutOfRange { channel } => super::channel::vlan_out_of_range(
+            &channel.sensor,
+            &channel.input_port,
+            channel.channel_vlan.map(i32::from),
+        ),
         DaiConfigError::PoliciesLoseSensors { policies } => {
             site_policy_refusal(refusal.to_string(), SITE_CHANGE_BREAKS_POLICY, policies)
         }

@@ -575,7 +575,8 @@ fn changed() -> async_graphql::Error {
     )
 }
 
-fn vlan_out_of_range(
+/// Returns a VLAN refusal for a channel or site member.
+pub(super) fn vlan_out_of_range(
     sensor: &str,
     input_port: &str,
     channel_vlan: Option<i32>,

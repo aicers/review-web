@@ -6719,10 +6719,10 @@ type DaiRangeCandidate {
 	"""
 	lastDate: String!
 	"""
-	The tokens of the sites of the evidence, sorted: those the contributing
-	sensors were in, and those decided for the addresses of host evidence. An
-	address whose site could not be decided adds none, not even the default
-	site; see `siteUnknown`.
+	The tokens of the sites of the evidence, sorted: those of the
+	contributing sensors and their listed channels, and those decided for
+	the addresses of host evidence. An address whose site could not be
+	decided adds none, not even the default site; see `siteUnknown`.
 	"""
 	sites: [String!]!
 	"""
@@ -7352,7 +7352,8 @@ union DaiSearchTarget = DaiSearchDevice | DaiSearchIpDevice | DaiSearchAccount
 type DaiSensorCollection {
 	sensor: String!
 	"""
-	The sensor's current site; null if the customer has no default site.
+	The current site of the sensor itself, regardless of the sites of its
+	listed channels; null if the customer has no default site.
 	"""
 	site: String
 	"""
@@ -7573,6 +7574,9 @@ type DaiSiteChangeCheck {
 	countChanging: [DaiSiteChangePolicy!]!
 	"""
 	Policies that would refuse the write, leaving the store unchanged.
+	A policy blocks if any of its sensors would have neither itself nor
+	a listed channel in the policy's site and it cannot follow its records
+	to another site.
 	"""
 	blocking: [DaiSiteChangePolicy!]!
 }
@@ -13765,8 +13769,10 @@ type Mutation {
 	customer. A sensor or channel listed by another site moves here; a
 	client should ask for confirmation first. Changes take effect from the
 	next 5-minute boundary after the write. Policies may follow their records
-	or keep their site and count different records. A change leaving a
-	policy without its records is refused with the error code
+	or keep their site and count different records. Unless a policy can
+	follow its records to another site, a change is refused when any of
+	its sensors would have neither itself nor a listed channel in the
+	policy's site. The error code is
 	`SITE_CHANGE_BREAKS_POLICY`, whose `policies` extension lists each
 	such policy as `{ id, name }`, sorted by id.
 	
@@ -16977,9 +16983,8 @@ type Query {
 	sensors spanning sites fail only that item. A sensor stands for its own
 	site and the sites its capture channels are assigned to, so one sensor
 	can span sites; such an item needs `site` or `channels` instead.
-	Giving both `site` and non-empty `sensors` also fails only that item.
-	`channels` selects the
-	site of the listed channels, or their sensors for unlisted channels.
+	`channels` selects the site of the listed channels, or their sensors
+	for unlisted channels.
 	Give at most one of `site`, non-empty `sensors` and non-empty `channels`.
 	Without any, the customer's one site in use is selected; a multi-site
 	customer needs one of them. Null and empty lists mean none. More

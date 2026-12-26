@@ -184,14 +184,14 @@ async fn invalid_channels_refuse_checks_and_writes_without_changes() {
     let tagged = channel(&a, "port", Some(1));
     let mut bad: Vec<_> = [-1, 0, 4095, 70000]
         .into_iter()
-        .map(|vlan| format!("[{}]", channel(&a, "port", Some(vlan))))
+        .map(|vlan| (format!("[{}]", channel(&a, "port", Some(vlan))), Some(vlan)))
         .collect();
     bad.extend([
-        format!("[{}]", channel(&a, "", None)),
-        format!("[{tagged}, {tagged}]"),
-        format!("[{}]", channel(&other, "port", None)),
+        (format!("[{}]", channel(&a, "", None)), None),
+        (format!("[{tagged}, {tagged}]"), None),
+        (format!("[{}]", channel(&other, "port", None)), None),
     ]);
-    for channels in bad {
+    for (channels, invalid_vlan) in bad {
         for (write, proposed) in [
             (
                 create("New", &[], &channels),
@@ -216,7 +216,18 @@ async fn invalid_channels_refuse_checks_and_writes_without_changes() {
                 error.message.contains(&a) || error.message.contains(&other),
                 "{error:?}"
             );
-            assert_eq!(error.message, refused(&schema, &proposed).await.message);
+            let checked = refused(&schema, &proposed).await;
+            assert_eq!(error.message, checked.message);
+            if let Some(vlan) = invalid_vlan {
+                for refusal in [&error, &checked] {
+                    assert_eq!(code(refusal).as_deref(), Some("CHANNEL_VLAN_OUT_OF_RANGE"));
+                    assert_eq!(
+                        extension(refusal, "member"),
+                        json!({"sensor": a, "inputPort": "port", "channelVlan": vlan})
+                    );
+                    assert!(refusal.message.contains("1 through 4094"), "{refusal:?}");
+                }
+            }
             assert_eq!(schema.store().dai_sites(CUSTOMER).unwrap(), stored);
         }
     }
@@ -528,6 +539,12 @@ async fn channel_resolution_keeps_sites_separate_with_dai_on_and_off() {
             (13, "SITE_REQUIRED"),
         ] {
             assert_eq!(answers[index]["code"], expected, "{enabled}: {answers:?}");
+        }
+        for answer in &answers[4..6] {
+            assert_eq!(
+                answer["message"],
+                "channelVlan must be from 0 through 65535"
+            );
         }
         assert_eq!(answers[10]["site"], default);
         assert_eq!(answers[11]["site"], north);

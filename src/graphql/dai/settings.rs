@@ -1,7 +1,9 @@
 //! The device identification settings of each customer.
 
+use std::sync::OnceLock;
+
 use async_graphql::{Context, InputObject, Object, Result, SimpleObject, StringNumber, types::ID};
-use review_database::{DaiConfigError, DaiSettings, DaiSettingsUpdate};
+use review_database::{DaiConfigError, DaiSettings, DaiSettingsUpdate, DaiSitesInUse, Store};
 
 use super::host::DaiHostObservationKind;
 use super::{DaiObservationKind, accessible_customer, dai_refusal, timestamp};
@@ -41,7 +43,7 @@ impl DaiSettingsQuery {
             .into_iter()
             .map(|customer_id| {
                 let inner = store.dai_settings(customer_id).map_err(dai_refusal)?;
-                Ok(DaiCustomerSettings { customer_id, inner })
+                Ok(DaiCustomerSettings::new(customer_id, inner))
             })
             .collect()
     }
@@ -122,7 +124,7 @@ impl DaiSettingsMutation {
         let inner = store
             .set_dai_settings(customer_id, revision.0, &update)
             .map_err(dai_refusal)?;
-        Ok(DaiCustomerSettings { customer_id, inner })
+        Ok(DaiCustomerSettings::new(customer_id, inner))
     }
 }
 
@@ -130,6 +132,29 @@ impl DaiSettingsMutation {
 struct DaiCustomerSettings {
     customer_id: u32,
     inner: DaiSettings,
+    sites_in_use: OnceLock<Result<DaiSitesInUse>>,
+}
+
+impl DaiCustomerSettings {
+    fn new(customer_id: u32, inner: DaiSettings) -> Self {
+        Self {
+            customer_id,
+            inner,
+            sites_in_use: OnceLock::new(),
+        }
+    }
+
+    /// Reads both site fields together when either is first requested.
+    fn sites_in_use(&self, store: &Store) -> Result<&DaiSitesInUse> {
+        self.sites_in_use
+            .get_or_init(|| {
+                store
+                    .dai_sites_in_use(self.customer_id)
+                    .map_err(dai_refusal)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
 }
 
 #[Object]
@@ -143,20 +168,14 @@ impl DaiCustomerSettings {
     /// or more sites, including while device identification is off.
     async fn multi_site(&self, ctx: &Context<'_>) -> Result<bool> {
         let store = crate::graphql::get_store(ctx)?;
-        Ok(store
-            .dai_sites_in_use(self.customer_id)
-            .map_err(dai_refusal)?
-            .multi_site)
+        Ok(self.sites_in_use(&store)?.multi_site)
     }
 
     /// The token of the one site in use; null for a multi-site customer or
     /// one without a stored site, including while DAI is off.
-    async fn site_in_use(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+    async fn site_in_use(&self, ctx: &Context<'_>) -> Result<Option<&str>> {
         let store = crate::graphql::get_store(ctx)?;
-        Ok(store
-            .dai_sites_in_use(self.customer_id)
-            .map_err(dai_refusal)?
-            .single_site)
+        Ok(self.sites_in_use(&store)?.single_site.as_deref())
     }
 
     /// Whether device account identification is enabled. While it is off,
@@ -311,4 +330,47 @@ struct DaiHostObservationKindSetting {
     enabled: bool,
     /// When collection was enabled; null while off or without a stored time.
     enabled_at: Option<Timestamp>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DaiCustomerSettings;
+    use crate::graphql::TestSchema;
+    use crate::graphql::dai::tests::{CUSTOMER, default_site, sensor};
+
+    #[tokio::test]
+    async fn site_fields_share_a_snapshot_across_a_site_write() {
+        let schema = TestSchema::new().await;
+        let store = schema.store();
+        let a = sensor(&store, "a.example.com", CUSTOMER);
+        let default = default_site(&store, CUSTOMER);
+        let settings = DaiCustomerSettings::new(CUSTOMER, store.dai_settings(CUSTOMER).unwrap());
+        assert!(!settings.sites_in_use(&store).unwrap().multi_site);
+
+        store
+            .create_dai_site(
+                CUSTOMER,
+                "North",
+                &[],
+                &[review_database::ChannelMember {
+                    sensor: a,
+                    input_port: "port".to_string(),
+                    channel_vlan: None,
+                }],
+            )
+            .unwrap();
+        assert!(store.dai_sites_in_use(CUSTOMER).unwrap().multi_site);
+        assert_eq!(
+            settings
+                .sites_in_use(&store)
+                .unwrap()
+                .single_site
+                .as_deref(),
+            Some(default.as_str())
+        );
+
+        let fresh = DaiCustomerSettings::new(CUSTOMER, store.dai_settings(CUSTOMER).unwrap());
+        assert!(fresh.sites_in_use(&store).unwrap().multi_site);
+        assert!(fresh.sites_in_use(&store).unwrap().single_site.is_none());
+    }
 }
