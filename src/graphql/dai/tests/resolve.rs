@@ -47,7 +47,7 @@ fn at_site(site: &str, addr: &str, time: i64) -> String {
     )
 }
 
-fn window(addr: &str, from: i64, to: i64) -> String {
+pub(super) fn window(addr: &str, from: i64, to: i64) -> String {
     format!(
         r#"{{ ip: "{addr}", from: "{}", to: "{}" }}"#,
         rfc3339(from),

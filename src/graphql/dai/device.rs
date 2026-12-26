@@ -1317,6 +1317,12 @@ impl DaiIdentifierEntry<'_> {
             })
             .collect()
     }
+
+    /// Whether endpoints of several devices reported this MAC address in the
+    /// last 30 days. Always false for other kinds.
+    async fn shared_adapter(&self) -> bool {
+        self.inner.shared_adapter
+    }
 }
 
 /// A device that held an identifier before.
@@ -1407,6 +1413,13 @@ impl DaiIpHistoryEntry<'_> {
     /// `ENDPOINT_REPORT` if an endpoint of the device reported the address.
     async fn evidence_kind(&self) -> Option<DaiObservationKind> {
         self.inner.evidence_kind.map(Into::into)
+    }
+
+    /// Whether the binding rests on an adapter that several computers share,
+    /// such as a docking station, and the computer that used it could not be
+    /// found.
+    async fn shared_adapter(&self) -> bool {
+        self.inner.shared_adapter
     }
 }
 
