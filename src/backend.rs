@@ -899,8 +899,13 @@ pub trait AgentManager: Send + Sync {
         targets: &[CustomerDataDeletionTarget],
     ) -> Result<(), anyhow::Error>;
 
-    /// Asks one Data Store to delete a customer's events and periodic time
-    /// series, and returns its answer.
+    /// Asks one Data Store to delete a customer's records and returns its answer.
+    ///
+    /// An implementor forwards all of the target's `sensor_periods`, with
+    /// their time bounds, separately from its `reproduce_fqdns`, whose log
+    /// collector records have no time bounds, and forwards the periodic time
+    /// series and endpoint IDs. The periods are the job's saved ownership
+    /// history and must not be rebuilt from the customer's current nodes.
     ///
     /// The deletion supervisor records the Data Store's result as
     /// `InProgress` before it calls this, and polls

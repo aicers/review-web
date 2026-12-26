@@ -632,7 +632,8 @@ mod tests {
             1,
             "host1.example.com".to_string(),
             1,
-            vec!["piglet.host1.example.com".to_string()],
+            Vec::new(),
+            vec!["reproduce.host1.example.com".to_string()],
             vec!["7".to_string()],
             vec![uuid::Uuid::from_u128(1)],
         );

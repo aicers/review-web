@@ -32,12 +32,13 @@ pub(super) enum DataStoreNext {
 /// and waits until each one's result is terminal.
 ///
 /// The targets are computed when the step runs: one per listed Data Store,
-/// with `piglet.<host>` and `reproduce.<host>` for each host FQDN of the
-/// job's Review result, the job's periodic time series IDs, and the job's
-/// endpoint IDs. A service FQDN the Data Store would refuse, one with fewer
-/// than three non-empty labels, is left out; no event can have been ingested
-/// under it. With no service FQDN, no periodic time series ID and no
-/// endpoint ID, no Data Store is asked.
+/// with all of the job's sensor ownership periods, `reproduce.<host>` for
+/// each host FQDN of its Review result, its periodic time series IDs and its
+/// endpoint IDs. Sensor and log collector names with fewer than three
+/// non-empty labels are left out with a warning; the Data Store accepts no
+/// records under them. With no accepted name, periodic time series ID or
+/// endpoint ID, no Data Store is asked. The periods come only from the job,
+/// even after the Review stage removed the customer's sensor history.
 ///
 /// A Data Store with no result or a `Failed` one has its result recorded
 /// `InProgress` and is sent to; one with an `InProgress` result, sent before
@@ -148,8 +149,15 @@ pub(super) fn data_store_starts(
     sending: bool,
 ) -> anyhow::Result<Option<Vec<DataStoreStart>>> {
     let job = read_job(store, customer_id)?;
-    let service_fqdns = data_store_service_fqdns(review_hosts(&job));
-    if service_fqdns.is_empty()
+    let reproduce_fqdns = data_store_reproduce_fqdns(review_hosts(&job));
+    let sensor_periods: Vec<_> = job
+        .sensor_periods
+        .iter()
+        .filter(|of| accepted_service_fqdn(&of.sensor))
+        .cloned()
+        .collect();
+    if sensor_periods.is_empty()
+        && reproduce_fqdns.is_empty()
         && job.periodic_time_series_ids.is_empty()
         && job.endpoint_ids.is_empty()
     {
@@ -223,7 +231,8 @@ pub(super) fn data_store_starts(
             customer_id,
             row.hostname,
             row.instance,
-            service_fqdns.clone(),
+            sensor_periods.clone(),
+            reproduce_fqdns.clone(),
             job.periodic_time_series_ids.clone(),
             job.endpoint_ids.clone(),
         );
@@ -255,27 +264,25 @@ pub(super) fn data_store_starts(
     Ok(Some(starts))
 }
 
-/// Returns the sorted service FQDNs of `hosts` the Data Store accepts.
-pub(super) fn data_store_service_fqdns(hosts: &[String]) -> Vec<String> {
-    let mut fqdns = Vec::with_capacity(hosts.len() * 2);
-    for host in hosts {
-        let names = [
-            service_fqdn("piglet", host),
-            service_fqdn("reproduce", host),
-        ];
-        if names.iter().any(|name| {
-            name.split('.').filter(|label| !label.is_empty()).count() < MIN_SERVICE_FQDN_LABELS
-        }) {
-            // Such a host has no events in a Data Store, which accepts only
-            // certificates naming `<instance>.<service>.<host>.<domain>`.
-            warn!(
-                host,
-                "host name is too short for the Data Store; its service names are left out"
-            );
-            continue;
-        }
-        fqdns.extend(names);
+/// Returns whether the Data Store accepts `name`, warning when it is too short.
+fn accepted_service_fqdn(name: &str) -> bool {
+    if name.split('.').filter(|label| !label.is_empty()).count() < MIN_SERVICE_FQDN_LABELS {
+        warn!(
+            name,
+            "host name is too short for the Data Store; its service names are left out"
+        );
+        return false;
     }
+    true
+}
+
+/// Returns the sorted log collector FQDNs of `hosts` the Data Store accepts.
+pub(super) fn data_store_reproduce_fqdns(hosts: &[String]) -> Vec<String> {
+    let mut fqdns: Vec<_> = hosts
+        .iter()
+        .map(|host| service_fqdn("reproduce", host))
+        .filter(|name| accepted_service_fqdn(name))
+        .collect();
     sort_dedup(&mut fqdns);
     fqdns
 }

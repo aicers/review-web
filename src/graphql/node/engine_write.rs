@@ -422,7 +422,7 @@ pub(super) fn store_refusal(
     documents: &[ChangedDocument],
 ) -> Error {
     let Some(refused) = error.downcast_ref::<EngineDocumentError>() else {
-        return error.into();
+        return crate::graphql::customer_deletion_guard::node_write_error(error);
     };
     let detectors = |agent_key: &str| -> &[Detector] {
         documents

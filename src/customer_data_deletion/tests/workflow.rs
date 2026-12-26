@@ -1167,7 +1167,7 @@ async fn a_customer_with_no_node_left_is_deleted_when_it_has_records() {
         let sent = agent.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
         let target = &sent.first().unwrap().0;
-        assert_eq!(target.service_fqdns(), Vec::<String>::new());
+        assert_eq!(target.reproduce_fqdns(), Vec::<String>::new());
         assert_eq!(target.periodic_time_series_ids(), [policy.to_string()]);
     }
     let done = job(&test_store.store, 5);

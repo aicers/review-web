@@ -9,8 +9,10 @@
 //!    customer shares, is uninstalled, so that nothing sends the customer's
 //!    data any more.
 //! 3. The Data Store step asks every listed Data Store to delete the
-//!    customer's events, its time series generation policies' periodic time
-//!    series and its endpoints' data.
+//!    customer's sensor records by the ownership periods captured in the job,
+//!    its log collector records by host name, its time series generation
+//!    policies' periodic time series and its endpoints' data. Each Data Store
+//!    receives every sensor period, including those of nodes already removed.
 //! 4. The Data Stores on the customer's nodes are uninstalled.
 //! 5. The Review stage deletes what the Central Manager keeps, its device
 //!    identification data, its channels, its packet holds, its nodes and its
@@ -18,6 +20,18 @@
 //!    the sensors' customers, and then tells the agent manager which sensors'
 //!    packet holds changed, and `REview` that the customer's endpoint data is
 //!    deleted.
+//!
+//! Sensor periods include their start and exclude their end. Time before a
+//! sensor was registered is deleted with its first customer's data. A session
+//! open while a sensor changed customers is recorded at its end and belongs
+//! to that time. Time belonging to no customer is deleted with none. Log
+//! collectors have no ownership history and go by host name.
+//!
+//! Only the Review stage forgets the customer in the sensor history, after
+//! the Data Stores have answered. All later attempts use the periods saved
+//! in the job, even for a Data Store registered between attempts. An
+//! unreachable Data Store fails within the existing time limits and stops
+//! the deletion before Review; retrying it keeps the same periods.
 //!
 //! The detection events it deletes are those stored for the customer: the
 //! stamp of each names the customer of the engine that sent it, recorded when
@@ -54,15 +68,14 @@
 //! - A time series generation policy ID recycled before the store's policy IDs became
 //!   unique names the periodic time series of every policy that held it;
 //!   deleting the customer of the last holder deletes all of them.
-//! - A host name used earlier by another customer's node names that
-//!   customer's older events too. Nothing in the Data Store tells them
-//!   apart, and deleting by the name deletes them.
+//! - A log collector host name used earlier by another customer's node names
+//!   that customer's older log records too; deleting by the name deletes them.
 //! - A Data Store without an instance number, registered by hand, is not
 //!   listed, so it is never asked, and the customer's data in it stays.
-//! - The events a Data Store holds of a node removed before the deletion
-//!   cannot be found, since nothing records the node's host name any more, and
-//!   stay. So do the device identification rows kept per sensor, such as its
-//!   cursors, of a sensor on such a node that no site of the customer lists.
+//! - The log collector records of a node removed before the deletion stay:
+//!   its host name is no longer recorded. So do the device identification
+//!   rows kept per sensor, such as its cursors, of a sensor on such a node
+//!   that no site of the customer lists.
 //! - A sensor that moved to another customer is sent its list of packet holds
 //!   without those of the deleted one, but is not asked to release them. It
 //!   keeps them until it was connected for 24 hours after that.
@@ -120,8 +133,9 @@ use planning::{
 use review_database::Role;
 use review_database::{
     AgentKind, CustomerDataDeletionJob, CustomerDataDeletionService,
-    CustomerDataDeletionServiceResult, CustomerDataDeletionStatus, ExternalServiceKind, Iterable,
-    Node, OperationAction, OperationAttempt, OperationOutcome, Store, event::Direction,
+    CustomerDataDeletionServiceResult, CustomerDataDeletionStatus, CustomerSensorPeriods,
+    ExternalServiceKind, Iterable, Node, OperationAction, OperationAttempt, OperationOutcome,
+    Store, event::Direction,
 };
 use tokio::{
     sync::{Mutex, watch},
@@ -279,18 +293,21 @@ pub struct DataStoreDeletionTarget {
     server_name: String,
     hostname: String,
     instance: u32,
-    service_fqdns: Vec<String>,
+    sensor_periods: Vec<CustomerSensorPeriods>,
+    reproduce_fqdns: Vec<String>,
     periodic_time_series_ids: Vec<String>,
     endpoint_ids: Vec<Uuid>,
 }
 
 impl DataStoreDeletionTarget {
+    /// Creates a Data Store request with the job's sensor periods and other targets.
     #[must_use]
     pub fn new(
         customer_id: u32,
         hostname: String,
         instance: u32,
-        service_fqdns: Vec<String>,
+        sensor_periods: Vec<CustomerSensorPeriods>,
+        reproduce_fqdns: Vec<String>,
         periodic_time_series_ids: Vec<String>,
         endpoint_ids: Vec<Uuid>,
     ) -> Self {
@@ -299,7 +316,8 @@ impl DataStoreDeletionTarget {
             server_name: data_store_server_name(instance, &hostname),
             hostname,
             instance,
-            service_fqdns,
+            sensor_periods,
+            reproduce_fqdns,
             periodic_time_series_ids,
             endpoint_ids,
         }
@@ -328,12 +346,22 @@ impl DataStoreDeletionTarget {
         self.instance
     }
 
-    /// Returns the sorted service FQDNs, `piglet.<host>` and
-    /// `reproduce.<host>`, whose events the Data Store deletes. It may be
-    /// empty when only periodic time series are deleted.
+    /// Returns the job's sensor names and ownership periods accepted by the Data Store.
+    ///
+    /// Times are nanoseconds since 1970 (UTC), with each start included and
+    /// each end excluded. A missing bound extends to the beginning or end of
+    /// time. Only the first customer's first period has no start. Every Data
+    /// Store receives the same periods, including on retry or after a restart.
     #[must_use]
-    pub fn service_fqdns(&self) -> &[String] {
-        &self.service_fqdns
+    pub fn sensor_periods(&self) -> &[CustomerSensorPeriods] {
+        &self.sensor_periods
+    }
+
+    /// Returns the sorted `reproduce.<host>` names whose log collector
+    /// records the Data Store deletes, without time limits.
+    #[must_use]
+    pub fn reproduce_fqdns(&self) -> &[String] {
+        &self.reproduce_fqdns
     }
 
     /// Returns the decimal time series generation policy IDs, ascending, whose
@@ -890,7 +918,12 @@ fn already_deleted_refusal(
         .iter()
         .filter(|definition| definition.customer_id == customer_id)
         .count();
+    let sensors = store
+        .sensors_of_customer(customer_id)
+        .with_context(|| format!("reading the sensors of customer {customer_id}"))?
+        .len();
     let held: Vec<String> = [
+        (sensors, "sensor", "sensors"),
         (nodes, "node", "nodes"),
         (
             policies,
@@ -923,7 +956,8 @@ fn already_deleted_refusal(
 }
 
 /// Writes the first deletion job of a customer, whose `endpoint_ids` the
-/// store fills with the IDs of the customer's endpoint rows.
+/// store fills with the IDs of the customer's endpoint rows, and whose
+/// `sensor_periods` it captures from the sensor customer history.
 ///
 /// The store refuses if the customer already has a job; the supervisor lock
 /// orders the requests, so that is an internal error here.

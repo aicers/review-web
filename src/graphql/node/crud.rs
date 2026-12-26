@@ -310,7 +310,9 @@ impl NodeMutation {
             value.profile_draft.as_ref(),
             system_admin,
         )?;
-        let id = map.put(&value)?;
+        let id = map
+            .put(&value)
+            .map_err(customer_deletion_guard::node_write_error)?;
         info_with_caller!(ctx, "Node {} has been registered", value.name);
         Ok(ID(id.to_string()))
     }

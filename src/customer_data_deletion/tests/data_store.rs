@@ -73,13 +73,18 @@ async fn data_store_step_sends_the_customers_names_and_ids_after_the_dispatch() 
         for (target, _) in sent.iter() {
             assert_eq!(target.customer_id(), 7);
             assert_eq!(
-                target.service_fqdns(),
-                [
-                    "piglet.a.example",
-                    "piglet.b.example",
-                    "reproduce.a.example",
-                    "reproduce.b.example"
-                ]
+                target.sensor_periods(),
+                [CustomerSensorPeriods {
+                    sensor: "piglet.a.example".to_string(),
+                    periods: vec![review_database::CustomerSensorPart {
+                        start: None,
+                        end: None
+                    }],
+                }]
+            );
+            assert_eq!(
+                target.reproduce_fqdns(),
+                ["reproduce.a.example", "reproduce.b.example"]
             );
             assert_eq!(target.periodic_time_series_ids(), ids);
         }
@@ -905,7 +910,7 @@ async fn an_endpoint_only_customer_is_deleted_in_every_data_store_and_the_review
         for (target, _) in sent.iter() {
             assert_eq!(target.customer_id(), 7);
             assert_eq!(target.endpoint_ids(), sorted_own);
-            assert_eq!(target.service_fqdns(), Vec::<String>::new());
+            assert_eq!(target.reproduce_fqdns(), Vec::<String>::new());
             assert_eq!(target.periodic_time_series_ids(), Vec::<String>::new());
         }
     }

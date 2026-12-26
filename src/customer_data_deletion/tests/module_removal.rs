@@ -394,15 +394,15 @@ async fn deletion_removes_the_customers_configuration_history() {
 #[test]
 fn single_label_hosts_contribute_no_service_fqdn() {
     assert_eq!(
-        data_store_service_fqdns(&[
+        data_store_reproduce_fqdns(&[
             "node1".to_string(),
             "a.example".to_string(),
             "node1.".to_string()
         ]),
-        ["piglet.a.example", "reproduce.a.example"]
+        ["reproduce.a.example"]
     );
     assert_eq!(
-        data_store_service_fqdns(&["node1".to_string()]),
+        data_store_reproduce_fqdns(&["node1".to_string()]),
         Vec::<String>::new()
     );
 }
