@@ -673,6 +673,14 @@ impl DaiResolveSubject {
             .as_ref()
             .map(|inner| DaiResolveExplanation { inner })
     }
+
+    /// Whether the answer names a device but rests on an adapter that several
+    /// computers share, such as a docking station, and the computer that used
+    /// it could not be found. The activity may then be that of another
+    /// computer.
+    async fn shared_adapter(&self) -> bool {
+        self.inner.shared_adapter
+    }
 }
 
 /// The device that owns a declared shared address.
@@ -1033,6 +1041,13 @@ impl DaiResolveBinding<'_> {
             .iter()
             .map(|inner| DaiResolveEvidence { inner })
             .collect()
+    }
+
+    /// Whether the binding rests on an adapter that several computers share,
+    /// such as a docking station, and the computer that used it could not be
+    /// found.
+    async fn shared_adapter(&self) -> bool {
+        self.inner.shared_adapter
     }
 }
 

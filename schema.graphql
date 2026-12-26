@@ -3713,6 +3713,12 @@ type DaiDecidingBinding {
 	reports of endpoints are not among them.
 	"""
 	evidence: [DaiEvidenceRef!]!
+	"""
+	Whether the binding rests on an adapter that several computers share,
+	such as a docking station, and the computer that used it could not be
+	found.
+	"""
+	sharedAdapter: Boolean!
 }
 
 type DaiDevice {
@@ -3841,6 +3847,12 @@ type DaiDeviceBinding {
 	`ENDPOINT_REPORT` if an endpoint of the device reported the address.
 	"""
 	evidenceKind: DaiObservationKind
+	"""
+	Whether the binding rests on an adapter that several computers share,
+	such as a docking station, and the computer that used it could not be
+	found.
+	"""
+	sharedAdapter: Boolean!
 }
 
 type DaiDeviceChange {
@@ -4288,6 +4300,11 @@ type DaiDeviceIdentifier {
 	customer's `historyRetentionDays`.
 	"""
 	earlierOwners: [DaiEarlierOwner!]!
+	"""
+	Whether endpoints of several devices reported this MAC address in the
+	last 30 days. Always false for other kinds.
+	"""
+	sharedAdapter: Boolean!
 }
 
 """
@@ -6891,6 +6908,13 @@ type DaiResolveAnswer {
 	The explanation; null unless `withExplanation` was set.
 	"""
 	explanation: DaiExplanation
+	"""
+	Whether the answer names a device but rests on an adapter that several
+	computers share, such as a docking station, and the computer that used
+	it could not be found. The activity may then be that of another
+	computer.
+	"""
+	sharedAdapter: Boolean!
 }
 
 """
