@@ -13,6 +13,7 @@ mod access;
 mod accounts;
 mod active_query;
 mod changes;
+mod channel_sites;
 mod checks;
 mod classification;
 mod collection;

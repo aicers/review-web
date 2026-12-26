@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_graphql::connection::OpaqueCursor;
 use async_graphql::{
-    Context, Enum, InputObject, Object, Result, StringNumber,
+    Context, Enum, ErrorExtensions, InputObject, Object, Result, StringNumber,
     connection::{Connection, Edge, EmptyFields},
     types::ID,
 };
@@ -19,7 +19,6 @@ use tracing::{error, warn};
 use super::{IpAddress, Role, RoleGuard, SharedAgentManager};
 use crate::graphql::customer_access::{customer_sensor_names, is_member, users_customers};
 use crate::graphql::customer_deletion_guard;
-use crate::graphql::dai::sensors_span_sites;
 use crate::graphql::engine_config::lock_engine_config;
 use crate::graphql::event::EndpointRole;
 use crate::graphql::filter::RawEventKind;
@@ -49,6 +48,10 @@ const SPEC_FIXED: &str =
     "the generation spec of a fixed policy cannot change; duplicate it as a new policy";
 const FIX_BEFORE_ASSIGNING: &str =
     "fix the policy before assigning it; the generation spec cannot change afterwards";
+
+const POLICY_SITE_REQUIRED: &str = "POLICY_SITE_REQUIRED";
+const POLICY_SITE_UNKNOWN: &str = "POLICY_SITE_UNKNOWN";
+const POLICY_SENSORS_NOT_IN_SITE: &str = "POLICY_SENSORS_NOT_IN_SITE";
 
 /// The lock that orders the removals of time series generation policies.
 ///
@@ -457,8 +460,15 @@ impl Policy {
         self.inner.dst_ip.as_ref().map(ToString::to_string)
     }
 
+    /// The latest site token whose records this policy counts. A site change
+    /// takes effect only at the next 5-minute boundary after the write.
+    async fn site(&self) -> &str {
+        &self.inner.site
+    }
+
     /// The sensor names whose raw events the policy counts, each a sensor
-    /// name of the policy's customer when it was stored.
+    /// name of the policy's customer when it was stored. Only records in the
+    /// policy's site count; listed channels may split a sensor across sites.
     async fn sensors(&self) -> &[String] {
         &self.inner.sensors
     }
@@ -551,33 +561,6 @@ fn check_sensor_names(store: &Store, sensors: &[String], customer_id: u32) -> Re
     }
 }
 
-/// Refuses `sensors` that are in two sites of customer `customer_id` under
-/// the site assignment in effect.
-///
-/// review-database checks a policy only against the sites as stored, which
-/// include a change scheduled for the next 5-minute boundary.
-fn check_sites_in_effect(store: &Store, sensors: &[String], customer_id: u32) -> Result<()> {
-    const READING: &str = "cannot read the sites of a time series generation policy";
-
-    let now = i64::try_from(jiff::Timestamp::now().as_nanosecond())
-        .map_err(|_| "the current time is outside the supported range")?;
-    let mut sites = BTreeMap::<String, Vec<String>>::new();
-    for sensor in sensors {
-        // A customer without a site has every sensor in the default one.
-        if let Some(site) = store
-            .dai_sensor_site(customer_id, sensor, now)
-            .map_err(|e| store_failure(READING, &e))?
-        {
-            sites.entry(site).or_default().push(sensor.clone());
-        }
-    }
-    if sites.len() > 1 {
-        let sites: Vec<_> = sites.into_iter().collect();
-        return Err(sensors_span_sites(customer_id, &sites));
-    }
-    Ok(())
-}
-
 /// Lists `uses` for an error message.
 fn list_uses(uses: &[PolicyUse]) -> String {
     uses.iter()
@@ -590,16 +573,34 @@ fn list_uses(uses: &[PolicyUse]) -> String {
 /// resolver returns, and every other error to the fixed text of
 /// [`store_failure`], which logs it.
 ///
-/// A policy whose sensors span two device identification sites is refused
-/// with the error code `SENSORS_SPAN_SITES`, whose `sites` extension lists
-/// each site with the policy's sensors in it.
+/// Site refusals carry a code and the site tokens or sensors at fault.
 fn policy_refusal(error: &anyhow::Error) -> async_graphql::Error {
     match error.downcast_ref::<TimeSeriesGenerationPolicyError>() {
         Some(TimeSeriesGenerationPolicyError::NotFound { .. }) => NO_SUCH_POLICY.into(),
         Some(TimeSeriesGenerationPolicyError::SpecFixed { .. }) => SPEC_FIXED.into(),
         Some(TimeSeriesGenerationPolicyError::Draft { .. }) => FIX_BEFORE_ASSIGNING.into(),
-        Some(TimeSeriesGenerationPolicyError::SiteRequired { customer_id, sites }) => {
-            sensors_span_sites(*customer_id, sites)
+        Some(refusal @ TimeSeriesGenerationPolicyError::SiteRequired { sites, .. }) => {
+            let mut sites: Vec<_> = sites.iter().map(|(site, _)| site.clone()).collect();
+            sites.sort_unstable();
+            async_graphql::Error::new(refusal.to_string()).extend_with(|_, e| {
+                e.set("code", POLICY_SITE_REQUIRED);
+                e.set("sites", sites);
+            })
+        }
+        Some(refusal @ TimeSeriesGenerationPolicyError::UnknownSite { site, .. }) => {
+            async_graphql::Error::new(refusal.to_string()).extend_with(|_, e| {
+                e.set("code", POLICY_SITE_UNKNOWN);
+                e.set("site", site.clone());
+            })
+        }
+        Some(refusal @ TimeSeriesGenerationPolicyError::SensorsNotInSite { site, sensors, .. }) => {
+            let mut sensors = sensors.clone();
+            sensors.sort_unstable();
+            async_graphql::Error::new(refusal.to_string()).extend_with(|_, e| {
+                e.set("code", POLICY_SENSORS_NOT_IN_SITE);
+                e.set("site", site.clone());
+                e.set("sensors", sensors);
+            })
         }
         // These have no answer of their own yet.
         Some(
@@ -760,6 +761,11 @@ pub(super) struct TimeSeriesGenerationPolicyInput {
     pub src_ip: Option<IpAddress>,
     pub dst_ip: Option<IpAddress>,
     pub sensors: Vec<String>,
+    /// The site token. In `new`, null or omitted keeps the site if sensors
+    /// are unchanged, otherwise infers their only site as on creation. In
+    /// `old`, null or omitted does not compare the stored site. A fixed
+    /// policy's site cannot change.
+    pub site: Option<String>,
 }
 
 impl TimeSeriesGenerationPolicyInput {
@@ -783,7 +789,7 @@ impl TimeSeriesGenerationPolicyInput {
             dst_ip: self.dst_ip.map(|ip| ip.0),
             sensors: self.sensors,
             time_series_type,
-            site: None,
+            site: self.site,
         }
     }
 }
@@ -1011,10 +1017,11 @@ impl TimeSeriesGenerationPolicyMutation {
     /// fix it with `fixTimeSeriesGenerationPolicy`, or with
     /// `assignTimeSeriesGenerationPolicy(fix: true)`.
     ///
-    /// A policy whose sensors are in two device identification sites of the
-    /// customer, under the site assignment in effect or one already
-    /// scheduled, is refused with the error code `SENSORS_SPAN_SITES`, whose
-    /// `sites` extension lists each site as `{ site, sensors }`.
+    /// Without `site`, the sensors and their listed channels must have one
+    /// site, otherwise `POLICY_SITE_REQUIRED` lists the site tokens in `sites`.
+    /// An unknown site is `POLICY_SITE_UNKNOWN` with `site`. Sensors neither
+    /// in the site nor having a channel there are `POLICY_SENSORS_NOT_IN_SITE`
+    /// with `site` and sorted `sensors`. These checks work with DAI off too.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// `customerId` is unfinished, also while it is stopped.
@@ -1036,13 +1043,16 @@ impl TimeSeriesGenerationPolicyMutation {
         utc_offset: i32,
         src_ip: Option<IpAddress>,
         dst_ip: Option<IpAddress>,
+        #[graphql(
+            desc = "The site token to count; null or omitted infers the only site of the sensors and their listed channels, or refuses with POLICY_SITE_REQUIRED."
+        )]
+        site: Option<String>,
         sensors: Vec<String>,
     ) -> Result<ID> {
         let customer_id = accessible_customer(ctx, &customer_id)?;
         let store = crate::graphql::get_store(ctx)?;
         customer_deletion_guard::check_customers(&store, [customer_id])?;
         check_sensor_names(&store, &sensors, customer_id)?;
-        check_sites_in_effect(&store, &sensors, customer_id)?;
         let id = store
             .time_series_generation_policy_map()
             .insert(NewTimeSeriesGenerationPolicy {
@@ -1060,7 +1070,7 @@ impl TimeSeriesGenerationPolicyMutation {
                 sensors,
                 time_series_type: None,
                 customer_id,
-                site: None,
+                site,
             })
             .map_err(|e| policy_refusal(&e))?;
         Ok(ID(id.to_string()))
@@ -1080,21 +1090,27 @@ impl TimeSeriesGenerationPolicyMutation {
     /// every entry of `sensors` must be a sensor name of the customer, and
     /// the policy is then checked as review-database checks any insert.
     ///
-    /// A policy whose sensors are in two device identification sites of the
-    /// customer, under the site assignment in effect or one already
-    /// scheduled, is refused with the error code `SENSORS_SPAN_SITES`, whose
-    /// `sites` extension lists each site as `{ site, sensors }`.
+    /// Without `site`, the sensors and their listed channels must have one
+    /// site, otherwise `POLICY_SITE_REQUIRED` lists the site tokens in `sites`.
+    /// An unknown site is `POLICY_SITE_UNKNOWN` with `site`. Sensors neither
+    /// in the site nor having a channel there are `POLICY_SENSORS_NOT_IN_SITE`
+    /// with `site` and sorted `sensors`. These checks work with DAI off too.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// `customerId` is unfinished, also while it is stopped.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    #[allow(clippy::too_many_arguments)] // The catalog selector accompanies the policy fields.
     async fn insert_time_series_generation_policy_from_type(
         &self,
         ctx: &Context<'_>,
         customer_id: ID,
         name: String,
         time_series_type: TimeSeriesTypeRefInput,
+        #[graphql(
+            desc = "The site token to count; null or omitted infers the only site of the sensors and their listed channels, or refuses with POLICY_SITE_REQUIRED."
+        )]
+        site: Option<String>,
         sensors: Vec<String>,
         utc_offset: i32,
     ) -> Result<ID> {
@@ -1102,7 +1118,6 @@ impl TimeSeriesGenerationPolicyMutation {
         let store = crate::graphql::get_store(ctx)?;
         customer_deletion_guard::check_customers(&store, [customer_id])?;
         check_sensor_names(&store, &sensors, customer_id)?;
-        check_sites_in_effect(&store, &sensors, customer_id)?;
         let StringNumber(version) = time_series_type.version;
         let Some(catalog) = review_database::time_series_type(&time_series_type.id)
             .filter(|catalog| catalog.version == version)
@@ -1133,7 +1148,7 @@ impl TimeSeriesGenerationPolicyMutation {
                     version: catalog.version,
                 }),
                 customer_id,
-                site: None,
+                site,
             })
             .map_err(|e| policy_refusal(&e))?;
         Ok(ID(id.to_string()))
@@ -1238,10 +1253,10 @@ impl TimeSeriesGenerationPolicyMutation {
     /// the type's. A caller scoped to customers may update only a policy of
     /// a customer in scope.
     ///
-    /// A draft whose sensors are in two device identification sites of the
-    /// customer, under the site assignment in effect or one already
-    /// scheduled, is refused with the error code `SENSORS_SPAN_SITES`, whose
-    /// `sites` extension lists each site as `{ site, sensors }`.
+    /// A left-out site in `old` is not compared. In `new`, it keeps the site
+    /// if sensors stay the same, otherwise it is inferred as on creation.
+    /// Site refusals carry `POLICY_SITE_REQUIRED`, `POLICY_SITE_UNKNOWN` or
+    /// `POLICY_SENSORS_NOT_IN_SITE`, as on insertion.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the policy's customer is unfinished, also while it is stopped.
@@ -1261,7 +1276,6 @@ impl TimeSeriesGenerationPolicyMutation {
         customer_deletion_guard::check_customers(&store, [stored.customer_id])?;
         if stored.state == PolicyState::Draft {
             check_sensor_names(&store, &new.sensors, stored.customer_id)?;
-            check_sites_in_effect(&store, &new.sensors, stored.customer_id)?;
         }
 
         let old = old.into_update(stored.time_series_type.clone());
@@ -1501,13 +1515,13 @@ mod tests {
         let error = policy_refusal(&refusal.into());
         assert_eq!(
             error.message,
-            "the sensors of the policy are in more than one site of customer 1: s1 (b, a)"
+            "the sensors of the policy and their channels are in more than one site of customer 1: s1 (b, a); choose one"
         );
         assert_json_eq!(
             serde_json::to_value(&error.extensions).unwrap(),
             serde_json::json!({
-                "code": "SENSORS_SPAN_SITES",
-                "sites": [{ "site": "s1", "sensors": ["a", "b"] }],
+                "code": "POLICY_SITE_REQUIRED",
+                "sites": ["s1"],
             })
         );
     }
@@ -2246,7 +2260,7 @@ mod tests {
 
     /// An insert whose sensors are in two device identification sites of
     /// the customer is refused with review-database's refusal, under the
-    /// code `SENSORS_SPAN_SITES`, and stores nothing.
+    /// code `POLICY_SITE_REQUIRED`, and stores nothing.
     #[tokio::test]
     async fn an_insert_whose_sensors_span_two_sites_is_refused() {
         const HOST_C: &str = "c.example.com";
@@ -2280,7 +2294,7 @@ mod tests {
             .map(|(site, sensors)| format!("{site} ({})", sensors.join(", ")))
             .collect();
         let refusal = format!(
-            "the sensors of the policy are in more than one site of customer 1: {}",
+            "the sensors of the policy and their channels are in more than one site of customer 1: {}; choose one",
             sites.join(", ")
         );
 
@@ -2293,7 +2307,7 @@ mod tests {
             let extensions = res.errors[0].extensions.as_ref().unwrap();
             assert_eq!(
                 extensions.get("code"),
-                Some(&async_graphql::Value::from("SENSORS_SPAN_SITES"))
+                Some(&async_graphql::Value::from("POLICY_SITE_REQUIRED"))
             );
             assert!(extensions.get("sites").is_some());
         }

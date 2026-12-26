@@ -18,7 +18,7 @@ const HASH: &str = "000000000000000000000000000000000000000000000000000000000000
 fn queries(customer: u32) -> Vec<String> {
     vec![
         format!(
-            r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ revision observationKinds {{ kind enabled enabledAt }} }} }}"#
+            r#"{{ daiCustomerSettings(customerIds: ["{customer}"]) {{ multiSite siteInUse revision observationKinds {{ kind enabled enabledAt }} }} }}"#
         ),
         format!(r#"{{ daiSites(customerId: "{customer}") {{ token name }} }}"#),
         format!(r#"{{ daiDeviceTags(customerId: "{customer}") {{ tag deviceCount }} }}"#),
@@ -189,9 +189,12 @@ fn queries(customer: u32) -> Vec<String> {
 
 /// Every DAI query only the administrator roles may call, for `customer`.
 fn administrator_queries(customer: u32) -> Vec<String> {
-    vec![format!(
-        r#"{{ daiUnknownFingerprintExport(customerId: "{customer}") }}"#
-    )]
+    vec![
+        format!(r#"{{ daiUnknownFingerprintExport(customerId: "{customer}") }}"#),
+        format!(
+            r#"{{ daiSiteChangeCheck(customerId: "{customer}", name: "Proposed", sensors: []) {{ following {{ id name site }} blocking {{ id name }} countChanging {{ id name }} }} }}"#
+        ),
+    ]
 }
 
 /// Every DAI mutation, for `customer`.
@@ -455,11 +458,16 @@ async fn every_mutation_is_refused_while_the_customer_is_being_deleted() {
             );
         }
     }
+    let check = format!(
+        r#"{{ daiSiteChangeCheck(customerId: "{CUSTOMER}", name: "Proposed", sensors: []) {{ blocking {{ id }} }} }}"#
+    );
+    assert_locked(&schema.execute_as_system_admin(&check).await);
     // The reads still answer.
-    for query in queries(CUSTOMER)
-        .into_iter()
-        .chain(administrator_queries(CUSTOMER))
-    {
+    for query in queries(CUSTOMER).into_iter().chain(
+        administrator_queries(CUSTOMER)
+            .into_iter()
+            .filter(|query| !query.contains("daiSiteChangeCheck")),
+    ) {
         let res = schema.execute_as_system_admin(&query).await;
         assert!(res.errors.is_empty(), "{query}: {:?}", res.errors);
     }

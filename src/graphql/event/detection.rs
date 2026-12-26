@@ -84,6 +84,13 @@ impl DetectionEvent {
         self.record.event().sensor.as_deref()
     }
 
+    /// The site token the engine counted this event for, as stored. Null
+    /// when the engine gave none, as for an event about a cluster or from
+    /// host records. The site may have been removed since.
+    async fn site(&self) -> Option<&str> {
+        self.record.event().site.as_deref()
+    }
+
     /// The customer the event belongs to: the one its sensor had at the time
     /// of the event.
     ///

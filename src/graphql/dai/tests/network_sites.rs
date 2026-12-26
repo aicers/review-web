@@ -231,3 +231,67 @@ async fn a_site_a_row_names_is_removed_only_once_no_row_does() {
         json!({ "removeDaiSite": north })
     );
 }
+
+#[tokio::test]
+async fn an_endpoint_uses_the_network_table_with_dai_off() {
+    let schema = TestSchema::new().await;
+    assert!(
+        !schema
+            .store()
+            .dai_settings(CUSTOMER)
+            .unwrap()
+            .device_account_identification
+    );
+    assert_eq!(table(&schema, CUSTOMER).await, none());
+    let error = refused(&schema, &replace(0, &[])).await;
+    assert!(error.message.contains("no stored site"), "{error:?}");
+    let a = super::sensor(&schema.store(), "a.example.com", CUSTOMER);
+    crate::graphql::time_series_generation_test_support::insert_internal_network(
+        &schema.store(),
+        CUSTOMER,
+    );
+    enroll(&schema.store(), CUSTOMER, &[1]);
+    let north = schema
+        .store()
+        .create_dai_site(
+            CUSTOMER,
+            "North",
+            &[],
+            &[review_database::ChannelMember {
+                sensor: a,
+                input_port: "port".to_string(),
+                channel_vlan: None,
+            }],
+        )
+        .unwrap();
+    let endpoint = id(1).to_string();
+    data(
+        &schema,
+        &replace(0, &[("10.0.0.0/8", Some(&endpoint), &north)]),
+    )
+    .await;
+    let now = super::wall_clock() + 2 * super::SLOT;
+    let item = super::resolve::with_sensors(
+        &super::resolve::at("10.0.0.1", now),
+        &format!("[{endpoint:?}]"),
+    );
+    let answer = super::data_at(
+        &schema,
+        &super::resolve::resolve(CUSTOMER, &[item], false),
+        now,
+    )
+    .await;
+    assert_eq!(answer["daiResolve"][0]["site"], north);
+    assert_eq!(answer["daiResolve"][0]["kind"], "IP_SUBJECT");
+    assert_eq!(
+        answer["daiResolve"][0]["subjectId"],
+        format!("ip:{north}/10.0.0.1")
+    );
+    assert!(
+        !schema
+            .store()
+            .dai_settings(CUSTOMER)
+            .unwrap()
+            .device_account_identification
+    );
+}

@@ -515,3 +515,57 @@ async fn the_history_retention_period_is_kept_unless_given_and_is_90_to_365_days
         assert_eq!(schema.store().dai_settings(CUSTOMER).unwrap(), stored);
     }
 }
+
+#[tokio::test]
+async fn sites_in_use_are_the_stores_judgement_even_with_dai_off() {
+    let schema = TestSchema::new().await;
+    let query = format!(
+        r#"{{ daiCustomerSettings(customerIds: ["{CUSTOMER}"]) {{ multiSite siteInUse }} }}"#
+    );
+    assert_eq!(
+        data(&schema, &query).await,
+        json!({"daiCustomerSettings": [{"multiSite": false, "siteInUse": null}]})
+    );
+    let a = sensor(&schema.store(), "a.example.com", CUSTOMER);
+    let default = super::default_site(&schema.store(), CUSTOMER);
+    assert_eq!(
+        data(&schema, &query).await["daiCustomerSettings"][0],
+        json!({"multiSite": false, "siteInUse": default})
+    );
+    let north = schema
+        .store()
+        .create_dai_site(CUSTOMER, "North", std::slice::from_ref(&a), &[])
+        .unwrap();
+    assert_eq!(
+        data(&schema, &query).await["daiCustomerSettings"][0],
+        json!({"multiSite": false, "siteInUse": north})
+    );
+    // The second site is in use only through a single channel.
+    schema
+        .store()
+        .update_dai_site(
+            CUSTOMER,
+            &default,
+            &review_database::DaiSiteUpdate {
+                name: None,
+                sensors: None,
+                channels: Some(&[review_database::ChannelMember {
+                    sensor: a,
+                    input_port: "port".to_string(),
+                    channel_vlan: None,
+                }]),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        data(&schema, &query).await["daiCustomerSettings"][0],
+        json!({"multiSite": true, "siteInUse": null})
+    );
+    assert!(
+        !schema
+            .store()
+            .dai_settings(CUSTOMER)
+            .unwrap()
+            .device_account_identification
+    );
+}

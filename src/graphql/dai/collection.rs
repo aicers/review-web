@@ -373,7 +373,8 @@ impl DaiSensorCollectionEntry<'_> {
         &self.inner.sensor
     }
 
-    /// The sensor's current site; null if the customer has no default site.
+    /// The current site of the sensor itself, regardless of the sites of its
+    /// listed channels; null if the customer has no default site.
     async fn site(&self) -> Option<&str> {
         self.inner.site.as_deref()
     }
@@ -516,10 +517,10 @@ impl DaiRangeCandidateEntry {
         date_text(self.inner.last_date)
     }
 
-    /// The tokens of the sites of the evidence, sorted: those the contributing
-    /// sensors were in, and those decided for the addresses of host evidence. An
-    /// address whose site could not be decided adds none, not even the default
-    /// site; see `siteUnknown`.
+    /// The tokens of the sites of the evidence, sorted: those of the
+    /// contributing sensors and their listed channels, and those decided for
+    /// the addresses of host evidence. An address whose site could not be
+    /// decided adds none, not even the default site; see `siteUnknown`.
     async fn sites(&self) -> &[String] {
         &self.inner.sites
     }
