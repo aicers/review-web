@@ -315,6 +315,23 @@ async fn unreadable_history_refuses_the_query_and_sensor_name_filters() {
 }
 
 #[test]
+fn period_conversion_accepts_the_full_database_timestamp_range() {
+    let sensor = CustomerSensor {
+        sensor: sensor_name(HOST),
+        current: false,
+        registered: None,
+        parts: vec![CustomerSensorPart {
+            start: Some(i64::MIN),
+            end: Some(i64::MAX),
+        }],
+    };
+    let times = CustomerSensorTimes::new(1, sensor).unwrap();
+    let period = times.periods.first().unwrap();
+    assert_eq!(period.start.unwrap().as_nanosecond(), i128::from(i64::MIN));
+    assert_eq!(period.end.unwrap().as_nanosecond(), i128::from(i64::MAX));
+}
+
+#[test]
 fn period_conversion_preserves_nanoseconds_and_only_extends_the_first_owner() {
     let registered = 1_700_000_000_000_000_001;
     let moved = registered + 1;

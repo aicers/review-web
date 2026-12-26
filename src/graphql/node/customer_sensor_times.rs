@@ -59,13 +59,7 @@ impl CustomerSensorTimes {
                     end: part.end.map(timestamp).transpose()?,
                 })
             })
-            .collect::<anyhow::Result<_>>()
-            .with_context(|| {
-                format!(
-                    "converting periods of sensor {} for customer {customer_id}",
-                    sensor.sensor
-                )
-            })?;
+            .collect::<anyhow::Result<_>>()?;
         Ok(Self {
             customer_id: ID(customer_id.to_string()),
             sensor: sensor.sensor,
