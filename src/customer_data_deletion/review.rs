@@ -97,26 +97,6 @@ pub(super) fn delete_review_data(
 ) -> anyhow::Result<Vec<String>> {
     let store = read_store(store_lock)?;
     refuse_installed_modules(&store, &targets.node_ids)?;
-    // The events are found by the customer stored with each. The sensors and
-    // the endpoints, whose IDs are the sensors of the events about them, are
-    // only named in an error. The checkpoint's result is held until they are
-    // read, so its error names them too.
-    #[cfg(test)]
-    let injected = tests::checkpoint(&store, tests::Stage::Events, customer_id);
-    let mut event_sensors = targets.event_service_fqdns.clone();
-    event_sensors.extend(
-        customer_endpoint_ids(&store, customer_id)
-            .with_context(|| format!("listing the endpoints of customer {customer_id}"))?
-            .iter()
-            .map(Uuid::to_string),
-    );
-    let events_context = || format!("deleting customer events for {event_sensors:?}");
-    #[cfg(test)]
-    injected.with_context(events_context)?;
-    store
-        .events()
-        .remove_by_customer(customer_id)
-        .with_context(events_context)?;
     // The earlier stages uninstalled the customer's sensors, so the node
     // table no longer names them; their names are passed instead. This runs
     // before the nodes are removed, and again on a retry, which changes
@@ -202,6 +182,15 @@ pub(super) fn delete_review_data(
             &invalid_external_services,
         )?;
     }
+    // An engine registered by hand keeps running, and `REview` stores its
+    // events until its node is removed, so they are deleted only now.
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::Events, customer_id)
+        .with_context(|| format!("deleting detection events for customer {customer_id}"))?;
+    store
+        .events()
+        .remove_by_customer(customer_id)
+        .with_context(|| format!("deleting detection events for customer {customer_id}"))?;
     // While a node of the customer gives a sensor name, the next write of the
     // node would give the customer an entry again, so this runs once they are
     // gone. The customer's time stays closed to the customers that get its

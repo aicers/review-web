@@ -19,15 +19,26 @@
 //!    packet holds changed, and `REview` that the customer's endpoint data is
 //!    deleted.
 //!
-//! The detection events it deletes are those stored for the customer, whatever
-//! their sensor. It deletes them before the endpoint rows. `REview` stores a
-//! detection event about an endpoint only through review-database's
+//! The detection events it deletes are those stored for the customer: the
+//! stamp of each names the customer of the engine that sent it, recorded when
+//! the event was received. So an event without a sensor is found too, as are
+//! those of a sensor, a policy or an endpoint that is gone, and an event of
+//! another customer that used the same sensor name before is not. It deletes
+//! them right after the customer's nodes and before the endpoint rows: an
+//! engine registered by hand keeps running, and `REview` stores its events
+//! until its node is removed. `REview` stores a detection event about an
+//! endpoint only through review-database's
 //! `Store::put_endpoint_detection_event` and
 //! `Store::put_endpoint_detection_event_unless_stored`, which refuse an event
 //! of a customer with a deletion job in the same transaction conflict
 //! boundary as the job's creation. An endpoint detection event stored before
 //! the job was created is deleted here, and one stored after it is refused,
 //! so none of the customer's is left once the deletion succeeds.
+//!
+//! A customer of which only detection events are left is deleted as well. The
+//! store does not tell whose an event is that it cannot decode or whose
+//! detection model it does not know, so a request that finds nothing else of
+//! the customer fails while such an event is stored, and changes nothing.
 //!
 //! Each stage decides from the job and the store, so a deletion resumed after
 //! a restart skips what is done. A deletion that stops leaves no result it
@@ -48,10 +59,10 @@
 //!   apart, and deleting by the name deletes them.
 //! - A Data Store without an instance number, registered by hand, is not
 //!   listed, so it is never asked, and the customer's data in it stays.
-//! - The events of a node removed before the deletion cannot be found, since
-//!   nothing records the node's host name any more, and stay. So do the
-//!   device identification rows kept per sensor, such as its cursors, of a
-//!   sensor on such a node that no site of the customer lists.
+//! - The events a Data Store holds of a node removed before the deletion
+//!   cannot be found, since nothing records the node's host name any more, and
+//!   stay. So do the device identification rows kept per sensor, such as its
+//!   cursors, of a sensor on such a node that no site of the customer lists.
 //! - A sensor that moved to another customer is sent its list of packet holds
 //!   without those of the deleted one, but is not asked to release them. It
 //!   keeps them until it was connected for 24 hours after that.
@@ -127,9 +138,8 @@ use crate::{
     },
     graphql::{
         PacketHoldOperations, RoleGuard, TimeSeriesGenerationPoliciesLock,
-        agent_lookup_key_service_token, data_store_in_use_message, data_stores_in_use, listed_rows,
-        operator_installs, store_failure::store_failure, tell_packet_holds_changed,
-        timestamp::Timestamp,
+        data_store_in_use_message, data_stores_in_use, listed_rows, operator_installs,
+        store_failure::store_failure, tell_packet_holds_changed, timestamp::Timestamp,
     },
 };
 
@@ -456,7 +466,6 @@ impl CustomerDataDeletionTaskManager {
 struct ReviewDeletionTargets {
     node_ids: Vec<u32>,
     host_fqdns: Vec<String>,
-    event_service_fqdns: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1095,10 +1104,6 @@ fn service_fqdn(service: &str, host_fqdn: &str) -> String {
 
 pub(crate) fn data_store_server_name(instance: u32, hostname: &str) -> String {
     format!("{instance:03}.giganto.{hostname}")
-}
-
-fn agent_has_service(key: &str, service: &str) -> bool {
-    agent_lookup_key_service_token(key) == Some(service)
 }
 
 /// How a supervisor starts with a job.

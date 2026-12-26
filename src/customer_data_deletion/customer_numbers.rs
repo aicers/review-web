@@ -33,8 +33,9 @@ pub(super) struct CustomerNumbers {
     /// customer's, a time series generation policy, a model, a training
     /// definition, a Clumit Endpoint customer record or an endpoint: what
     /// `deleteCustomerData` finds to delete for a customer without an earlier
-    /// deletion. A draft profile, customer networks, an exclusion list, a
-    /// watchlist or a deletion alone does not count.
+    /// deletion, apart from detection events. A draft profile, customer
+    /// networks, an exclusion list, a watchlist, a deletion or detection events
+    /// alone do not count.
     with_data: Vec<ID>,
 }
 

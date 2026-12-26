@@ -58,6 +58,8 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
             &format!("piglet.{hostname}"),
             i64::from(customer_id),
         );
+        put_detection_event(&test_store, customer_id, None, i64::from(customer_id) + 10);
+        put_detection_event(&test_store, 3, None, i64::from(customer_id) + 20);
         {
             let store = read_store(&test_store.store).unwrap();
             store
@@ -114,12 +116,11 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
             "customer {customer_id}"
         );
         assert!(store.traffic_filter_map().get(hostname).unwrap().is_none());
-        assert!(store.events().iter_forward().all(|entry| {
-            !matches!(
-                entry.unwrap().1.event().sensor.as_deref(),
-                Some(sensor) if sensor == format!("piglet.{hostname}")
-            )
-        }));
+        assert_eq!(events_of(&test_store, customer_id), 0);
+        assert_eq!(
+            events_of(&test_store, 3),
+            usize::try_from(customer_id).unwrap()
+        );
         assert_eq!(
             job(&test_store.store, customer_id)
                 .service_results

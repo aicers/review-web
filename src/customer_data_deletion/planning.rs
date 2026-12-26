@@ -1,5 +1,25 @@
+use review_database::event::{ArrivalKey, EventDb, EventFilter, InvalidEvent};
+use review_protocol::types::DetectionModel;
+
 use super::*;
 
+/// The number of arrival index rows read at a time while looking for events
+/// that the store's reads leave out.
+const ARRIVAL_ROWS_PER_READ: usize = 1000;
+/// The context of an error of the search for the customer's events.
+const COLLECTING_EVENTS: &str = "collecting customer deletion detection events";
+
+/// Returns the plan of the first deletion of customer `customer_id`, or
+/// `None` if nothing of the customer is stored.
+///
+/// It changes nothing: what it finds is deleted only once the job is recorded,
+/// so a request that fails in between can be made again.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be read, or if nothing of the
+/// customer was found but a stored detection event may be the customer's, see
+/// [`has_detection_events`].
 pub(super) fn collect_initial_plan(
     store: &RwLock<Store>,
     customer_id: u32,
@@ -9,7 +29,6 @@ pub(super) fn collect_initial_plan(
     tests::checkpoint(&store, tests::Stage::CollectNodes, customer_id)?;
     let mut node_ids = Vec::new();
     let mut host_fqdns = Vec::new();
-    let mut event_service_fqdns = Vec::new();
     let mut remote_targets = Vec::new();
 
     let node_map = store.node_map();
@@ -45,14 +64,6 @@ pub(super) fn collect_initial_plan(
         node_ids.push(node.id);
         host_fqdns.push(profile.hostname.clone());
         for agent in &node.agents {
-            if agent_has_service(&agent.key, "piglet") {
-                event_service_fqdns.push(service_fqdn("piglet", &profile.hostname));
-            }
-            // Reproduce registration and sysmon ingestion are not supported
-            // yet; retain this key shape for that future event source.
-            if agent_has_service(&agent.key, "reproduce") {
-                event_service_fqdns.push(service_fqdn("reproduce", &profile.hostname));
-            }
             let service = match agent.kind {
                 AgentKind::Sensor => Some("piglet"),
                 AgentKind::SemiSupervised => Some("hog"),
@@ -69,7 +80,6 @@ pub(super) fn collect_initial_plan(
     }
     sort_dedup(&mut node_ids);
     sort_dedup(&mut host_fqdns);
-    sort_dedup(&mut event_service_fqdns);
     remote_targets.sort_unstable_by(|a, b| a.target_service_key.cmp(&b.target_service_key));
     remote_targets.dedup_by(|a, b| a.target_service_key == b.target_service_key);
 
@@ -97,7 +107,9 @@ pub(super) fn collect_initial_plan(
             break;
         }
     }
-    if !holds_data {
+    // The events can be very many, so they are read only if nothing else of
+    // the customer was found.
+    if !holds_data && !has_detection_events(&store, customer_id)? {
         return Ok(None);
     }
     Ok(Some(CustomerDataDeletionExecutionPlan {
@@ -105,7 +117,6 @@ pub(super) fn collect_initial_plan(
         review_targets: Some(ReviewDeletionTargets {
             node_ids,
             host_fqdns,
-            event_service_fqdns,
         }),
         remote_targets,
         periodic_time_series_ids: policy_ids.iter().map(ToString::to_string).collect(),
@@ -115,9 +126,11 @@ pub(super) fn collect_initial_plan(
 /// A table whose rows are data of a customer.
 ///
 /// This is the one definition of what a customer data deletion without an
-/// earlier job finds to delete: [`collect_initial_plan`] makes a plan exactly
-/// for a customer that holds a row of one of [`DataTable::ALL`], and
-/// `customerNumbers` returns exactly those customers as `withData`.
+/// earlier job finds to delete, apart from detection events:
+/// [`collect_initial_plan`] makes a plan exactly for a customer that holds a
+/// row of one of [`DataTable::ALL`] or for which [`has_detection_events`]
+/// finds an event, and `customerNumbers` returns exactly the customers that
+/// hold such a row as `withData`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataTable {
     /// A node is data of the customer of its applied profile only.
@@ -260,6 +273,96 @@ fn any<R>(
         }
     }
     Ok(false)
+}
+
+/// Returns whether a detection event of the customer is stored.
+///
+/// It reads the stored events until it finds one of the customer, all of them
+/// if there is none.
+///
+/// # Errors
+///
+/// Returns an error if none was found but whose a stored event is cannot be
+/// told, since it may be the customer's. That is an event that cannot be
+/// decoded, and one whose detection model the store does not know: the
+/// store's reads leave it out, and nothing the store offers tells its
+/// customer without deleting it. Neither answer would do for such an event:
+/// `false` would leave the customer's data behind, and `true` would record a
+/// deletion of a customer that may have nothing, which refuses its first real
+/// one later.
+fn has_detection_events(store: &Store, customer_id: u32) -> anyhow::Result<bool> {
+    let events = store.events();
+    for item in events.iter_forward() {
+        let (_, event) = item.map_err(|error| match error {
+            InvalidEvent::Iteration(error) => anyhow!(error).context(COLLECTING_EVENTS),
+            InvalidEvent::Key(_) | InvalidEvent::Value(_) => {
+                anyhow!("a stored detection event cannot be decoded").context(COLLECTING_EVENTS)
+            }
+        })?;
+        if event.stamp().customer_id == customer_id {
+            return Ok(true);
+        }
+    }
+    #[cfg(test)]
+    tests::checkpoint(store, tests::Stage::UnknownModelEvents, customer_id)?;
+    if let Some(row) = event_of_unknown_model(&events).context(COLLECTING_EVENTS)? {
+        return Err(anyhow!(
+            "the customer of the stored detection event {} cannot be told, since its detection \
+             model is unknown",
+            row.event_key()
+        )
+        .context(COLLECTING_EVENTS));
+    }
+    Ok(false)
+}
+
+/// Returns the arrival index row of a stored event whose detection model is
+/// unknown, which the store's reads leave out, or `None` if there is none.
+///
+/// The arrival index has a row for every stored event, and a read of it
+/// returns the last row it went past, whose key holds the detection model. A
+/// read that returns an event for each of its rows left none out, so only the
+/// rows of the others are looked at one by one.
+fn event_of_unknown_model(events: &EventDb<'_>) -> anyhow::Result<Option<ArrivalKey>> {
+    let every_event = EventFilter::new(
+        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        None, None, None,
+    );
+    let read = |after, rows| events.read_by_arrival(&every_event, after, usize::MAX, rows);
+
+    let mut after = None;
+    loop {
+        let page = read(after, ARRIVAL_ROWS_PER_READ)?;
+        let Some(last) = page.last_scanned else {
+            return Ok(None);
+        };
+        if page.events.len() < ARRIVAL_ROWS_PER_READ {
+            let mut before = after;
+            while let Some(row) = read(before, 1)?.last_scanned {
+                // The bytes of the keys sort as the rows do. The row `last`
+                // itself may have been removed since the page was read.
+                if row.to_bytes() > last.to_bytes() {
+                    break;
+                }
+                if has_unknown_model(row) {
+                    return Ok(Some(row));
+                }
+                before = Some(row);
+            }
+        }
+        if !page.has_more {
+            return Ok(None);
+        }
+        after = Some(last);
+    }
+}
+
+/// Returns whether the event of an arrival index row has a detection model
+/// that `review-protocol` does not know. An event key holds the model's
+/// number in bits 32 to 63.
+fn has_unknown_model(row: ArrivalKey) -> bool {
+    let [_, _, _, _, _, _, _, _, a, b, c, d, ..] = row.event_key().to_be_bytes();
+    DetectionModel::try_from(u32::from_be_bytes([a, b, c, d])).is_err()
 }
 
 pub(super) fn sort_dedup<T: Ord>(values: &mut Vec<T>) {
@@ -415,16 +518,8 @@ pub(super) fn restore_review_targets(
     sort_dedup(&mut node_ids);
     let mut host_fqdns = persisted_host_fqdns.to_vec();
     sort_dedup(&mut host_fqdns);
-    let mut event_service_fqdns = Vec::with_capacity(host_fqdns.len() * 2);
-    for host in &host_fqdns {
-        event_service_fqdns.push(service_fqdn("piglet", host));
-        // Prepared now for future reproduce-windows registration and events.
-        event_service_fqdns.push(service_fqdn("reproduce", host));
-    }
-    sort_dedup(&mut event_service_fqdns);
     Ok(ReviewDeletionTargets {
         node_ids,
         host_fqdns,
-        event_service_fqdns,
     })
 }
