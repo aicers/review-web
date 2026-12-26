@@ -700,6 +700,7 @@ impl Texts for raw_event::Http {
             accept_language,
             pragma,
             file_sha256,
+            omitted_files: _,
             origin: _,
         } = self;
         method.visit(visit);
@@ -902,6 +903,8 @@ impl Texts for raw_event::DceRpc {
             resp_l2_bytes: _,
             context,
             request,
+            omitted_contexts: _,
+            omitted_requests: _,
             origin: _,
         } = self;
         context.visit(visit);
@@ -942,6 +945,7 @@ impl Texts for raw_event::Ftp {
             user,
             password: _, // credential
             commands,
+            part: _,
             origin: _,
         } = self;
         visit(Text::UserName(user));
@@ -996,6 +1000,7 @@ impl Texts for raw_event::Mqtt {
             connack_reason: _,
             subscribe,
             suback_reason: _,
+            omitted_subscriptions: _,
             origin: _,
         } = self;
         protocol.visit(visit);
@@ -1026,6 +1031,7 @@ impl Texts for raw_event::Ldap {
             object,
             argument: _, // credential
             times: _,
+            omitted_operations: _,
             origin: _,
         } = self;
         opcode.visit(visit);
@@ -1160,6 +1166,7 @@ impl Texts for raw_event::Nfs {
             resp_l2_bytes: _,
             read_files,
             write_files,
+            part: _,
             origin: _,
         } = self;
         read_files.visit(visit);

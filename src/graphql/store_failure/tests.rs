@@ -31,7 +31,7 @@ const HOST: &str = "sensor.example.com";
 const GROUP: &str = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
 /// The names of tables in review-database.
 const CHANNELS: &str = "channels";
-const DELETION_JOBS: &str = "customer deletion jobs";
+const DELETION_JOBS: &str = "customer data deletion jobs";
 const CURRENT_DOCUMENTS: &str = "senta endpoint current documents";
 const ENGINE_INSTANCES: &str = "engine instances";
 const ENROLLMENT_ATTEMPTS: &str = "senta endpoint enrollment attempts";

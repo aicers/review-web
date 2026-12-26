@@ -158,8 +158,9 @@ impl NetworkListQuery {
     /// Engine (hog) skipped before detection; `UNSUPERVISED` counts are of the
     /// raw events the Unsupervised Engine's detectors removed from their
     /// detection results. The two count different things and are never added
-    /// together, so an entry and day can have one count of each. A customer
-    /// with no reported counts gets an empty list.
+    /// together, so an entry and day can have one count of each.
+    /// `SEMI_SUPERVISED` counts are only of entries in the customer's stored
+    /// exclusion list. A customer with no counts gets an empty list.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn exclusion_counts(
@@ -1765,6 +1766,21 @@ mod tests {
         let schema = TestSchema::new().await;
         {
             let store = schema.store();
+            // The hog counts are only of entries in the customer's stored
+            // exclusion list.
+            for (customer_id, ids) in [(7, vec![2, 5, WIDE]), (8, vec![5])] {
+                let entries = ids
+                    .into_iter()
+                    .map(|id| {
+                        let group = HostNetworkGroup::new(vec![], vec![], vec![]);
+                        stored_entry_with_id(id, &format!("entry {id}"), group)
+                    })
+                    .collect();
+                store
+                    .network_lists_map()
+                    .replace(customer_id, 1, entries, vec![])
+                    .unwrap();
+            }
             // Customer 7 has two hog instances and one Unsupervised Engine
             // instance with two detectors; entry 5 on DAY_1 is counted by both
             // kinds.

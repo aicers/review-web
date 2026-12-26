@@ -428,7 +428,7 @@ impl SignatureStatusOverview {
         }
         let date: jiff::civil::Date = date.parse()?;
         Ok(get_store(ctx)?
-            .signature_truncation_daily(date)?
+            .signature_truncation_daily(date, None)?
             .into_iter()
             .map(|row| SignatureTruncationDailySum {
                 detection_model: row.detection_model.into(),

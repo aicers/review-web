@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use super::devices::{collecting, device_of_mac};
 use super::{
-    Agent, CUSTOMER, DAY, Seen, ack, apply_all, code, data, data_at, ip, mac_text, refused, rfc3339,
+    Agent, CUSTOMER, DAY, Seen, ack, apply_all, apply_retention, code, data, data_at, ip, mac_text,
+    refused, rfc3339,
 };
 use crate::graphql::{TEST_PRODUCT_VERSION, TestSchema};
 
@@ -855,10 +856,7 @@ async fn a_labelled_fingerprint_without_devices_leaves_with_its_label() {
     let (b, s2) = (f.b(), f.s2());
     f.set("DHCP", &b, "deviceType: PRINTER").await;
     // Retention removes the evidence of every device.
-    f.schema
-        .store()
-        .apply_dai_retention(f.seen + 400 * DAY)
-        .unwrap();
+    apply_retention(&f.schema.store(), f.seen + 400 * DAY);
     let node = f.node(&b).await;
     assert_eq!(node["devices"], "0");
     assert_eq!(node["label"]["deviceType"], "PRINTER");

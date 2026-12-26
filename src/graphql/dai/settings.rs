@@ -18,7 +18,7 @@ impl DaiSettingsQuery {
     /// A customer whose settings were never written reads as disabled, never
     /// enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
     /// days of evidence aging, no realm, a coverage alert below 50 percent,
-    /// 180 days of history and both revisions 0. The nine settable observation
+    /// 180 days of history and both revisions 0. The ten settable observation
     /// kinds are enabled except `SYN_FINGERPRINT`, all with null `enabledAt`.
     /// The four `hostObservationKinds` are all on, with null `enabledAt`, also
     /// for a customer that saved other settings but never these. One id the
@@ -67,7 +67,7 @@ impl DaiSettingsMutation {
     /// stored one is refused with the error code `STALE_REVISION`, whose
     /// `storedRevision` extension holds the stored revision.
     ///
-    /// Only the nine new observation kinds are settable by
+    /// Only the ten new observation kinds are settable by
     /// `observationKinds`. Always-on kinds, the kinds of what endpoints report
     /// and duplicates in it are refused without writing anything, and so are
     /// duplicates in `hostObservationKinds`.
@@ -173,7 +173,7 @@ impl DaiCustomerSettings {
         &self.inner.kerberos_preauth_realms
     }
 
-    /// The nine settable observation kinds, in kind number order.
+    /// The ten settable observation kinds, in kind number order.
     async fn observation_kinds(&self) -> Vec<DaiObservationKindSetting> {
         self.inner
             .observation_kinds

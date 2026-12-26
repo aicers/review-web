@@ -920,6 +920,12 @@ impl HttpBody<'_> {
         &self.0.file_sha256
     }
 
+    /// The number of entries left out at the end of each of `filenames`,
+    /// `mimeTypes` and `fileSha256`. 0 when none was.
+    async fn omitted_files(&self) -> StringNumber<u64> {
+        StringNumber(self.0.omitted_files)
+    }
+
     #[graphql(flatten)]
     async fn origin(&self) -> CaptureOrigin<'_> {
         CaptureOrigin(&self.0.origin)
@@ -1404,6 +1410,16 @@ impl DceRpcBody<'_> {
         &self.0.request
     }
 
+    /// The number of entries left out at the end of `context`. 0 when none was.
+    async fn omitted_contexts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.omitted_contexts)
+    }
+
+    /// The number of entries left out at the end of `request`. 0 when none was.
+    async fn omitted_requests(&self) -> StringNumber<u64> {
+        StringNumber(self.0.omitted_requests)
+    }
+
     #[graphql(flatten)]
     async fn origin(&self) -> CaptureOrigin<'_> {
         CaptureOrigin(&self.0.origin)
@@ -1469,6 +1485,17 @@ impl FtpBody<'_> {
 
     async fn commands(&self) -> Vec<FtpCommand<'_>> {
         self.0.commands.iter().map(FtpCommand).collect()
+    }
+
+    /// The number of this record among the records of its connection, starting
+    /// at 1. 1 when unknown.
+    ///
+    /// A connection can be written as several records, its parts. This body
+    /// covers only this part of the connection, with its own times, counts and
+    /// lists. Only a record with `part` 1 counts as a connection. `user` and
+    /// `password` are those sent during this part.
+    async fn part(&self) -> StringNumber<u32> {
+        StringNumber(self.0.part)
     }
 
     #[graphql(flatten)]
@@ -1548,6 +1575,12 @@ impl MqttBody<'_> {
 
     async fn suback_reason(&self) -> &[u8] {
         &self.0.suback_reason
+    }
+
+    /// The number of entries left out at the end of each of `subscribe` and
+    /// `subackReason`. 0 when none was.
+    async fn omitted_subscriptions(&self) -> StringNumber<u64> {
+        StringNumber(self.0.omitted_subscriptions)
     }
 
     #[graphql(flatten)]
@@ -1637,6 +1670,13 @@ impl LdapBody<'_> {
     /// empty list when unknown.
     async fn times(&self) -> async_graphql::Result<Vec<Timestamp>> {
         self.0.times.iter().copied().map(timestamp).collect()
+    }
+
+    /// The number of entries left out at the end of each of the six lists of
+    /// operations: `opcode`, `result`, `diagnosticMessage`, `object`,
+    /// `argument` and `times`. 0 when none was.
+    async fn omitted_operations(&self) -> StringNumber<u64> {
+        StringNumber(self.0.omitted_operations)
     }
 
     #[graphql(flatten)]
@@ -2040,6 +2080,16 @@ impl NfsBody<'_> {
 
     async fn write_files(&self) -> &[String] {
         &self.0.write_files
+    }
+
+    /// The number of this record among the records of its connection, starting
+    /// at 1. 1 when unknown.
+    ///
+    /// A connection can be written as several records, its parts. This body
+    /// covers only this part of the connection, with its own times, counts and
+    /// lists. Only a record with `part` 1 counts as a connection.
+    async fn part(&self) -> StringNumber<u32> {
+        StringNumber(self.0.part)
     }
 
     #[graphql(flatten)]

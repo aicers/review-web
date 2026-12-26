@@ -570,7 +570,7 @@ async fn the_ip_subject_names_the_site_only_where_the_ip_is_ambiguous_across_sit
     let value = data_at(&schema, &query("10.0.0.9"), now).await;
     assert_eq!(subject(&value), json!("ip:10.0.0.9"));
 
-    // Multi-site, the setting on, an Intranet or Gateway address.
+    // Multi-site, an Intranet or Gateway address.
     {
         let store = schema.store();
         let b = sensor(&store, "b.example.com", CUSTOMER);
@@ -589,11 +589,11 @@ async fn the_ip_subject_names_the_site_only_where_the_ip_is_ambiguous_across_sit
     let value = data_at(&schema, &query("10.0.0.9"), now).await;
     assert_eq!(subject(&value), json!("ip:10.0.0.9"));
 
-    // The setting off.
+    // The same with the setting off.
     store_networks(&schema.store(), CUSTOMER, NetworkType::Intranet);
     set_enabled(&schema.store(), false);
     let value = data_at(&schema, &query("10.0.0.9"), now).await;
-    assert_eq!(subject(&value), json!("ip:10.0.0.9"));
+    assert_eq!(subject(&value), json!(format!("ip:{site}/10.0.0.9")));
     set_enabled(&schema.store(), true);
     let value = data_at(&schema, &query("10.0.0.9"), now).await;
     assert_eq!(subject(&value), json!(format!("ip:{site}/10.0.0.9")));
@@ -1058,6 +1058,7 @@ async fn resolve_maps_optional_accounts_past_ips_certainty_and_multi_site() {
                     &[DaiResolveItem {
                         site: Some(site.clone()),
                         sensors: vec![],
+                        channels: vec![],
                         ip: ip(addr),
                         when,
                     }],

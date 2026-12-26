@@ -3426,7 +3426,8 @@ type DaiCoverage {
 The active IP addresses of a site or a network, those seen within 24
 hours, by what they resolve to. Each is in exactly one of `dhcp`,
 `dhcpv6`, `arp`, `radius`, `endpoint`, `fixedIp`, `unresolved`,
-`accountOnly` and `shared`.
+`accountOnly` and `shared`, or was resolved by neighbor discovery, which
+only `resolved` counts.
 """
 type DaiCoverageCounts {
 	"""
@@ -3441,7 +3442,8 @@ type DaiCoverageCounts {
 	base: StringNumber!
 	"""
 	The addresses that resolve to a device: the sum of `dhcp`, `dhcpv6`,
-	`arp`, `radius`, `endpoint` and `fixedIp`.
+	`arp`, `radius`, `endpoint` and `fixedIp`, and those resolved by
+	neighbor discovery.
 	"""
 	resolved: StringNumber!
 	"""
@@ -3580,7 +3582,7 @@ type DaiCustomerSettings {
 	"""
 	kerberosPreauthRealms: [String!]!
 	"""
-	The nine settable observation kinds, in kind number order.
+	The ten settable observation kinds, in kind number order.
 	"""
 	observationKinds: [DaiObservationKindSetting!]!
 	"""
@@ -4820,6 +4822,7 @@ enum DaiEvidenceSource {
 	NBNS_LLMNR_NAME
 	SSDP_ADVERT
 	DHCPV6_LEASE
+	NEIGHBOR_DISCOVERY
 	"""
 	The records of a domain controller's log.
 	"""
@@ -6331,6 +6334,7 @@ enum DaiObservationKind {
 	NBNS_LLMNR_NAME
 	SSDP_ADVERT
 	DHCPV6_LEASE
+	NEIGHBOR_DISCOVERY
 	"""
 	The records of a domain controller's log, such as the Kerberos tickets
 	it issued.
@@ -6835,8 +6839,8 @@ type DaiResolveAnswer {
 	The subject id the evidence so far gives, also for an evidence gap:
 	`dev:<device id>` when it selects exactly one device, the current id
 	after merges; otherwise `ip:<site token>/<IP>` for a multi-site
-	customer with device account identification on and the IP in one of
-	its Intranet or Gateway networks, else `ip:<IP>`.
+	customer and the IP in one of its Intranet or Gateway networks, else
+	`ip:<IP>`.
 	"""
 	subjectId: String!
 	"""
@@ -7852,6 +7856,14 @@ type DceRpcBody {
 	respL2Bytes: StringNumber!
 	context: [DceRpcContext!]!
 	request: [String!]!
+	"""
+	The number of entries left out at the end of `context`. 0 when none was.
+	"""
+	omittedContexts: StringNumber!
+	"""
+	The number of entries left out at the end of `request`. 0 when none was.
+	"""
+	omittedRequests: StringNumber!
 	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
@@ -10086,6 +10098,16 @@ type FtpBody {
 	password: String!
 	commands: [FtpCommand!]!
 	"""
+	The number of this record among the records of its connection, starting
+	at 1. 1 when unknown.
+	
+	A connection can be written as several records, its parts. This body
+	covers only this part of the connection, with its own times, counts and
+	lists. Only a record with `part` 1 counts as a connection. `user` and
+	`password` are those sent during this part.
+	"""
+	part: StringNumber!
+	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
 	"""
@@ -10428,6 +10450,11 @@ type HttpBody {
 	the same position as in `filenames`. An empty string where unknown.
 	"""
 	fileSha256: [String!]!
+	"""
+	The number of entries left out at the end of each of `filenames`,
+	`mimeTypes` and `fileSha256`. 0 when none was.
+	"""
+	omittedFiles: StringNumber!
 	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
@@ -11206,6 +11233,12 @@ type LdapBody {
 	"""
 	times: [DateTime!]!
 	"""
+	The number of entries left out at the end of each of the six lists of
+	operations: `opcode`, `result`, `diagnosticMessage`, `object`,
+	`argument` and `times`. 0 when none was.
+	"""
+	omittedOperations: StringNumber!
+	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
 	"""
@@ -11734,6 +11767,11 @@ type MqttBody {
 	connackReason: Int!
 	subscribe: [String!]!
 	subackReason: [Int!]!
+	"""
+	The number of entries left out at the end of each of `subscribe` and
+	`subackReason`. 0 when none was.
+	"""
+	omittedSubscriptions: StringNumber!
 	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
@@ -13349,7 +13387,7 @@ type Mutation {
 	stored one is refused with the error code `STALE_REVISION`, whose
 	`storedRevision` extension holds the stored revision.
 	
-	Only the nine new observation kinds are settable by
+	Only the ten new observation kinds are settable by
 	`observationKinds`. Always-on kinds, the kinds of what endpoints report
 	and duplicates in it are refused without writing anything, and so are
 	duplicates in `hostObservationKinds`.
@@ -14019,6 +14057,15 @@ type NfsBody {
 	respL2Bytes: StringNumber!
 	readFiles: [String!]!
 	writeFiles: [String!]!
+	"""
+	The number of this record among the records of its connection, starting
+	at 1. 1 when unknown.
+	
+	A connection can be written as several records, its parts. This body
+	covers only this part of the connection, with its own times, counts and
+	lists. Only a record with `part` 1 counts as a connection.
+	"""
+	part: StringNumber!
 	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
@@ -15524,8 +15571,9 @@ type Query {
 	Engine (hog) skipped before detection; `UNSUPERVISED` counts are of the
 	raw events the Unsupervised Engine's detectors removed from their
 	detection results. The two count different things and are never added
-	together, so an entry and day can have one count of each. A customer
-	with no reported counts gets an empty list.
+	together, so an entry and day can have one count of each.
+	`SEMI_SUPERVISED` counts are only of entries in the customer's stored
+	exclusion list. A customer with no counts gets an empty list.
 	"""
 	exclusionCounts(customerId: ID!): [ExclusionCount!]!
 	"""
@@ -16075,7 +16123,7 @@ type Query {
 	A customer whose settings were never written reads as disabled, never
 	enabled, an inactivity multiplier of 2, 24 hours without a lease, 180
 	days of evidence aging, no realm, a coverage alert below 50 percent,
-	180 days of history and both revisions 0. The nine settable observation
+	180 days of history and both revisions 0. The ten settable observation
 	kinds are enabled except `SYN_FINGERPRINT`, all with null `enabledAt`.
 	The four `hostObservationKinds` are all on, with null `enabledAt`, also
 	for a customer that saved other settings but never these. One id the

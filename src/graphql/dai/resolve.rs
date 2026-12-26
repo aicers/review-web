@@ -327,6 +327,7 @@ impl DaiResolveItemInput {
         Ok(DaiResolveItem {
             site: self.site,
             sensors: self.sensors.unwrap_or_default(),
+            channels: Vec::new(),
             ip,
             when,
         })
@@ -446,6 +447,7 @@ enum DaiEvidenceSource {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    NeighborDiscovery,
     /// The records of a domain controller's log.
     DcLog,
     /// The logons and logoffs a Windows endpoint recorded.
@@ -483,6 +485,7 @@ impl From<review_database::DaiEvidenceSource> for DaiEvidenceSource {
                 DaiObservationKind::NbnsLlmnrName => Self::NbnsLlmnrName,
                 DaiObservationKind::SsdpAdvert => Self::SsdpAdvert,
                 DaiObservationKind::Dhcpv6Lease => Self::Dhcpv6Lease,
+                DaiObservationKind::NeighborDiscovery => Self::NeighborDiscovery,
                 DaiObservationKind::DcLog => Self::DcLog,
                 DaiObservationKind::WindowsLogon => Self::WindowsLogon,
                 DaiObservationKind::LinuxLogon => Self::LinuxLogon,
@@ -586,8 +589,8 @@ impl DaiResolveSubject {
     /// The subject id the evidence so far gives, also for an evidence gap:
     /// `dev:<device id>` when it selects exactly one device, the current id
     /// after merges; otherwise `ip:<site token>/<IP>` for a multi-site
-    /// customer with device account identification on and the IP in one of
-    /// its Intranet or Gateway networks, else `ip:<IP>`.
+    /// customer and the IP in one of its Intranet or Gateway networks, else
+    /// `ip:<IP>`.
     async fn subject_id(&self) -> &str {
         &self.inner.subject
     }
@@ -1182,6 +1185,10 @@ mod tests {
             (Kind::NbnsLlmnrName, DaiEvidenceSource::NbnsLlmnrName),
             (Kind::SsdpAdvert, DaiEvidenceSource::SsdpAdvert),
             (Kind::Dhcpv6Lease, DaiEvidenceSource::Dhcpv6Lease),
+            (
+                Kind::NeighborDiscovery,
+                DaiEvidenceSource::NeighborDiscovery,
+            ),
             (Kind::IpActivity, DaiEvidenceSource::IpActivity),
             (Kind::DcLog, DaiEvidenceSource::DcLog),
             (Kind::WindowsLogon, DaiEvidenceSource::WindowsLogon),

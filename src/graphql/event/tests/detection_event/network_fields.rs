@@ -235,6 +235,114 @@ async fn ftp_commands_return_their_time_file_hash_and_user() {
 }
 
 #[tokio::test]
+async fn part_numbers_and_omitted_entry_counts_are_returned_as_stored() {
+    // Bodies of a kind, one with each of the given values in the field.
+    macro_rules! with {
+        ($kind:ident, $field:ident, $values:expr) => {
+            $values.map(|value| {
+                let body = raw_event::$kind {
+                    $field: value,
+                    ..zero_body()
+                };
+                (RawEventKind::$kind, RawEventBody::$kind(body))
+            })
+        };
+    }
+    let dce_rpc = |omitted_contexts, omitted_requests| {
+        let body = raw_event::DceRpc {
+            omitted_contexts,
+            omitted_requests,
+            ..zero_body()
+        };
+        (RawEventKind::DceRpc, RawEventBody::DceRpc(body))
+    };
+    // A distinct value, the unknown value and the largest value of each field.
+    let stored = [
+        with!(Ftp, part, [2, 1, u32::MAX]),
+        with!(Nfs, part, [3, 1, u32::MAX]),
+        [
+            dce_rpc(4, 5),
+            dce_rpc(0, 0),
+            dce_rpc(u64::MAX, u64::MAX - 1),
+        ],
+        with!(Ldap, omitted_operations, [6, 0, u64::MAX]),
+        with!(Mqtt, omitted_subscriptions, [7, 0, u64::MAX]),
+        with!(Http, omitted_files, [8, 0, u64::MAX]),
+    ];
+    let returned = bodies(
+        stored.into_iter().flatten().collect::<Vec<_>>(),
+        "... on FtpBody { part }
+        ... on NfsBody { part }
+        ... on DceRpcBody { omittedContexts omittedRequests }
+        ... on LdapBody { omittedOperations }
+        ... on MqttBody { omittedSubscriptions }
+        ... on HttpBody { omittedFiles }",
+    )
+    .await;
+    assert_eq!(
+        returned,
+        [
+            json!({ "part": "2" }),
+            json!({ "part": "1" }),
+            json!({ "part": "4294967295" }),
+            json!({ "part": "3" }),
+            json!({ "part": "1" }),
+            json!({ "part": "4294967295" }),
+            json!({ "omittedContexts": "4", "omittedRequests": "5" }),
+            json!({ "omittedContexts": "0", "omittedRequests": "0" }),
+            json!({
+                "omittedContexts": "18446744073709551615",
+                "omittedRequests": "18446744073709551614",
+            }),
+            json!({ "omittedOperations": "6" }),
+            json!({ "omittedOperations": "0" }),
+            json!({ "omittedOperations": "18446744073709551615" }),
+            json!({ "omittedSubscriptions": "7" }),
+            json!({ "omittedSubscriptions": "0" }),
+            json!({ "omittedSubscriptions": "18446744073709551615" }),
+            json!({ "omittedFiles": "8" }),
+            json!({ "omittedFiles": "0" }),
+            json!({ "omittedFiles": "18446744073709551615" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_parts_of_an_ftp_connection_are_listed_each_with_its_own_values() {
+    let part = |part, start_time, orig_pkts, user: &str| {
+        let body = raw_event::Ftp {
+            orig_addr: addr("192.0.2.1"),
+            orig_port: 50_000,
+            resp_addr: addr("192.0.2.2"),
+            resp_port: 21,
+            proto: 6,
+            start_time,
+            orig_pkts,
+            user: user.to_string(),
+            part,
+            ..zero_body()
+        };
+        (RawEventKind::Ftp, RawEventBody::Ftp(body))
+    };
+    assert_eq!(
+        bodies(
+            [part(1, NANOS, 10, "alice"), part(2, NANOS + 1, 20, "")],
+            "... on FtpBody { origAddr origPort respAddr respPort startTime origPkts user part }",
+        )
+        .await,
+        [
+            ("1700000000123456789", "10", "alice", "1"),
+            ("1700000000123456790", "20", "", "2"),
+        ]
+        .map(|(start_time, orig_pkts, user, part)| json!({
+            "origAddr": "192.0.2.1", "origPort": 50_000,
+            "respAddr": "192.0.2.2", "respPort": 21,
+            "startTime": start_time, "origPkts": orig_pkts, "user": user, "part": part,
+        }))
+    );
+}
+
+#[tokio::test]
 async fn ldap_times_keep_the_positions_of_the_operations() {
     let ldap = |times: &[i64]| {
         let body = raw_event::Ldap {

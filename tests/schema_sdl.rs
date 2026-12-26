@@ -112,6 +112,49 @@ fn dns_body_exposes_structured_sections_and_edns() {
     }
 }
 
+/// The part number and the omitted-entry counts come after the other protocol
+/// fields of each body and before `inputPort`, each with a description.
+#[test]
+fn network_bodies_describe_their_part_and_omitted_entries() {
+    let sdl = rendered_sdl();
+    for (body, previous, added) in [
+        ("Ftp", "commands", &["part"][..]),
+        ("Nfs", "writeFiles", &["part"]),
+        ("DceRpc", "request", &["omittedContexts", "omittedRequests"]),
+        ("Ldap", "times", &["omittedOperations"]),
+        ("Mqtt", "subackReason", &["omittedSubscriptions"]),
+        ("Http", "fileSha256", &["omittedFiles"]),
+    ] {
+        let mut in_description = false;
+        let mut described = false;
+        let mut fields = Vec::new();
+        for line in definition(&sdl, &format!("type {body}Body {{"))
+            .lines()
+            .map(str::trim)
+        {
+            if line == "\"\"\"" {
+                in_description = !in_description;
+                described = true;
+            } else if !in_description && let Some((name, kind)) = line.split_once(": ") {
+                fields.push((name, kind, described));
+                described = false;
+            }
+        }
+        let first = fields
+            .iter()
+            .position(|(name, ..)| *name == previous)
+            .unwrap()
+            + 1;
+        let (new, rest) = fields[first..].split_at(added.len());
+        let expected: Vec<_> = added
+            .iter()
+            .map(|name| (*name, "StringNumber!", true))
+            .collect();
+        assert_eq!(new, expected, "{body}: {REGENERATE}");
+        assert_eq!(rest[0].0, "inputPort", "{body}: {REGENERATE}");
+    }
+}
+
 /// The retired process list has no query or object left in the schema.
 #[test]
 fn schema_has_no_process_list() {
