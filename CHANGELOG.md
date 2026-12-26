@@ -4,6 +4,24 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.90.0](https://github.com/aicers/review-web/compare/0.89.0...0.90.0) - 2026-12-26
+
+### Added
+
+- filter detection events by destination port, protocol, VLAN and channel, and list detections by session ([#1530](https://github.com/aicers/review-web/pull/1530))
+- add a packetStorageStatuses query that returns which packets each sensor still stores, its disk use, held bytes and unfinished extractions ([#1538](https://github.com/aicers/review-web/pull/1538))
+- list customer sensor history with ownership periods and filter detections by sensor name ([#1541](https://github.com/aicers/review-web/pull/1541))
+
+### Fixed
+
+- [**breaking**] limit truncation sums and configuration revisions to the customer they were stored for, and delete a customer's truncation sums and exclusion reports with its data ([#1540](https://github.com/aicers/review-web/pull/1540))
+- [**breaking**] delete sensor records by customer ownership periods ([#1535](https://github.com/aicers/review-web/pull/1535))
+
+### Other
+
+- name every hostname a customer deletion holds, and when a sensor has no times ([#1542](https://github.com/aicers/review-web/pull/1542))
+- cover min_cluster_size in custom multidimension training definitions ([#1534](https://github.com/aicers/review-web/pull/1534))
+
 ## [0.89.0](https://github.com/aicers/review-web/compare/0.88.0...0.89.0) - 2026-12-26
 
 ### Added
