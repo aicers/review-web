@@ -5,15 +5,18 @@
 //! change what it works from are refused with `CUSTOMER_DELETION_IN_PROGRESS`:
 //! those of the customer's nodes, services, channels, packet holds, time series
 //! generation policies, models and training definitions, and any node write
-//! that takes a host name saved in the job. A retry rebuilds its targets from
+//! that takes a host name saved in the Review result or held by a sensor
+//! period without an end in the job. A retry rebuilds its targets from
 //! those saved names, so a name another node took in the meantime would have
 //! that node's data deleted. A channel or packet hold written after the
 //! deletion removed those of the customer would outlive the customer's data.
 //!
-//! The check is a read before the resolver's write, not one transaction with
-//! it. Only a write of packet holds keeps a deletion from starting in between,
-//! with `PacketHoldOperations::block_deletion_start`. The deletion's own stages write through the store and the deployer,
-//! never through these resolvers, so they are never refused.
+//! These checks read before the resolver's write. The store also guards sensor
+//! ownership changes transactionally against deletion-job creation. A write of
+//! packet holds keeps a deletion from starting between its check and write,
+//! with `PacketHoldOperations::block_deletion_start`. The deletion's own stages
+//! write through the store and the deployer, never through these resolvers, so
+//! they are never refused.
 //!
 //! A deletion in turn is refused while a Data Store on one of the customer's
 //! nodes, which the deletion removes with the node, is used by another
@@ -26,7 +29,7 @@ use anyhow::{Context as _, anyhow};
 use async_graphql::{ErrorExtensions, Result};
 use review_database::{
     AgentKind, CustomerDataDeletionJob, CustomerDataDeletionService, CustomerDataDeletionStatus,
-    ExternalServiceKind, Iterable, Node, Store, event::Direction,
+    CustomerDeletionInProgress, ExternalServiceKind, Iterable, Node, Store, event::Direction,
 };
 use uuid::Uuid;
 
@@ -109,7 +112,7 @@ pub(super) fn check_customers(
 
 /// Refuses a node write that gives a node one of `hostnames` while an
 /// unfinished deletion job, of any customer, saved it as a host of its
-/// Review result.
+/// Review result or holds a sensor period without an end for that host.
 ///
 /// The refusal names neither the customer nor the job, since a caller scoped
 /// to other customers can meet it.
@@ -137,23 +140,40 @@ pub(super) fn check_hostnames<'a>(
         if !unfinished(&job) {
             continue;
         }
-        for result in job
-            .service_results
-            .iter()
-            .filter(|result| result.service == CustomerDataDeletionService::Review)
-        {
-            if let Some(hostname) = hostnames
-                .iter()
-                .find(|hostname| result.host_fqdns.iter().any(|saved| saved == *hostname))
-            {
-                return Err(in_progress(format!(
-                    "host name {hostname} is held by a customer data deletion that has not \
-                     completed; choose another host name"
-                )));
-            }
+        if let Some(hostname) = hostnames.iter().find(|hostname| {
+            job.service_results.iter().any(|result| {
+                result.service == CustomerDataDeletionService::Review
+                    && result.host_fqdns.iter().any(|saved| saved == *hostname)
+            }) || job.sensor_periods.iter().any(|of| {
+                of.sensor.strip_prefix("piglet.") == Some(**hostname)
+                    && of.periods.iter().any(|period| period.end.is_none())
+            })
+        }) {
+            return Err(held_hostname(hostname));
         }
     }
     Ok(())
+}
+
+fn held_hostname(hostname: &str) -> async_graphql::Error {
+    in_progress(format!(
+        "host name {hostname} cannot be given to this node until a customer data deletion \
+         completes"
+    ))
+}
+
+/// Maps the store's transactional refusal without exposing its customer or job.
+/// Other store errors pass through unchanged.
+pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
+    if let Some(refused) = error.downcast_ref::<CustomerDeletionInProgress>() {
+        return held_hostname(
+            refused
+                .sensor
+                .strip_prefix("piglet.")
+                .unwrap_or(&refused.sensor),
+        );
+    }
+    error.into()
 }
 
 /// Refuses a write of a node of the customers `customer_ids`, or one giving
@@ -710,13 +730,91 @@ mod tests {
         let error = check_hostnames(&store, ["", "b.example.com", "a.example.com"]).unwrap_err();
         assert_eq!(
             error.message,
-            "host name a.example.com is held by a customer data deletion that has not \
-             completed; choose another host name"
+            "host name a.example.com cannot be given to this node until a customer data deletion \
+             completes"
         );
         assert!(check_hostnames(&store, ["b.example.com"]).is_ok());
 
         put_completed_job(&store, 1, &["a.example.com"]);
         assert!(check_hostnames(&store, ["a.example.com"]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn open_sensor_periods_hold_a_hostname_absent_from_review_until_completion() {
+        use review_database::{CustomerSensorPart, CustomerSensorPeriods};
+
+        let schema = TestSchema::new().await;
+        {
+            let store = schema.store();
+            let mut job = CustomerDataDeletionJob::new(
+                7,
+                vec![CustomerDataDeletionServiceResult {
+                    service: CustomerDataDeletionService::Review,
+                    host_fqdns: Vec::new(),
+                    status: CustomerDataDeletionStatus::Failed,
+                    requested_at: 1,
+                    completed_at: Some(2),
+                    error: Some("failed".to_string()),
+                }],
+            );
+            job.sensor_periods = vec![
+                CustomerSensorPeriods {
+                    sensor: "piglet.held.example.com".to_string(),
+                    periods: vec![CustomerSensorPart {
+                        start: Some(10),
+                        end: None,
+                    }],
+                },
+                CustomerSensorPeriods {
+                    sensor: "piglet.moved.example.com".to_string(),
+                    periods: vec![CustomerSensorPart {
+                        start: None,
+                        end: Some(10),
+                    }],
+                },
+            ];
+            store.customer_data_deletion_map().put(&job).unwrap();
+            assert!(check_hostnames(&store, ["moved.example.com"]).is_ok());
+            assert!(check_node_write(&store, [8, 9], ["moved.example.com"]).is_ok());
+            assert!(check_node_write(&store, [7], ["another.example.com"]).is_err());
+            let error = check_hostnames(&store, ["held.example.com"]).unwrap_err();
+            assert!(is_in_progress(&error));
+            assert_eq!(error.message, held_hostname("held.example.com").message);
+        }
+        let response = schema.execute_as_system_admin(r#"mutation {
+            insertNode(name: "new", customerId: "8", description: "", hostname: "held.example.com", agents: [], externalServices: [])
+        }"#).await;
+        super::test_support::assert_locked(&response);
+        assert_eq!(
+            response.errors.first().unwrap().message,
+            held_hostname("held.example.com").message
+        );
+        {
+            let store = schema.store();
+            let map = store.customer_data_deletion_map();
+            let mut result = map.get(7).unwrap().unwrap().service_results.remove(0);
+            result.status = CustomerDataDeletionStatus::Succeeded;
+            result.error = None;
+            map.update_service(7, &result).unwrap();
+            assert!(check_hostnames(&store, ["held.example.com"]).is_ok());
+        }
+    }
+
+    #[test]
+    fn transactional_node_refusals_have_the_same_code_without_disclosing_the_customer() {
+        let error = anyhow::Error::new(CustomerDeletionInProgress {
+            customer_id: 123_456,
+            sensor: "piglet.held.example.com".to_string(),
+        })
+        .context("writing a node");
+        let refusal = node_write_error(error);
+        assert!(is_in_progress(&refusal));
+        assert_eq!(refusal.message, held_hostname("held.example.com").message);
+        assert!(!refusal.message.contains("123456"));
+        assert_eq!(
+            node_write_error(anyhow!("unrelated failure")).message,
+            "unrelated failure"
+        );
     }
 
     fn agent(key: &str, kind: AgentKind, config: Option<&str>, draft: Option<&str>) -> Agent {

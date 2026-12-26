@@ -5,9 +5,14 @@
 //! refuses a hostname change or a removal of a node holding one, never
 //! answers first.
 
-use review_database::NodeProfile;
+use review_database::{
+    AgentKind, CustomerDataDeletionJob, CustomerDataDeletionService,
+    CustomerDataDeletionServiceResult, CustomerDataDeletionStatus, NodeProfile, NodeUpdate,
+};
 
-use super::test_support::{insert_active_node, node_draft_input, node_input, stored_node};
+use super::test_support::{
+    insert_active_node, installed_agent, node_draft_input, node_input, stored_node,
+};
 use crate::graphql::{
     TestSchema,
     customer_deletion_guard::test_support::{
@@ -203,8 +208,8 @@ async fn a_saved_host_name_is_held_from_every_customer_while_the_job_is_stopped(
     // Neither the customer nor the job is named.
     assert_eq!(
         response.errors[0].message,
-        "host name gone.example.com is held by a customer data deletion that has not \
-         completed; choose another host name"
+        "host name gone.example.com cannot be given to this node until a customer data deletion \
+         completes"
     );
     assert_not_locked(&insert(&schema, 2, "other.example.com").await);
 
@@ -238,6 +243,107 @@ async fn a_saved_host_name_is_held_from_drafts_and_applies() {
             response.errors.is_empty(),
             "{mutation}: {:?}",
             response.errors
+        );
+    }
+}
+
+#[tokio::test]
+async fn renaming_a_sensor_with_a_previous_customers_unfinished_deletion_is_refused() {
+    for mutation in ["applyNode", "applyNodeDraft"] {
+        let schema = TestSchema::new().await;
+        let id = insert_active_node(&schema.store(), "moved", 7, HOST_A);
+        {
+            let store = schema.store();
+            let old = stored_node(&store, id);
+            let mut with_sensor = old.clone();
+            with_sensor.agents = vec![installed_agent("piglet", AgentKind::Sensor, None, None)];
+            let mut nodes = store.node_map();
+            nodes
+                .update(
+                    id,
+                    &NodeUpdate::from(old),
+                    &NodeUpdate::from(with_sensor.clone()),
+                )
+                .unwrap();
+            let mut moved = with_sensor.clone();
+            moved.profile = Some(profile(8, HOST_A));
+            nodes
+                .update(id, &NodeUpdate::from(with_sensor), &NodeUpdate::from(moved))
+                .unwrap();
+        }
+        let job = schema
+            .store()
+            .create_customer_data_deletion_job(&CustomerDataDeletionJob::new(
+                7,
+                vec![CustomerDataDeletionServiceResult {
+                    service: CustomerDataDeletionService::Review,
+                    host_fqdns: Vec::new(),
+                    status: CustomerDataDeletionStatus::Failed,
+                    requested_at: 1,
+                    completed_at: Some(2),
+                    error: Some("failed".to_string()),
+                }],
+            ))
+            .unwrap();
+        let periods = job.sensor_periods.clone();
+        assert_eq!(periods.len(), 1);
+        assert!(
+            periods
+                .first()
+                .unwrap()
+                .periods
+                .iter()
+                .all(|part| part.end.is_some())
+        );
+        let history = schema.store().sensors_of_customer(7).unwrap();
+
+        // Neither customer 8 nor these fresh names is held by the resolver's
+        // read checks. The store refuses carrying customer 7's history to each.
+        for hostname in ["fresh1.example.com", "fresh2.example.com"] {
+            let draft = stage(&schema, id, |node| {
+                node.profile_draft = Some(profile(8, hostname));
+            })
+            .await;
+            let response = apply(&schema, mutation, id, &draft).await;
+            assert_locked(&response);
+            assert_eq!(
+                response.errors.first().unwrap().message,
+                format!(
+                    "host name {hostname} cannot be given to this node until a customer data deletion completes"
+                )
+            );
+            assert_eq!(stored_node(&schema.store(), id), draft);
+            assert_eq!(schema.store().sensors_of_customer(7).unwrap(), history);
+            assert_eq!(
+                schema
+                    .store()
+                    .customer_data_deletion_map()
+                    .get(7)
+                    .unwrap()
+                    .unwrap()
+                    .sensor_periods,
+                periods
+            );
+        }
+
+        let mut completed = job.service_results.first().unwrap().clone();
+        completed.status = CustomerDataDeletionStatus::Succeeded;
+        completed.error = None;
+        schema
+            .store()
+            .customer_data_deletion_map()
+            .update_service(7, &completed)
+            .unwrap();
+        let draft = stored_node(&schema.store(), id);
+        let response = apply(&schema, mutation, id, &draft).await;
+        assert!(
+            response.errors.is_empty(),
+            "{mutation}: {:?}",
+            response.errors
+        );
+        assert_eq!(
+            stored_node(&schema.store(), id).profile,
+            Some(profile(8, "fresh2.example.com"))
         );
     }
 }

@@ -79,9 +79,12 @@ impl CustomerDataDeletionMutation {
     /// or `flared` row.
     ///
     /// Refused the same way, with `CUSTOMER_DATA_ALREADY_DELETED`, when the
-    /// customer's data was already deleted and it holds nodes, time series
-    /// generation policies, models or training definitions created since.
-    /// Once they are removed, the request is answered `ALREADY_COMPLETED`.
+    /// customer's data was already deleted and it holds sensor history, nodes,
+    /// time series generation policies, models or training definitions created
+    /// since. The nodes, policies, models and definitions can be removed.
+    /// Sensor history cannot be removed and keeps the request refused, even
+    /// after nodes are removed or sensors move to another customer. Only when
+    /// none of these remain is the request answered `ALREADY_COMPLETED`.
     ///
     /// `abandonHosts` and `abandonDataStores` give up, on a retry of a
     /// stopped deletion, hosts and Data Stores that are gone for good. The

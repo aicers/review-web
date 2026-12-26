@@ -481,7 +481,7 @@ async fn shutdown_winning_the_mutex_prevents_request_registration() {
 async fn a_crash_between_recording_and_sending_sends_once_on_resume() {
     let test_store = TestStore::new();
     let _clock = ClockGuard::install(&test_store);
-    put_customer_node(&test_store, 7, "a.example", Vec::new());
+    put_customer_node(&test_store, 7, "a.example", vec![sensor_agent()]);
     put_data_store(&test_store, "ds.example", 1);
     let crashed = Arc::new(AtomicBool::new(false));
     let hook_crashed = Arc::clone(&crashed);
@@ -515,6 +515,10 @@ async fn a_crash_between_recording_and_sending_sends_once_on_resume() {
     drop(hook);
     assert!(first.sent.lock().unwrap().is_empty());
     let crashed_job = job(&test_store.store, 7);
+    assert_ne!(
+        crashed_job.sensor_periods,
+        Vec::<CustomerSensorPeriods>::new()
+    );
     let recorded = data_store_result(&crashed_job, DATA_STORE);
     assert_eq!(recorded.status, CustomerDataDeletionStatus::InProgress);
 
@@ -537,6 +541,18 @@ async fn a_crash_between_recording_and_sending_sends_once_on_resume() {
     assert_eq!(second.sent_server_names(), [DATA_STORE]);
     assert_eq!(second.read_at.lock().unwrap().len(), 2);
     let done = job(&test_store.store, 7);
+    assert_eq!(done.sensor_periods, crashed_job.sensor_periods);
+    assert_eq!(
+        second
+            .sent
+            .lock()
+            .unwrap()
+            .first()
+            .unwrap()
+            .0
+            .sensor_periods(),
+        crashed_job.sensor_periods
+    );
     let result = data_store_result(&done, DATA_STORE);
     assert_eq!(result.status, CustomerDataDeletionStatus::Succeeded);
     assert_eq!(result.requested_at, recorded.requested_at);

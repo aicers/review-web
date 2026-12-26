@@ -665,11 +665,23 @@ async fn a_single_label_host_is_left_out_and_the_request_still_goes_out() {
     .await
     .unwrap();
     finish_supervisor(&manager).await;
+    assert_eq!(
+        job(&test_store.store, 7)
+            .sensor_periods
+            .first()
+            .unwrap()
+            .sensor,
+        "piglet.node1"
+    );
     let sent = agent.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(
-        sent.first().unwrap().0.service_fqdns(),
-        ["piglet.a.example", "reproduce.a.example"]
+        sent.first().unwrap().0.reproduce_fqdns(),
+        ["reproduce.a.example"]
+    );
+    assert_eq!(
+        sent.first().unwrap().0.sensor_periods(),
+        Vec::<CustomerSensorPeriods>::new()
     );
     assert_eq!(
         data_store_result(&job(&test_store.store, 7), DATA_STORE).status,
@@ -721,13 +733,8 @@ async fn targets_name_every_host_and_id_and_none_without_either() {
     let target = &sent.first().unwrap().0;
     assert_eq!(target.customer_id(), 7);
     assert_eq!(
-        target.service_fqdns(),
-        [
-            "piglet.a.example",
-            "piglet.b.example",
-            "reproduce.a.example",
-            "reproduce.b.example"
-        ]
+        target.reproduce_fqdns(),
+        ["reproduce.a.example", "reproduce.b.example"]
     );
     assert_eq!(target.periodic_time_series_ids(), ids);
     let without = job(&test_store.store, 9);
@@ -1270,4 +1277,54 @@ async fn a_retry_is_not_refused_for_siro_or_flared() {
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
     manager.shutdown_and_wait().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_customer_with_new_sensor_history_is_refused_even_after_its_node_is_removed() {
+    let test_store = TestStore::new();
+    let _clock = ClockGuard::install(&test_store);
+    put_customer_node(&test_store, 1, "old.example", Vec::new());
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    assert_eq!(
+        request_customer_1(&test_store, &manager)
+            .await
+            .data
+            .to_string(),
+        "{deleteCustomerData: ACCEPTED}"
+    );
+    finish_supervisor(&manager).await;
+    let completed = job(&test_store.store, 1);
+    let node = put_customer_node(&test_store, 1, "new.example", vec![sensor_agent()]);
+    let response = request_customer_1(&test_store, &manager).await;
+    let (code, message) = refusal(&response);
+    assert_eq!(code, "\"CUSTOMER_DATA_ALREADY_DELETED\"");
+    assert!(
+        message.contains("1 node, created since; remove them;"),
+        "{message}"
+    );
+    assert!(
+        message.contains("sensor history cannot be removed"),
+        "{message}"
+    );
+    read_store(&test_store.store)
+        .unwrap()
+        .node_map()
+        .remove(node)
+        .unwrap();
+    let response = request_customer_1(&test_store, &manager).await;
+    let (code, message) = refusal(&response);
+    assert_eq!(code, "\"CUSTOMER_DATA_ALREADY_DELETED\"");
+    assert!(
+        message.contains("history for 1 sensor, created since"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "sensor history cannot be removed and keeps this request refused, even after \
+             nodes are removed or sensors move to another customer"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("remove them"), "{message}");
+    assert_eq!(job(&test_store.store, 1), completed);
 }

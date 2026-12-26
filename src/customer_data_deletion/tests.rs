@@ -14,7 +14,7 @@ use review_database::{
 };
 use rocksdb::{OptimisticTransactionDB, Options, SingleThreaded};
 
-use super::data_store::data_store_service_fqdns;
+use super::data_store::data_store_reproduce_fqdns;
 use super::planning::restore_review_targets;
 use super::review::{delete_review_data, retry_failed_associated_deletions};
 use super::*;
@@ -3481,6 +3481,7 @@ mod packet_holds;
 mod planning;
 mod recovery;
 mod review;
+mod sensor_periods;
 mod workflow;
 
 /// Returns a Siro or `flared` row the Central Manager installed as

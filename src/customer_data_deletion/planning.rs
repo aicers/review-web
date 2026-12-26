@@ -100,7 +100,11 @@ pub(super) fn collect_initial_plan(
         }
     }
     sort_dedup(&mut policy_ids);
-    let holds_data = holds_row(&store, customer_id, &node_ids, &policy_ids)?;
+    let has_sensors = !store
+        .sensors_of_customer(customer_id)
+        .with_context(|| format!("collecting customer deletion sensors for {customer_id}"))?
+        .is_empty();
+    let holds_data = has_sensors || holds_row(&store, customer_id, &node_ids, &policy_ids)?;
     // The events can be very many, so they are read only if nothing else of
     // the customer was found.
     if !holds_data && !has_detection_events(&store, customer_id)? {
@@ -162,12 +166,11 @@ fn holds_row(
 
 /// A table whose rows are data of a customer.
 ///
-/// This is the one definition of what a customer data deletion without an
-/// earlier job finds to delete, apart from detection events:
-/// [`collect_initial_plan`] makes a plan exactly for a customer that holds a
-/// row of one of [`DataTable::ALL`] or for which [`has_detection_events`]
-/// finds an event, and `customerNumbers` returns exactly the customers that
-/// hold such a row as `withData`.
+/// Apart from sensor history and detection events, this is the shared
+/// definition of what an initial deletion finds to delete and what
+/// `customerNumbers` returns as `withData`. [`collect_initial_plan`] also
+/// creates a plan for a customer that has sensor history or for which
+/// [`has_detection_events`] finds an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataTable {
     /// A node is data of the customer of its applied profile only.
