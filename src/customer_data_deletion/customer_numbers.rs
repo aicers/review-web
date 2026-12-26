@@ -1,8 +1,11 @@
 //! The customer numbers the store holds.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::RwLock};
 
-use super::{planning::DataTable, *};
+use async_graphql::{ID, SimpleObject};
+use review_database::{CustomerReferences, Store};
+
+use super::{planning::DataTable, read_store};
 
 /// The customer numbers the Central Manager's records hold.
 #[derive(SimpleObject)]
@@ -22,9 +25,7 @@ pub(super) struct CustomerNumbers {
     /// such as in detection events, device identification data or capture
     /// channels, is not returned.
     ///
-    /// A node is read together with its agents and external services. They
-    /// add no number, and a missing one does not matter, but one that cannot
-    /// be read fails the request, as a record of the places above does.
+    /// A record of these places that cannot be read fails the request.
     highest: Option<ID>,
     /// The numbers of the customers that hold data, in ascending order as
     /// numbers, each once.
@@ -40,54 +41,55 @@ pub(super) struct CustomerNumbers {
 }
 
 impl CustomerNumbers {
-    /// Reads the numbers from `store`, each table once and all of them under
-    /// one read guard.
-    ///
-    /// The store has no way to list the nodes without looking up the agents
-    /// and external services of each, so an unreadable row of those is an
-    /// error too, although no number is taken from them.
+    /// Reads the numbers from `store`, all of them as of one moment.
     ///
     /// # Errors
     ///
     /// Returns an error if the lock is poisoned or a row cannot be read. It
     /// names no data of a customer other than its number.
     pub(super) fn read(store: &RwLock<Store>) -> anyhow::Result<Self> {
-        let store = read_store(store)?;
-        let mut highest = None;
-        let mut with_data = BTreeSet::new();
-        for table in DataTable::ALL {
-            table
-                .any_row(&store, |row| {
-                    with_data.extend(row.holder);
-                    highest = highest.max(row.holder).max(row.draft);
-                    // Every row is read.
-                    false
-                })
-                .map_err(|error| match table {
-                    // The store's context names the endpoint by its ID.
-                    DataTable::Endpoints => anyhow!("{}", error.root_cause()),
-                    _ => error,
-                })
-                .with_context(|| format!("reading the {}", table.rows_name()))?;
-        }
-        for job in store
-            .customer_data_deletion_map()
-            .iter(Direction::Forward, None)
-        {
-            let job = job.context("reading the customer data deletion jobs")?;
-            highest = highest.max(Some(job.customer_id));
-        }
-        for row in store.customer_networks_map().iter() {
-            let (customer_id, _) = row.context("reading the customer networks")?;
-            highest = highest.max(Some(customer_id));
-        }
-        for row in store.network_lists_map().iter() {
-            let (customer_id, _) = row.context("reading the exclusion lists and watchlists")?;
-            highest = highest.max(Some(customer_id));
-        }
+        let references = read_store(store)?.customer_references()?;
+        let with_data: BTreeSet<u32> = DataTable::ALL
+            .into_iter()
+            .flat_map(|table| table.holders(&references))
+            .copied()
+            .collect();
         Ok(Self {
-            highest: highest.map(ID::from),
+            highest: highest(&references).map(ID::from),
             with_data: with_data.into_iter().map(ID::from).collect(),
         })
     }
+}
+
+/// Returns the largest number in any field of `references`.
+fn highest(references: &CustomerReferences) -> Option<u32> {
+    // Without `..`, so that a table added to the store's read is not missed.
+    let CustomerReferences {
+        applied_profiles,
+        draft_profiles,
+        endpoint_customers,
+        endpoints,
+        data_deletion_jobs,
+        customer_networks,
+        network_lists,
+        models,
+        training_definitions,
+        time_series_generation_policies,
+    } = references;
+    [
+        applied_profiles,
+        draft_profiles,
+        endpoint_customers,
+        endpoints,
+        data_deletion_jobs,
+        customer_networks,
+        network_lists,
+        models,
+        training_definitions,
+        time_series_generation_policies,
+    ]
+    .into_iter()
+    .filter_map(BTreeSet::last)
+    .max()
+    .copied()
 }

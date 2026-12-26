@@ -1,4 +1,9 @@
-use review_database::event::{ArrivalKey, EventDb, EventFilter, InvalidEvent};
+use std::collections::BTreeSet;
+
+use review_database::{
+    CustomerReferences,
+    event::{ArrivalKey, EventDb, EventFilter, InvalidEvent},
+};
 use review_protocol::types::DetectionModel;
 
 use super::*;
@@ -95,18 +100,7 @@ pub(super) fn collect_initial_plan(
         }
     }
     sort_dedup(&mut policy_ids);
-    let mut holds_data = false;
-    for table in DataTable::ALL {
-        holds_data = match table {
-            // Read above.
-            DataTable::Nodes => !node_ids.is_empty(),
-            DataTable::TimeSeriesGenerationPolicies => !policy_ids.is_empty(),
-            _ => table.holds(&store, customer_id)?,
-        };
-        if holds_data {
-            break;
-        }
-    }
+    let holds_data = holds_row(&store, customer_id, &node_ids, &policy_ids)?;
     // The events can be very many, so they are read only if nothing else of
     // the customer was found.
     if !holds_data && !has_detection_events(&store, customer_id)? {
@@ -121,6 +115,49 @@ pub(super) fn collect_initial_plan(
         remote_targets,
         periodic_time_series_ids: policy_ids.iter().map(ToString::to_string).collect(),
     }))
+}
+
+/// Returns whether the customer holds a row of one of [`DataTable::ALL`],
+/// reading no table after the first with one. `node_ids` and `policy_ids` are
+/// the customer's nodes and time series generation policies, already read.
+fn holds_row(
+    store: &Store,
+    customer_id: u32,
+    node_ids: &[u32],
+    policy_ids: &[u32],
+) -> anyhow::Result<bool> {
+    for table in DataTable::ALL {
+        let held = match table {
+            DataTable::Nodes => !node_ids.is_empty(),
+            DataTable::TimeSeriesGenerationPolicies => !policy_ids.is_empty(),
+            DataTable::Models => any(store.model_map().iter(Direction::Forward, None), |model| {
+                model.customer_id == customer_id
+            })
+            .context("collecting customer deletion models")?,
+            DataTable::TrainingDefinitions => store
+                .training_definitions()
+                .context("collecting customer deletion training definitions")?
+                .iter()
+                .any(|definition| definition.customer_id == customer_id),
+            // The table is keyed by the customer, so another customer's
+            // unreadable row does not stop this one's deletion.
+            DataTable::EndpointCustomers => store
+                .senta_endpoint_customer_map()
+                .get(customer_id)
+                .context("collecting customer deletion endpoint customers")?
+                .is_some(),
+            DataTable::Endpoints => store
+                .senta_endpoint_map()
+                .all()
+                .context("collecting customer deletion endpoints")?
+                .iter()
+                .any(|endpoint| endpoint.customer_id == customer_id),
+        };
+        if held {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A table whose rows are data of a customer.
@@ -142,24 +179,6 @@ pub(super) enum DataTable {
     Endpoints,
 }
 
-/// The customers one row of a [`DataTable`] names.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct RowCustomers {
-    /// The customer whose data the row is.
-    pub(super) holder: Option<u32>,
-    /// The customer of a node's draft profile, whose data the node is not.
-    pub(super) draft: Option<u32>,
-}
-
-impl RowCustomers {
-    fn holder(customer_id: u32) -> Self {
-        Self {
-            holder: Some(customer_id),
-            draft: None,
-        }
-    }
-}
-
 impl DataTable {
     /// Every table, in the order an initial plan looks at them.
     pub(super) const ALL: [Self; 6] = [
@@ -171,104 +190,26 @@ impl DataTable {
         Self::Endpoints,
     ];
 
-    /// Returns what the rows of the table are, for the context of an error.
-    pub(super) fn rows_name(self) -> &'static str {
+    /// Returns the customers whose data a row of the table is.
+    pub(super) fn holders(self, references: &CustomerReferences) -> &BTreeSet<u32> {
         match self {
-            // The store reads them together, and its error does not say which
-            // of them is unreadable.
-            Self::Nodes => "nodes with their agents and external services",
-            Self::TimeSeriesGenerationPolicies => "time series generation policies",
-            Self::Models => "models",
-            Self::TrainingDefinitions => "training definitions",
-            Self::EndpointCustomers => "endpoint customers",
-            Self::Endpoints => "endpoints",
-        }
-    }
-
-    /// Returns whether a row of the table is data of `customer_id`.
-    fn holds(self, store: &Store, customer_id: u32) -> anyhow::Result<bool> {
-        let held = if self == Self::EndpointCustomers {
-            // The table is keyed by the customer, so another customer's
-            // unreadable row does not stop this one's deletion.
-            store
-                .senta_endpoint_customer_map()
-                .get(customer_id)
-                .map(|row| row.is_some())
-        } else {
-            self.any_row(store, |row| row.holder == Some(customer_id))
-        };
-        held.with_context(|| format!("collecting customer deletion {}", self.rows_name()))
-    }
-
-    /// Reads the table once, up to the first row whose customers satisfy
-    /// `matches`, and returns whether there is one.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error, whose context the caller adds, if a row before that
-    /// one cannot be read. The store returns the training definitions and the
-    /// endpoints as a whole, so any unreadable row of those is an error. It
-    /// returns a node with its agents and external services, so an unreadable
-    /// one of those is an error as well; a missing one is not.
-    pub(super) fn any_row(
-        self,
-        store: &Store,
-        matches: impl FnMut(RowCustomers) -> bool,
-    ) -> anyhow::Result<bool> {
-        match self {
-            Self::Nodes => any(
-                store.node_map().iter(Direction::Forward, None),
-                |node| RowCustomers {
-                    holder: node.profile.as_ref().map(|profile| profile.customer_id),
-                    draft: node
-                        .profile_draft
-                        .as_ref()
-                        .map(|profile| profile.customer_id),
-                },
-                matches,
-            ),
-            Self::TimeSeriesGenerationPolicies => any(
-                store
-                    .time_series_generation_policy_map()
-                    .iter(Direction::Forward, None),
-                |policy| RowCustomers::holder(policy.customer_id),
-                matches,
-            ),
-            Self::Models => any(
-                store.model_map().iter(Direction::Forward, None),
-                |model| RowCustomers::holder(model.customer_id),
-                matches,
-            ),
-            Self::TrainingDefinitions => any(
-                store.training_definitions()?.into_iter().map(Ok),
-                |definition| RowCustomers::holder(definition.customer_id),
-                matches,
-            ),
-            Self::EndpointCustomers => any(
-                store
-                    .senta_endpoint_customer_map()
-                    .iter(Direction::Forward, None),
-                |customer| RowCustomers::holder(customer.customer_id),
-                matches,
-            ),
-            Self::Endpoints => any(
-                store.senta_endpoint_map().all()?.into_iter().map(Ok),
-                |endpoint| RowCustomers::holder(endpoint.customer_id),
-                matches,
-            ),
+            Self::Nodes => &references.applied_profiles,
+            Self::TimeSeriesGenerationPolicies => &references.time_series_generation_policies,
+            Self::Models => &references.models,
+            Self::TrainingDefinitions => &references.training_definitions,
+            Self::EndpointCustomers => &references.endpoint_customers,
+            Self::Endpoints => &references.endpoints,
         }
     }
 }
 
-/// Returns whether the customers of one of `rows` satisfy `matches`, reading
-/// no row after it.
+/// Returns whether one of `rows` satisfies `matches`, reading no row after it.
 fn any<R>(
     rows: impl Iterator<Item = anyhow::Result<R>>,
-    customers: impl Fn(&R) -> RowCustomers,
-    mut matches: impl FnMut(RowCustomers) -> bool,
+    matches: impl Fn(&R) -> bool,
 ) -> anyhow::Result<bool> {
     for row in rows {
-        if matches(customers(&row?)) {
+        if matches(&row?) {
             return Ok(true);
         }
     }

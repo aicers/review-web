@@ -36,7 +36,10 @@ impl CustomerDataDeletionQuery {
     }
 
     /// Returns the highest customer number in use and the customers that hold
-    /// data, both read from the same state of the store.
+    /// data.
+    ///
+    /// Both fields describe the same moment: a change made while the request
+    /// runs is in both of them or in neither.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn customer_numbers(&self, ctx: &Context<'_>) -> GraphqlResult<CustomerNumbers> {
         let store = ctx.data::<Arc<RwLock<Store>>>()?;

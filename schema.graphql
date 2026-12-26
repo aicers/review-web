@@ -1773,9 +1773,7 @@ type CustomerNumbers {
 	such as in detection events, device identification data or capture
 	channels, is not returned.
 	
-	A node is read together with its agents and external services. They
-	add no number, and a missing one does not matter, but one that cannot
-	be read fails the request, as a record of the places above does.
+	A record of these places that cannot be read fails the request.
 	"""
 	highest: ID
 	"""
@@ -15360,7 +15358,10 @@ type Query {
 	customerDataDeletionResult(customerId: ID!): CustomerDataDeletionResult
 	"""
 	Returns the highest customer number in use and the customers that hold
-	data, both read from the same state of the store.
+	data.
+	
+	Both fields describe the same moment: a change made while the request
+	runs is in both of them or in neither.
 	"""
 	customerNumbers: CustomerNumbers!
 	backups: [BackupInfo!]!
