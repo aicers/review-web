@@ -1295,6 +1295,17 @@ async fn a_finished_customer_with_new_sensor_history_is_refused_even_after_its_n
     finish_supervisor(&manager).await;
     let completed = job(&test_store.store, 1);
     let node = put_customer_node(&test_store, 1, "new.example", vec![sensor_agent()]);
+    let response = request_customer_1(&test_store, &manager).await;
+    let (code, message) = refusal(&response);
+    assert_eq!(code, "\"CUSTOMER_DATA_ALREADY_DELETED\"");
+    assert!(
+        message.contains("1 node, created since; remove them;"),
+        "{message}"
+    );
+    assert!(
+        message.contains("sensor history cannot be removed"),
+        "{message}"
+    );
     read_store(&test_store.store)
         .unwrap()
         .node_map()
@@ -1303,6 +1314,17 @@ async fn a_finished_customer_with_new_sensor_history_is_refused_even_after_its_n
     let response = request_customer_1(&test_store, &manager).await;
     let (code, message) = refusal(&response);
     assert_eq!(code, "\"CUSTOMER_DATA_ALREADY_DELETED\"");
-    assert!(message.contains("1 sensor, created since"), "{message}");
+    assert!(
+        message.contains("history for 1 sensor, created since"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "sensor history cannot be removed and keeps this request refused, even after \
+             nodes are removed or sensors move to another customer"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("remove them"), "{message}");
     assert_eq!(job(&test_store.store, 1), completed);
 }

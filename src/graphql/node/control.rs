@@ -304,7 +304,9 @@ impl NodeControlMutation {
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
-    /// that deletion saved.
+    /// that deletion saved or holds in a sensor period without an end. A rename that would
+    /// carry sensor history of a customer with an unfinished deletion to the new name is also
+    /// refused, even when that customer no longer owns the sensor and the new name is unused.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn apply_node(&self, ctx: &Context<'_>, id: ID, node: NodeInput) -> Result<ID> {
@@ -517,7 +519,9 @@ impl NodeControlMutation {
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
-    /// that deletion saved.
+    /// that deletion saved or holds in a sensor period without an end. A rename that would
+    /// carry sensor history of a customer with an unfinished deletion to the new name is also
+    /// refused, even when that customer no longer owns the sensor and the new name is unused.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn apply_node_draft(&self, ctx: &Context<'_>, id: ID, node: NodeInput) -> Result<Node> {

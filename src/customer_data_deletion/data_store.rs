@@ -269,7 +269,7 @@ fn accepted_service_fqdn(name: &str) -> bool {
     if name.split('.').filter(|label| !label.is_empty()).count() < MIN_SERVICE_FQDN_LABELS {
         warn!(
             name,
-            "host name is too short for the Data Store; its service names are left out"
+            "service name is too short for the Data Store; it is left out"
         );
         return false;
     }

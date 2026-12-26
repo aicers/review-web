@@ -157,8 +157,8 @@ pub(super) fn check_hostnames<'a>(
 
 fn held_hostname(hostname: &str) -> async_graphql::Error {
     in_progress(format!(
-        "host name {hostname} is held by a customer data deletion that has not \
-         completed; choose another host name"
+        "host name {hostname} cannot be given to this node until a customer data deletion \
+         completes"
     ))
 }
 
@@ -730,8 +730,8 @@ mod tests {
         let error = check_hostnames(&store, ["", "b.example.com", "a.example.com"]).unwrap_err();
         assert_eq!(
             error.message,
-            "host name a.example.com is held by a customer data deletion that has not \
-             completed; choose another host name"
+            "host name a.example.com cannot be given to this node until a customer data deletion \
+             completes"
         );
         assert!(check_hostnames(&store, ["b.example.com"]).is_ok());
 

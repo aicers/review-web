@@ -1784,9 +1784,9 @@ type CustomerNumbers {
 	customer's, a time series generation policy, a model, a training
 	definition, a Clumit Endpoint customer record or an endpoint: what
 	`deleteCustomerData` finds to delete for a customer without an earlier
-	deletion, apart from detection events. A draft profile, customer
-	networks, an exclusion list, a watchlist, a deletion or detection events
-	alone do not count.
+	deletion, apart from detection events and sensor history. A draft
+	profile, customer networks, an exclusion list, a watchlist, a deletion,
+	detection events or sensor history alone do not count.
 	"""
 	withData: [ID!]!
 }
@@ -11911,9 +11911,12 @@ type Mutation {
 	or `flared` row.
 	
 	Refused the same way, with `CUSTOMER_DATA_ALREADY_DELETED`, when the
-	customer's data was already deleted and it holds nodes, time series
-	generation policies, models or training definitions created since.
-	Once they are removed, the request is answered `ALREADY_COMPLETED`.
+	customer's data was already deleted and it holds sensor history, nodes,
+	time series generation policies, models or training definitions created
+	since. The nodes, policies, models and definitions can be removed.
+	Sensor history cannot be removed and keeps the request refused, even
+	after nodes are removed or sensors move to another customer. Only when
+	none of these remain is the request answered `ALREADY_COMPLETED`.
 	
 	`abandonHosts` and `abandonDataStores` give up, on a retry of a
 	stopped deletion, hosts and Data Stores that are gone for good. The
@@ -12437,7 +12440,9 @@ type Mutation {
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
-	that deletion saved.
+	that deletion saved or holds in a sensor period without an end. A rename that would
+	carry sensor history of a customer with an unfinished deletion to the new name is also
+	refused, even when that customer no longer owns the sensor and the new name is unused.
 	"""
 	applyNode(id: ID!, node: NodeInput!): ID!
 	"""
@@ -12545,7 +12550,9 @@ type Mutation {
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
-	that deletion saved.
+	that deletion saved or holds in a sensor period without an end. A rename that would
+	carry sensor history of a customer with an unfinished deletion to the new name is also
+	refused, even when that customer no longer owns the sensor and the new name is unused.
 	"""
 	applyNodeDraft(id: ID!, node: NodeInput!): Node!
 	"""

@@ -923,7 +923,6 @@ fn already_deleted_refusal(
         .with_context(|| format!("reading the sensors of customer {customer_id}"))?
         .len();
     let held: Vec<String> = [
-        (sensors, "sensor", "sensors"),
         (nodes, "node", "nodes"),
         (
             policies,
@@ -937,7 +936,7 @@ fn already_deleted_refusal(
     .filter(|(count, _, _)| *count > 0)
     .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
     .collect();
-    if held.is_empty() {
+    if held.is_empty() && sensors == 0 {
         return Ok(None);
     }
     let deleted_at = job
@@ -948,11 +947,23 @@ fn already_deleted_refusal(
         .unwrap_or_default();
     let deleted_at = jiff::Timestamp::from_nanosecond(i128::from(deleted_at))
         .context("converting the deletion's completion timestamp")?;
-    Ok(Some(format!(
-        "the customer's data was deleted on {deleted_at}; it now holds {}, created since; \
-         remove them, then retry",
-        held.join(", ")
-    )))
+    let mut messages = vec![format!("the customer's data was deleted on {deleted_at}")];
+    if !held.is_empty() {
+        messages.push(format!(
+            "it now holds {}, created since; remove them{}",
+            held.join(", "),
+            if sensors == 0 { ", then retry" } else { "" }
+        ));
+    }
+    if sensors > 0 {
+        messages.push(format!(
+            "it holds history for {sensors} {}, created since; sensor history cannot be \
+             removed and keeps this request refused, even after nodes are removed or sensors \
+             move to another customer",
+            if sensors == 1 { "sensor" } else { "sensors" }
+        ));
+    }
+    Ok(Some(messages.join("; ")))
 }
 
 /// Writes the first deletion job of a customer, whose `endpoint_ids` the
