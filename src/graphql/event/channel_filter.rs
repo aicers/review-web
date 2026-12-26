@@ -113,14 +113,16 @@ fn parse_ids(ids: &[ID]) -> anyhow::Result<HashSet<u32>> {
     Ok(parsed)
 }
 
-/// Returns the customers that have a node with an applied profile, networks or
-/// network lists.
+/// Returns the customers that have a node, by its applied or its draft profile,
+/// networks or network lists.
 fn customers_with_records(store: &Store) -> anyhow::Result<BTreeSet<u32>> {
     let mut customers = BTreeSet::new();
     for node in store.node_map().iter(Direction::Forward, None) {
+        let node = node.map_err(|e| read_failure("nodes", &e))?;
         customers.extend(
-            node.map_err(|e| read_failure("nodes", &e))?
-                .profile
+            [node.profile, node.profile_draft]
+                .into_iter()
+                .flatten()
                 .map(|profile| profile.customer_id),
         );
     }

@@ -515,6 +515,44 @@ async fn an_administrator_finds_the_channels_of_a_customer_without_a_node() {
     }
 }
 
+/// A node whose draft profile alone names a customer is a node of that customer
+/// for the search of an administrator's channels.
+#[tokio::test]
+async fn an_administrator_finds_the_channels_of_a_customer_with_a_draft_node() {
+    let schema = TestSchema::new().await;
+    let sensor = sensor_name(HOST_A);
+    put_tagged(&schema, at(0), &sensor, CUSTOMER_B);
+    let id = add_channel(
+        &schema,
+        CUSTOMER_A,
+        "x",
+        &[member(&sensor, PORT, Some(100))],
+    );
+    let filter = format!("channels: [{id}]");
+    let admin = Role::SystemAdministrator;
+    assert_eq!(sensors(&schema, admin, None, &filter).await, json!([]));
+    let node = review_database::Node {
+        id: u32::MAX,
+        name: HOST_A.to_string(),
+        name_draft: Some(HOST_A.to_string()),
+        host_address: None,
+        profile: None,
+        profile_draft: Some(review_database::NodeProfile {
+            customer_id: CUSTOMER_A,
+            description: String::new(),
+            hostname: HOST_A.to_string(),
+        }),
+        agents: vec![],
+        external_services: vec![],
+        creation_time: Timestamp::UNIX_EPOCH,
+    };
+    schema.store().node_map().put(&node).unwrap();
+    assert_eq!(
+        sensors(&schema, admin, None, &filter).await,
+        json!([sensor])
+    );
+}
+
 /// A record that cannot be decoded does not end the search for the customer of
 /// a channel among the events.
 #[tokio::test]
