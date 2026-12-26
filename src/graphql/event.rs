@@ -1,8 +1,10 @@
 mod arrival;
 mod body;
+mod channel_filter;
 mod detail;
 mod detection;
 mod group;
+mod session;
 #[cfg(test)]
 // The tests hold the store's read guard while running queries that only read
 // it too, so the guard cannot block them.
@@ -13,6 +15,7 @@ mod text;
 use std::{
     cmp,
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
 };
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
@@ -30,9 +33,11 @@ use review_database::{
 use tracing::{error, warn};
 
 use self::arrival::DetectionEventArrivalPage;
+use self::channel_filter::channel_members;
 use self::detection::DetectionEvent;
 pub(super) use self::detection::{EndpointRole, ThreatRole};
 pub(super) use self::group::EventGroupQuery;
+use self::session::{DetectionSessionKeys, Session, SessionKeysInput};
 use self::text::TextConditions;
 use super::{
     Role, RoleGuard,
@@ -196,6 +201,141 @@ impl EventQuery {
             })
             .collect())
     }
+
+    /// Returns the sessions that have detections with a time on or after
+    /// `start` and before `end`, on the listed sensors.
+    ///
+    /// A session is a combination of sensor, input port, `channelVlan` and
+    /// Community ID, and has one entry. Only detections about a single raw
+    /// event whose body has a Community ID are considered. This leaves out
+    /// detections about a subject, such as a port scan, and those about `Arp`,
+    /// Netflow and host events. The input port and `channelVlan` are those of
+    /// the raw event's body.
+    ///
+    /// To get the same list again, for example for every page of a list of
+    /// network records, call without `arrivedUntil` first and pass the
+    /// `arrivedUntil` of the answer to every later call. The later calls leave
+    /// out what arrived in between, so the list is the same except for events
+    /// that have since been removed.
+    ///
+    /// The query fails with the `extensions.code` `TOO_MANY_DETECTIONS`, and
+    /// returns no partial list, if there are more than 10,000 entries or more
+    /// than 50,000 times over all entries. Events that arrived after
+    /// `arrivedUntil` do not count. Both limits may change.
+    ///
+    /// A caller scoped to customers gets the error `Forbidden` if any listed
+    /// sensor is outside its scope, also one that no node has any more. A
+    /// System Administrator may name any sensor.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn detection_session_keys(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The earliest detection time, inclusive.")] start: Timestamp,
+        #[graphql(desc = "The end of the detection times, exclusive.")] end: Timestamp,
+        #[graphql(
+            desc = "The names of the sensors, as a detection event's `sensor` holds them. An empty list gives no session."
+        )]
+        sensors: Vec<String>,
+        #[graphql(default, desc = "The seed of the Community IDs, from 0 to 65535.")]
+        community_id_seed: u16,
+        #[graphql(
+            desc = "The `arrivedUntil` of an earlier answer, to leave out the events that arrived after it. Absent or null means the arrival time of the latest event when the query runs."
+        )]
+        arrived_until: Option<Timestamp>,
+    ) -> Result<DetectionSessionKeys> {
+        session::load_keys(
+            ctx,
+            SessionKeysInput {
+                start,
+                end,
+                sensors,
+                seed: community_id_seed,
+                arrived_until,
+            },
+        )
+    }
+
+    /// The detection events of one session with a time on or after `start`
+    /// and on or before `end`, in the order and with the paging of
+    /// `eventList`. `totalCount` counts the events of the session in the time
+    /// range.
+    ///
+    /// Unlike in `eventList` and `detectionSessionKeys`, `end` is inclusive: a
+    /// connection is recorded under the time it ended, so a detection about
+    /// that record has exactly the end of the session as its time.
+    ///
+    /// Only detections about a single raw event whose body has a Community ID
+    /// are considered. This leaves out detections about a subject, such as a
+    /// port scan, and those about `Arp`, Netflow and host events. The input
+    /// port and `channelVlan` are those of the raw event's body.
+    ///
+    /// A caller scoped to customers gets the error `Forbidden` if the sensor
+    /// is outside its scope, also one that no node has any more. A System
+    /// Administrator may name any sensor.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    // One argument per part of the session, and those of a connection.
+    #[allow(clippy::too_many_arguments)]
+    async fn detection_events_by_session(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The name of the sensor, as a detection event's `sensor` holds it.")]
+        sensor: String,
+        #[graphql(
+            desc = "The input port of the raw events. Empty selects only raw events without an input port."
+        )]
+        input_port: String,
+        #[graphql(
+            desc = "The VLAN tag that marks the channel of the raw events. Absent or null selects only raw events without a channel tag, not those with any tag."
+        )]
+        channel_vlan: Option<u16>,
+        #[graphql(desc = "The Community ID of the raw events for `communityIdSeed`.")]
+        community_id: String,
+        #[graphql(
+            default,
+            desc = "The seed `communityId` was computed with, from 0 to 65535."
+        )]
+        community_id_seed: u16,
+        #[graphql(desc = "The earliest detection time, inclusive.")] start: Timestamp,
+        #[graphql(desc = "The latest detection time, inclusive.")] end: Timestamp,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, DetectionEvent, EventTotalCount, EmptyFields>> {
+        query(
+            after,
+            before,
+            first,
+            last,
+            |after, before, first, last| async move {
+                let store = crate::graphql::get_store(ctx)?;
+                let session = Session::new(
+                    ctx,
+                    &store,
+                    sensor,
+                    input_port,
+                    channel_vlan,
+                    community_id,
+                    community_id_seed,
+                )?;
+                let range = inclusive_range(start.into(), end.into())?;
+                let page = Page {
+                    after,
+                    before,
+                    first,
+                    last,
+                };
+                load_page(ctx, &store, range, &page, EventSelection::Session(session))
+            },
+        )
+        .await
+    }
 }
 
 /// A raw event, named by its kind, the name of its sensor and its time.
@@ -241,6 +381,30 @@ fn parse_event_id(id: &ID) -> Result<i128> {
     id.as_str()
         .parse::<i128>()
         .map_err(|_| "invalid event id".into())
+}
+
+/// A range of port numbers, both ends included.
+#[derive(InputObject)]
+struct PortRangeInput {
+    /// The first port, from 0 to 65535 and not after `end`.
+    start: u16,
+    /// The last port, from 0 to 65535.
+    end: u16,
+}
+
+impl TryFrom<&PortRangeInput> for RangeInclusive<u16> {
+    type Error = anyhow::Error;
+
+    fn try_from(input: &PortRangeInput) -> anyhow::Result<Self> {
+        if input.start > input.end {
+            bail!(
+                "invalid port range: start {} is after end {}",
+                input.start,
+                input.end
+            );
+        }
+        Ok(input.start..=input.end)
+    }
 }
 
 #[derive(Default, InputObject)]
@@ -379,6 +543,54 @@ struct EventListFilterInput {
     score_min: Option<f64>,
     /// The inclusive upper bound on an event's score.
     score_max: Option<f64>,
+    /// Selects an event about a single raw event when its destination port is
+    /// in one of the listed ranges: the responder port of a network or
+    /// Netflow body, or the destination port of a `NetworkConnectBody`. An
+    /// event without one is never selected: one about ICMP or ARP, about
+    /// any other host event, or about a subject, such as a port scan, even if
+    /// its detail holds a port. Null is no condition, and an empty list
+    /// selects nothing. A range whose start is after its end is refused.
+    destination_ports: Option<Vec<PortRangeInput>>,
+    /// Selects an event about a single raw event when its transport protocol
+    /// number, such as 6 for TCP, is listed: that of a network or Netflow
+    /// body, or 6 or 17 for a `NetworkConnectBody` whose protocol is `tcp` or
+    /// `udp`. An event without one is never selected: one about ARP, about any
+    /// other host event, or about a subject, such as a port scan, even if its
+    /// detail holds a protocol. Null is no condition, and an empty list
+    /// selects nothing. The numbers are from 0 to 255.
+    protocols: Option<Vec<u8>>,
+    /// Selects an event about a single raw event when the VLAN ID of its
+    /// original network, the `vlan` of a network body, is listed. The VLAN tag
+    /// that marks a channel, `channelVlan`, is not compared. An event without
+    /// a VLAN ID is never selected, not even by 0, and neither is one about a
+    /// Netflow or host event or about a subject, such as a port scan. Null is
+    /// no condition, and an empty list selects nothing. The numbers are from 0
+    /// to 65535.
+    vlans: Option<Vec<u16>>,
+    /// Selects an event when its sensor, input port and `channelVlan` equal
+    /// those of a member of one of the listed channels, given by their IDs.
+    /// The input port and `channelVlan` are those of the raw event's body or,
+    /// for an event about a subject, such as a port scan, those of its own
+    /// `origin`; one whose `origin` is null is never selected, and neither is
+    /// an event about a Netflow or host event. A member without a
+    /// `channelVlan` selects only events without a channel tag.
+    ///
+    /// The channels are read when the query runs, so the current members of an
+    /// edited channel also select events stored before the edit. They are
+    /// looked for among the channels of each customer in the caller's scope,
+    /// or of every customer for a System Administrator. An ID that is not
+    /// found there, or whose channel has no members, adds nothing and is not
+    /// an error, so a channel of another customer cannot be told from a
+    /// removed one. A channel never lets a caller see events of sensors
+    /// outside its scope.
+    ///
+    /// For a System Administrator, a channel is not found if its customer has
+    /// no node, no networks, no network lists and no event in the time range
+    /// of the filter.
+    ///
+    /// Null is no condition, and an empty list selects nothing. An ID that is
+    /// not a number is refused.
+    channels: Option<Vec<ID>>,
 }
 
 /// Inline triage policy input for `detectionEventsByArrival`.
@@ -441,37 +653,47 @@ impl EventConditions {
     }
 }
 
+/// Which events a connection holds.
+enum EventSelection {
+    /// Those that meet the conditions of a filter.
+    Filter(Box<EventConditions>),
+    /// Those of a session.
+    Session(Session),
+}
+
+impl EventSelection {
+    fn matches(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
+        match self {
+            Self::Filter(conditions) => conditions.matches(event),
+            Self::Session(session) => Ok(session.contains(event.event())),
+        }
+    }
+}
+
 struct EventTotalCount {
-    start: Option<jiff::Timestamp>,
-    end: Option<jiff::Timestamp>,
-    filter: EventConditions,
+    /// The first and the last key of the time range, or `None` if it is empty.
+    range: Option<(i128, i128)>,
+    selection: EventSelection,
 }
 
 #[Object]
 impl EventTotalCount {
     /// The total number of events.
     async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
-        if empty_time_range(self.start, self.end)? {
+        let Some((earliest, latest)) = self.range else {
             return Ok(StringNumber(0));
-        }
-        let store = crate::graphql::get_store(ctx)?;
-        let events = store.events();
-        let iter = if let Some(start) = self.start {
-            events.iter_from(event_key_prefix(start)?, Direction::Forward)
-        } else {
-            events.iter_forward()
         };
-        let last = latest(self.end)?;
+        let store = crate::graphql::get_store(ctx)?;
 
         let mut count = 0;
-        for item in iter {
+        for item in store.events().iter_from(earliest, Direction::Forward) {
             let Some((key, event)) = readable_event(ctx, item)? else {
                 continue;
             };
-            if key > last {
+            if key > latest {
                 break;
             }
-            if self.filter.matches(&event)? {
+            if self.selection.matches(&event)? {
                 count += 1;
             }
         }
@@ -604,6 +826,25 @@ fn from_filter_input(
         None
     };
 
+    let destination_ports = input
+        .destination_ports
+        .as_ref()
+        .map(|ranges| ranges.iter().map(TryInto::try_into).collect())
+        .transpose()?;
+    let channels = input
+        .channels
+        .as_ref()
+        .map(|ids| {
+            channel_members(
+                ctx,
+                store,
+                ids,
+                input.start.map(Into::into),
+                input.end.map(Into::into),
+            )
+        })
+        .transpose()?;
+
     let stored = EventFilter::new(
         networks,
         directions,
@@ -623,10 +864,10 @@ fn from_filter_input(
         input.score_min,
         input.score_max,
         None,
-        None,
-        None,
-        None,
-        None,
+        destination_ports,
+        input.protocols.clone(),
+        input.vlans.clone(),
+        channels,
     );
     let text = TextConditions::new(
         input.keywords.as_deref(),
@@ -811,35 +1052,45 @@ fn latest(end: Option<jiff::Timestamp>) -> Result<i128> {
     }
 }
 
-fn event_range(
+/// Returns the first and the last key an event on or after `start` and before
+/// `end` can have, or `None` if there is no time in between.
+fn exclusive_range(
     start: Option<jiff::Timestamp>,
     end: Option<jiff::Timestamp>,
+) -> Result<Option<(i128, i128)>> {
+    if empty_time_range(start, end)? {
+        return Ok(None);
+    }
+    Ok(Some((earliest(start)?, latest(end)?)))
+}
+
+/// Returns the first and the last key an event on or after `start` and on or
+/// before `end` can have, or `None` if `start` is after `end`.
+fn inclusive_range(start: jiff::Timestamp, end: jiff::Timestamp) -> Result<Option<(i128, i128)>> {
+    let earliest = event_key_prefix(start)?;
+    let latest = event_key_prefix(end)? | i128::from(u64::MAX);
+    Ok((earliest <= latest).then_some((earliest, latest)))
+}
+
+/// Narrows the range of keys to those after the cursor `after` and before the
+/// cursor `before`, or returns `None` if none is left.
+fn page_range(
+    (mut earliest, mut latest): (i128, i128),
     after: Option<&str>,
     before: Option<&str>,
 ) -> Result<Option<(i128, i128)>> {
-    let mut earliest = earliest(start)?;
     if let Some(after) = after {
         let Some(after) = earliest_after(after)? else {
             return Ok(None);
         };
         earliest = cmp::max(earliest, after);
     }
-
-    let mut latest = if let Some(end) = end {
-        let Some(end) = event_key_prefix(end)?.checked_sub(1) else {
-            return Ok(None);
-        };
-        end
-    } else {
-        i128::MAX
-    };
     if let Some(before) = before {
         let Some(before) = latest_before(before)? else {
             return Ok(None);
         };
         latest = cmp::min(latest, before);
     }
-
     Ok((earliest <= latest).then_some((earliest, latest)))
 }
 
@@ -926,41 +1177,57 @@ async fn load(
     last: Option<usize>,
 ) -> Result<Connection<String, DetectionEvent, EventTotalCount, EmptyFields>> {
     let store = crate::graphql::get_store(ctx)?;
+    let conditions = from_filter_input(ctx, &store, filter)?;
+    let range = exclusive_range(filter.start.map(Into::into), filter.end.map(Into::into))?;
+    let page = Page {
+        after,
+        before,
+        first,
+        last,
+    };
+    load_page(
+        ctx,
+        &store,
+        range,
+        &page,
+        EventSelection::Filter(Box::new(conditions)),
+    )
+}
 
-    let start = filter.start.map(Into::into);
-    let end = filter.end.map(Into::into);
-    let event_filter = from_filter_input(ctx, &store, filter)?;
+/// The paging arguments of a connection.
+struct Page {
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+/// Loads a page of the events `selection` holds whose keys are in `range`.
+fn load_page(
+    ctx: &Context<'_>,
+    store: &Store,
+    range: Option<(i128, i128)>,
+    page: &Page,
+    selection: EventSelection,
+) -> Result<Connection<String, DetectionEvent, EventTotalCount, EmptyFields>> {
     let db = store.events();
-    let bounds = if empty_time_range(start, end)? {
-        None
-    } else {
-        event_range(start, end, after.as_deref(), before.as_deref())?
+    let bounds = match range {
+        Some(range) => page_range(range, page.after.as_deref(), page.before.as_deref())?,
+        None => None,
     };
     let (events, has_previous, has_next) = if let Some((earliest, latest)) = bounds {
-        if let Some(last) = last {
+        if let Some(last) = page.last {
             let iter = db.iter_from(latest, Direction::Reverse);
-            let (events, has_more) = iter_to_events(
-                ctx,
-                iter,
-                earliest,
-                cmp::Ordering::is_ge,
-                last,
-                &event_filter,
-            )
-            .map_err(|e| format!("{e}"))?;
+            let (events, has_more) =
+                iter_to_events(ctx, iter, earliest, cmp::Ordering::is_ge, last, &selection)
+                    .map_err(|e| format!("{e}"))?;
             (events.into_iter().rev().collect(), has_more, false)
         } else {
-            let first = first.unwrap_or(DEFAULT_CONNECTION_SIZE);
+            let first = page.first.unwrap_or(DEFAULT_CONNECTION_SIZE);
             let iter = db.iter_from(earliest, Direction::Forward);
-            let (events, has_more) = iter_to_events(
-                ctx,
-                iter,
-                latest,
-                cmp::Ordering::is_le,
-                first,
-                &event_filter,
-            )
-            .map_err(|e| format!("{e}"))?;
+            let (events, has_more) =
+                iter_to_events(ctx, iter, latest, cmp::Ordering::is_le, first, &selection)
+                    .map_err(|e| format!("{e}"))?;
             (events, false, has_more)
         }
     } else {
@@ -970,11 +1237,7 @@ async fn load(
     let mut connection = Connection::with_additional_fields(
         has_previous,
         has_next,
-        EventTotalCount {
-            start,
-            end,
-            filter: event_filter,
-        },
+        EventTotalCount { range, selection },
     );
     connection.edges.extend(
         events
@@ -990,7 +1253,7 @@ fn iter_to_events(
     to: i128,
     cond: fn(cmp::Ordering) -> bool,
     len: usize,
-    filter: &EventConditions,
+    selection: &EventSelection,
 ) -> anyhow::Result<(Vec<(i128, DetectionEvent)>, bool)> {
     let mut events = Vec::new();
     let mut exceeded = false;
@@ -1001,7 +1264,7 @@ fn iter_to_events(
         if !(cond)(key.cmp(&to)) {
             break;
         }
-        if !filter.matches(&event)? {
+        if !selection.matches(&event)? {
             continue;
         }
         events.push((key, DetectionEvent::new(key, event)));

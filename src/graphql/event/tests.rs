@@ -5878,6 +5878,9 @@ mod detection_event {
 mod stored_customer;
 mod text_conditions;
 
+mod session;
+mod traffic_conditions;
+
 /// The conditions of `EventListFilterInput`.
 mod filter_conditions {
     use std::collections::BTreeSet;
