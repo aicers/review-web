@@ -1178,6 +1178,18 @@ fn other_methods_still_take_only_source_names() {
         .unwrap();
 }
 
+#[test]
+fn a_window_that_is_not_a_time_is_refused_by_the_check_of_the_source_times_too() {
+    let f = PolicyFixture::new();
+    for key in ["window_start", "window_end"] {
+        // Parsing alone does not check the window.
+        let text = with(&VALID, key, &format!("{key} = \"yesterday\""));
+        let document = TrainingDocument::parse(&text).unwrap();
+        let error = document.check_source_times(&f.store, A).expect_err(key);
+        assert_eq!(parts(&error), triple("INVALID_DOCUMENT", key, "yesterday"));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The time-series keys and the type and custom-key steps of the source rule
 
