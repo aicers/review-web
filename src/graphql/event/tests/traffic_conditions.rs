@@ -488,6 +488,9 @@ async fn an_administrator_finds_the_channels_of_a_customer_without_a_node() {
     // No event of customer A is in the range, and nothing else names it.
     let later = format!("start: \"{}\", channels: [{stored}]", at(1));
     assert_eq!(sensors(&schema, admin, None, &later).await, json!([]));
+    // A time range without any time has no event to find a customer by.
+    let empty = format!("start: \"{0}\", end: \"{0}\", channels: [{stored}]", at(0));
+    assert_eq!(sensors(&schema, admin, None, &empty).await, json!([]));
     for (add, remove) in [
         (
             r#"replaceCustomerNetworks(customerId: "1", revision: "1", networks: [])"#,
@@ -510,4 +513,19 @@ async fn an_administrator_finds_the_channels_of_a_customer_without_a_node() {
             );
         }
     }
+}
+
+/// A record that cannot be decoded does not end the search for the customer of
+/// a channel among the events.
+#[tokio::test]
+async fn an_undecodable_record_does_not_hide_a_channel() {
+    let schema = undecodable_event_store().await;
+    let gone = sensor_name(HOST_A);
+    put_tagged(&schema, at(0), &gone, CUSTOMER_A);
+    let id = add_channel(&schema, CUSTOMER_A, "x", &[member(&gone, PORT, Some(100))]);
+    let filter = format!("channels: [{id}]");
+    assert_eq!(
+        sensors(&schema, Role::SystemAdministrator, None, &filter).await,
+        json!([gone])
+    );
 }

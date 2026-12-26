@@ -417,6 +417,22 @@ async fn times_cross_the_unix_epoch() {
     );
 }
 
+/// A record that cannot be decoded is passed over, and hides no other event.
+#[tokio::test]
+async fn an_undecodable_record_is_left_out() {
+    let schema = undecodable_event_store().await;
+    let a = sensor_name(HOST_A);
+    let keys = put(&schema, &[conn(at(0), &a, 1000, None)]);
+    let start = Timestamp::from_second(-10).unwrap();
+    let answer = session_keys(&schema, start, at(1), &[&a], "").await;
+    let session = entry(&a, PORT, None, &id_of(1000, 0), &[at(0)]);
+    assert_eq!(answer["keys"], json!([session]));
+    assert_eq!(
+        session_events(&schema, &session, start, at(1), "").await,
+        (keys, "1".to_string())
+    );
+}
+
 #[tokio::test]
 async fn a_repeated_call_leaves_out_what_arrived_since() {
     let schema = schema().await;
