@@ -20664,7 +20664,7 @@ type TimeSeriesResult {
 
 """
 A time-series type: a fixed recipe for generating time series from one
-network raw event kind and training a timeseries model on them.
+network raw event kind and detecting deviations in them.
 
 The values a policy's operator sets whatever the type, its name, its
 sensors, its generator and its `utcOffset`, are not part of a type.
@@ -20689,7 +20689,8 @@ type TimeSeriesType {
 	"""
 	rawEventKind: RawEventKind!
 	"""
-	The clustering method of the model trained on the series.
+	The type's method. Network types use `TIMESERIES`, but no model is
+	trained on them.
 	"""
 	method: ModelMethod!
 	"""
@@ -20737,8 +20738,8 @@ type TimeSeriesType {
 	"""
 	minWindowSeconds: Int
 	"""
-	The detection models allowed to run on the model, in detection model
-	number order.
+	The detection models allowed for the type, in detection model number
+	order.
 	"""
 	detectionModels: [DetectionModel!]!
 	"""

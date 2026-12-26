@@ -478,7 +478,7 @@ fn has_semi_supervised_model(policy: &TimeSeriesGenerationPolicy) -> bool {
         })
 }
 
-/// Returns the refusal of step 2 of [`check_policy_sources`] for the
+/// Returns the refusal of step 3 of [`check_policy_sources`] for the
 /// `policies` the `sources` name, in order; `None` if every one has the shape
 /// `reference` gives.
 fn check_shape(
@@ -530,7 +530,7 @@ fn check_shape(
     })
 }
 
-/// Returns the refusal of step 3 of [`check_policy_sources`] for the
+/// Returns the refusal of step 4 of [`check_policy_sources`] for the
 /// `policies` the `sources` name, in order; `None` if `model_type` names no
 /// time-series type or every policy was made from it at its version.
 fn check_type(
@@ -561,7 +561,7 @@ fn check_type(
     })
 }
 
-/// Returns the refusal of step 4 of [`check_policy_sources`] for the
+/// Returns the refusal of step 5 of [`check_policy_sources`] for the
 /// `policies` a custom definition with the keys `keys` reads; `None` if
 /// every key equals their values. The policies have one shape, so the first
 /// one's values are theirs.

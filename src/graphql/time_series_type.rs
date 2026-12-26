@@ -30,7 +30,7 @@ pub(super) fn offered_types() -> impl Iterator<Item = &'static database::TimeSer
 }
 
 /// A time-series type: a fixed recipe for generating time series from one
-/// network raw event kind and training a timeseries model on them.
+/// network raw event kind and detecting deviations in them.
 pub(super) struct TimeSeriesType(&'static database::TimeSeriesType);
 
 impl From<&'static database::TimeSeriesType> for TimeSeriesType {
@@ -40,7 +40,7 @@ impl From<&'static database::TimeSeriesType> for TimeSeriesType {
 }
 
 /// A time-series type: a fixed recipe for generating time series from one
-/// network raw event kind and training a timeseries model on them.
+/// network raw event kind and detecting deviations in them.
 ///
 /// The values a policy's operator sets whatever the type, its name, its
 /// sensors, its generator and its `utcOffset`, are not part of a type.
@@ -68,7 +68,8 @@ impl TimeSeriesType {
         self.0.raw_event_kind.into()
     }
 
-    /// The clustering method of the model trained on the series.
+    /// The type's method. Network types use `TIMESERIES`, but no model is
+    /// trained on them.
     async fn method(&self) -> ModelMethod {
         self.0.method.into()
     }
@@ -131,8 +132,8 @@ impl TimeSeriesType {
         min_window_seconds(self.0.id, self.0.operator_values)
     }
 
-    /// The detection models allowed to run on the model, in detection model
-    /// number order.
+    /// The detection models allowed for the type, in detection model number
+    /// order.
     async fn detection_models(&self) -> Vec<DetectionModel> {
         self.0
             .detection_models

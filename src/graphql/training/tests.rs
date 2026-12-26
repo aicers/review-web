@@ -4447,6 +4447,32 @@ async fn network_policies_are_refused_through_every_training_writer() {
             )
             .unwrap();
         for (sources, j, code) in &cases {
+            // Once a model exists, source checks use its trained shape.
+            let res = f.sys(&update(name, &text(sources))).await;
+            assert_eq!(
+                refused(&res),
+                (
+                    code.to_string(),
+                    format!("sources[{j}]"),
+                    sources[*j].to_string()
+                )
+            );
+            assert_eq!(
+                stored(&f.store(), name).unwrap().definition,
+                original.definition
+            );
+            store_text(&f.store(), name, &text(sources));
+            let res = f.sys(&train(name)).await;
+            assert_eq!(
+                refused(&res),
+                (
+                    code.to_string(),
+                    format!("sources[{j}]"),
+                    sources[*j].to_string()
+                )
+            );
+            assert_eq!(f.store().model_runs(name).unwrap().len(), 1);
+            store_text(&f.store(), name, &valid);
             let res = f
                 .sys(&clone(
                     name,
