@@ -9,7 +9,7 @@ use review_protocol::types::{
 use serde_json::{Value, json};
 
 use super::{
-    text_conditions::{answers, at, zero_body},
+    text_conditions::{answers, answers_to, at, zero_body},
     *,
 };
 use crate::graphql::{
@@ -496,6 +496,142 @@ async fn an_edited_channel_filters_by_its_new_members() {
             map.update(CUSTOMER_A, &old, &fields("x", &[new])).unwrap();
         }
         assert_eq!(sensors(&schema, admin, None, &filter).await, expected);
+    }
+}
+
+/// Asserts that with the channels `ids`, every query answers a caller of `role`
+/// limited to customer A by the events of the seconds `of_a`, and one limited to
+/// both customers by those of `of_both`.
+///
+/// The event of second 1 is that of `HOST_B`'s sensor, and any other is of
+/// `HOST_A`'s.
+async fn assert_channels_select(
+    schema: &TestSchema,
+    role: Role,
+    ids: &[u32],
+    of_a: &[i64],
+    of_both: &[i64],
+) {
+    let filter = format!("channels: {ids:?}");
+    for (customers, seconds) in [
+        (vec![CUSTOMER_A], of_a),
+        (vec![CUSTOMER_A, CUSTOMER_B], of_both),
+    ] {
+        let context = format!("{role:?} {customers:?} {filter}");
+        let expected: Vec<String> = seconds
+            .iter()
+            .map(|second| sensor_name(if *second == 1 { HOST_B } else { HOST_A }))
+            .collect();
+        let found = sensors(schema, role, Some(customers.clone()), &filter).await;
+        assert_eq!(found, json!(expected), "{context}");
+        for (name, answer) in answers_to(schema, role, Some(customers), &filter).await {
+            let rows = || answer.as_array().unwrap().iter();
+            match name {
+                "eventList" => {
+                    assert_eq!(answer["totalCount"], seconds.len().to_string(), "{context}");
+                }
+                "eventFrequencySeries" => {
+                    let series: Vec<_> = rows().map(|count| count.as_u64().unwrap()).collect();
+                    let expected: Vec<_> = (0..6)
+                        .map(|second| u64::from(seconds.contains(&second)))
+                        .collect();
+                    assert_eq!(series, expected, "{context}");
+                }
+                // Each event counts under one value here.
+                "eventCountsByCategory"
+                | "eventCountsByDetectionModel"
+                | "eventCountsByNetwork"
+                | "eventCountsByOriginatorIpAddress"
+                | "eventCountsByResponderIpAddress"
+                | "eventCountsByIpAddressPair" => {
+                    let count: usize = rows()
+                        .map(|row| row[1].as_str().unwrap().trim_matches('"'))
+                        .map(|count| count.parse::<usize>().unwrap())
+                        .sum();
+                    assert_eq!(count, seconds.len(), "{context} {name}: {answer}");
+                }
+                _ => assert_eq!(
+                    rows().next().is_none(),
+                    seconds.is_empty(),
+                    "{context} {name}: {answer}"
+                ),
+            }
+        }
+    }
+}
+
+/// A caller limited to customers finds a channel under these customers only, and
+/// as it is when the query runs.
+#[tokio::test]
+async fn a_limited_caller_filters_by_the_channels_as_they_are_now() {
+    let (a, b) = (sensor_name(HOST_A), sensor_name(HOST_B));
+    let tagged = |sensor: &str| member(sensor, PORT, Some(100));
+    for role in [
+        Role::SecurityAdministrator,
+        Role::SecurityManager,
+        Role::SecurityMonitor,
+    ] {
+        let schema = schema().await;
+        let res = schema
+            .execute_as_system_admin(
+                r#"mutation { insertNetwork(name: "n", description: "",
+                    networks: { hosts: [], networks: ["10.0.0.0/8"], ranges: [] }) }"#,
+            )
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        put_tagged(&schema, at(0), &a, CUSTOMER_A);
+        put_tagged(&schema, at(1), &b, CUSTOMER_B);
+        let mut conn = conn_body("10.0.0.3".parse().unwrap(), "10.0.0.4".parse().unwrap());
+        conn.origin = origin(PORT, None, None);
+        let untagged = raw_event(
+            at(2),
+            &a,
+            RawEventKind::Conn,
+            RawEventBody::Conn(conn),
+            Detail::TorExitNode,
+        );
+        schema
+            .store()
+            .events()
+            .put_event_of(CUSTOMER_A, &untagged)
+            .unwrap();
+        let edited = add_channel(&schema, CUSTOMER_A, "edited", &[tagged(&a)]);
+        let empty = add_channel(&schema, CUSTOMER_A, "empty", &[]);
+        let of_b = add_channel(&schema, CUSTOMER_B, "x", &[tagged(&b)]);
+
+        // One without members adds nothing, alone and beside others.
+        assert_channels_select(&schema, role, &[empty], &[], &[]).await;
+        assert_channels_select(&schema, role, &[empty, edited, of_b], &[0], &[0, 1]).await;
+
+        // An edit counts for the events stored before it, too. A member with a sensor
+        // of another customer shows nothing of that one to a caller who is limited to
+        // the customer of the channel.
+        for (members, of_a, of_both) in [
+            (vec![member(&a, PORT, None)], &[2][..], &[2][..]),
+            (vec![member(&a, "", Some(100))], &[], &[]),
+            (vec![], &[], &[]),
+            (vec![tagged(&b)], &[], &[1]),
+            (vec![tagged(&a), member(&a, PORT, None)], &[0, 2], &[0, 2]),
+        ] {
+            {
+                let store = schema.store();
+                let channels = store.channels_map();
+                let old = channels.get(CUSTOMER_A, edited).unwrap().unwrap();
+                channels
+                    .update(CUSTOMER_A, &old, &fields("edited", &members))
+                    .unwrap();
+            }
+            assert_channels_select(&schema, role, &[edited], of_a, of_both).await;
+        }
+
+        // A removed one is an ID like any that was never given.
+        schema
+            .store()
+            .channels_map()
+            .remove(CUSTOMER_A, edited)
+            .unwrap();
+        assert_channels_select(&schema, role, &[edited], &[], &[]).await;
+        assert_channels_select(&schema, role, &[edited, of_b], &[], &[1]).await;
     }
 }
 
