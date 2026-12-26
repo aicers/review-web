@@ -445,3 +445,62 @@ async fn device_history_is_returned_as_stored_for_each_model() {
         }
     }
 }
+
+#[tokio::test]
+async fn device_history_addresses_do_not_match_event_address_filters() {
+    let schema = TestSchema::new().await;
+    let ips = ["198.51.100.9", "2001:db8::9"];
+    {
+        let store = schema.store();
+        let events = store.events();
+        for mut detail in [
+            shift(0, None, None),
+            deviation(0, None, None),
+            first_seen(0, None, None),
+        ] {
+            let history = Some(DeviceHistory {
+                other_ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+                other_ip_count: 2,
+                shared_adapter: false,
+            });
+            match &mut detail {
+                Detail::WindowClusterShift(detail) => detail.device_history = history,
+                Detail::TimeOfWeekDeviation(detail) => detail.device_history = history,
+                Detail::TimeSeriesFirstSeen(detail) => detail.device_history = history,
+                _ => unreachable!("the fixtures use only the three device-history models"),
+            }
+            events.put_event(&event(0, detail)).unwrap();
+        }
+    }
+
+    for (ip, expected) in std::iter::once(("10.0.0.1", 3)).chain(ips.into_iter().map(|ip| (ip, 0)))
+    {
+        for filter in [
+            format!("source: \"{ip}\""),
+            format!("destination: \"{ip}\""),
+            format!("endpoints: [{{ custom: {{ hosts: [\"{ip}\"], networks: [], ranges: [] }} }}]"),
+        ] {
+            let response = schema
+                .execute_as_system_admin(&format!(
+                    "{{ eventList(filter: {{ {filter} }}) {{ edges {{ node {{ id }} }} totalCount }} }}"
+                ))
+                .await;
+            assert!(
+                response.errors.is_empty(),
+                "{filter}: {:?}",
+                response.errors
+            );
+            let data = response.data.into_json().unwrap();
+            assert_eq!(
+                data["eventList"]["edges"].as_array().unwrap().len(),
+                expected,
+                "{filter}"
+            );
+            assert_eq!(
+                data["eventList"]["totalCount"],
+                expected.to_string(),
+                "{filter}"
+            );
+        }
+    }
+}

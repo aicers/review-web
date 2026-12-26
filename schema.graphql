@@ -6729,8 +6729,7 @@ type DaiRangeCandidate {
 }
 
 """
-The kind of evidence that shows that a customer uses a range. All but
-`SENSOR` are host evidence, which endpoints report.
+The kind of evidence that shows that a customer uses a range.
 """
 enum DaiRangeEvidence {
 	"""

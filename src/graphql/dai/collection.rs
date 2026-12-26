@@ -439,8 +439,7 @@ impl DaiCatchupGapEntry<'_> {
     }
 }
 
-/// The kind of evidence that shows that a customer uses a range. All but
-/// `SENSOR` are host evidence, which endpoints report.
+/// The kind of evidence that shows that a customer uses a range.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiRangeCandidateEvidence")]
 enum DaiRangeEvidence {
