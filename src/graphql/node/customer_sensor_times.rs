@@ -25,7 +25,9 @@ pub(super) struct CustomerSensorTimes {
     current: bool,
     /// The times whose records this customer may see, in order of time and
     /// joined where they touch. The time before registration belongs only to
-    /// the customer that had the sensor first.
+    /// the customer that had the sensor first. Empty, with `current` true, if
+    /// the customer's data was deleted while one of its nodes still has the
+    /// sensor's name: none of the records may be seen then.
     periods: Vec<SensorPeriod>,
 }
 
