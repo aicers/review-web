@@ -94,7 +94,7 @@ fn seed(schema: &TestSchema) -> Vec<i128> {
 
 /// The queries that take the filter, each with the aliased root field it
 /// answers under.
-fn queries(filter: &str) -> Vec<(&'static str, String)> {
+pub(super) fn queries(filter: &str) -> Vec<(&'static str, String)> {
     let mut queries = vec![
         (
             "eventList",
@@ -391,9 +391,8 @@ async fn unsupported_conditions_are_refused_by_every_query() {
 #[tokio::test]
 async fn the_conditions_keep_the_customer_scope() {
     let schema = TestSchema::new().await;
-    super::insert_sensor1_node(&schema).await;
     let keys = seed(&schema);
-    // The same events, from a sensor of no customer of the caller.
+    // The same events of the same sensor, stored for another customer.
     {
         let store = schema.store();
         let db = store.events();
@@ -401,9 +400,8 @@ async fn the_conditions_keep_the_customer_scope() {
             .iter_forward()
             .map(|item| item.unwrap().1.event().clone())
             .collect();
-        for mut event in others {
-            event.sensor = Some("sensor2".to_string());
-            db.put_event(&event).unwrap();
+        for event in others {
+            db.put_event_of(2, &event).unwrap();
         }
     }
     for (filter, selected) in [
@@ -430,7 +428,7 @@ async fn the_conditions_keep_the_customer_scope() {
         };
 
         let res = schema
-            .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![0]))
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![1]))
             .await;
         assert!(res.errors.is_empty(), "{query}: {:?}", res.errors);
         let data = res.data.into_json().unwrap();

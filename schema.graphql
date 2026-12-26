@@ -8038,6 +8038,14 @@ type DetectionEvent {
 	"""
 	sensor: String
 	"""
+	The customer the event belongs to: the one its sensor had at the time
+	of the event.
+	
+	It is stored with the event and stays when the sensor moves to another
+	customer or is removed. It alone says who may see the event.
+	"""
+	customerId: ID!
+	"""
 	The detection model that produced the event.
 	"""
 	detectionModel: DetectionModel!
@@ -9458,8 +9466,27 @@ input EventListFilterInput {
 	"""
 	keywords: [String!]
 	"""
-	Selects only an event whose sensor is set and belongs to one of the
-	listed nodes.
+	The customers whose events to select.
+	
+	An event is selected when its `customerId` is listed, with or without
+	a sensor, and whichever customer its sensor belongs to now. An empty
+	list selects nothing. If absent or null, the events of all customers
+	the caller may see are selected. A caller limited to customers may list
+	only these; any other is refused. For a caller without that limit, a
+	customer that does not exist selects nothing.
+	"""
+	customers: [ID!]
+	"""
+	Selects an event whose sensor is the sensor of one of the listed nodes.
+	An event without a sensor is selected only when it is a time series
+	detection whose policy still exists and names one of these sensors. An
+	empty list selects nothing. A caller limited to customers may list only
+	nodes that belong to one of them now; any other is refused.
+	
+	This is only a choice of sensors and does not tell whose events are
+	meant: a sensor that moved between customers has events of each, of
+	which only those of `customers`, or else of the customers the caller
+	may see, are selected.
 	"""
 	sensors: [ID!]
 	"""
@@ -15370,8 +15397,9 @@ type Query {
 	Decoding the `id` is internal; consumers must not parse it.
 	
 	Returns `null` when no event with the given `id` exists, or when the
-	caller's customer/sensor scope does not include the event. The same
-	role guard and tenant scoping used by `eventList` apply here.
+	caller is limited to customers and the event's `customerId` is not one
+	of them. The same role guard and tenant scoping used by `eventList`
+	apply here.
 	
 	IDs are stable for as long as the event is retained under the current
 	storage key format. Retention drop or a future key-format migration
@@ -15381,17 +15409,19 @@ type Query {
 	"""
 	A list of detection events with timestamp on or after `start` and
 	before `end`.
+	
+	A caller limited to customers gets only the events whose `customerId`
+	is one of them, whichever customer their sensors belong to now.
 	"""
 	eventList(filter: EventListFilterInput!, after: String, before: String, first: Int, last: Int): DetectionEventConnection!
 	"""
-	Reads the detection events of the sensors of `customerId`, in the
-	order they arrived, from after the cursor `after`.
+	Reads the detection events of the customer `customerId`, in the order
+	they arrived, from after the cursor `after`.
 	
-	An event belongs to the customer as it does for `eventList`: through
-	its sensor, which is a sensor of one of the customer's nodes or, for a
-	detection event about a Clumit Endpoint endpoint, the id of one of the
-	customer's endpoints; or, for a time-series event without a sensor,
-	through the sensors of its policy. No other condition applies;
+	These are the events whose own `customerId` is this customer, with or
+	without a sensor. The sensors, endpoints and policies the customer has
+	now do not matter: an event from before its sensor moved to another
+	customer stays with the earlier customer. No other condition applies;
 	`policies` only scores the events and never removes one.
 	
 	One call scans at most 10,000 arrival index rows and returns at most
@@ -15428,8 +15458,10 @@ type Query {
 	event, of any detection model, whose target is the raw event of that
 	kind, sensor and time.
 	
-	A key with no match, or whose sensor is outside the caller's sensor
-	scope, gets an empty list. More than 1000 keys is an error.
+	A caller limited to customers gets only the events whose `customerId`
+	is one of them; an event of another customer is left out of its key's
+	list. A key with no event left gets an empty list. More than 1000 keys
+	is an error.
 	"""
 	detectionEventsByRawEventKeys(keys: [RawEventKeyInput!]!): [[DetectionEvent!]!]!
 	"""

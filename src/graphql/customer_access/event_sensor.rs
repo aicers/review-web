@@ -6,7 +6,7 @@
 //! (for example `piglet.sensor.example.com`). The node hostname alone never
 //! matches `Event.sensor`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use async_graphql::Result;
 use review_database::{AgentKind, Node, Store, event::Direction};
@@ -102,29 +102,6 @@ pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<H
     sensor_names_of_customer(nodes, customer_id)
 }
 
-/// Returns the [`event_sensor_names`] of the nodes of each customer. A name
-/// that nodes of two customers yield is a name of both.
-///
-/// Only applied profiles are considered; draft-only nodes contribute nothing.
-///
-/// # Errors
-///
-/// Returns an error if a database iteration error occurs.
-pub(crate) fn sensor_names_by_customer(store: &Store) -> Result<HashMap<u32, HashSet<String>>> {
-    let mut names = HashMap::<u32, HashSet<String>>::new();
-    for node in store.node_map().iter(Direction::Forward, None) {
-        let node =
-            node.map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
-        if let Some(profile) = &node.profile {
-            names
-                .entry(profile.customer_id)
-                .or_default()
-                .extend(event_sensor_names(&node));
-        }
-    }
-    Ok(names)
-}
-
 /// Returns the [`event_sensor_names`] of every node of `nodes` whose applied
 /// profile belongs to `customer_id`, whatever other customer's nodes yield
 /// the same name.
@@ -144,54 +121,6 @@ fn sensor_names_of_customer(
         }
     }
     Ok(names)
-}
-
-/// Returns the sensor names of the events `customer_id` owns: its
-/// [`customer_sensor_names`], and the id of each of its Clumit Endpoint
-/// endpoints, which is the sensor of a detection event about that endpoint.
-///
-/// # Errors
-///
-/// Returns an error if a database iteration error occurs or a stored
-/// endpoint row is invalid.
-pub(crate) fn customer_event_sensors(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
-    let mut sensors = customer_sensor_names(store, customer_id)?;
-    let endpoints = store
-        .senta_endpoint_map()
-        .of_customer(customer_id)
-        .map_err(|e| async_graphql::Error::new(format!("failed to read endpoints: {e}")))?;
-    sensors.extend(
-        endpoints
-            .into_iter()
-            .map(|endpoint| endpoint.endpoint_id.to_string()),
-    );
-    Ok(sensors)
-}
-
-/// Builds a map from event sensor names to the customer ID of the node that
-/// emits them.
-///
-/// Only applied profiles are considered; draft-only nodes contribute nothing.
-///
-/// # Errors
-///
-/// Returns an error if a database iteration error occurs.
-pub(crate) fn event_sensor_customer_id_map(store: &Store) -> Result<HashMap<String, u32>> {
-    let map = store.node_map();
-    let mut sensor_map = HashMap::<String, u32>::new();
-
-    for entry in map.iter(Direction::Forward, None) {
-        let node = entry
-            .map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
-        let Some(customer_id) = node.profile.as_ref().map(|profile| profile.customer_id) else {
-            continue;
-        };
-        for name in event_sensor_names(&node) {
-            sensor_map.insert(name, customer_id);
-        }
-    }
-
-    Ok(sensor_map)
 }
 
 #[cfg(test)]
@@ -461,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn customer_id_map_covers_applied_sensor_nodes_only() {
+    fn customer_sensor_names_cover_applied_sensor_nodes_only() {
         let db_dir = tempfile::tempdir().unwrap();
         let backup_dir = tempfile::tempdir().unwrap();
         let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
@@ -498,12 +427,19 @@ mod tests {
             store.node_map().put(node).unwrap();
         }
 
-        let map = event_sensor_customer_id_map(&store).unwrap();
-        let expected = HashMap::from([
-            ("piglet.a.example.com".to_string(), 1),
-            ("piglet.b.example.com".to_string(), 2),
-        ]);
-        assert_eq!(map, expected);
+        for (customer_id, expected) in [
+            (1, vec!["piglet.a.example.com".to_string()]),
+            (2, vec!["piglet.b.example.com".to_string()]),
+            (3, Vec::new()),
+            (4, Vec::new()),
+            (5, Vec::new()),
+        ] {
+            assert_eq!(
+                customer_sensor_names(&store, customer_id).unwrap(),
+                HashSet::from_iter(expected),
+                "customer {customer_id}"
+            );
+        }
     }
 
     /// A sensor name two customers' nodes both yield is in the sensor names of

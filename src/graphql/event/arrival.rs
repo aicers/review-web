@@ -4,19 +4,20 @@
 use std::fmt::Write as _;
 
 use async_graphql::{Context, ID, Result, SimpleObject};
-use review_database::{TriagePolicyInput as DbTriagePolicyInput, event::ArrivalKey};
+use review_database::{
+    TriagePolicyInput as DbTriagePolicyInput,
+    event::{ArrivalKey, EventFilter},
+};
 use tracing::error;
 
 use super::{
-    DEFAULT_CONNECTION_SIZE, EventTriagePolicyInput, SensorFilter, convert_event_triage_policies,
+    DEFAULT_CONNECTION_SIZE, EventTriagePolicyInput, convert_event_triage_policies,
     detection::DetectionEvent, readable_event,
 };
 use crate::{
     error_with_caller,
     graphql::{
-        MAX_CONNECTION_SIZE,
-        customer_access::{check_customer_membership, customer_event_sensors},
-        timestamp::Timestamp,
+        MAX_CONNECTION_SIZE, customer_access::check_customer_membership, timestamp::Timestamp,
     },
 };
 
@@ -40,7 +41,7 @@ pub(super) struct DetectionEventArrivalPage {
     has_more: bool,
 }
 
-/// Reads, in arrival order, the events of `customer_id`'s sensors after
+/// Reads, in arrival order, the events stored for `customer_id` after
 /// `after`, scoring each against `policies` when they are given.
 pub(super) fn load_by_arrival(
     ctx: &Context<'_>,
@@ -62,13 +63,10 @@ pub(super) fn load_by_arrival(
         .unwrap_or_default();
 
     let store = crate::graphql::get_store(ctx)?;
-    let sensors = customer_event_sensors(&store, id)?
-        .into_iter()
-        .collect::<Vec<_>>();
-    let filter = SensorFilter::new(&store, sensors)?;
+    let filter = events_of_customer(id);
     let page = store
         .events()
-        .read_by_arrival(&filter.stored, after, first, MAX_ARRIVAL_SCAN)
+        .read_by_arrival(&filter, after, first, MAX_ARRIVAL_SCAN)
         .map_err(|e| {
             error_with_caller!(ctx, "Failed to read events by arrival: {e:#}");
             async_graphql::Error::new("failed to read events")
@@ -77,7 +75,6 @@ pub(super) fn load_by_arrival(
     let events = page
         .events
         .into_iter()
-        .filter(|(_, record)| filter.policies.select(record.event()))
         .map(|(key, record)| {
             let scores = scores_of(&record, &policies);
             DetectionEvent::with_triage_scores(key, record, scores)
@@ -88,6 +85,31 @@ pub(super) fn load_by_arrival(
         cursor: page.last_scanned.map(|key| encode_cursor(&key)),
         has_more: page.has_more,
     })
+}
+
+/// Returns the filter that selects the events stored for `customer_id`, and
+/// nothing else.
+fn events_of_customer(customer_id: u32) -> EventFilter {
+    EventFilter::new(
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(vec![customer_id]),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 /// Returns the detection time of the stored record with the smallest key in

@@ -164,7 +164,9 @@ fn schema_has_no_process_list() {
 }
 
 /// The customer, allow/block network and network tag APIs have no operation,
-/// type, event field, filter field or network field left in the schema.
+/// type, event field, filter field or network field left in the schema. The
+/// filter's `customers` is not theirs: it lists the ids of the customers whose
+/// events to select.
 #[test]
 fn schema_has_no_customer_allow_block_or_network_tag_api() {
     let sdl = rendered_sdl();
@@ -190,7 +192,10 @@ fn schema_has_no_customer_allow_block_or_network_tag_api() {
 
     let header = "input EventListFilterInput {";
     let filter = definition(&sdl, header);
-    assert!(!filter.contains("customers"), "{header}: {REGENERATE}");
+    assert!(
+        filter.contains("\tcustomers: [ID!]\n"),
+        "{header}: {REGENERATE}"
+    );
     assert!(!filter.contains("networkTags"), "{header}: {REGENERATE}");
 
     for header in ["type Network {", "input NetworkUpdateInput {"] {

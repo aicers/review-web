@@ -1475,12 +1475,12 @@ async fn event_lookup_respects_tenant_scope() {
     let store = schema.store();
     let db = store.events();
     let ts = utc_micro(2018, 1, 26, 18, 30, 9, 453_829);
-    let key = db.put_event(&sensor1_event_at(ts, 1, 2)).unwrap();
+    let key = db.put_event_of(0, &sensor1_event_at(ts, 1, 2)).unwrap();
     drop(store);
 
     let query = format!("{{ event(id: \"{key}\") {{ ... on DetectionEvent {{ sensor }} }} }}");
 
-    // Scoped user assigned to customer 0 (which owns sensor1) can see it.
+    // Scoped user assigned to customer 0, whose event it is, can see it.
     let res = schema
         .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![0]))
         .await;
@@ -1489,7 +1489,7 @@ async fn event_lookup_respects_tenant_scope() {
         format!(r#"{{event: {{sensor: "{SENSOR1_EVENT_SENSOR}"}}}}"#)
     );
 
-    // Scoped user assigned to customer 1 (not owning sensor1) cannot.
+    // Scoped user assigned to customer 1 cannot.
     let res = schema
         .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![1]))
         .await;
@@ -1966,6 +1966,7 @@ mod event_sensor_names {
         event_a: i128,
         event_b: i128,
         event_stale: i128,
+        event_bare: i128,
     }
 
     fn agent(kind: AgentKind, key: &str) -> Agent {
@@ -2008,7 +2009,8 @@ mod event_sensor_names {
 
     /// Seeds two customers, each with one sensor node, a customer-1 node
     /// without a sensor, and events of both sensors, of a removed node's
-    /// sensor, and one carrying a bare node hostname.
+    /// sensor, and one carrying a bare node hostname. The event of customer
+    /// 2's sensor is stored for customer 2, the others for customer 1.
     fn seed(schema: &TestSchema) -> Fixture {
         let store = schema.store();
         let node_a = insert_node(
@@ -2035,22 +2037,25 @@ mod event_sensor_names {
 
         let db = store.events();
         let ts = |day| utc_micro(2018, 1, day, 0, 0, 0, 0);
-        let put = |day, sensor| {
-            db.put_event(&event_message_with_category(
-                ts(day),
-                1,
-                2,
-                Some(EventCategory::CommandAndControl),
-                sensor,
-            ))
+        let put = |customer_id, day, sensor| {
+            db.put_event_of(
+                customer_id,
+                &event_message_with_category(
+                    ts(day),
+                    1,
+                    2,
+                    Some(EventCategory::CommandAndControl),
+                    sensor,
+                ),
+            )
             .unwrap()
         };
-        let event_a = put(1, SENSOR_A);
-        let event_b = put(2, SENSOR_B);
-        let event_stale = put(3, STALE_SENSOR);
+        let event_a = put(1, 1, SENSOR_A);
+        let event_b = put(2, 2, SENSOR_B);
+        let event_stale = put(1, 3, STALE_SENSOR);
         // A bare hostname is not a name events carry under bootroot, and
         // must never match a node.
-        put(4, "a.example.com");
+        let event_bare = put(1, 4, "a.example.com");
 
         Fixture {
             node_a,
@@ -2059,6 +2064,7 @@ mod event_sensor_names {
             event_a,
             event_b,
             event_stale,
+            event_bare,
         }
     }
 
@@ -2151,10 +2157,14 @@ mod event_sensor_names {
         seed(&schema);
         let query = event_list_query("");
 
+        // Also those whose sensor belongs to no node any more.
         let res = schema
             .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![1]))
             .await;
-        assert_eq!(sensors_of(res), vec![SENSOR_A]);
+        assert_eq!(
+            sensors_of(res),
+            vec![SENSOR_A, STALE_SENSOR, "a.example.com"]
+        );
 
         let res = schema
             .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![2]))
@@ -2191,7 +2201,7 @@ mod event_sensor_names {
     }
 
     #[tokio::test]
-    async fn event_lookup_uses_event_sensor_names() {
+    async fn event_lookup_goes_by_the_stored_customer() {
         let schema = TestSchema::new().await;
         let fixture = seed(&schema);
         let lookup = |key: i128| {
@@ -2202,20 +2212,16 @@ mod event_sensor_names {
             res.data.into_json().unwrap()["event"].clone()
         };
 
-        let res = schema
-            .execute_as_scoped_user(
-                &lookup(fixture.event_a),
-                Role::SecurityMonitor,
-                Some(vec![1]),
-            )
-            .await;
-        assert_eq!(sensor(res), json!({ "sensor": SENSOR_A }));
-
-        for key in [fixture.event_b, fixture.event_stale] {
+        for (key, expected) in [
+            (fixture.event_a, json!({ "sensor": SENSOR_A })),
+            (fixture.event_b, Value::Null),
+            (fixture.event_stale, json!({ "sensor": STALE_SENSOR })),
+            (fixture.event_bare, json!({ "sensor": "a.example.com" })),
+        ] {
             let res = schema
                 .execute_as_scoped_user(&lookup(key), Role::SecurityMonitor, Some(vec![1]))
                 .await;
-            assert_eq!(sensor(res), Value::Null);
+            assert_eq!(sensor(res), expected);
         }
 
         let res = schema
@@ -2229,12 +2235,11 @@ mod event_sensor_names {
 /// of its own customer.
 mod directions_by_customer {
     use review_database::{
-        Agent, AgentKind, AgentStatus, DetectionEventStamp, HostNetworkGroup, Lifecycle, Node,
-        NodeProfile, OwnedNetwork, Store, event::NetworkType,
+        Agent, AgentKind, AgentStatus, HostNetworkGroup, Lifecycle, Node, NodeProfile,
+        OwnedNetwork, Store, event::NetworkType,
     };
 
     use super::*;
-    use crate::graphql::event_test_support::stamp;
 
     const SENSOR_A: &str = "piglet.a.example.com";
     const SENSOR_B: &str = "piglet.b.example.com";
@@ -2283,27 +2288,30 @@ mod directions_by_customer {
         }
     }
 
-    fn put_event(store: &Store, day: i8, sensor: &str, src: &str, dst: &str) {
+    fn put_event(store: &Store, customer_id: u32, day: i8, sensor: &str, src: &str, dst: &str) {
         let timestamp = utc_micro(2018, 1, day, 0, 0, 0, 0);
         let src: Ipv4Addr = src.parse().unwrap();
         let dst: Ipv4Addr = dst.parse().unwrap();
         store
             .events()
-            .put_event(&event_message_with_category(
-                timestamp,
-                src.into(),
-                dst.into(),
-                Some(EventCategory::CommandAndControl),
-                sensor,
-            ))
+            .put_event_of(
+                customer_id,
+                &event_message_with_category(
+                    timestamp,
+                    src.into(),
+                    dst.into(),
+                    Some(EventCategory::CommandAndControl),
+                    sensor,
+                ),
+            )
             .unwrap();
     }
 
     /// Seeds customer 1 (sensor A) owning Intranet `10.0.0.0/8` and
     /// Extranet `8.0.0.0/8`, customer 2 (sensor B) owning nothing, and
     /// customer 0 (sensor C) with no customer networks row; and one
-    /// `10.1.1.1 -> 8.8.8.8` event on each of them and on a sensor that
-    /// maps to no node.
+    /// `10.1.1.1 -> 8.8.8.8` event of each of them, and one of a customer 3
+    /// that is gone, on a sensor that maps to no node.
     fn seed(schema: &TestSchema) {
         let store = schema.store();
         insert_sensor_node(&store, 1, "a.example.com");
@@ -2320,10 +2328,10 @@ mod directions_by_customer {
                 ],
             )
             .unwrap();
-        put_event(&store, 1, SENSOR_A, "10.1.1.1", "8.8.8.8");
-        put_event(&store, 2, SENSOR_B, "10.1.1.1", "8.8.8.8");
-        put_event(&store, 3, SENSOR_C, "10.1.1.1", "8.8.8.8");
-        put_event(&store, 4, UNMAPPED_SENSOR, "10.1.1.1", "8.8.8.8");
+        put_event(&store, 1, 1, SENSOR_A, "10.1.1.1", "8.8.8.8");
+        put_event(&store, 2, 2, SENSOR_B, "10.1.1.1", "8.8.8.8");
+        put_event(&store, 0, 3, SENSOR_C, "10.1.1.1", "8.8.8.8");
+        put_event(&store, 3, 4, UNMAPPED_SENSOR, "10.1.1.1", "8.8.8.8");
     }
 
     async fn sensors_matching(schema: &TestSchema, directions: &str) -> Vec<String> {
@@ -2364,44 +2372,49 @@ mod directions_by_customer {
         );
     }
 
-    /// The direction goes by the networks of the customer the sensor belongs
-    /// to, whichever customer the event is stored for.
+    /// The direction goes by the networks of the customer the event is stored
+    /// for, whichever customer its sensor belongs to, and without one too.
     #[tokio::test]
-    async fn the_customer_stored_with_an_event_does_not_decide_its_direction() {
+    async fn the_customer_stored_with_an_event_decides_its_direction() {
         let schema = TestSchema::new().await;
         seed(&schema);
         {
             let store = schema.store();
+            // Stored for customer 2, which has no networks.
+            put_event(&store, 2, 5, SENSOR_A, "10.1.1.1", "8.8.8.8");
+            // Stored for customer 1, which has.
+            put_event(&store, 1, 6, SENSOR_B, "10.1.1.1", "8.8.8.8");
+            put_event(&store, 1, 7, UNMAPPED_SENSOR, "10.1.1.1", "8.8.8.8");
             let mut event = event_message_with_category(
-                utc_micro(2018, 1, 5, 0, 0, 0, 0),
+                utc_micro(2018, 1, 8, 0, 0, 0, 0),
                 Ipv4Addr::new(10, 1, 1, 1).into(),
                 Ipv4Addr::new(8, 8, 8, 8).into(),
                 None,
                 SENSOR_A,
             );
-            let stamp = DetectionEventStamp {
-                customer_id: 2,
-                ..stamp()
-            };
-            store.events().put(&event, &stamp).unwrap();
-            // Stored for customer 1, which has the networks.
-            event.time = utc_micro(2018, 1, 6, 0, 0, 0, 0);
             event.sensor = None;
-            store.events().put_event(&event).unwrap();
+            store.events().put_event_of(1, &event).unwrap();
         }
-        assert_eq!(
-            sensors_matching(&schema, "OUTBOUND, INBOUND, INTERNAL").await,
-            vec![SENSOR_A, SENSOR_A]
-        );
         let res = schema
             .execute_as_system_admin(
-                "{ eventCountsByDetectionModel(filter: { directions: [OUTBOUND] }, first: 10) { \
-                    counts } }",
+                "{ eventList(filter: { directions: [OUTBOUND, INBOUND, INTERNAL] }) { \
+                       edges { node { sensor customerId } } } \
+                   eventCountsByDetectionModel(filter: { directions: [OUTBOUND] }, first: 10) { \
+                       counts } }",
             )
             .await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         assert_eq!(
-            res.data.to_string(),
-            "{eventCountsByDetectionModel: {counts: [2]}}"
+            res.data.into_json().unwrap(),
+            serde_json::json!({
+                "eventList": { "edges": [
+                    { "node": { "sensor": SENSOR_A, "customerId": "1" } },
+                    { "node": { "sensor": SENSOR_B, "customerId": "1" } },
+                    { "node": { "sensor": UNMAPPED_SENSOR, "customerId": "1" } },
+                    { "node": { "sensor": null, "customerId": "1" } },
+                ] },
+                "eventCountsByDetectionModel": { "counts": [4] },
+            })
         );
     }
 
@@ -2426,9 +2439,9 @@ mod directions_by_customer {
             .replace(2, 0, vec![owned("lab", NetworkType::Intranet, "8.0.0.0/8")])
             .unwrap();
         // Internal for customer 1: both sides are in its networks.
-        put_event(&store, 1, SENSOR_A, "10.1.1.1", "192.168.1.1");
+        put_event(&store, 1, 1, SENSOR_A, "10.1.1.1", "192.168.1.1");
         // Inbound for customer 2: only the responder is its own.
-        put_event(&store, 2, SENSOR_B, "10.1.1.1", "8.8.8.8");
+        put_event(&store, 2, 2, SENSOR_B, "10.1.1.1", "8.8.8.8");
         drop(store);
 
         assert_eq!(sensors_matching(&schema, "INTERNAL").await, vec![SENSOR_A]);
@@ -2452,7 +2465,7 @@ mod directions_by_customer {
                 vec![owned("partner", NetworkType::Extranet, "10.0.0.0/8")],
             )
             .unwrap();
-        put_event(&store, 1, SENSOR_A, "10.1.1.1", "8.8.8.8");
+        put_event(&store, 1, 1, SENSOR_A, "10.1.1.1", "8.8.8.8");
         drop(store);
 
         assert_eq!(
@@ -5862,6 +5875,7 @@ mod detection_event {
     mod network_fields;
 }
 
+mod stored_customer;
 mod text_conditions;
 
 /// The conditions of `EventListFilterInput`.
@@ -6134,25 +6148,27 @@ mod filter_conditions {
     }
 
     #[tokio::test]
-    async fn a_scoped_caller_sees_no_event_without_a_sensor() {
+    async fn a_scoped_caller_sees_its_customers_events_without_a_sensor() {
         let schema = TestSchema::new().await;
         insert_sensor1_node(&schema).await;
-        let (own, sensorless) = {
+        let (with_sensor, own, other) = {
             let store = schema.store();
             let events = store.events();
-            let own = events
-                .put_event(&super::sensor1_event_at(at(0), 1, 2))
+            let with_sensor = events
+                .put_event_of(0, &super::sensor1_event_at(at(0), 1, 2))
                 .unwrap();
             let mut event = super::sensor1_event_at(at(1), 3, 4);
             event.sensor = None;
-            let sensorless = events.put_event(&event).unwrap();
-            (own, sensorless)
+            let own = events.put_event_of(0, &event).unwrap();
+            event.time = at(2);
+            let other = events.put_event_of(1, &event).unwrap();
+            (with_sensor, own, other)
         };
         let query = format!(
             r#"{{
                 eventList(filter: {{}}) {{ edges {{ cursor }} totalCount }}
                 own: event(id: "{own}") {{ id }}
-                sensorless: event(id: "{sensorless}") {{ id }}
+                other: event(id: "{other}") {{ id }}
             }}"#
         );
         let res = schema
@@ -6162,17 +6178,23 @@ mod filter_conditions {
         assert_eq!(
             res.data.into_json().unwrap(),
             serde_json::json!({
-                "eventList": { "edges": [{ "cursor": own.to_string() }], "totalCount": "1" },
+                "eventList": {
+                    "edges": [
+                        { "cursor": with_sensor.to_string() },
+                        { "cursor": own.to_string() },
+                    ],
+                    "totalCount": "2",
+                },
                 "own": { "id": own.to_string() },
-                "sensorless": null,
+                "other": null,
             })
         );
 
         let res = schema.execute_as_system_admin(&query).await;
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         let data = res.data.into_json().unwrap();
-        assert_eq!(data["eventList"]["totalCount"], "2");
-        assert_eq!(data["sensorless"]["id"], sensorless.to_string());
+        assert_eq!(data["eventList"]["totalCount"], "3");
+        assert_eq!(data["other"]["id"], other.to_string());
     }
 
     #[tokio::test]
@@ -6219,7 +6241,8 @@ mod raw_event_keys {
 
     /// Stores, at `at(0)` for `SENSOR1_EVENT_SENSOR`, two models' events
     /// about one DNS raw event, and records that differ from it in one way
-    /// each. Returns the keys of the two matching events.
+    /// each. The one of another sensor is stored for customer 1, the others for
+    /// customer 0. Returns the keys of the two matching events.
     fn seed(schema: &TestSchema) -> (i128, i128) {
         let store = schema.store();
         let events = store.events();
@@ -6229,25 +6252,32 @@ mod raw_event_keys {
             event.detail = detail;
             event
         };
-        let first = events.put_event(&dns(Detail::DnsCovertChannel)).unwrap();
-        let second = events.put_event(&dns(Detail::LockyRansomware)).unwrap();
+        let first = events
+            .put_event_of(0, &dns(Detail::DnsCovertChannel))
+            .unwrap();
+        let second = events
+            .put_event_of(0, &dns(Detail::LockyRansomware))
+            .unwrap();
         // Another kind at the same time and sensor.
         events
-            .put_event(&raw_event(
-                at(0),
-                SENSOR1_EVENT_SENSOR,
-                RawEventKind::Conn,
-                RawEventBody::Conn(conn_body(
-                    "0.0.0.1".parse().unwrap(),
-                    "0.0.0.2".parse().unwrap(),
-                )),
-                Detail::TorExitNode,
-            ))
+            .put_event_of(
+                0,
+                &raw_event(
+                    at(0),
+                    SENSOR1_EVENT_SENSOR,
+                    RawEventKind::Conn,
+                    RawEventBody::Conn(conn_body(
+                        "0.0.0.1".parse().unwrap(),
+                        "0.0.0.2".parse().unwrap(),
+                    )),
+                    Detail::TorExitNode,
+                ),
+            )
             .unwrap();
         // Another sensor.
         let mut other = super::sensor1_event_at(at(0), 1, 2);
         other.sensor = Some("piglet.other".to_string());
-        events.put_event(&other).unwrap();
+        events.put_event_of(1, &other).unwrap();
         // A subject at the same time, sensor and raw event kind.
         let mut subject = subject_event(
             at(0),
@@ -6257,10 +6287,10 @@ mod raw_event_keys {
             Detail::TorExitNode,
         );
         subject.raw_event_kind = RawEventKind::Dns;
-        events.put_event(&subject).unwrap();
+        events.put_event_of(0, &subject).unwrap();
         // Another time.
         events
-            .put_event(&super::sensor1_event_at(at(1), 1, 2))
+            .put_event_of(0, &super::sensor1_event_at(at(1), 1, 2))
             .unwrap();
         (first, second)
     }
@@ -6337,8 +6367,8 @@ mod raw_event_keys {
         assert_eq!(lists[3], Vec::<String>::new());
         assert_eq!(lists[4].len(), 1);
 
-        // A caller scoped to customer 0, which owns only sensor1, gets an
-        // empty list for the other sensor's key, at its position.
+        // A caller scoped to customer 0 gets an empty list for the key of
+        // customer 1's event, at its position.
         let res = schema
             .execute_as_scoped_user(&query(&keys), Role::SecurityMonitor, Some(vec![0]))
             .await;
@@ -6351,9 +6381,9 @@ mod raw_event_keys {
         assert_eq!(scoped[3], Vec::<String>::new());
         assert_eq!(scoped[4], lists[4]);
 
-        // A caller scoped to another customer gets only empty lists.
+        // A caller scoped to a customer without events gets only empty lists.
         let res = schema
-            .execute_as_scoped_user(&query(&keys), Role::SecurityMonitor, Some(vec![1]))
+            .execute_as_scoped_user(&query(&keys), Role::SecurityMonitor, Some(vec![2]))
             .await;
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         assert!(
@@ -6653,11 +6683,11 @@ mod time_series_events {
         assert_eq!(res.data.to_string(), r"{event: null}");
     }
 
-    /// A policy's sensor that moved to another customer selects the policy's
-    /// events for neither customer: the policy's customer still finds them
-    /// through its other sensor, and the sensor's new customer does not.
+    /// A policy's sensor that moved to another customer does not take the
+    /// policy's events along: its new customer sees none of them, also not by
+    /// choosing the sensor. It still selects them for who may see them.
     #[tokio::test]
-    async fn a_sensor_that_moved_does_not_select_the_policys_events_for_its_new_customer() {
+    async fn a_sensor_that_moved_does_not_show_the_policys_events_to_its_new_customer() {
         let f = seed().await;
         {
             let store = f.schema.store();
@@ -6704,12 +6734,14 @@ mod time_series_events {
                 if selected { 2 } else { 0 }
             );
         }
-        // Naming the moved sensor finds its own events only.
+        let chosen = list(&format!("sensors: [\"{}\"]", f.second_node));
         let res = f
             .schema
-            .execute_as_system_admin(&list(&format!("sensors: [\"{}\"]", f.second_node)))
+            .execute_as_scoped_user(&chosen, Role::SecurityMonitor, Some(vec![2]))
             .await;
         assert_eq!(times(res), Vec::<String>::new());
+        let res = f.schema.execute_as_system_admin(&chosen).await;
+        assert_eq!(times(res), [at(0).to_string(), at(1).to_string()]);
     }
 
     mod details;
@@ -6749,8 +6781,17 @@ mod arrival {
         schema
     }
 
-    /// Stores a `DnsCovertChannel` event of `host`'s sensor at `time` and
-    /// returns its key.
+    /// Returns the customer whose sensor [`schema`] puts on `host`.
+    fn customer_of(host: &str) -> u32 {
+        if host == HOST_B {
+            CUSTOMER_B
+        } else {
+            CUSTOMER_A
+        }
+    }
+
+    /// Stores a `DnsCovertChannel` event of `host`'s sensor at `time`, for
+    /// the customer of `host`, and returns its key.
     fn put(schema: &TestSchema, time: Timestamp, host: &str) -> i128 {
         put_with_category(schema, time, host, Some(EventCategory::CommandAndControl))
     }
@@ -6764,13 +6805,16 @@ mod arrival {
         schema
             .store()
             .events()
-            .put_event(&dns_event(
-                time,
-                Ipv4Addr::new(10, 0, 0, 1).into(),
-                Ipv4Addr::new(10, 0, 0, 2).into(),
-                category,
-                &sensor_name(host),
-            ))
+            .put_event_of(
+                customer_of(host),
+                &dns_event(
+                    time,
+                    Ipv4Addr::new(10, 0, 0, 1).into(),
+                    Ipv4Addr::new(10, 0, 0, 2).into(),
+                    category,
+                    &sensor_name(host),
+                ),
+            )
             .unwrap()
     }
 
@@ -6926,25 +6970,15 @@ mod arrival {
         let schema = schema().await;
         let a = put(&schema, at(0), HOST_A);
         let b = put(&schema, at(1), HOST_B);
-        let stray = schema
-            .store()
-            .events()
-            .put_event(&dns_event(
-                at(2),
-                Ipv4Addr::new(10, 0, 0, 1).into(),
-                Ipv4Addr::new(10, 0, 0, 2).into(),
-                None,
-                "piglet.removed.example.com",
-            ))
-            .unwrap();
+        // Of a sensor that belongs to no node any more.
+        let stray = put(&schema, at(2), "removed.example.com");
 
         let page = read(&schema, CUSTOMER_A, "").await;
-        assert_eq!(page.ids, ids(&[a]));
+        assert_eq!(page.ids, ids(&[a, stray]));
         let page = read(&schema, CUSTOMER_B, "").await;
         assert_eq!(page.ids, ids(&[b]));
-        assert!(!page.ids.contains(&stray.to_string()));
 
-        // A customer with no node selects no event, though the read still
+        // A customer without events selects none, though the read still
         // scans, and the cursor follows it.
         let page = read(&schema, 9, "").await;
         assert_eq!(page.ids, Vec::<String>::new());
@@ -6959,7 +6993,7 @@ mod arrival {
                 Some(vec![CUSTOMER_A]),
             )
             .await;
-        assert_eq!(page_of(res).ids, ids(&[a]));
+        assert_eq!(page_of(res).ids, ids(&[a, stray]));
         let res = schema
             .execute_as_scoped_user(
                 &query(CUSTOMER_A, ""),
@@ -6983,7 +7017,7 @@ mod arrival {
     }
 
     #[tokio::test]
-    async fn a_header_less_time_series_event_belongs_to_its_policys_customer() {
+    async fn a_header_less_time_series_event_belongs_to_its_stored_customer() {
         let schema = schema().await;
         let event = {
             let store = schema.store();
@@ -7064,7 +7098,7 @@ mod arrival {
                 &sensor_name(HOST_B),
             );
             for _ in 0..10_005 {
-                events.put_event(&other).unwrap();
+                events.put_event_of(CUSTOMER_B, &other).unwrap();
             }
         }
         let behind = [put(&schema, at(2), HOST_A), put(&schema, at(3), HOST_A)];
@@ -7344,7 +7378,8 @@ mod endpoint_customer_scope {
     /// The endpoint of customer B.
     const ENDPOINT_B: &str = "00000000-0000-0000-0000-0000000000b1";
     const INSTALL_ID: &str = "install-1";
-    /// An endpoint id with no endpoint row and no node.
+    /// An endpoint id with no endpoint row and no node, whose events are
+    /// stored for customer A.
     const UNKNOWN_ENDPOINT: &str = "00000000-0000-0000-0000-0000000000ff";
 
     fn at(second: i64) -> Timestamp {
@@ -7393,7 +7428,7 @@ mod endpoint_customer_scope {
 
     /// Registers `customer_id` for Clumit Endpoint, and the install it
     /// belongs to unless it is registered, and enrolls `endpoint` for it.
-    fn enroll(store: &Store, customer_id: u32, endpoint: &str) {
+    pub(super) fn enroll(store: &Store, customer_id: u32, endpoint: &str) {
         let installs = store.senta_endpoint_install_map();
         if installs.get(INSTALL_ID).unwrap().is_none() {
             installs.register(INSTALL_ID, "{\"k\":1}", 1).unwrap();
@@ -7462,7 +7497,7 @@ mod endpoint_customer_scope {
 
     /// Returns a `DriverLoad` detection event of the endpoint `endpoint` at
     /// `time`, its sensor the endpoint id.
-    fn driver_load_event(time: Timestamp, endpoint: &str) -> DetectionEvent {
+    pub(super) fn driver_load_event(time: Timestamp, endpoint: &str) -> DetectionEvent {
         raw_event(
             time,
             endpoint,
@@ -7491,6 +7526,15 @@ mod endpoint_customer_scope {
         (ENDPOINT_B, "DRIVER_LOAD", 4),
         (UNKNOWN_ENDPOINT, "DRIVER_LOAD", 5),
     ];
+
+    /// Returns the customer the events of `sensor` are stored for.
+    fn customer_of(sensor: &str) -> u32 {
+        if [SENSOR_B, ENDPOINT_B].contains(&sensor) {
+            CUSTOMER_B
+        } else {
+            CUSTOMER_A
+        }
+    }
 
     struct Fixture {
         /// The node of customer A whose sensor is [`SENSOR_A`].
@@ -7523,7 +7567,7 @@ mod endpoint_customer_scope {
                 } else {
                     driver_load_event(at(second), sensor)
                 };
-                events.put_event(&event).unwrap()
+                events.put_event_of(customer_of(sensor), &event).unwrap()
             })
             .collect();
         Fixture { node_a, keys }
@@ -7645,9 +7689,10 @@ mod endpoint_customer_scope {
         let schema = TestSchema::new().await;
         let fixture = seed(&schema);
 
-        let of_a = set(&[SENSOR_A, SENSOR_A2, ENDPOINT_A]);
+        // The endpoint without a row, such as one removed since, stays with
+        // the customer its event is stored for.
+        let of_a = set(&[SENSOR_A, SENSOR_A2, ENDPOINT_A, UNKNOWN_ENDPOINT]);
         let of_b = set(&[SENSOR_B, ENDPOINT_B]);
-        let of_both = set(&[SENSOR_A, SENSOR_B, SENSOR_A2, ENDPOINT_A, ENDPOINT_B]);
         let every = set(&[
             SENSOR_A,
             SENSOR_B,
@@ -7659,7 +7704,7 @@ mod endpoint_customer_scope {
         for (caller, expected) in [
             (Caller::Scoped(&[CUSTOMER_A]), of_a),
             (Caller::Scoped(&[CUSTOMER_B]), of_b),
-            (Caller::Scoped(&[CUSTOMER_A, CUSTOMER_B]), of_both),
+            (Caller::Scoped(&[CUSTOMER_A, CUSTOMER_B]), every.clone()),
             (Caller::Scoped(&[]), BTreeSet::new()),
             (Caller::Unscoped, every),
         ] {
@@ -7698,7 +7743,7 @@ mod endpoint_customer_scope {
             let data = run(&schema, caller, &arrival(CUSTOMER_A)).await;
             assert_eq!(
                 data["detectionEventsByArrival"]["events"],
-                json!(ids(&[0, 2, 3])),
+                json!(ids(&[0, 2, 3, 5])),
                 "{caller:?}"
             );
         }
@@ -7769,8 +7814,8 @@ mod endpoint_customer_scope {
     }
 
     /// A `PasswordSpray` or `Kerberoasting` event has a host subject, the
-    /// remote address, and names an endpoint as its sensor; the event belongs
-    /// to that endpoint's customer.
+    /// remote address, and names an endpoint as its sensor; it is stored for
+    /// that endpoint's customer, who sees it.
     #[tokio::test]
     async fn host_subject_events_with_an_endpoint_sensor_belong_to_its_customer() {
         use review_protocol::types::{KerberoastingDetail, PasswordSprayDetail};
@@ -7819,7 +7864,7 @@ mod endpoint_customer_scope {
                     detail,
                 );
                 event.raw_event_kind = RawEventKind::WindowsEventLog;
-                events.put_event(&event).unwrap()
+                events.put_event_of(customer_of(endpoint), &event).unwrap()
             })
             .collect()
         };
@@ -7939,20 +7984,29 @@ mod endpoint_customer_scope {
                 ),
                 // Neither side is internal to customer B.
                 endpoint_event(3, ENDPOINT_B, "10.1.1.1", "8.8.8.8"),
-                // No endpoint row and no node.
+                // Outbound for customer A, with no endpoint row and no node.
                 endpoint_event(4, UNKNOWN_ENDPOINT, "10.1.1.1", "8.8.8.8"),
             ] {
-                events.put_event(&event).unwrap();
+                let customer_id = customer_of(event.sensor.as_deref().unwrap());
+                events.put_event_of(customer_id, &event).unwrap();
             }
         }
 
         for (directions, expected) in [
-            ("OUTBOUND", vec![(ENDPOINT_A, 0), (SENSOR_A, 2)]),
+            (
+                "OUTBOUND",
+                vec![(ENDPOINT_A, 0), (SENSOR_A, 2), (UNKNOWN_ENDPOINT, 4)],
+            ),
             ("INBOUND", vec![(ENDPOINT_A, 1)]),
             ("INTERNAL", Vec::new()),
             (
                 "OUTBOUND, INBOUND, INTERNAL",
-                vec![(ENDPOINT_A, 0), (ENDPOINT_A, 1), (SENSOR_A, 2)],
+                vec![
+                    (ENDPOINT_A, 0),
+                    (ENDPOINT_A, 1),
+                    (SENSOR_A, 2),
+                    (UNKNOWN_ENDPOINT, 4),
+                ],
             ),
         ] {
             let data = run(

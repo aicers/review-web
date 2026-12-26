@@ -3,7 +3,6 @@ mod body;
 mod detail;
 mod detection;
 mod group;
-mod present_owner;
 #[cfg(test)]
 // The tests hold the store's read guard while running queries that only read
 // it too, so the guard cannot block them.
@@ -22,8 +21,8 @@ use num_traits::FromPrimitive;
 use review_database::{
     self as database, IndexedTable, MAX_RAW_EVENT_KEYS, RawEventKey, Store, StoredDetectionEvent,
     TriagePolicyInput as DbTriagePolicyInput,
-    event::{Direction, EventFilter, EventIterator, InvalidEvent},
-    types::{Endpoint, EventCategory, HostNetworkGroup},
+    event::{Direction, EventFilter, EventIterator, InternalNetworks, InvalidEvent},
+    types::{Endpoint, EventCategory},
 };
 use tracing::{error, warn};
 
@@ -31,11 +30,11 @@ use self::arrival::DetectionEventArrivalPage;
 use self::detection::DetectionEvent;
 pub(super) use self::detection::{EndpointRole, ThreatRole};
 pub(super) use self::group::EventGroupQuery;
-use self::present_owner::{Directions, SelectingPolicies};
 use self::text::TextConditions;
 use super::{
     Role, RoleGuard,
     customer::HostNetworkGroupInput,
+    customer_access::{event_sensor_names, is_member, users_customers},
     filter::{DetectionModel, FlowKind, LearningMethod, RawEventKind, TrafficDirection},
     timestamp::Timestamp,
     triage::{PacketAttrInput, ResponseInput, ScoreConditionInput},
@@ -54,8 +53,9 @@ impl EventQuery {
     /// Decoding the `id` is internal; consumers must not parse it.
     ///
     /// Returns `null` when no event with the given `id` exists, or when the
-    /// caller's customer/sensor scope does not include the event. The same
-    /// role guard and tenant scoping used by `eventList` apply here.
+    /// caller is limited to customers and the event's `customerId` is not one
+    /// of them. The same role guard and tenant scoping used by `eventList`
+    /// apply here.
     ///
     /// IDs are stable for as long as the event is retained under the current
     /// storage key format. Retention drop or a future key-format migration
@@ -70,6 +70,9 @@ impl EventQuery {
 
     /// A list of detection events with timestamp on or after `start` and
     /// before `end`.
+    ///
+    /// A caller limited to customers gets only the events whose `customerId`
+    /// is one of them, whichever customer their sensors belong to now.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -95,14 +98,13 @@ impl EventQuery {
         .await
     }
 
-    /// Reads the detection events of the sensors of `customerId`, in the
-    /// order they arrived, from after the cursor `after`.
+    /// Reads the detection events of the customer `customerId`, in the order
+    /// they arrived, from after the cursor `after`.
     ///
-    /// An event belongs to the customer as it does for `eventList`: through
-    /// its sensor, which is a sensor of one of the customer's nodes or, for a
-    /// detection event about a Clumit Endpoint endpoint, the id of one of the
-    /// customer's endpoints; or, for a time-series event without a sensor,
-    /// through the sensors of its policy. No other condition applies;
+    /// These are the events whose own `customerId` is this customer, with or
+    /// without a sensor. The sensors, endpoints and policies the customer has
+    /// now do not matter: an event from before its sensor moved to another
+    /// customer stays with the earlier customer. No other condition applies;
     /// `policies` only scores the events and never removes one.
     ///
     /// One call scans at most 10,000 arrival index rows and returns at most
@@ -150,8 +152,10 @@ impl EventQuery {
     /// event, of any detection model, whose target is the raw event of that
     /// kind, sensor and time.
     ///
-    /// A key with no match, or whose sensor is outside the caller's sensor
-    /// scope, gets an empty list. More than 1000 keys is an error.
+    /// A caller limited to customers gets only the events whose `customerId`
+    /// is one of them; an event of another customer is left out of its key's
+    /// list. A key with no event left gets an empty list. More than 1000 keys
+    /// is an error.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -171,25 +175,19 @@ impl EventQuery {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
+        let scope = users_customers(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        let scope = sensors_for_user(ctx, &store)?;
         let keys: Vec<RawEventKey> = keys.into_iter().map(Into::into).collect();
         let found = store.events().find_by_raw_event_keys(&keys).map_err(|e| {
             error_with_caller!(ctx, "Failed to look up events by raw event keys: {e:#}");
             async_graphql::Error::new("failed to read events")
         })?;
-        Ok(keys
-            .iter()
-            .zip(found)
-            .map(|(key, records)| {
-                if scope
-                    .as_ref()
-                    .is_some_and(|sensors| !sensors.contains(&key.sensor))
-                {
-                    return Vec::new();
-                }
+        Ok(found
+            .into_iter()
+            .map(|records| {
                 records
                     .into_iter()
+                    .filter(|(_, record)| is_member(scope.as_deref(), record.stamp().customer_id))
                     .map(|(key, record)| DetectionEvent::new(key, record))
                     .collect()
             })
@@ -286,8 +284,25 @@ struct EventListFilterInput {
     /// A client that hides some values from its users must not offer them this
     /// condition, since the result shows whether a value is present.
     keywords: Option<Vec<String>>,
-    /// Selects only an event whose sensor is set and belongs to one of the
-    /// listed nodes.
+    /// The customers whose events to select.
+    ///
+    /// An event is selected when its `customerId` is listed, with or without
+    /// a sensor, and whichever customer its sensor belongs to now. An empty
+    /// list selects nothing. If absent or null, the events of all customers
+    /// the caller may see are selected. A caller limited to customers may list
+    /// only these; any other is refused. For a caller without that limit, a
+    /// customer that does not exist selects nothing.
+    customers: Option<Vec<ID>>,
+    /// Selects an event whose sensor is the sensor of one of the listed nodes.
+    /// An event without a sensor is selected only when it is a time series
+    /// detection whose policy still exists and names one of these sensors. An
+    /// empty list selects nothing. A caller limited to customers may list only
+    /// nodes that belong to one of them now; any other is refused.
+    ///
+    /// This is only a choice of sensors and does not tell whose events are
+    /// meant: a sensor that moved between customers has events of each, of
+    /// which only those of `customers`, or else of the customers the caller
+    /// may see, are selected.
     sensors: Option<Vec<ID>>,
     /// Not supported: a detection event carries no operating system id to
     /// compare with. A query that gives a value other than null, even an empty
@@ -386,11 +401,6 @@ impl<'a> From<&'a database::event::TriageScore> for TriageScore<'a> {
 struct EventConditions {
     /// The conditions review-database evaluates.
     stored: EventFilter,
-    /// The policies that select an event without a `sensor`, if the events
-    /// are selected by sensors.
-    policies: Option<SelectingPolicies>,
-    /// The condition on the direction, if one is given.
-    directions: Option<Directions>,
     /// The conditions on the text of the raw event body, if any is given.
     text: Option<TextConditions>,
 }
@@ -399,34 +409,18 @@ impl EventConditions {
     /// Returns whether `event` meets every condition.
     fn matches(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
         // The text is searched last, only in an event the rest selects.
-        if !self.policies_select(event) || !event.matches(&self.stored)?.0 {
-            return Ok(false);
-        }
-        if let Some(directions) = &self.directions
-            && !directions.match_event(event)?
-        {
-            return Ok(false);
-        }
-        Ok(self
-            .text
-            .as_ref()
-            .is_none_or(|text| text.matches(event.event())))
+        Ok(event.matches(&self.stored)?.0
+            && self
+                .text
+                .as_ref()
+                .is_none_or(|text| text.matches(event.event())))
     }
 
     /// Returns whether a counting function of review-database, which
     /// evaluates the `stored` conditions itself, has to leave `event` out
     /// because of another condition.
     fn excludes_from_count(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
-        if !self.policies_select(event) {
-            return Ok(true);
-        }
-        Ok((self.directions.is_some() || self.text.is_some()) && !self.matches(event)?)
-    }
-
-    fn policies_select(&self, event: &StoredDetectionEvent) -> bool {
-        self.policies
-            .as_ref()
-            .is_none_or(|policies| policies.select(event.event()))
+        Ok(self.text.is_some() && !self.matches(event)?)
     }
 }
 
@@ -496,6 +490,13 @@ fn from_filter_input(
 ) -> anyhow::Result<EventConditions> {
     refuse_unsupported_conditions(input)?;
 
+    let scope = users_customers(ctx).map_err(|e| anyhow!("{}", e.message))?;
+    let customers = input
+        .customers
+        .as_deref()
+        .map(|customers| convert_customers(customers, scope.as_deref()))
+        .transpose()?;
+
     let networks = if let Some(endpoints_input) = &input.endpoints {
         let map = store.network_map();
         Some(convert_endpoint_input(&map, endpoints_input)?)
@@ -504,9 +505,9 @@ fn from_filter_input(
     };
 
     let directions = if let Some(directions) = &input.directions {
-        Some(Directions::new(
+        Some((
             directions.iter().map(|&kind| kind.into()).collect(),
-            internal_networks(store)?,
+            internal_networks(store, customers.as_deref().or(scope.as_deref()))?,
         ))
     } else {
         None
@@ -570,29 +571,16 @@ fn from_filter_input(
         .map(|v| v.iter().map(|&kind| kind.into()).collect());
 
     let sensors = if let Some(sensors_input) = &input.sensors {
-        let scope = crate::graphql::customer_access::users_customers(ctx)
-            .map_err(|e| anyhow!("{}", e.message))?;
         let map = store.node_map();
-        Some(convert_sensors(&map, sensors_input, scope.as_deref())?)
+        let sensors = convert_sensors(&map, sensors_input, scope.as_deref())?;
+        Some((sensors, store.time_series_policy_sensors()?))
     } else {
-        // The caller's scope comes from `CustomerIds`, which
-        // `sensors_for_user` reads.
-        sensors_for_user(ctx, store).map_err(|e| anyhow!("{}", e.message))?
-    };
-    // A header-less time-series event is selected through the sensors of
-    // the policy its time-series id names.
-    let policies = sensors
-        .as_deref()
-        .map(|sensors| SelectingPolicies::new(store, sensors))
-        .transpose()?;
-    let sensors = match sensors {
-        Some(sensors) => Some((sensors, store.time_series_policy_sensors()?)),
-        None => None,
+        None
     };
 
     let stored = EventFilter::new(
         networks,
-        None,
+        directions,
         source,
         destination,
         countries,
@@ -603,7 +591,8 @@ fn from_filter_input(
             .learning_methods
             .as_ref()
             .map(|v| v.iter().map(|v| (*v).into()).collect()),
-        None,
+        // The customer stored with an event alone says who may see it.
+        customers.or(scope),
         sensors,
         input.score_min,
         input.score_max,
@@ -618,12 +607,7 @@ fn from_filter_input(
         input.hostnames.as_deref(),
         input.user_names.as_deref(),
     );
-    Ok(EventConditions {
-        stored,
-        policies,
-        directions,
-        text,
-    })
+    Ok(EventConditions { stored, text })
 }
 
 fn convert_endpoint_input(
@@ -660,49 +644,51 @@ fn convert_endpoint_input(
     Ok(networks)
 }
 
-/// Returns, by sensor, the networks an event is tested against for
-/// `directions`: the addresses internal to its own customer, found through the
-/// node its sensor belongs to, or, for a detection event about a Clumit
-/// Endpoint endpoint, whose sensor is the endpoint id, through the endpoint's
-/// row. An address is internal when the narrowest network of the customer that
+/// Returns, by customer, the networks an event is tested against for
+/// `directions`: the addresses internal to the customer stored with the event.
+/// An address is internal when the narrowest network of the customer that
 /// contains it is an `Intranet` or `Gateway` network, so an `Extranet` network
 /// nested inside an `Intranet` network is outside.
 ///
-/// An event whose sensor maps to no node and no endpoint row has no internal
-/// network, so it matches no direction.
-fn internal_networks(store: &Store) -> anyhow::Result<HashMap<String, Vec<HostNetworkGroup>>> {
-    use std::collections::hash_map::Entry;
-
-    let sensor_customers = crate::graphql::customer_access::event_sensor_customer_id_map(store)
-        .map_err(|e| anyhow!("{}", e.message))?;
-    let endpoints = store
-        .senta_endpoint_map()
-        .all()
-        .context("failed to read endpoints")?;
+/// Only the networks of `customers` are read, or those of every customer if it
+/// is `None`. An event of a customer without networks matches no direction.
+fn internal_networks(store: &Store, customers: Option<&[u32]>) -> anyhow::Result<InternalNetworks> {
     let table = store.customer_networks_map();
-    let mut by_customer = HashMap::<u32, Vec<HostNetworkGroup>>::new();
-    let mut groups_of = |customer_id: u32| -> anyhow::Result<Vec<HostNetworkGroup>> {
-        Ok(match by_customer.entry(customer_id) {
-            Entry::Occupied(entry) => entry.get().clone(),
-            Entry::Vacant(entry) => {
-                let groups = table
-                    .get(customer_id)?
-                    .map_or_default(|set| set.internal_groups());
-                entry.insert(groups).clone()
+    let mut groups = HashMap::new();
+    if let Some(customers) = customers {
+        for &customer_id in customers {
+            if let Some(set) = table.get(customer_id)? {
+                groups.insert(customer_id, set.internal_groups());
             }
+        }
+    } else {
+        for row in table.iter() {
+            let (customer_id, set) = row?;
+            groups.insert(customer_id, set.internal_groups());
+        }
+    }
+    Ok(InternalNetworks::PerCustomer(groups))
+}
+
+/// Returns the customer IDs `customers` lists, refusing one that is not a
+/// number and one outside `users_customers`.
+fn convert_customers(
+    customers: &[ID],
+    users_customers: Option<&[u32]>,
+) -> anyhow::Result<Vec<u32>> {
+    customers
+        .iter()
+        .map(|id| {
+            let customer_id = id
+                .as_str()
+                .parse::<u32>()
+                .with_context(|| format!("invalid ID: {}", id.as_str()))?;
+            if !is_member(users_customers, customer_id) {
+                bail!("Forbidden");
+            }
+            Ok(customer_id)
         })
-    };
-    let mut by_sensor = HashMap::with_capacity(sensor_customers.len() + endpoints.len());
-    for (sensor, customer_id) in sensor_customers {
-        by_sensor.insert(sensor, groups_of(customer_id)?);
-    }
-    for endpoint in endpoints {
-        by_sensor.insert(
-            endpoint.endpoint_id.to_string(),
-            groups_of(endpoint.customer_id)?,
-        );
-    }
-    Ok(by_sensor)
+        .collect()
 }
 
 fn convert_sensors(
@@ -731,65 +717,15 @@ fn convert_sensors(
             }
         }
 
-        converted_sensors.extend(crate::graphql::customer_access::event_sensor_names(&node));
+        converted_sensors.extend(event_sensor_names(&node));
     }
     Ok(converted_sensors)
 }
 
-/// Returns the event sensor names the caller is allowed to see, or `None` for
-/// unscoped (administrator) callers: the
-/// [`customer_event_sensors`](crate::graphql::customer_access::customer_event_sensors)
-/// of each of the caller's customers.
-///
-/// A sensor name that maps to no node and no endpoint row, such as one left
-/// behind in stored events by a removed node, is never accessible to a scoped
-/// caller.
-fn sensors_for_user(ctx: &Context<'_>, store: &Store) -> Result<Option<Vec<String>>> {
-    let Some(customer_ids) = crate::graphql::customer_access::users_customers(ctx)? else {
-        return Ok(None);
-    };
-    let mut sensors = std::collections::HashSet::new();
-    for customer_id in customer_ids {
-        sensors.extend(crate::graphql::customer_access::customer_event_sensors(
-            store,
-            customer_id,
-        )?);
-    }
-    Ok(Some(sensors.into_iter().collect()))
-}
-
-/// The selection of the events of a list of sensors, and of nothing else.
-struct SensorFilter {
-    /// The condition review-database evaluates.
-    stored: EventFilter,
-    /// The policies that select an event without a `sensor`.
-    policies: SelectingPolicies,
-}
-
-impl SensorFilter {
-    fn new(store: &Store, sensors: Vec<String>) -> anyhow::Result<Self> {
-        let policies = SelectingPolicies::new(store, &sensors)?;
-        let sensors = Some((sensors, store.time_series_policy_sensors()?));
-        let stored = EventFilter::new(
-            None, None, None, None, None, None, None, None, None, None, sensors, None, None, None,
-            None, None, None, None,
-        );
-        Ok(Self { stored, policies })
-    }
-}
-
 async fn load_event(ctx: &Context<'_>, id: &ID) -> Result<Option<DetectionEvent>> {
     let key = parse_event_id(id)?;
+    let scope = users_customers(ctx)?;
     let store = crate::graphql::get_store(ctx)?;
-
-    // Derive the caller's allowed sensors via the shared customer-access
-    // helper, which reads the request's `CustomerIds`. SystemAdministrator
-    // (no customer_ids) sees every sensor; everyone else is restricted to
-    // sensors owned by their accessible customers.
-    let filter = sensors_for_user(ctx, &store)?
-        .map(|sensors| SensorFilter::new(&store, sensors))
-        .transpose()?;
-
     let db = store.events();
     let mut iter = db.iter_from(key, Direction::Forward);
     let Some(item) = iter.next() else {
@@ -801,11 +737,7 @@ async fn load_event(ctx: &Context<'_>, id: &ID) -> Result<Option<DetectionEvent>
     if found_key != key {
         return Ok(None);
     }
-
-    if let Some(filter) = filter
-        && !(filter.policies.select(event.event())
-            && event.matches(&filter.stored).map_err(|e| format!("{e}"))?.0)
-    {
+    if !is_member(scope.as_deref(), event.stamp().customer_id) {
         return Ok(None);
     }
     Ok(Some(DetectionEvent::new(found_key, event)))
