@@ -5,6 +5,7 @@ mod completion_tests;
 mod control;
 mod crud;
 mod customer_sensor_list;
+mod customer_sensor_times;
 mod data_store_endpoint;
 #[cfg(test)]
 mod deletion_lock_tests;

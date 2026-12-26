@@ -10,7 +10,10 @@ mod group;
 mod tests;
 mod text;
 
-use std::{cmp, collections::HashMap};
+use std::{
+    cmp,
+    collections::{HashMap, HashSet},
+};
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
 use async_graphql::{
@@ -296,14 +299,28 @@ struct EventListFilterInput {
     /// Selects an event whose sensor is the sensor of one of the listed nodes.
     /// An event without a sensor is selected only when it is a time series
     /// detection whose policy still exists and names one of these sensors. An
-    /// empty list selects nothing. A caller limited to customers may list only
-    /// nodes that belong to one of them now; any other is refused.
+    /// empty list without `sensorNames` selects nothing. Together with
+    /// `sensorNames`, events of either choice are selected. A caller limited
+    /// to customers may list only nodes that belong to one of them now; any
+    /// other is refused.
     ///
     /// This is only a choice of sensors and does not tell whose events are
     /// meant: a sensor that moved between customers has events of each, of
     /// which only those of `customers`, or else of the customers the caller
     /// may see, are selected.
     sensors: Option<Vec<ID>>,
+    /// The names of the sensors whose events to select.
+    ///
+    /// Together with `sensors`, selects events of either choice. An empty
+    /// list without `sensors` selects nothing. Events without a sensor are
+    /// selected through their time series policy, as with `sensors`.
+    ///
+    /// This is only a choice of sensors: `customers` and the caller's scope
+    /// still select by the customer stored with each event. A caller limited
+    /// to customers may name only sensors one of these customers has or had;
+    /// any other is refused. For an unlimited caller, an unknown name selects
+    /// nothing.
+    sensor_names: Option<Vec<String>>,
     /// Not supported: a detection event carries no operating system id to
     /// compare with. A query that gives a value other than null, even an empty
     /// list, fails.
@@ -570,9 +587,18 @@ fn from_filter_input(
         .as_ref()
         .map(|v| v.iter().map(|&kind| kind.into()).collect());
 
-    let sensors = if let Some(sensors_input) = &input.sensors {
-        let map = store.node_map();
-        let sensors = convert_sensors(&map, sensors_input, scope.as_deref())?;
+    let sensors = if input.sensors.is_some() || input.sensor_names.is_some() {
+        let mut sensors = if let Some(sensors_input) = &input.sensors {
+            convert_sensors(&store.node_map(), sensors_input, scope.as_deref())?
+        } else {
+            Vec::new()
+        };
+        if let Some(names) = &input.sensor_names {
+            check_sensor_names(store, names, scope.as_deref())?;
+            sensors.extend_from_slice(names);
+        }
+        sensors.sort_unstable();
+        sensors.dedup();
         Some((sensors, store.time_series_policy_sensors()?))
     } else {
         None
@@ -689,6 +715,33 @@ fn convert_customers(
             Ok(customer_id)
         })
         .collect()
+}
+
+fn check_sensor_names(
+    store: &Store,
+    names: &[String],
+    scope: Option<&[u32]>,
+) -> anyhow::Result<()> {
+    let Some(customers) = scope else {
+        return Ok(());
+    };
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut allowed = HashSet::new();
+    for customer_id in customers {
+        allowed.extend(
+            store
+                .sensors_of_customer(*customer_id)
+                .with_context(|| format!("reading sensor history for customer {customer_id}"))?
+                .into_iter()
+                .map(|sensor| sensor.sensor),
+        );
+    }
+    if names.iter().any(|name| !allowed.contains(name)) {
+        bail!("Forbidden");
+    }
+    Ok(())
 }
 
 fn convert_sensors(

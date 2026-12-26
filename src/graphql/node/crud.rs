@@ -18,6 +18,7 @@ use super::{
     ExternalServiceKind, Node, NodeInput, NodeMutation, NodeQuery, NodeTotalCount,
     customer_sensor_list,
     customer_sensor_list::{Sensor, SensorTotalCount},
+    customer_sensor_times::{self, CustomerSensorTimes},
     data_store_endpoint::{self, DataStoreEndpoint},
     engine_write::{self, Slot},
     external_service_endpoint::{self, ExternalServiceEndpoint},
@@ -100,6 +101,30 @@ impl NodeQuery {
             },
         )
         .await
+    }
+
+    /// The sensors each customer has or had, with the periods whose traffic
+    /// records, statistics and detections it may see. Packets are not covered;
+    /// use `packetClosedTimes` for their separate restrictions.
+    ///
+    /// One entry per customer and sensor, in the order of the customers given
+    /// and then by sensor name. A customer named twice counts once. An empty
+    /// list gives an empty answer. A customer outside the caller's scope
+    /// refuses the whole query. The answer never says who else had a sensor.
+    ///
+    /// The periods include time before registration only for the customer
+    /// that had the sensor first. If that customer's data was deleted, no
+    /// caller limited to customers can see that time.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn customer_sensor_times(
+        &self,
+        ctx: &Context<'_>,
+        customer_ids: Vec<ID>,
+    ) -> Result<Vec<CustomerSensorTimes>> {
+        customer_sensor_times::load(ctx, &customer_ids)
     }
 
     /// A list of the endpoints at which `REview` reaches every installed Data

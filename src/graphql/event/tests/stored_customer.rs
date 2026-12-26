@@ -433,6 +433,144 @@ async fn sensors_and_customers_apply_together() {
     }
 }
 
+/// Names include historical sensors, and the stored customer still decides
+/// whose events match, through every list, total, count and series read.
+#[tokio::test]
+async fn sensor_names_and_customers_apply_together_through_every_query() {
+    let f = seed().await;
+    let moved = format!("sensorNames: [{}]", json!(sensor_name(MOVED)));
+    let removed = format!("sensorNames: [{}]", json!(sensor_name(REMOVED)));
+    let kept = format!("sensorNames: [{}]", json!(sensor_name(KEPT)));
+    let both = format!("{moved}, sensors: [{}]", f.kept_node);
+    for (caller, filter, positions) in [
+        (CALLER_OF_OLD, moved.clone(), &[0, 4][..]),
+        (CALLER_OF_NEW, moved.clone(), &[7, 8]),
+        (CALLER_OF_BOTH, moved.clone(), &[0, 4, 7, 8]),
+        (UNLIMITED, moved.clone(), &[0, 4, 7, 8]),
+        (CALLER_OF_BOTH, format!("{moved}, customers: [7]"), &[0, 4]),
+        (CALLER_OF_BOTH, format!("{moved}, customers: [8]"), &[7, 8]),
+        (CALLER_OF_BOTH, format!("{kept}, customers: [8]"), &[]),
+        (CALLER_OF_OLD, format!("{moved}, customers: []"), &[]),
+        (UNLIMITED, format!("{moved}, customers: [9]"), &[]),
+        (CALLER_OF_OLD, removed.clone(), &[2]),
+        (UNLIMITED, removed, &[2]),
+        (CALLER_OF_OLD, both.clone(), &[0, 1, 4]),
+        (CALLER_OF_BOTH, both.clone(), &[0, 1, 4, 7, 8]),
+        (UNLIMITED, format!("{both}, customers: [8]"), &[7, 8]),
+        (
+            UNLIMITED,
+            format!("{kept}, sensors: [{}]", f.moved_node),
+            &[0, 1, 4, 7, 8],
+        ),
+        (CALLER_OF_OLD, format!("{moved}, sensors: []"), &[0, 4]),
+        (
+            CALLER_OF_OLD,
+            format!("sensorNames: [], sensors: [{}]", f.kept_node),
+            &[1, 4],
+        ),
+        (CALLER_OF_OLD, "sensorNames: []".to_string(), &[]),
+        (UNLIMITED, "sensorNames: [], sensors: []".to_string(), &[]),
+        (Some(&[]), "sensorNames: []".to_string(), &[]),
+        (
+            UNLIMITED,
+            r#"sensorNames: ["never-existed"]"#.to_string(),
+            &[],
+        ),
+        (
+            UNLIMITED,
+            format!(
+                "sensorNames: [\"never-existed\"], sensors: [{}]",
+                f.kept_node
+            ),
+            &[1, 4],
+        ),
+        (CALLER_OF_OLD, "sensorNames: null".to_string(), &OF_OLD),
+    ] {
+        assert_selects(&f, caller, &filter, positions).await;
+    }
+    // Repeating either choice never repeats a matching event.
+    let duplicated = format!(
+        "sensorNames: [{0}, {0}], sensors: [{1}, {1}]",
+        json!(sensor_name(MOVED)),
+        f.kept_node
+    );
+    assert_selects(&f, CALLER_OF_OLD, &duplicated, &[0, 1, 4]).await;
+    move_node(&f.schema.store(), f.moved_node, OLD);
+    assert_selects(&f, CALLER_OF_OLD, &moved, &[0, 4]).await;
+    assert_selects(&f, CALLER_OF_NEW, &moved, &[7, 8]).await;
+}
+
+#[tokio::test]
+async fn sensor_names_outside_the_scope_are_refused_by_every_query() {
+    let f = seed().await;
+    let other = format!("sensorNames: [{}]", json!(sensor_name(OTHER)));
+    let kept = format!("sensorNames: [{}]", json!(sensor_name(KEPT)));
+    let unknown = r#"sensorNames: ["never-existed"]"#;
+    let invalid_node = format!("sensorNames: [], sensors: [{}]", f.moved_node);
+    let mixed = format!(
+        "sensorNames: [{}, {}]",
+        json!(sensor_name(MOVED)),
+        json!(sensor_name(OTHER))
+    );
+    for (caller, filter) in [
+        (CALLER_OF_OLD, other.as_str()),
+        (CALLER_OF_NEW, kept.as_str()),
+        (CALLER_OF_OLD, unknown),
+        (CALLER_OF_BOTH, unknown),
+        (Some(&[]), kept.as_str()),
+        (CALLER_OF_OLD, invalid_node.as_str()),
+        (CALLER_OF_OLD, mixed.as_str()),
+        (CALLER_OF_NEW, "customers: [7], sensorNames: []"),
+    ] {
+        for (name, query) in queries(&ranged(filter)) {
+            let res = execute(&f.schema, caller, &query).await;
+            assert_eq!(res.errors.len(), 1, "{name}: {caller:?} {filter}");
+            assert_eq!(
+                res.errors[0].message, "Forbidden",
+                "{name}: {caller:?} {filter}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_event_reader_role_can_filter_by_a_historical_sensor_name() {
+    let f = seed().await;
+    let filter = format!("sensorNames: [{}]", json!(sensor_name(MOVED)));
+    for role in [
+        Role::SystemAdministrator,
+        Role::SecurityAdministrator,
+        Role::SecurityManager,
+        Role::SecurityMonitor,
+    ] {
+        let query = format!(
+            "{{ eventList(filter: {{ {filter} }}) {{ edges {{ node {{ id customerId }} }} totalCount }} }}"
+        );
+        let res = f
+            .schema
+            .execute_as_scoped_user(&query, role, Some(vec![OLD]))
+            .await;
+        assert!(res.errors.is_empty(), "{role:?}: {:?}", res.errors);
+        let positions = if role == Role::SystemAdministrator {
+            &[0, 4, 7, 8][..]
+        } else {
+            &[0, 4]
+        };
+        let data = res.data.into_json().unwrap();
+        assert_eq!(
+            nodes(
+                data["eventList"]["edges"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|edge| &edge["node"])
+            ),
+            f.nodes(positions)
+        );
+        assert_eq!(data["eventList"]["totalCount"], positions.len().to_string());
+    }
+}
+
 /// A sensor that came from another customer shows a caller of its new
 /// customer only that one's events, and the other way round.
 #[tokio::test]
