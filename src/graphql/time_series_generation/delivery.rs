@@ -105,7 +105,10 @@ pub(in crate::graphql) async fn source_deliveries(
         for source in sources {
             let policy = match policy_id(source) {
                 Some(id) => map
-                    .get_by_id(id)?
+                    .get_by_id(id)
+                    .map_err(|e| {
+                        crate::graphql::store_failure::store_failure("cannot read delivery", &e)
+                    })?
                     .filter(|policy| policy.customer_id == customer_id),
                 None => None,
             };
@@ -144,7 +147,8 @@ fn stored_delivery(
     };
     let profile = store
         .node_map()
-        .get_by_id(assignee.node_id)?
+        .get_by_id(assignee.node_id)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read delivery", &e))?
         .and_then(|(node, _, _)| node.profile);
     let customer_id = profile.as_ref().map(|profile| profile.customer_id);
     let none = HashSet::new();

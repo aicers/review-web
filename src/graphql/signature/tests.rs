@@ -27,7 +27,7 @@ impl_test_agent_manager! { Manager {
     ) -> anyhow::Result<bool> {
         let store = self.store.get().unwrap().try_write().unwrap();
         if self.reject_mutation {
-            anyhow::bail!("signature snapshot exceeds the unary budget");
+            return Err(crate::backend::BackendMutationRefusal::SignatureSnapshotTooLarge.into());
         }
         let revision = match mutation {
             SignatureSnapshotMutation::ApplySourceVersion { version_id } => {
@@ -140,9 +140,9 @@ async fn default_manager_refuses_listings_and_snapshot_mutations() {
 }
 
 #[test]
-fn unrelated_store_errors_keep_their_message_without_signature_codes() {
+fn unrelated_store_errors_return_fixed_text_without_signature_codes() {
     let error = store_error(anyhow::anyhow!("disk full").context("writing signature versions"));
-    assert_eq!(error.message, "writing signature versions");
+    assert_eq!(error.message, crate::graphql::store_failure::STORE_FAILURE);
     assert!(error.extensions.is_none());
 }
 

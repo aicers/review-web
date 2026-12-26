@@ -56,7 +56,10 @@ impl NetworkQuery {
 
         let store = crate::graphql::get_store(ctx)?;
         let map = store.network_map();
-        let Some(inner) = map.get_by_id(i)? else {
+        let Some(inner) = map
+            .get_by_id(i)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read network", &e))?
+        else {
             return Err("no such network".into());
         };
         info_with_caller!(ctx, "Network configuration for {} retrieved", inner.name);
@@ -83,7 +86,9 @@ impl NetworkMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.network_map();
         let entry = review_database::Network::new(name.clone(), description, networks.try_into()?);
-        let id = map.insert(entry)?;
+        let id = map.insert(entry).map_err(|e| {
+            crate::graphql::store_failure::store_write("cannot write network", "network", &e)
+        })?;
         info_with_caller!(ctx, "Network {name} has been registered");
         Ok(ID(id.to_string()))
     }
@@ -103,7 +108,9 @@ impl NetworkMutation {
         let mut removed = Vec::with_capacity(ids.len());
         for id in ids {
             let i = id.as_str().parse::<u32>().map_err(|_| "invalid ID")?;
-            let key = map.remove(i)?;
+            let key = map.remove(i).map_err(|e| {
+                crate::graphql::store_failure::store_write("cannot write network", "network", &e)
+            })?;
             let name = match String::from_utf8(key) {
                 Ok(key) => key,
                 Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
@@ -129,7 +136,10 @@ impl NetworkMutation {
         let new_name = new.name.clone();
         let store = crate::graphql::get_store(ctx)?;
         let mut map = store.network_map();
-        map.update(i, &old.try_into()?, &new.try_into()?)?;
+        map.update(i, &old.try_into()?, &new.try_into()?)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_write("cannot write network", "network", &e)
+            })?;
         info_with_caller!(
             ctx,
             "Network {:?} has been updated to {:?}",
@@ -200,7 +210,9 @@ impl NetworkTotalCount {
     async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
         let store = crate::graphql::get_store(ctx)?;
 
-        Ok(StringNumber(store.network_map().count()?))
+        Ok(StringNumber(store.network_map().count().map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read network", &e)
+        })?))
     }
 }
 
@@ -761,6 +773,68 @@ mod tests {
                 expected_single,
                 "Scoped {role:?} should see same network(id)"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use crate::graphql::TestSchema;
+
+    #[tokio::test]
+    async fn indexed_network_writes_return_all_shared_codes() {
+        let schema = TestSchema::new().await;
+        for name in ["first", "occupied"] {
+            let response = schema.execute_as_system_admin(&format!(
+                "mutation {{ insertNetwork(name: \"{name}\", description: \"private\", networks: {{hosts: [], networks: [], ranges: []}}) }}"
+            )).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+        }
+        let value = |name: &str, description: &str| {
+            format!(
+                "{{name: \"{name}\", description: \"{description}\", networks: {{hosts: [], networks: [], ranges: []}}}}"
+            )
+        };
+        for (id, old, new, code) in [
+            (
+                "0",
+                value("first", "private"),
+                value("occupied", "private"),
+                "NAME_TAKEN",
+            ),
+            (
+                "0",
+                value("first", "private"),
+                value("", "private"),
+                "NAME_INVALID",
+            ),
+            (
+                "0",
+                value("first", "stale"),
+                value("next", "private"),
+                "ENTRY_CHANGED",
+            ),
+            (
+                "999",
+                value("first", "private"),
+                value("next", "private"),
+                "NOT_FOUND",
+            ),
+        ] {
+            let response = schema
+                .execute_as_system_admin(&format!(
+                    "mutation {{ updateNetwork(id: \"{id}\", old: {old}, new: {new}) }}"
+                ))
+                .await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            let error = &response.errors[0];
+            assert_eq!(
+                error.extensions.as_ref().unwrap().get("code"),
+                Some(&async_graphql::Value::from(code)),
+                "{error:?}"
+            );
+            assert!(!error.message.contains("private"));
+            assert!(error.message.contains("network"));
         }
     }
 }

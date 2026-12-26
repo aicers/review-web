@@ -661,7 +661,13 @@ impl TrainingDocument {
                 model_type,
                 custom_keys,
                 &self.data_store.server_name,
-            )? {
+            )
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure(
+                    "cannot read time series generation policies",
+                    &e,
+                )
+            })? {
                 Some(refused) => Err(refused.into_error("")),
                 None => Ok(()),
             };
@@ -720,13 +726,20 @@ impl TrainingDocument {
 ///
 /// Returns an error if the store cannot be read.
 pub(crate) fn is_customer_indicator(store: &Store, name: &str, customer_id: u32) -> Result<bool> {
-    Ok(match store.model_indicator_map().get(name)? {
-        Some(indicator) => store
-            .model_map()
-            .get_by_id(indicator.model_id)?
-            .is_some_and(|model| model.customer_id == customer_id),
-        None => false,
-    })
+    Ok(
+        match store.model_indicator_map().get(name).map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read definition", &e)
+        })? {
+            Some(indicator) => store
+                .model_map()
+                .get_by_id(indicator.model_id)
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read definition", &e)
+                })?
+                .is_some_and(|model| model.customer_id == customer_id),
+            None => false,
+        },
+    )
 }
 
 /// Returns the `INDICATOR_NOT_ALLOWED` refusal of `suspicious_tokens` naming

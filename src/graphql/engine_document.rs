@@ -495,7 +495,8 @@ impl EngineDocument {
             }
         }
         let model_type = |name: &str| types.get(name).cloned();
-        let policies = stored_policies(store)?;
+        let policies = stored_policies(store)
+            .map_err(|e| store_failure("cannot read time series generation policies", &e))?;
         let policy = |id: u32| policies.get(&id).cloned();
         Ok(complete_engine_document(
             AgentKind::Unsupervised,

@@ -359,3 +359,196 @@ async fn an_unreadable_engine_instance_fails_the_round_filter_report() {
         |store| round_filter_report(store, &instance, 1, "model"),
     );
 }
+
+#[test]
+fn shared_write_refusals_are_safe_under_context_and_not_logged() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "shared_write_refusals_are_safe_under_context_and_not_logged",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    for (cause, code, sentence) in [
+        (
+            review_database::EntryError::Taken,
+            "NAME_TAKEN",
+            "the network name is used already; choose another one",
+        ),
+        (
+            review_database::EntryError::Empty,
+            "NAME_INVALID",
+            "the network name must not be empty",
+        ),
+        (
+            review_database::EntryError::Changed,
+            "ENTRY_CHANGED",
+            "somebody changed the network in the meantime; read it again",
+        ),
+        (
+            review_database::EntryError::NotFound,
+            "NOT_FOUND",
+            "there is no such network",
+        ),
+    ] {
+        for contextual in [false, true] {
+            let mut error = anyhow::Error::new(cause);
+            if contextual {
+                error = error.context("another customer's private row");
+            }
+            let answer = super::store_write("cannot write network", "network", &error);
+            assert_eq!(answer.message, sentence);
+            assert_eq!(
+                answer.extensions.unwrap().get("code"),
+                Some(&async_graphql::Value::from(code))
+            );
+        }
+    }
+    let hostname = anyhow::Error::new(review_database::HostnameInUse {
+        hostname: "sent.example".into(),
+    })
+    .context("private owner");
+    let answer = super::store_write("cannot write node", "node", &hostname);
+    assert_eq!(
+        answer.message,
+        "another node has hostname \"sent.example\"; choose another one"
+    );
+    assert_eq!(
+        answer.extensions.unwrap().get("code"),
+        Some(&async_graphql::Value::from("HOSTNAME_TAKEN"))
+    );
+    let overlap = super::store_write(
+        "cannot write traffic filter",
+        "traffic filter",
+        &anyhow::Error::new(review_database::EntryError::Taken).context("private stored network"),
+    );
+    assert!(!overlap.message.contains("private"));
+    assert!(overlap.message.contains("overlaps"));
+    assert_eq!(events.messages(), Vec::<String>::new());
+}
+
+#[test]
+fn untyped_writes_and_bookkeeping_refusals_are_logged_failures() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "untyped_writes_and_bookkeeping_refusals_are_logged_failures",
+    ) {
+        return;
+    }
+    for bookkeeping in [false, true] {
+        let (events, _guard) = CapturedEvents::start();
+        let error = if bookkeeping {
+            anyhow::Error::new(review_database::EntryError::Changed).context("private bookkeeping")
+        } else {
+            anyhow!("private disk failure").context("private table")
+        };
+        let answer = if bookkeeping {
+            store_failure("cannot update bookkeeping", &error)
+        } else {
+            super::store_write("cannot update bookkeeping", "network", &error)
+        };
+        assert_store_failure(&answered(answer), &events, "cannot update bookkeeping");
+        assert_eq!(
+            events.errors(),
+            [format!("cannot update bookkeeping: {error:#}")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_category_page_returns_one_logged_failure() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_category_page_returns_one_logged_failure",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |store| {
+            store.category_map().insert("private category").unwrap();
+        },
+        |db| {
+            db.put_cf(
+                db.cf_handle("category").unwrap(),
+                b"private category",
+                UNDECODABLE,
+            )
+            .unwrap();
+        },
+    )
+    .await;
+    assert_query_fails(
+        &schema,
+        "cannot read page row",
+        "{ categories { edges { node { name } } } }",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unreadable_network_write_returns_one_logged_failure() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_network_write_returns_one_logged_failure",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |store| {
+            store
+                .network_map()
+                .insert(review_database::Network::new(
+                    "private".into(),
+                    "description".into(),
+                    review_database::HostNetworkGroup::default(),
+                ))
+                .unwrap();
+        },
+        |db| {
+            db.put_cf(db.cf_handle("networks").unwrap(), b"private", UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    assert_query_fails(&schema, "cannot write network", r#"mutation { updateNetwork(id: "0", old: {name: "private", description: "description", networks: {hosts: [], networks: [], ranges: []}}, new: {name: "next", description: "description", networks: {hosts: [], networks: [], ranges: []}}) }"#).await;
+}
+
+#[tokio::test]
+async fn data_store_read_failures_preserve_deletion_stop_text() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "data_store_read_failures_preserve_deletion_stop_text",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |store| {
+            store
+                .node_map()
+                .put(&review_database::Node {
+                    id: u32::MAX,
+                    name: "private-node".into(),
+                    name_draft: None,
+                    profile: None,
+                    profile_draft: None,
+                    agents: vec![],
+                    external_services: vec![],
+                    creation_time: jiff::Timestamp::now(),
+                    host_address: None,
+                })
+                .unwrap();
+        },
+        |db| {
+            db.put_cf(db.cf_handle("nodes").unwrap(), b"private-node", UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    let Err(error) = crate::graphql::node::listed_rows(&schema.store()) else {
+        panic!("the damaged node must refuse the read");
+    };
+    assert_eq!(error.message, "invalid value in database");
+    assert_read_fails(&schema, "cannot list Data Stores", |store| {
+        crate::graphql::unsupervised::data_store_retention(store, "001.giganto.sent.example")
+    });
+}

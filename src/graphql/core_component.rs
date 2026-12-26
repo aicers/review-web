@@ -45,9 +45,9 @@ impl CoreComponentQuery {
         let map = store.core_component_map();
         map.iter(database::event::Direction::Forward, None)
             .map(|entry| {
-                entry
-                    .map(|row| CoreComponent::from(&row))
-                    .map_err(Into::into)
+                entry.map(|row| CoreComponent::from(&row)).map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read core component", &e)
+                })
             })
             .collect()
     }

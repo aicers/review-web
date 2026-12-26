@@ -148,13 +148,15 @@ impl DaiClassificationPack {
     /// Returns the declared rule and source changes, or null for DISCARDED.
     async fn changes(&self, ctx: &Context<'_>) -> Result<Option<DaiClassificationPackChanges>> {
         Ok(get_store(ctx)?
-            .classification_pack_notes(self.0.version())?
+            .classification_pack_notes(self.0.version())
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?
             .map(|n| n.changes.into()))
     }
     /// Returns the pack notice, or null for DISCARDED.
     async fn notice(&self, ctx: &Context<'_>) -> Result<Option<String>> {
         Ok(get_store(ctx)?
-            .classification_pack_notes(self.0.version())?
+            .classification_pack_notes(self.0.version())
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?
             .map(|n| n.notice))
     }
     /// Returns device-change counts in customer ID order, limited to the caller's customers.
@@ -207,7 +209,9 @@ impl DaiPackQuery {
         &self,
         ctx: &Context<'_>,
     ) -> Result<Vec<DaiClassificationPack>> {
-        let mut records = get_store(ctx)?.classification_packs()?;
+        let mut records = get_store(ctx)?
+            .classification_packs()
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?;
         records.sort_unstable_by_key(|r| std::cmp::Reverse(r.version()));
         Ok(records.into_iter().map(DaiClassificationPack).collect())
     }
@@ -224,7 +228,8 @@ impl DaiPackQuery {
         ctx: &Context<'_>,
     ) -> Result<Option<DaiClassificationRecompute>> {
         Ok(get_store(ctx)?
-            .dai_recompute_state()?
+            .dai_recompute_state()
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?
             .map(|s| DaiClassificationRecompute {
                 target_version: s.target.to_string(),
                 started_at: s.started_at.into(),
@@ -234,7 +239,12 @@ impl DaiPackQuery {
     }
 }
 
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
 fn store_error(error: anyhow::Error) -> async_graphql::Error {
+    if let Some(refused) = error.downcast_ref::<crate::backend::BackendMutationRefusal>() {
+        return async_graphql::Error::new(refused.to_string());
+    }
     match error.downcast_ref::<ClassificationPackError>() {
         Some(ClassificationPackError::UnknownVersion { version }) => {
             async_graphql::Error::new(error.to_string()).extend_with(|_, e| {
@@ -252,7 +262,7 @@ fn store_error(error: anyhow::Error) -> async_graphql::Error {
                 );
             })
         }
-        _ => error.into(),
+        _ => crate::graphql::store_failure::store_failure("cannot write pack", &error),
     }
 }
 

@@ -56,7 +56,12 @@ fn listed_rows(
     let map = store.node_map();
     let mut rows = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|_| "invalid value in database")?;
+        let node = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure(
+                "cannot read external service endpoint row",
+                &e,
+            )
+        })?;
         let Some(profile) = node.profile.as_ref() else {
             continue;
         };

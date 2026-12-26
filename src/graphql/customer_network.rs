@@ -47,7 +47,10 @@ impl CustomerNetworkQuery {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .customer_networks_map()
-            .get(customer_id)?
+            .get(customer_id)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read customer network", &e)
+            })?
             .map(|inner| OwnedNetworkSet { customer_id, inner }))
     }
 }
@@ -95,10 +98,16 @@ impl CustomerNetworkMutation {
                 .write()
                 .await;
             let store = crate::graphql::get_store(ctx)?;
-            let outcome =
-                store
-                    .customer_networks_map()
-                    .replace(customer_id, revision, set.networks)?;
+            let outcome = store
+                .customer_networks_map()
+                .replace(customer_id, revision, set.networks)
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_write(
+                        "cannot write customer network",
+                        "customer network",
+                        &e,
+                    )
+                })?;
             let previous = match outcome {
                 ReplaceOutcome::Written { previous } => previous,
                 ReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -144,7 +153,17 @@ impl CustomerNetworkMutation {
                 .write()
                 .await;
             let store = crate::graphql::get_store(ctx)?;
-            if !store.customer_networks_map().remove(customer_id)? {
+            if !store
+                .customer_networks_map()
+                .remove(customer_id)
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_write(
+                        "cannot write customer network",
+                        "customer network",
+                        &e,
+                    )
+                })?
+            {
                 return Ok(false);
             }
             info_with_caller!(ctx, "Networks of customer {customer_id} have been removed");

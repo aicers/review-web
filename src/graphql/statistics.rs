@@ -42,7 +42,11 @@ impl StatisticsQuery {
         customer_access::load_accessible_model(ctx, "model", model)?;
         let store = crate::graphql::get_store(ctx)?;
         let map = training_result::column_stats_map(&store, previous);
-        let result = map.get_column_statistics(model, cluster, time)?;
+        let result = map
+            .get_column_statistics(model, cluster, time)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read statistics", &e)
+            })?;
         Ok(serde_json::to_value(result)?)
     }
 
@@ -147,7 +151,10 @@ impl TotalCountByCluster {
         let store = crate::graphql::get_store(ctx)?;
         let map = training_result::column_stats_map(&store, self.previous);
         Ok(StringNumber(
-            map.count_rounds_by_cluster(self.model, self.cluster)?,
+            map.count_rounds_by_cluster(self.model, self.cluster)
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read statistics", &e)
+                })?,
         ))
     }
 }
@@ -163,7 +170,9 @@ impl TotalCountByModel {
     async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
         let store = super::get_store(ctx)?;
         let map = training_result::batch_info_map(&store, self.previous);
-        Ok(StringNumber(map.count(self.model)?))
+        Ok(StringNumber(map.count(self.model).map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read statistics", &e)
+        })?))
     }
 }
 
@@ -228,14 +237,16 @@ async fn load_rounds_by_cluster(
     let limit = slicing::len(first, last)?;
     let store = crate::graphql::get_store(ctx)?;
     let map = training_result::column_stats_map(&store, previous);
-    let (_, batches) = map.load_rounds_by_cluster(
-        model,
-        cluster,
-        &after.map(|k| i64_to_timestamp(k.0.1).into()),
-        &before.map(|k| i64_to_timestamp(k.0.1).into()),
-        is_first,
-        limit + 1,
-    )?;
+    let (_, batches) = map
+        .load_rounds_by_cluster(
+            model,
+            cluster,
+            &after.map(|k| i64_to_timestamp(k.0.1).into()),
+            &before.map(|k| i64_to_timestamp(k.0.1).into()),
+            is_first,
+            limit + 1,
+        )
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read statistics", &e))?;
 
     let (batches, has_previous, has_next) = slicing::page_info(is_first, limit, batches);
     let batch_infos: Vec<_> = {

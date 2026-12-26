@@ -66,7 +66,10 @@ impl TorExitNodeMutation {
                         ip_address: ip_address.to_owned(),
                         updated_at,
                     }),
-            )?;
+            )
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read tor exit node", &e)
+            })?;
         }
 
         // The table is already written, and a Hog that misses this push pulls

@@ -98,7 +98,10 @@ pub(super) fn load(ctx: &Context<'_>, customer_ids: &[ID]) -> Result<Vec<Custome
     for customer_id in customers {
         let sensors = store
             .sensors_of_customer(customer_id)
-            .with_context(|| format!("reading sensor history for customer {customer_id}"))?;
+            .with_context(|| format!("reading sensor history for customer {customer_id}"))
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read sensor history", &e)
+            })?;
         for sensor in sensors {
             result.push(CustomerSensorTimes::new(customer_id, sensor)?);
         }

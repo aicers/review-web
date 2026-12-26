@@ -21,7 +21,7 @@ use tracing::warn;
 
 use super::{
     SharedAgentManager,
-    node::listed_rows,
+    node::read_listed_rows,
     refusal::{RefusalCode, refusal},
 };
 
@@ -144,7 +144,7 @@ pub(crate) fn check_data_store(
     addrs: &[IpAddr],
     kept: &HashSet<(String, SocketAddr)>,
     system_admin: bool,
-) -> anyhow::Result<Option<DataStoreRefusal>> {
+) -> async_graphql::Result<Option<DataStoreRefusal>> {
     let not_installed = DataStoreRefusal {
         code: RefusalCode::DataStoreNotInstalled,
         key: "server_name",
@@ -155,8 +155,8 @@ pub(crate) fn check_data_store(
     if parse_server_name(&data_store.server_name).is_none() {
         return Ok(Some(not_installed));
     }
-    let rows = listed_rows(store)
-        .map_err(|e| anyhow::anyhow!("cannot list Data Stores: {}", e.message))?;
+    let rows = read_listed_rows(store)
+        .map_err(|e| super::store_failure::store_failure("cannot list Data Stores", &e))?;
     let Some(row) = rows
         .into_iter()
         .find(|row| row.server_name() == data_store.server_name)
@@ -198,9 +198,9 @@ pub(crate) fn check_data_store(
 pub(crate) fn data_store_retention(
     store: &Store,
     server_name: &str,
-) -> anyhow::Result<SignedDuration> {
-    let rows = listed_rows(store)
-        .map_err(|e| anyhow::anyhow!("cannot list Data Stores: {}", e.message))?;
+) -> async_graphql::Result<SignedDuration> {
+    let rows = read_listed_rows(store)
+        .map_err(|e| super::store_failure::store_failure("cannot list Data Stores", &e))?;
     Ok(rows
         .into_iter()
         .find(|row| row.server_name() == server_name)

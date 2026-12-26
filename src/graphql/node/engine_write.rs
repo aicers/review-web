@@ -415,7 +415,7 @@ pub(super) fn document_writes(
 /// own checks return, with `field` and `detectorId` from `documents`; a stale
 /// or a refused request becomes a plain error; the refusals that only a bug
 /// of this resolver can cause, and every other error, pass through as
-/// internal errors carrying the store's message.
+/// internal errors with the fixed store-failure message.
 pub(super) fn store_refusal(
     error: anyhow::Error,
     old: &NodeUpdate,
@@ -486,7 +486,9 @@ pub(super) fn store_refusal(
         }
         _ => None,
     };
-    mapped.unwrap_or_else(|| error.into())
+    mapped.unwrap_or_else(|| {
+        crate::graphql::store_failure::store_write("cannot write node", "node", &error)
+    })
 }
 
 /// Maps a refusal of a node write that completion of an engine document
@@ -761,7 +763,13 @@ fn check_owned_models(store: &Store, node_id: u32, engines: &[&str]) -> Result<(
             node_id,
             agent_key: (*agent_key).to_string(),
         };
-        if let Some(owned) = store.engine_instance_owns_models(&instance)?.first() {
+        if let Some(owned) = store
+            .engine_instance_owns_models(&instance)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read engine write", &e)
+            })?
+            .first()
+        {
             return Err(refusal(
                 RefusalCode::CustomerChangeRefused,
                 format!(
@@ -807,7 +815,10 @@ fn check_source_holders(
         .map(|service| format!("{service}.{}", resulting.hostname))
         .collect();
     let mut node_customers = HashMap::new();
-    for reference in store.source_references(&names)? {
+    for reference in store
+        .source_references(&names)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read engine write", &e))?
+    {
         let holder_customer = match &reference.by {
             Referrer::Detector { instance, .. } => {
                 if let Some(customer) = node_customers.get(&instance.node_id) {
@@ -815,7 +826,13 @@ fn check_source_holders(
                 } else {
                     let customer = store
                         .node_map()
-                        .get_by_id(instance.node_id)?
+                        .get_by_id(instance.node_id)
+                        .map_err(|e| {
+                            crate::graphql::store_failure::store_failure(
+                                "cannot read engine write",
+                                &e,
+                            )
+                        })?
                         .and_then(|(node, _, _)| node.profile)
                         .map(|profile| profile.customer_id);
                     node_customers.insert(instance.node_id, customer);
@@ -823,7 +840,10 @@ fn check_source_holders(
                 }
             }
             Referrer::Definition { name } => store
-                .training_definition(name)?
+                .training_definition(name)
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read engine write", &e)
+                })?
                 .map(|definition| definition.customer_id),
         };
         if holder_customer != Some(resulting.customer_id) {

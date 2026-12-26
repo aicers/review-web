@@ -132,7 +132,9 @@ fn manager_node(ctx: &Context<'_>) -> Result<(u32, String)> {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.node_map();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry?;
+        let node = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read time sync", &e)
+        })?;
         if let Some(profile) = node.profile
             && matches_manager_hostname(manager_node_hostname, &profile.hostname)
         {

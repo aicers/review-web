@@ -717,6 +717,7 @@ impl DaiIpDeviceFilterInput {
     /// The error does not repeat the text of `network`, which may be an address.
     fn parse(self) -> Result<DaiIpDeviceFilter, String> {
         Ok(DaiIpDeviceFilter {
+            family: None,
             sites: self.sites,
             network: self
                 .network

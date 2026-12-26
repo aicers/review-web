@@ -237,7 +237,13 @@ pub(in crate::graphql::node) fn check_hog_selections(
                 let Ok(id) = entry.parse::<u32>() else {
                     continue;
                 };
-                if map.get_by_id(id)?.is_some() {
+                if map
+                    .get_by_id(id)
+                    .map_err(|e| {
+                        crate::graphql::store_failure::store_failure("cannot read hog", &e)
+                    })?
+                    .is_some()
+                {
                     return Err(refusal(
                         RefusalCode::CustomerChangeRefused,
                         format!(

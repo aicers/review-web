@@ -60,7 +60,13 @@ impl TrustedDomainMutation {
             let store = crate::graphql::get_store(ctx)?;
             let map = store.trusted_domain_map();
             let entry = review_database::TrustedDomain { name, remarks };
-            map.put(&entry)?;
+            map.put(&entry).map_err(|e| {
+                crate::graphql::store_failure::store_write(
+                    "cannot write trusted domain",
+                    "trusted domain",
+                    &e,
+                )
+            })?;
             entry.name
         };
 
@@ -84,7 +90,13 @@ impl TrustedDomainMutation {
             let map = store.trusted_domain_map();
             let old = review_database::TrustedDomain::from(old);
             let new = review_database::TrustedDomain::from(new);
-            map.update(&old, &new)?;
+            map.update(&old, &new).map_err(|e| {
+                crate::graphql::store_failure::store_write(
+                    "cannot write trusted domain",
+                    "trusted domain",
+                    &e,
+                )
+            })?;
             (old.name, new.name)
         };
 
@@ -304,8 +316,14 @@ mod tests {
 
         let res = schema.execute_as_system_admin(update_query).await;
         assert_eq!(
-            res.errors.first().unwrap().message,
-            "no such entry".to_string()
+            res.errors
+                .first()
+                .unwrap()
+                .extensions
+                .as_ref()
+                .unwrap()
+                .get("code"),
+            Some(&async_graphql::Value::from("NOT_FOUND"))
         );
 
         let res = schema.execute_as_system_admin(insert_query).await;

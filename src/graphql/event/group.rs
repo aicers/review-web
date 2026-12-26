@@ -427,7 +427,9 @@ fn load_networks(
 ) -> anyhow::Result<Vec<review_database::Network>> {
     let mut networks = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let network = entry?;
+        let network = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure_as_anyhow("cannot read network", &e)
+        })?;
         networks.push(network);
     }
     Ok(networks)

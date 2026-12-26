@@ -1088,7 +1088,10 @@ fn store_applied_node(
     let system_admin = customer_access::is_system_admin(ctx);
     let store = crate::graphql::get_store(ctx)?;
     let mut map = store.node_map();
-    let (stored, _, _) = map.get_by_id(i)?.ok_or("no such node")?;
+    let (stored, _, _) = map
+        .get_by_id(i)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read control", &e))?
+        .ok_or("no such node")?;
     super::crud::merge_installation_state(&stored, &mut old);
     super::crud::merge_installation_state(&stored, &mut new);
     // Checked here rather than in the callers so that `applyNode` notifies no agent of a refused
@@ -1293,7 +1296,8 @@ async fn send_customer_change(
         // sent.
         let stored_customer_id = store
             .node_map()
-            .get_by_id(node_id)?
+            .get_by_id(node_id)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read control", &e))?
             .and_then(|(node, _, _)| node.profile)
             .map(|profile| profile.customer_id);
         if stored_customer_id == Some(customer_id) {

@@ -115,7 +115,6 @@ use review_protocol::types::node::{
     BootstrapMaterial, DeliveryMode, FailurePolicy, Lifecycle as ProtocolLifecycle, PackageState,
 };
 use tokio::sync::Notify;
-use tracing::warn;
 use vinum::signal;
 
 pub use self::cert::ParsedCertificate;
@@ -334,6 +333,10 @@ struct SubQueryTwoB(
 );
 
 /// A set of mutations defined in the schema.
+///
+/// Caller-selected shared entries can be refused with `NAME_TAKEN`,
+/// `NAME_INVALID`, `ENTRY_CHANGED` or `NOT_FOUND` in `extensions.code`.
+/// Node hostname conflicts return `HOSTNAME_TAKEN`.
 #[derive(MergedObject, Default)]
 pub struct Mutation(
     SubMutationOneA,
@@ -638,7 +641,11 @@ where
 
     let nodes = nodes
         .into_iter()
-        .map(|res| res.map_err(|e| format!("{e}").into()))
+        .map(|res| {
+            res.map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read page row", &e)
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok((nodes, has_previous, has_next))
 }
@@ -665,8 +672,7 @@ where
 
     for node in &nodes {
         let Err(e) = node else { continue };
-        warn!("Failed to load from DB: {}", e);
-        return Err("database error".into());
+        return Err(store_failure::store_failure("cannot read page row", e));
     }
 
     let mut connection =
@@ -2516,7 +2522,7 @@ mod tests {
 
         let error =
             super::load_edges_interim(&table, after(), None, Some(1), None, None).unwrap_err();
-        assert_eq!(error.message, "invalid row");
+        assert_eq!(error.message, super::store_failure::STORE_FAILURE);
 
         let before = Some(OpaqueCursor(4_u32.to_be_bytes().to_vec()));
         let (rows, has_previous, has_next) =

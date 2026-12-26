@@ -83,7 +83,9 @@ impl TemplateMutation {
 
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
-        map.insert(template)?;
+        map.insert(template).map_err(|e| {
+            crate::graphql::store_failure::store_write("cannot write template", "template", &e)
+        })?;
         info_with_caller!(ctx, "Template {name} has been registered");
         Ok(name)
     }
@@ -95,7 +97,9 @@ impl TemplateMutation {
     async fn remove_template(&self, ctx: &Context<'_>, name: String) -> Result<String> {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
-        map.remove(&name)?;
+        map.remove(&name).map_err(|e| {
+            crate::graphql::store_failure::store_write("cannot write template", "template", &e)
+        })?;
         info_with_caller!(ctx, "Template {name} has been deleted");
         Ok(name)
     }
@@ -149,7 +153,9 @@ impl TemplateMutation {
         };
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
-        map.update(old, new)?;
+        map.update(old, new).map_err(|e| {
+            crate::graphql::store_failure::store_write("cannot write template", "template", &e)
+        })?;
         info_with_caller!(ctx, "Template {old_name} has been updated to {new_name}");
         Ok(true)
     }
@@ -582,5 +588,61 @@ mod tests {
             .execute_as_system_admin(r"{templateList{totalCount}}")
             .await;
         assert_eq!(res.data.to_string(), r#"{templateList: {totalCount: "0"}}"#);
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use crate::graphql::TestSchema;
+
+    #[tokio::test]
+    async fn named_template_writes_return_their_shared_codes() {
+        let schema = TestSchema::new().await;
+        let value = |name: &str, description: &str| {
+            format!(
+                "{{name: \"{name}\", description: \"{description}\", algorithm: \"PREFIX\", minTokenLength: 1}}"
+            )
+        };
+        for name in ["first", "occupied"] {
+            let response = schema
+                .execute_as_system_admin(&format!(
+                    "mutation {{ insertTemplate(unstructured: {}) }}",
+                    value(name, "private")
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+        }
+        for (old, new, code) in [
+            (
+                value("first", "private"),
+                value("occupied", "private"),
+                "NAME_TAKEN",
+            ),
+            (
+                value("first", "stale"),
+                value("next", "private"),
+                "ENTRY_CHANGED",
+            ),
+            (
+                value("missing", "private"),
+                value("next", "private"),
+                "NOT_FOUND",
+            ),
+        ] {
+            let response = schema
+                .execute_as_system_admin(&format!(
+                    "mutation {{ updateTemplate(oldUnstructured: {old}, newUnstructured: {new}) }}"
+                ))
+                .await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            let error = &response.errors[0];
+            assert_eq!(
+                error.extensions.as_ref().unwrap().get("code"),
+                Some(&async_graphql::Value::from(code)),
+                "{error:?}"
+            );
+            assert!(!error.message.contains("private"));
+            assert!(error.message.contains("template"));
+        }
     }
 }

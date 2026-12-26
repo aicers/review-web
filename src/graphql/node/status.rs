@@ -73,7 +73,11 @@ async fn load(
             });
         let node_list = node_list
             .into_iter()
-            .map(|res| res.map_err(|e| format!("{e}").into()))
+            .map(|res| {
+                res.map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read status row", &e)
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         (node_list, has_previous, has_next)
     };

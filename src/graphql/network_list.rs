@@ -114,7 +114,9 @@ pub(super) async fn lock_network_lists<'a>(ctx: &Context<'a>) -> Result<NetworkL
 ///
 /// Returns an error if the stored row could not be read or decoded.
 pub fn get_exclusion_list(db: &Store, customer_id: u32) -> Result<Vec<database::NetworkListEntry>> {
-    Ok(db.network_lists_map().exclusion_list_items(customer_id)?)
+    db.network_lists_map()
+        .exclusion_list_items(customer_id)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read network list", &e))
 }
 
 /// Returns the watchlist items of a customer, with their IDs, names and
@@ -124,7 +126,9 @@ pub fn get_exclusion_list(db: &Store, customer_id: u32) -> Result<Vec<database::
 ///
 /// Returns an error if the stored row could not be read or decoded.
 pub fn get_watchlist(db: &Store, customer_id: u32) -> Result<Vec<database::NetworkListEntry>> {
-    Ok(db.network_lists_map().watchlist_items(customer_id)?)
+    db.network_lists_map()
+        .watchlist_items(customer_id)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read network list", &e))
 }
 
 #[derive(Default)]
@@ -146,7 +150,10 @@ impl NetworkListQuery {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .network_lists_map()
-            .get(customer_id)?
+            .get(customer_id)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read network list", &e)
+            })?
             .map(|inner| NetworkListSet { customer_id, inner }))
     }
 
@@ -174,7 +181,10 @@ impl NetworkListQuery {
         let customer_id = parse_customer_id(&customer_id)?;
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
-            .engine_exclusion_totals(customer_id)?
+            .engine_exclusion_totals(customer_id)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read network list", &e)
+            })?
             .into_iter()
             .map(ExclusionCount::from)
             .collect())
@@ -238,12 +248,21 @@ impl NetworkListMutation {
         let _lock = lock_network_lists(ctx).await?;
         let pushes = {
             let store = crate::graphql::get_store(ctx)?;
-            let outcome = store.network_lists_map().replace(
-                customer_id,
-                revision,
-                exclusion_list.clone(),
-                watchlist.clone(),
-            )?;
+            let outcome = store
+                .network_lists_map()
+                .replace(
+                    customer_id,
+                    revision,
+                    exclusion_list.clone(),
+                    watchlist.clone(),
+                )
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_write(
+                        "cannot write network list",
+                        "network list",
+                        &e,
+                    )
+                })?;
             let previous = match outcome {
                 NetworkListReplaceOutcome::Written { previous } => previous,
                 NetworkListReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -276,7 +295,14 @@ impl NetworkListMutation {
         let _lock = lock_network_lists(ctx).await?;
         let pushes = {
             let store = crate::graphql::get_store(ctx)?;
-            let Some(removed) = store.network_lists_map().remove(customer_id)? else {
+            let Some(removed) = store.network_lists_map().remove(customer_id).map_err(|e| {
+                crate::graphql::store_failure::store_write(
+                    "cannot write network list",
+                    "network list",
+                    &e,
+                )
+            })?
+            else {
                 return Ok(false);
             };
             info_with_caller!(

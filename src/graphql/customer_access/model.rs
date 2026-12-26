@@ -35,7 +35,11 @@ pub(crate) fn load_accessible_model(
 ) -> Result<ModelDigest> {
     let users_customers = users_customers(ctx)?;
     let store = crate::graphql::get_store(ctx)?;
-    let Some(model) = store.model_map().get_by_id(model_id)? else {
+    let Some(model) = store
+        .model_map()
+        .get_by_id(model_id)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?
+    else {
         return Err(model_not_found(field, model_id));
     };
     if can_access_model(users_customers.as_deref(), &model) {
@@ -97,6 +101,7 @@ pub(crate) fn model_by_name(store: &Store, name: &str) -> Result<Option<ModelDig
     let Some(entry) = map.iter(Direction::Forward, Some(name.as_bytes())).next() else {
         return Ok(None);
     };
-    let model = entry.map_err(|e| format!("cannot read model {name:?}: {e}"))?;
+    let model =
+        entry.map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
     Ok((model.name == name).then_some(model))
 }

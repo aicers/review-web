@@ -751,21 +751,13 @@ async fn endpoints_by_ip_sorts_deduplicates_and_checks_current_customer_rows() {
 
 #[tokio::test]
 async fn endpoints_by_ip_reports_history_and_endpoint_read_failures() {
-    for (column_family, key, expected) in [
+    for (column_family, key) in [
         (
             "senta endpoint ip history",
             // A truncated key with the queried customer and IPv4 prefix.
             vec![0, 0, 0, 1, 4, 192, 0, 2, 1],
-            format!(
-                "looking up endpoints of customer {CUSTOMER_A} for IP 192.0.2.1 at {}",
-                at(5)
-            ),
         ),
-        (
-            "senta endpoints",
-            uuid(A1).as_bytes().to_vec(),
-            format!("reading endpoint {}", uuid(A1)),
-        ),
+        ("senta endpoints", uuid(A1).as_bytes().to_vec()),
     ] {
         let dir = tempfile::tempdir().unwrap();
         {
@@ -792,7 +784,10 @@ async fn endpoints_by_ip_reports_history_and_endpoint_read_failures() {
         let response = schema
             .execute_as_system_admin(&by_ip("1", "192.0.2.1", &time(5)))
             .await;
-        assert_eq!(messages(&response), [expected]);
+        assert_eq!(
+            messages(&response),
+            [crate::graphql::store_failure::STORE_FAILURE]
+        );
         assert_eq!(response.data, async_graphql::Value::Null);
         assert_eq!(
             response.errors.first().unwrap().path,

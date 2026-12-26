@@ -365,64 +365,73 @@ impl NodeMutation {
         // Held from before the removals until the Sensors have been sent their empty lists, so that
         // no rules are added or sent in between.
         let traffic_filters = traffic_filter::lock_traffic_filters(ctx).await?;
-        let (removed, sensor_hosts) = {
-            let store = crate::graphql::get_store(ctx)?;
-            let users_customers = customer_access::users_customers(ctx)?;
-            let map = store.node_map();
-            let ids = ids
-                .into_iter()
-                .map(|id| id.as_str().parse::<u32>().map_err(|_| "invalid ID".into()))
-                .collect::<Result<Vec<u32>>>()?;
+        let (removed, sensor_hosts) =
+            {
+                let store = crate::graphql::get_store(ctx)?;
+                let users_customers = customer_access::users_customers(ctx)?;
+                let map = store.node_map();
+                let ids = ids
+                    .into_iter()
+                    .map(|id| id.as_str().parse::<u32>().map_err(|_| "invalid ID".into()))
+                    .collect::<Result<Vec<u32>>>()?;
 
-            let mut nodes = Vec::with_capacity(ids.len());
-            for id in ids {
-                // Check customer scoping before removing
-                let Some(entry) = map.get_by_id(id)? else {
-                    return Err("no such node".into());
-                };
-                if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
-                    return Err("Forbidden".into());
-                }
-                nodes.push(entry);
-            }
-            customer_deletion_guard::check_customers(
-                &store,
-                nodes
-                    .iter()
-                    .filter_map(|(node, _, _)| node.profile.as_ref())
-                    .map(|profile| profile.customer_id),
-            )?;
-            // Only `removeService` removes an installed instance. Refuse a node that
-            // holds one or whose rows cannot all be read.
-            installed_guard::check_removal(
-                nodes
-                    .iter()
-                    .map(|(node, agents, services)| (node, agents.as_slice(), services.as_slice())),
-            )?;
-
-            let mut sensor_hosts = Vec::new();
-            let removed = nodes
-                .iter()
-                .map(|(node, _, _)| {
-                    let (key, _invalid_agents, _invalid_external_services) = map.remove(node.id)?;
-                    sensor_hosts.extend(traffic_filter::delete_rules_of_changed_node(
-                        ctx,
-                        &traffic_filters,
-                        &store,
-                        node,
-                        None,
-                    ));
-
-                    let name = match String::from_utf8(key) {
-                        Ok(key) => key,
-                        Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
+                let mut nodes = Vec::with_capacity(ids.len());
+                for id in ids {
+                    // Check customer scoping before removing
+                    let Some(entry) = map.get_by_id(id).map_err(|e| {
+                        crate::graphql::store_failure::store_failure("cannot read node", &e)
+                    })?
+                    else {
+                        return Err("no such node".into());
                     };
-                    info_with_caller!(ctx, "Node {name} has been deleted");
-                    Ok(name)
-                })
-                .collect::<Result<Vec<String>>>();
-            (removed, sensor_hosts)
-        };
+                    if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
+                        return Err("Forbidden".into());
+                    }
+                    nodes.push(entry);
+                }
+                customer_deletion_guard::check_customers(
+                    &store,
+                    nodes
+                        .iter()
+                        .filter_map(|(node, _, _)| node.profile.as_ref())
+                        .map(|profile| profile.customer_id),
+                )?;
+                // Only `removeService` removes an installed instance. Refuse a node that
+                // holds one or whose rows cannot all be read.
+                installed_guard::check_removal(nodes.iter().map(|(node, agents, services)| {
+                    (node, agents.as_slice(), services.as_slice())
+                }))?;
+
+                let mut sensor_hosts = Vec::new();
+                let removed = nodes
+                    .iter()
+                    .map(|(node, _, _)| {
+                        let (key, _invalid_agents, _invalid_external_services) =
+                            map.remove(node.id).map_err(|e| {
+                                crate::graphql::store_failure::store_write(
+                                    "cannot write crud",
+                                    "node",
+                                    &e,
+                                )
+                            })?;
+                        sensor_hosts.extend(traffic_filter::delete_rules_of_changed_node(
+                            ctx,
+                            &traffic_filters,
+                            &store,
+                            node,
+                            None,
+                        ));
+
+                        let name = match String::from_utf8(key) {
+                            Ok(key) => key,
+                            Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
+                        };
+                        info_with_caller!(ctx, "Node {name} has been deleted");
+                        Ok(name)
+                    })
+                    .collect::<Result<Vec<String>>>();
+                (removed, sensor_hosts)
+            };
         // Also when a removal failed: the nodes before it are gone.
         traffic_filter::send_empty_rules(ctx, &traffic_filters, &sensor_hosts).await;
         drop(traffic_filters);
@@ -530,7 +539,10 @@ impl NodeMutation {
         let system_admin = customer_access::is_system_admin(ctx);
         let store = crate::graphql::get_store(ctx)?;
         let mut map = store.node_map();
-        let (stored, _, _) = map.get_by_id(i)?.ok_or("no such node")?;
+        let (stored, _, _) = map
+            .get_by_id(i)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read node", &e))?
+            .ok_or("no such node")?;
         merge_installation_state(&stored, &mut old);
         merge_installation_state(&stored, &mut new);
         installed_guard::check_update(i, &stored.name, &old, &new)?;
@@ -644,7 +656,11 @@ async fn load(
 
     let nodes = nodes
         .into_iter()
-        .map(|res| res.map_err(|e| format!("{e}").into()))
+        .map(|res| {
+            res.map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read node row", &e)
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
 
     let mut connection = Connection::with_additional_fields(has_previous, has_next, NodeTotalCount);
@@ -667,7 +683,9 @@ pub fn agent_lookup_keys_by_customer_id(db: &Store) -> Result<HashMap<u32, Vec<S
     let mut customer_id_hash = HashMap::new();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|_| "invalid value in database")?;
+        let node = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read node row", &e)
+        })?;
 
         if let Some(node_profile) = &node.profile {
             let agent_lookup_keys = node

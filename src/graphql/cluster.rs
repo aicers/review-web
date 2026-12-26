@@ -127,7 +127,9 @@ impl ClusterQuery {
         let cluster_ids = load_cluster_ids(&store, model_id, Some(cluster_id), previous)?;
 
         let map = training_result::column_stats_map(&store, previous);
-        let counts = map.get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size)?;
+        let counts = map
+            .get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
 
@@ -186,8 +188,9 @@ impl ClusterQuery {
         customer_access::load_accessible_model(ctx, "model", model)?;
         let store = crate::graphql::get_store(ctx)?;
         let map = store.time_series_map();
-        let (earliest, latest, columns) =
-            map.get_top_time_series_of_cluster(model, id, super::time_series_range(start, end))?;
+        let (earliest, latest, columns) = map
+            .get_top_time_series_of_cluster(model, id, super::time_series_range(start, end))
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
 
         check_response_budget(&columns)?;
         // Fill once here so that `series` and `seriesTrend` share the result,
@@ -233,8 +236,12 @@ impl ClusterMutation {
         status: Option<ID>,
     ) -> Result<ID> {
         let id_to_i32 = |v: ID| v.as_str().parse().ok();
-
+        let category = category.and_then(id_to_i32);
+        let qualifier = qualifier.and_then(id_to_i32);
         let status = status.and_then(id_to_i32);
+        if category.is_none() && qualifier.is_none() && status.is_none() {
+            return Err("no update fields provided".into());
+        }
         let model = model
             .as_str()
             .parse::<u32>()
@@ -242,13 +249,10 @@ impl ClusterMutation {
         customer_access::load_accessible_model(ctx, "model", model)?;
         let store = crate::graphql::get_store(ctx)?;
         let map = store.cluster_map();
-        map.update_cluster(
-            model,
-            id.as_str().parse()?,
-            category.and_then(id_to_i32),
-            qualifier.and_then(id_to_i32),
-            status,
-        )?;
+        map.update_cluster(model, id.as_str().parse()?, category, qualifier, status)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_write("cannot write cluster", "cluster", &e)
+            })?;
         Ok(id)
     }
 }
@@ -288,7 +292,10 @@ impl Cluster {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
-        let Some(res) = map.get_by_id(u32::try_from(self.category)?)? else {
+        let Some(res) = map
+            .get_by_id(u32::try_from(self.category)?)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?
+        else {
             return Err("no such category".into());
         };
         Ok(res.into())
@@ -313,7 +320,10 @@ impl Cluster {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.qualifier_map();
-        let Some(res) = map.get_by_id(u32::try_from(self.qualifier).expect("invalid id"))? else {
+        let Some(res) = map
+            .get_by_id(u32::try_from(self.qualifier).expect("invalid id"))
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?
+        else {
             return Err("no such qualifier".into());
         };
         Ok(res.into())
@@ -325,7 +335,10 @@ impl Cluster {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
-        let Some(res) = map.get_by_id(u32::try_from(self.status).expect("invalid id"))? else {
+        let Some(res) = map
+            .get_by_id(u32::try_from(self.status).expect("invalid id"))
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?
+        else {
             return Err("no such status".into());
         };
         Ok(res.into())
@@ -352,13 +365,16 @@ impl ClusterTotalCount {
     async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
         let store = crate::graphql::get_store(ctx)?;
         let map = training_result::cluster_map(&store, self.previous);
-        Ok(StringNumber(map.count_clusters(
-            self.model_id,
-            self.filter.categories.as_deref(),
-            self.filter.detectors.as_deref(),
-            self.filter.qualifiers.as_deref(),
-            self.filter.statuses.as_deref(),
-        )?))
+        Ok(StringNumber(
+            map.count_clusters(
+                self.model_id,
+                self.filter.categories.as_deref(),
+                self.filter.detectors.as_deref(),
+                self.filter.qualifiers.as_deref(),
+                self.filter.statuses.as_deref(),
+            )
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?,
+        ))
     }
 }
 
@@ -515,17 +531,19 @@ async fn load(
     // size then id for `first`, ascending for `last`. The rows nearest the
     // cursor come first either way; one more than the page tells
     // `page_info` whether another page follows.
-    let mut rows = map.load_clusters(
-        model,
-        filter.categories.as_deref(),
-        filter.detectors.as_deref(),
-        filter.qualifiers.as_deref(),
-        filter.statuses.as_deref(),
-        &after.map(|c| c.0),
-        &before.map(|c| c.0),
-        is_first,
-        usize::MAX,
-    )?;
+    let mut rows = map
+        .load_clusters(
+            model,
+            filter.categories.as_deref(),
+            filter.detectors.as_deref(),
+            filter.qualifiers.as_deref(),
+            filter.statuses.as_deref(),
+            &after.map(|c| c.0),
+            &before.map(|c| c.0),
+            is_first,
+            usize::MAX,
+        )
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
     rows.truncate(limit.saturating_add(1));
     if !is_first {
         rows.reverse();
@@ -593,17 +611,19 @@ fn load_cluster_ids(
     previous: bool,
 ) -> Result<Vec<u32>> {
     let map = training_result::cluster_map(store, previous);
-    let clusters = map.load_clusters(
-        model_id,
-        None,
-        None,
-        None,
-        None,
-        &None,
-        &None,
-        true,
-        usize::MAX,
-    )?;
+    let clusters = map
+        .load_clusters(
+            model_id,
+            None,
+            None,
+            None,
+            None,
+            &None,
+            &None,
+            true,
+            usize::MAX,
+        )
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
 
     let ids: Vec<u32> = clusters
         .into_iter()
@@ -751,6 +771,36 @@ mod tests {
             let (forward, backward) = walk(&schema, model, &filter).await;
             assert_eq!(forward, expected, "{filter}");
             assert_eq!(backward, expected, "{filter}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod empty_update_tests {
+    #[tokio::test]
+    async fn no_effective_cluster_fields_are_refused_before_reading_the_store() {
+        use async_graphql::{EmptySubscription, Request, Schema};
+
+        let schema = Schema::build(
+            super::ClusterQuery,
+            super::ClusterMutation,
+            EmptySubscription,
+        )
+        .finish();
+        for fields in [
+            "",
+            "category: \"invalid\", qualifier: \"invalid\", status: \"invalid\"",
+        ] {
+            let request = Request::new(format!(
+                "mutation {{ updateCluster(model: \"0\", id: \"0\", {fields}) }}"
+            ))
+            .data(crate::graphql::RoleGuard::Role(
+                crate::graphql::Role::SystemAdministrator,
+            ));
+            let response = schema.execute(request).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert_eq!(response.errors[0].message, "no update fields provided");
+            assert!(response.errors[0].extensions.is_none());
         }
     }
 }

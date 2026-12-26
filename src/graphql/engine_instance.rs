@@ -54,9 +54,13 @@ impl EngineInstanceQuery {
     ) -> Result<EngineInstance> {
         let target = eligible_instance(ctx, &node_id, &agent_key)?;
         let store = super::get_store(ctx)?;
-        let state = store.engine_instance_state(&target.instance)?;
+        let state = store.engine_instance_state(&target.instance).map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read engine instance", &e)
+        })?;
         let mut detectors = Vec::new();
-        for (detector_id, status) in store.detector_statuses(&target.instance)? {
+        for (detector_id, status) in store.detector_statuses(&target.instance).map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read engine instance", &e)
+        })? {
             let applied = state
                 .applied
                 .detectors
@@ -164,7 +168,9 @@ impl EngineInstanceMutation {
         let (agent_lookup_key, id) = {
             let target = eligible_instance(ctx, &node_id, &agent_key)?;
             let store = super::get_store(ctx)?;
-            let state = store.engine_instance_state(&target.instance)?;
+            let state = store.engine_instance_state(&target.instance).map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read engine instance", &e)
+            })?;
             if state.stopped {
                 return Err(refusal(
                     RefusalCode::InstanceStopped,

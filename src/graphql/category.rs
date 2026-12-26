@@ -56,7 +56,9 @@ impl CategoryMutation {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
-        let id = map.insert(&name)?;
+        let id = map.insert(&name).map_err(|e| {
+            crate::graphql::store_failure::store_write("cannot write category", "category", &e)
+        })?;
         Ok(ID(id.to_string()))
     }
 
@@ -70,10 +72,15 @@ impl CategoryMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.category_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id)? else {
+        let Some(old) = map.get_by_id(id).map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read category", &e)
+        })?
+        else {
             return Err("no such category".into());
         };
-        map.update(id, &old.name, &name)?;
+        map.update(id, &old.name, &name).map_err(|e| {
+            crate::graphql::store_failure::store_write("cannot write category", "category", &e)
+        })?;
         Ok(ID(id.to_string()))
     }
 }
@@ -112,7 +119,9 @@ impl CategoryTotalCount {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
 
-        Ok(StringNumber(map.count()?))
+        Ok(StringNumber(map.count().map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read category", &e)
+        })?))
     }
 }
 

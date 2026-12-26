@@ -231,7 +231,8 @@ struct IpRange {
 pub fn get_customer_networks(db: &Store, customer_id: u32) -> Result<database::HostNetworkGroup> {
     Ok(db
         .customer_networks_map()
-        .get(customer_id)?
+        .get(customer_id)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read customer", &e))?
         .map_or_default(|set| set.internal_group()))
 }
 

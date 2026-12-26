@@ -109,6 +109,26 @@ pub enum SignatureIngestError {
     Unavailable,
 }
 
+/// A deliberate refusal before committing a manager-mediated mutation.
+///
+/// Backends return this inside `anyhow::Error` so resolvers can preserve
+/// actionable refusals while hiding untyped storage failures.
+#[derive(Debug, thiserror::Error)]
+pub enum BackendMutationRefusal {
+    /// The backend does not implement signature snapshot mutations.
+    #[error("Not supported")]
+    Unsupported,
+    /// The prospective snapshot exceeds the transport's unary budget.
+    #[error("signature snapshot exceeds the unary budget")]
+    SignatureSnapshotTooLarge,
+    /// The backend cannot apply a classification pack.
+    #[error("classification pack apply is unavailable")]
+    PackApplyUnavailable,
+    /// The backend cannot discard a classification pack.
+    #[error("classification pack discard is unavailable")]
+    PackDiscardUnavailable,
+}
+
 /// The origin of an uploaded classification pack.
 pub use review_database::ClassificationPackOrigin as DaiPackOrigin;
 
@@ -681,12 +701,13 @@ pub trait AgentManager: Send + Sync {
     /// Returns an error if the edit is unsupported, fails validation, or
     /// cannot be committed. Signature state and push revision are preserved
     /// on error. Version errors retain their `review_database::SignatureError`
-    /// so the caller can report the existing GraphQL error codes.
+    /// so the caller can report the existing GraphQL error codes. Deliberate
+    /// preflight refusals carry [`BackendMutationRefusal`].
     async fn apply_signature_mutation(
         &self,
         _mutation: SignatureSnapshotMutation<'_>,
     ) -> Result<bool, anyhow::Error> {
-        Err(anyhow!("Not supported"))
+        Err(BackendMutationRefusal::Unsupported.into())
     }
 
     /// Sends the current signature rule sets to the given engine lookup keys.
@@ -749,7 +770,7 @@ pub trait AgentManager: Send + Sync {
         &self,
         _version: review_database::PackVersion,
     ) -> Result<(), anyhow::Error> {
-        Err(anyhow!("classification pack apply is unavailable"))
+        Err(BackendMutationRefusal::PackApplyUnavailable.into())
     }
 
     /// Discards a `Staged` or `Kept` pack.
@@ -761,7 +782,7 @@ pub trait AgentManager: Send + Sync {
         &self,
         _version: review_database::PackVersion,
     ) -> Result<(), anyhow::Error> {
-        Err(anyhow!("classification pack discard is unavailable"))
+        Err(BackendMutationRefusal::PackDiscardUnavailable.into())
     }
 
     /// Returns rules of applied source versions, including disabled sources.

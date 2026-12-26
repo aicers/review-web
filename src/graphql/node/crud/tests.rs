@@ -3207,7 +3207,10 @@ async fn update_node_draft_with_stale_old_reports_entry_changed() {
     let mut stale = stored.clone();
     stale.agents.retain(|a| a.key != "001.piglet");
     let res = update_draft(&schema, id, &stale, &node_draft_input(&stale, true, true)).await;
-    assert_eq!(only_error(&res), "entry changed");
+    assert_eq!(
+        res.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::Value::from("ENTRY_CHANGED"))
+    );
     assert_eq!(stored_node(&schema.store(), id), stored);
 }
 
@@ -3270,7 +3273,10 @@ async fn update_node_draft_with_a_stale_switch_is_refused_as_a_store_mismatch() 
 
         let res = update_draft(&schema, id, &stale, &node_draft_input(&new, true, true)).await;
 
-        assert_eq!(only_error(&res), "old value mismatch");
+        assert_eq!(
+            res.errors[0].extensions.as_ref().unwrap().get("code"),
+            Some(&async_graphql::Value::from("ENTRY_CHANGED"))
+        );
         assert_eq!(stored_node(&schema.store(), id), stored);
     }
 }

@@ -1448,7 +1448,10 @@ fn the_store_refusals_map_to_the_resolver_codes() {
     );
     let bug = EngineDocumentError::DraftWithoutReferences { agent_key: key };
     let internal = map(bug.clone());
-    assert_eq!(internal.message, bug.to_string());
+    assert_eq!(
+        internal.message,
+        crate::graphql::store_failure::STORE_FAILURE
+    );
     assert!(internal.extensions.is_none());
 }
 
@@ -1790,8 +1793,8 @@ async fn a_new_node_or_a_hostname_change_is_refused_for_a_listed_name() {
     f.store().remove_training_definition("def").unwrap();
     let res = f.sys(&insert_node(B, "logs-a.example.com", None)).await;
     let (message, extensions) = single_error(&res);
-    assert!(extensions.get("code").is_none(), "{extensions}");
-    assert!(message.contains("already in use"), "{message}");
+    assert_eq!(extensions["code"], "HOSTNAME_TAKEN");
+    assert!(message.contains("choose another one"), "{message}");
 }
 
 /// What lists the source names in the Apply guard tests: a draft document of

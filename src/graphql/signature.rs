@@ -149,7 +149,8 @@ struct SignatureSourceState {
 
 fn named_version(store: &Store, id: u64) -> Result<SignatureSourceVersion> {
     Ok(store
-        .signature_version(id)?
+        .signature_version(id)
+        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read signature", &e))?
         .ok_or("a signature source names a missing version")?
         .into())
 }
@@ -433,7 +434,8 @@ impl SignatureStatusOverview {
         let date: jiff::civil::Date = date.parse()?;
         let customers = customer_access::users_customers(ctx)?;
         Ok(get_store(ctx)?
-            .signature_truncation_daily(date, customers.as_deref())?
+            .signature_truncation_daily(date, customers.as_deref())
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read signature", &e))?
             .into_iter()
             .map(|row| SignatureTruncationDailySum {
                 detection_model: row.detection_model.into(),
@@ -457,7 +459,9 @@ impl SignatureQuery {
         SOURCES
             .into_iter()
             .map(|source| {
-                let row = store.signature_source(source)?;
+                let row = store.signature_source(source).map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read signature", &e)
+                })?;
                 Ok(SignatureSourceState {
                     source: source.into(),
                     enabled: row.enabled,
@@ -472,7 +476,13 @@ impl SignatureQuery {
                         .map(|id| named_version(&store, id))
                         .collect::<Result<_>>()?,
                     versions: store
-                        .signature_versions_of_source(source)?
+                        .signature_versions_of_source(source)
+                        .map_err(|e| {
+                            crate::graphql::store_failure::store_failure(
+                                "cannot read signature",
+                                &e,
+                            )
+                        })?
                         .into_iter()
                         .rev()
                         .map(Into::into)
@@ -492,7 +502,8 @@ impl SignatureQuery {
         id: ID,
     ) -> Result<Option<SignatureSourceVersion>> {
         Ok(get_store(ctx)?
-            .signature_version(version_id(&id)?)?
+            .signature_version(version_id(&id)?)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read signature", &e))?
             .map(Into::into))
     }
 
@@ -516,7 +527,9 @@ impl SignatureQuery {
             .data::<SharedAgentManager>()?
             .signature_rules(&filter, usize::try_from(offset)?, usize::try_from(limit)?)
             .await?;
-        let overrides = get_store(ctx)?.signature_disabled_rules()?;
+        let overrides = get_store(ctx)?.signature_disabled_rules().map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read signature", &e)
+        })?;
         let disabled: HashSet<_> = overrides
             .iter()
             .map(|(source, id)| (*source, id.as_str()))
@@ -550,9 +563,13 @@ impl SignatureQuery {
         let customers = customer_access::users_customers(ctx)?;
         let store = get_store(ctx)?;
         let mut reports = Vec::new();
-        for (instance, status) in store.signature_statuses()? {
+        for (instance, status) in store.signature_statuses().map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read signature", &e)
+        })? {
             if customers.is_some() {
-                let node = store.node_map().get_by_id(instance.node_id)?;
+                let node = store.node_map().get_by_id(instance.node_id).map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read signature", &e)
+                })?;
                 if !node.is_some_and(|(node, _, _)| {
                     customer_access::can_access_node(customers.as_deref(), &node)
                 }) {
@@ -601,7 +618,12 @@ fn version_id(id: &ID) -> Result<u64> {
     Ok(id.parse()?)
 }
 
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
 fn store_error(error: anyhow::Error) -> async_graphql::Error {
+    if let Some(refused) = error.downcast_ref::<crate::backend::BackendMutationRefusal>() {
+        return async_graphql::Error::new(refused.to_string());
+    }
     match error.downcast_ref::<database::SignatureError>() {
         Some(database::SignatureError::UnknownVersion { version_id }) => {
             async_graphql::Error::new(error.to_string()).extend_with(|_, extensions| {
@@ -619,7 +641,7 @@ fn store_error(error: anyhow::Error) -> async_graphql::Error {
                 );
             })
         }
-        _ => error.into(),
+        _ => crate::graphql::store_failure::store_failure("cannot write signature", &error),
     }
 }
 

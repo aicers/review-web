@@ -56,7 +56,12 @@ impl StatusMutation {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
-        Ok(ID(map.insert(&description)?.to_string()))
+        Ok(ID(map
+            .insert(&description)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_write("cannot write status", "status", &e)
+            })?
+            .to_string()))
     }
 
     /// Updates the given status's description.
@@ -69,10 +74,16 @@ impl StatusMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.status_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id)? else {
+        let Some(old) = map
+            .get_by_id(id)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read status", &e))?
+        else {
             return Err("no such status".into());
         };
-        map.update(id, &old.description, &description)?;
+        map.update(id, &old.description, &description)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_write("cannot write status", "status", &e)
+            })?;
         Ok(ID(id.to_string()))
     }
 }
@@ -109,7 +120,9 @@ impl StatusTotalCount {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
-        Ok(StringNumber(map.count()?))
+        Ok(StringNumber(map.count().map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read status", &e)
+        })?))
     }
 }
 

@@ -67,7 +67,13 @@ impl UserAgentMutation {
                     user_agent,
                     updated_at: jiff::Timestamp::now(),
                 };
-                map.put(&entry)?;
+                map.put(&entry).map_err(|e| {
+                    crate::graphql::store_failure::store_write(
+                        "cannot write trusted user agent",
+                        "trusted user agent",
+                        &e,
+                    )
+                })?;
             }
             get_trusted_user_agent_list(&store)?
         };
@@ -140,7 +146,13 @@ impl UserAgentMutation {
                 user_agent: new,
                 updated_at: jiff::Timestamp::now(),
             };
-            map.update(&old, &new)?;
+            map.update(&old, &new).map_err(|e| {
+                crate::graphql::store_failure::store_write(
+                    "cannot write trusted user agent",
+                    "trusted user agent",
+                    &e,
+                )
+            })?;
             get_trusted_user_agent_list(&store)?
         };
 
@@ -187,10 +199,12 @@ impl TrustedUserAgentTotalCount {
 /// Returns an error if the user agent list database could not be retrieved.
 fn get_trusted_user_agent_list(db: &Store) -> Result<Vec<String>> {
     let map = db.trusted_user_agent_map();
-    Ok(map
-        .iter(Direction::Forward, None)
+    map.iter(Direction::Forward, None)
         .map(|res| res.map(|entry| entry.user_agent))
-        .collect::<Result<Vec<_>, anyhow::Error>>()?)
+        .collect::<Result<Vec<_>, anyhow::Error>>()
+        .map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read trusted user agent", &e)
+        })
 }
 
 async fn load(

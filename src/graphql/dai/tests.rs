@@ -391,6 +391,8 @@ impl Agent {
     ) {
         let networks = store.customer_networks_map().get(self.customer).unwrap();
         let batch = DaiObservationBatch {
+            left_out: 0,
+            left_out_one_device: 0,
             restore_generation: store.dai_restore_generation().unwrap(),
             config_epoch: store.dai_sensor_config_epoch(&self.sensor).unwrap(),
             network_digest: dai_network_digest(networks.as_ref()).unwrap().digest,

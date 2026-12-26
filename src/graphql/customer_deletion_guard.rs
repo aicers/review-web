@@ -192,6 +192,8 @@ fn held_hostname(hostname: &str) -> async_graphql::Error {
 
 /// Maps the store's transactional refusal without exposing its customer or job.
 /// Other store errors pass through unchanged.
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
 pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
     if let Some(refused) = error.downcast_ref::<CustomerDeletionInProgress>() {
         return held_hostname(
@@ -201,7 +203,7 @@ pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
                 .unwrap_or(&refused.sensor),
         );
     }
-    error.into()
+    crate::graphql::store_failure::store_write("cannot write node", "node", &error)
 }
 
 /// Refuses a write of a node of the customers `customer_ids`, or one giving
@@ -841,7 +843,7 @@ mod tests {
         assert!(!refusal.message.contains("123456"));
         assert_eq!(
             node_write_error(anyhow!("unrelated failure")).message,
-            "unrelated failure"
+            crate::graphql::store_failure::STORE_FAILURE
         );
     }
 

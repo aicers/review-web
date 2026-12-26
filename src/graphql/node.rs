@@ -40,7 +40,7 @@ use bincode::Options;
 pub(super) use control::applied_customer_and_hostname;
 #[allow(clippy::module_name_repetitions)]
 pub use crud::agent_lookup_keys_by_customer_id;
-pub(crate) use data_store_endpoint::listed_rows;
+pub(crate) use data_store_endpoint::{listed_rows, read_listed_rows};
 use database::{Indexable, event::Direction};
 #[cfg(test)]
 use external_service::managed_config_digest;
@@ -275,11 +275,15 @@ fn scoped_node_count(ctx: &Context<'_>) -> Result<usize> {
     let map = store.node_map();
 
     match users_customers.as_deref() {
-        None => Ok(map.count()?),
+        None => Ok(map
+            .count()
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read node", &e))?),
         Some(users_customers) => {
             let mut count = 0;
             for entry in map.iter(Direction::Forward, None) {
-                let node = entry.map_err(|_| "invalid value in database")?;
+                let node = entry.map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read node row", &e)
+                })?;
                 if super::customer_access::can_access_node(Some(users_customers), &node) {
                     count += 1;
                 }

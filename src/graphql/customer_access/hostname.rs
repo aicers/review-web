@@ -24,8 +24,9 @@ pub(crate) fn derive_customer_id_from_hostname(
     let map = store.node_map();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry
-            .map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
+        let node = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure("failed to iterate nodes", &e)
+        })?;
         if let Some(profile) = node.profile.as_ref()
             && profile.hostname == hostname
         {
@@ -108,8 +109,9 @@ pub(crate) fn hostname_customer_id_map(store: &Store) -> Result<HashMap<String, 
     let mut hostname_map = HashMap::<String, u32>::new();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry
-            .map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
+        let node = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure("failed to iterate nodes", &e)
+        })?;
         if let Some(profile) = node.profile.as_ref() {
             hostname_map.insert(profile.hostname.clone(), profile.customer_id);
         }

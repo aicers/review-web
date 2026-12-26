@@ -75,8 +75,9 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
     let map = store.node_map();
     let mut names = HashSet::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry
-            .map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
+        let node = entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure("failed to iterate nodes", &e)
+        })?;
         if node
             .profile
             .as_ref()
@@ -97,7 +98,9 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
 pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
     let map = store.node_map();
     let nodes = map.iter(Direction::Forward, None).map(|entry| {
-        entry.map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))
+        entry.map_err(|e| {
+            crate::graphql::store_failure::store_failure("failed to iterate nodes", &e)
+        })
     });
     sensor_names_of_customer(nodes, customer_id)
 }

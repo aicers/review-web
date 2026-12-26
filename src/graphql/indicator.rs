@@ -22,7 +22,10 @@ impl IndicatorQuery {
     async fn indicator(&self, ctx: &Context<'_>, name: String) -> Result<Option<ModelIndicator>> {
         let users_customers = users_customers(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        let Some(indicator) = store.model_indicator_map().get(&name)? else {
+        let Some(indicator) = store.model_indicator_map().get(&name).map_err(|e| {
+            crate::graphql::store_failure::store_failure("cannot read indicator", &e)
+        })?
+        else {
             return Ok(None);
         };
         if is_visible(&store, users_customers.as_deref(), &indicator)? {
@@ -49,7 +52,9 @@ impl IndicatorQuery {
         let map = store.model_indicator_map();
         let mut indicators = Vec::new();
         for res in map.iter(database::event::Direction::Forward, None) {
-            let indicator = res?;
+            let indicator = res.map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read indicator", &e)
+            })?;
             if is_visible(&store, users_customers.as_deref(), &indicator)? {
                 indicators.push(indicator.into());
             }
@@ -66,10 +71,17 @@ fn is_visible(
     users_customers: Option<&[u32]>,
     indicator: &database::ModelIndicator,
 ) -> Result<bool> {
-    Ok(match store.model_map().get_by_id(indicator.model_id)? {
-        Some(model) => is_member(users_customers, model.customer_id),
-        None => users_customers.is_none(),
-    })
+    Ok(
+        match store
+            .model_map()
+            .get_by_id(indicator.model_id)
+            .map_err(|e| {
+                crate::graphql::store_failure::store_failure("cannot read indicator", &e)
+            })? {
+            Some(model) => is_member(users_customers, model.customer_id),
+            None => users_customers.is_none(),
+        },
+    )
 }
 
 #[derive(Default)]
@@ -94,7 +106,12 @@ impl IndicatorMutation {
         let indicator = database::ModelIndicator::new(&name, &dbfile)?;
         let _lock = lock_engine_config(ctx).await?;
         let store = super::get_store(ctx)?;
-        let result = if store.model_indicator_map().get(&name)?.is_some() {
+        let result = if store
+            .model_indicator_map()
+            .get(&name)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read indicator", &e))?
+            .is_some()
+        {
             store.update_model_indicator(indicator)
         } else {
             store.insert_model_indicator(indicator)
@@ -151,9 +168,11 @@ impl IndicatorMutation {
 /// `INDICATOR_IN_USE` names what holds the indicator: a detector with
 /// `detectorId` (an integer), `nodeId` and `agentKey`, or a training
 /// definition with `definition`.
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
 fn indicator_refusal(error: anyhow::Error) -> async_graphql::Error {
     let Some(training_error) = error.downcast_ref::<TrainingError>() else {
-        return error.into();
+        return crate::graphql::store_failure::store_failure("cannot write indicator", &error);
     };
     let message = training_error.to_string();
     match training_error {
@@ -185,7 +204,7 @@ fn indicator_refusal(error: anyhow::Error) -> async_graphql::Error {
         TrainingError::IndicatorNotFound { indicator } => {
             refusal(RefusalCode::NotFound, message, "name", indicator.as_str())
         }
-        _ => error.into(),
+        _ => crate::graphql::store_failure::store_failure("cannot write indicator", &error),
     }
 }
 

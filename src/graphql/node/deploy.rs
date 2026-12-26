@@ -656,7 +656,8 @@ fn decode_secrets(target: &str, inputs: Option<SecretFilesInput>) -> Result<Vec<
 fn managed_node(ctx: &Context<'_>, host: &str) -> Result<Option<review_database::Node>> {
     let store = get_store(ctx)?;
     for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry?;
+        let node = entry
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read deploy", &e))?;
         if node.profile.as_ref().is_some_and(|p| p.hostname == host) {
             return Ok(Some(node));
         }
@@ -694,7 +695,10 @@ fn check_managed_install(ctx: &Context<'_>, host: &str, kind: ExternalServiceKin
     check_draft(row)?;
     if kind == ExternalServiceKind::Siro {
         for entry in get_store(ctx)?.node_map().iter(Direction::Forward, None) {
-            if entry?
+            if entry
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read deploy", &e)
+                })?
                 .external_services
                 .iter()
                 .any(|r| r.kind == kind && r.instance.is_some())
@@ -1050,7 +1054,10 @@ impl DeployMutation {
         let repeated = kind.is_some()
             && get_store(ctx)?
                 .operation_attempt_map()
-                .get(&request_key)?
+                .get(&request_key)
+                .map_err(|e| {
+                    crate::graphql::store_failure::store_failure("cannot read deploy", &e)
+                })?
                 .is_some();
         if let Some(kind) = kind.filter(|_| !repeated) {
             check_managed_install(ctx, &host, kind)?;
@@ -1309,7 +1316,10 @@ impl DeployMutation {
                 "secrets-only apply requires secret files",
             ));
         }
-        let attempt = get_store(ctx)?.operation_attempt_map().get(&request_key)?;
+        let attempt = get_store(ctx)?
+            .operation_attempt_map()
+            .get(&request_key)
+            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read deploy", &e))?;
         let instance = if let Some(attempt) = attempt {
             attempt.instance.unwrap_or(0)
         } else {

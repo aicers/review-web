@@ -1,4 +1,4 @@
-//! The refusal codes of the Unsupervised Engine model and training surface.
+//! The refusal codes of shared entries and the model and training surface.
 //!
 //! A refusal is an `async_graphql::Error` whose `extensions.code` names one
 //! [`RefusalCode`], with the extensions `field` (the offending key, as a
@@ -7,7 +7,7 @@
 
 use async_graphql::ErrorExtensions;
 
-/// The closed list of refusal codes the model and training resolvers return.
+/// The closed list of refusal codes shared entries, models and training return.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RefusalCode {
     /// An address override by someone other than a System Administrator.
@@ -32,6 +32,10 @@ pub(crate) enum RefusalCode {
     DuplicateEntry,
     /// The instance received the request and refused it.
     EngineRefused,
+    /// A shared entry changed since it was read.
+    EntryChanged,
+    /// Another node already has the requested hostname.
+    HostnameTaken,
     /// An event or log kind the method, or the definition's clustering model
     /// type, does not take.
     EventKindNotAllowed,
@@ -72,11 +76,11 @@ pub(crate) enum RefusalCode {
     /// A document naming a model that does not exist or belongs to another
     /// instance.
     ModelNotOfInstance,
-    /// A name the model-name rule refuses.
+    /// An empty shared-entry name or a name the model-name rule refuses.
     NameInvalid,
-    /// A definition or clone name already used by a model or a definition.
+    /// A shared-entry, definition or clone name already in use.
     NameTaken,
-    /// No such model, definition, run or indicator.
+    /// No such shared entry, model, definition, run or indicator.
     NotFound,
     /// Another run active on the instance or the definition, a definition
     /// edit during a run, or a clone's source retrained while the clone was
@@ -115,6 +119,8 @@ impl RefusalCode {
             Self::DetectorNotFound => "DETECTOR_NOT_FOUND",
             Self::DuplicateEntry => "DUPLICATE_ENTRY",
             Self::EngineRefused => "ENGINE_REFUSED",
+            Self::EntryChanged => "ENTRY_CHANGED",
+            Self::HostnameTaken => "HOSTNAME_TAKEN",
             Self::EventKindNotAllowed => "EVENT_KIND_NOT_ALLOWED",
             Self::FieldFixed => "FIELD_FIXED",
             Self::FieldNotAllowed => "FIELD_NOT_ALLOWED",
