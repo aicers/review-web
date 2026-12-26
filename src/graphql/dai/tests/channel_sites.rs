@@ -96,6 +96,19 @@ async fn channel_lists_default_site_and_transfers_work_with_dai_off() {
         &update(&default, &format!("channels: [{untagged}]")),
     )
     .await;
+    let expected = json!([{"sensor": a, "inputPort": "port", "channelVlan": null}]);
+    for fields in ["", "channels: null"] {
+        let result = data(&schema, &update(&default, fields)).await;
+        assert_eq!(result["updateDaiSite"]["channels"], expected);
+        assert_eq!(result["updateDaiSite"]["sensors"], json!([b]));
+    }
+    let cleared = data(&schema, &update(&default, "channels: []")).await;
+    assert_eq!(cleared["updateDaiSite"]["channels"], json!([]));
+    data(
+        &schema,
+        &update(&default, &format!("channels: [{untagged}]")),
+    )
+    .await;
     let south = site_token(&data(&schema, &create("South", &[&b], "null")).await);
     // One write takes a sensor and channels from both a named and default site.
     data(
@@ -323,6 +336,130 @@ async fn checks_report_following_count_changing_and_blocking_policies_without_wr
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Compares each policy effect with the subsequent write for both kinds of existing site.
+async fn checks_of_named_and_default_sites_match_the_write_and_order_policies_by_id() {
+    for use_default in [false, true] {
+        let schema = TestSchema::new().await;
+        let a = sensor(&schema.store(), "a.example.com", CUSTOMER);
+        let b = sensor(&schema.store(), "b.example.com", CUSTOMER);
+        let c = sensor(&schema.store(), "c.example.com", CUSTOMER);
+        insert_internal_network(&schema.store(), CUSTOMER);
+        data(&schema, &create("South", &[&a, &b, &c], "[]")).await;
+        let moved = format!(
+            "[{}, {}]",
+            channel(&a, "port", None),
+            channel(&c, "port", None)
+        );
+        let channels = format!(
+            "[{}, {}, {}, {}]",
+            channel(&a, "port", None),
+            channel(&b, "port", None),
+            channel(&c, "port", None),
+            channel(&c, "retained", None)
+        );
+        let north = site_token(&data(&schema, &create("North", &[], &channels)).await);
+        let target = if use_default {
+            default_site(&schema.store(), CUSTOMER)
+        } else {
+            site_token(&data(&schema, &create("West", &[], "[]")).await)
+        };
+        let mut ids = Vec::new();
+        // Names deliberately disagree with creation/id order.
+        for (name, sensors) in [
+            ("z-follow", vec![a.as_str()]),
+            ("a-follow", vec![a.as_str()]),
+            ("blocking", vec![a.as_str(), b.as_str()]),
+            ("changing", vec![c.as_str()]),
+        ] {
+            let mutation = format!(
+                r#"mutation {{ insertTimeSeriesGenerationPolicy(customerId: "{CUSTOMER}", name: {name:?}, rawEventKind: CONN, measure: COUNT, groupByUnit: IP, counterpartScope: ANY, slotSize: FIFTEEN_MINUTES, windowSize: ONE_DAY, utcOffset: 0, site: {north:?}, sensors: {sensors:?}) }}"#
+            );
+            let id: u32 = data(&schema, &mutation).await["insertTimeSeriesGenerationPolicy"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            ids.push(id);
+        }
+        let fields = if use_default {
+            format!("channels: {moved}")
+        } else {
+            format!("name: \"West\", sensors: [], channels: {moved}")
+        };
+        let query = check(&format!("token: {target:?}, {fields}"));
+        let snapshot = || {
+            let store = schema.store();
+            ids.iter()
+                .map(|id| {
+                    store
+                        .time_series_generation_policy_map()
+                        .get_by_id(*id)
+                        .unwrap()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let before_sites = schema.store().dai_sites(CUSTOMER).unwrap();
+        let before_policies = snapshot();
+        let before_epoch = schema.store().dai_sensor_config_epoch(&a).unwrap();
+        let expected = json!({
+            "following": [
+                {"id": ids[0].to_string(), "name": "z-follow", "site": target},
+                {"id": ids[1].to_string(), "name": "a-follow", "site": target}
+            ],
+            "blocking": [{"id": ids[2].to_string(), "name": "blocking"}],
+            "countChanging": [{"id": ids[3].to_string(), "name": "changing"}]
+        });
+        assert_eq!(data(&schema, &query).await["daiSiteChangeCheck"], expected);
+        assert_eq!(
+            schema.store().dai_sensor_config_epoch(&a).unwrap(),
+            before_epoch
+        );
+        let error = refused(&schema, &update(&target, &fields)).await;
+        assert_eq!(code(&error).as_deref(), Some("SITE_CHANGE_BREAKS_POLICY"));
+        assert_eq!(extension(&error, "policies"), expected["blocking"]);
+        assert_eq!(schema.store().dai_sites(CUSTOMER).unwrap(), before_sites);
+        assert_eq!(snapshot(), before_policies);
+        data(
+            &schema,
+            &format!(
+                r#"mutation {{ removeTimeSeriesGenerationPolicies(ids: ["{}"]) }}"#,
+                ids[2]
+            ),
+        )
+        .await;
+        let checked = data(&schema, &query).await;
+        assert_eq!(
+            checked["daiSiteChangeCheck"]["following"],
+            expected["following"]
+        );
+        assert_eq!(
+            checked["daiSiteChangeCheck"]["countChanging"],
+            expected["countChanging"]
+        );
+        assert_eq!(checked["daiSiteChangeCheck"]["blocking"], json!([]));
+        data(&schema, &update(&target, &fields)).await;
+        for id in &ids[..2] {
+            let policy = schema
+                .store()
+                .time_series_generation_policy_map()
+                .get_by_id(*id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(policy.site, target);
+            assert_eq!(policy.site_history.last().unwrap().site, target);
+        }
+        let changing = schema
+            .store()
+            .time_series_generation_policy_map()
+            .get_by_id(ids[3])
+            .unwrap()
+            .unwrap();
+        assert_eq!(changing, before_policies[3]);
+    }
+}
+
+#[tokio::test]
 async fn channel_resolution_keeps_sites_separate_with_dai_on_and_off() {
     let schema = TestSchema::new().await;
     let a = sensor(&schema.store(), "a.example.com", CUSTOMER);
@@ -404,6 +541,153 @@ async fn channel_resolution_keeps_sites_separate_with_dai_on_and_off() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn resolve_selector_combinations_treat_null_and_empty_lists_as_absent() {
+    let schema = TestSchema::new().await;
+    let a = sensor(&schema.store(), "a.example.com", CUSTOMER);
+    insert_internal_network(&schema.store(), CUSTOMER);
+    let tagged = channel(&a, "port", Some(20));
+    let north = site_token(&data(&schema, &create("North", &[], &format!("[{tagged}]"))).await);
+    let now = wall_clock() + 2 * SLOT;
+    let mut items = Vec::new();
+    let mut expected = Vec::new();
+    for site in [
+        String::new(),
+        "site: null".to_string(),
+        format!("site: {north:?}"),
+    ] {
+        for sensors in [
+            String::new(),
+            "sensors: null".to_string(),
+            "sensors: []".to_string(),
+            format!("sensors: [{a:?}]"),
+        ] {
+            for channels in [
+                String::new(),
+                "channels: null".to_string(),
+                "channels: []".to_string(),
+                format!("channels: [{tagged}]"),
+            ] {
+                let has_site = site.contains(&north);
+                let has_sensors = sensors.contains(&a);
+                let has_channels = channels.contains(&a);
+                let count =
+                    usize::from(has_site) + usize::from(has_sensors) + usize::from(has_channels);
+                let code = if count > 1 {
+                    Some("SITE_AND_SENSORS")
+                } else if has_sensors {
+                    Some("SITE_AMBIGUOUS")
+                } else if count == 0 {
+                    Some("SITE_REQUIRED")
+                } else {
+                    None
+                };
+                items.push(format!(
+                    r#"{{ ip: "10.0.0.1", at: "{}", {site}, {sensors}, {channels} }}"#,
+                    rfc3339(now)
+                ));
+                expected.push(code);
+            }
+        }
+    }
+    for enabled in [true, false] {
+        super::resolve::set_enabled(&schema.store(), enabled);
+        let value = data_at(
+            &schema,
+            &super::resolve::resolve(CUSTOMER, &items, false),
+            now,
+        )
+        .await;
+        let answers = value["daiResolve"].as_array().unwrap();
+        assert_eq!(answers.len(), items.len());
+        for ((answer, code), item) in answers.iter().zip(&expected).zip(&items) {
+            if let Some(code) = code {
+                assert_eq!(answer["code"], *code, "DAI {enabled}, {item}: {answer}");
+            } else {
+                assert_eq!(answer["site"], north, "DAI {enabled}, {item}: {answer}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn channel_resolution_uses_history_for_points_and_windows() {
+    let schema = TestSchema::new().await;
+    let a = sensor(&schema.store(), "a.example.com", CUSTOMER);
+    insert_internal_network(&schema.store(), CUSTOMER);
+    let tagged = channel(&a, "port", Some(20));
+    let untagged = channel(&a, "port", None);
+    let before = wall_clock() - SLOT;
+    let north = site_token(
+        &data(
+            &schema,
+            &create("North", &[], &format!("[{tagged}, {untagged}]")),
+        )
+        .await,
+    );
+    let default = default_site(&schema.store(), CUSTOMER);
+    let after = wall_clock() + 2 * SLOT;
+    let point = |channels: &str, time| {
+        format!(
+            r#"{{ ip: "10.0.0.1", at: "{}", channels: {channels} }}"#,
+            rfc3339(time)
+        )
+    };
+    let listed = format!("[{tagged}, {untagged}]");
+    let items = [
+        point(&listed, before),
+        point(&listed, after),
+        format!(
+            r#"{{ ip: "10.0.0.1", from: "{}", to: "{}", channels: {listed} }}"#,
+            rfc3339(before),
+            rfc3339(after)
+        ),
+        format!(
+            r#"{{ ip: "10.0.0.1", from: "{}", to: "{}", channels: {listed} }}"#,
+            rfc3339(after),
+            rfc3339(after + SLOT)
+        ),
+        point(&format!("[{}]", channel(&a, "unlisted", None)), after),
+    ];
+    for enabled in [true, false] {
+        super::resolve::set_enabled(&schema.store(), enabled);
+        let value = data_at(
+            &schema,
+            &super::resolve::resolve(CUSTOMER, &items, false),
+            after + SLOT,
+        )
+        .await;
+        let answers = value["daiResolve"].as_array().unwrap();
+        assert_eq!(answers[0]["site"], default);
+        assert_eq!(answers[1]["site"], north);
+        assert_eq!(answers[2]["code"], "SITE_AMBIGUOUS");
+        assert_eq!(answers[3]["site"], north);
+        assert_eq!(answers[4]["site"], default);
+    }
+}
+
+#[tokio::test]
+async fn removal_waits_for_a_channels_assignment_to_leave_the_site() {
+    let schema = TestSchema::new().await;
+    let a = sensor(&schema.store(), "a.example.com", CUSTOMER);
+    let tagged = channel(&a, "port", Some(20));
+    let north = site_token(&data(&schema, &create("North", &[], &format!("[{tagged}]"))).await);
+    let schema = super::after(schema, 2 * SLOT).await;
+    data(
+        &schema,
+        &update(&north, "name: \"North\", sensors: [], channels: []"),
+    )
+    .await;
+    let before = schema.store().dai_sites(CUSTOMER).unwrap();
+    let remove =
+        format!(r#"mutation {{ removeDaiSite(customerId: "{CUSTOMER}", token: {north:?}) }}"#);
+    let error = refused(&schema, &remove).await;
+    assert!(error.message.contains("still assigned"), "{error:?}");
+    assert_eq!(schema.store().dai_sites(CUSTOMER).unwrap(), before);
+    let schema = super::after(schema, 2 * SLOT).await;
+    assert_eq!(data(&schema, &remove).await["removeDaiSite"], north);
 }
 
 #[tokio::test]
