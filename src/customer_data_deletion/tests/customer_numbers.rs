@@ -7,21 +7,17 @@ use crate::graphql::store_failure::test_support::assert_store_failure;
 const NUMBERS_QUERY: &str = "{ customerNumbers { highest withData } }";
 /// A value no table decodes.
 const UNDECODABLE: [u8; 1] = [0xff];
-/// The names in review-database of the tables the query reads, with what the
-/// log calls their rows.
-const TABLES: [(&str, &str); 9] = [
-    ("nodes", "nodes with their agents and external services"),
-    (
-        "time series generation policy",
-        "time series generation policies",
-    ),
-    ("models", "models"),
-    ("training definitions", "training definitions"),
-    ("senta endpoint customers", "endpoint customers"),
-    ("senta endpoints", "endpoints"),
-    ("customer data deletion jobs", "customer data deletion jobs"),
-    ("customer networks", "customer networks"),
-    ("network lists", "exclusion lists and watchlists"),
+/// The names in review-database of the tables the query reads.
+const TABLES: [&str; 9] = [
+    "nodes",
+    "time series generation policy",
+    "models",
+    "training definitions",
+    "senta endpoint customers",
+    "senta endpoints",
+    "customer data deletion jobs",
+    "customer networks",
+    "network lists",
 ];
 
 type RawDb = OptimisticTransactionDB<SingleThreaded>;
@@ -327,7 +323,7 @@ async fn an_unreadable_row_of_any_table_fails_the_query() {
     ) {
         return;
     }
-    for (table, rows) in TABLES {
+    for table in TABLES {
         let test_store = TestStore::new();
         {
             let store = read_store(&test_store.store).unwrap();
@@ -372,10 +368,12 @@ async fn an_unreadable_row_of_any_table_fails_the_query() {
         assert_store_failure(
             &response.errors,
             &events,
-            &format!("cannot read the customer numbers: reading the {rows}"),
+            "cannot read the customer numbers",
         );
-        // The log names no data of a customer, such as an endpoint's ID.
+        // The log names the table and no data of a customer other than its
+        // number, such as an endpoint's ID.
         let logged = events.rendered();
+        assert!(logged.contains(table), "{table}: {logged}");
         for private in ["example", "0000-", "series-", "192.0.2", "office"] {
             assert!(!logged.contains(private), "{table}: {logged}");
         }
@@ -383,66 +381,89 @@ async fn an_unreadable_row_of_any_table_fails_the_query() {
 }
 
 #[tokio::test]
-async fn agents_and_external_services_missing_from_a_node_do_not_matter() {
-    let test_store = TestStore::new();
-    put_active_node(&test_store, 9, "a.example");
-    assert_eq!(numbers(&test_store).await, answer(9, &[9]));
-
-    let test_store = edited(test_store, |db| {
-        for table in ["agents", "external services"] {
-            let family = db.cf_handle(table).unwrap();
-            let keys: Vec<_> = db
-                .iterator_cf(family, rocksdb::IteratorMode::Start)
-                .map(|row| row.unwrap().0)
-                .collect();
-            assert!(!keys.is_empty(), "{table} has no row");
-            for key in keys {
-                db.delete_cf(family, key).unwrap();
-            }
-        }
-    });
-    assert_eq!(numbers(&test_store).await, answer(9, &[9]));
-}
-
-/// The store reads a node together with its agents and external services, so
-/// the query cannot answer without them, although it takes no number of them.
-#[tokio::test]
-async fn an_unreadable_agent_or_external_service_of_a_node_fails_the_query() {
-    if CapturedEvents::run_isolated(
-        module_path!(),
-        "an_unreadable_agent_or_external_service_of_a_node_fails_the_query",
-    ) {
-        return;
-    }
-    for table in ["agents", "external services"] {
+async fn missing_or_unreadable_agents_and_external_services_of_a_node_do_not_matter() {
+    for unreadable in [false, true] {
         let test_store = TestStore::new();
         put_active_node(&test_store, 9, "a.example");
         assert_eq!(numbers(&test_store).await, answer(9, &[9]));
 
         let test_store = edited(test_store, |db| {
-            let family = db.cf_handle(table).unwrap();
-            let (key, _) = db
-                .iterator_cf(family, rocksdb::IteratorMode::End)
-                .next()
-                .unwrap()
-                .unwrap();
-            db.put_cf(family, key, UNDECODABLE).unwrap();
+            for table in ["agents", "external services"] {
+                let family = db.cf_handle(table).unwrap();
+                let keys: Vec<_> = db
+                    .iterator_cf(family, rocksdb::IteratorMode::Start)
+                    .map(|row| row.unwrap().0)
+                    .collect();
+                assert!(!keys.is_empty(), "{table} has no row");
+                for key in keys {
+                    if unreadable {
+                        db.put_cf(family, key, UNDECODABLE).unwrap();
+                    } else {
+                        db.delete_cf(family, key).unwrap();
+                    }
+                }
+            }
         });
-        let (events, _guard) = CapturedEvents::start();
-        let response = result_schema(&test_store)
-            .execute(admin_request(NUMBERS_QUERY))
-            .await;
-        assert_store_failure(
-            &response.errors,
-            &events,
-            "cannot read the customer numbers: \
-             reading the nodes with their agents and external services",
+        assert_eq!(numbers(&test_store).await, answer(9, &[9]));
+    }
+}
+
+/// At every moment of the writes, the last customer added holds data, and at
+/// most one other does. An answer joined from two moments can miss both.
+#[tokio::test]
+async fn both_fields_describe_one_moment_of_concurrent_writes() {
+    const LAST: u32 = 300;
+
+    let test_store = TestStore::new();
+    Place::Policy.put(&test_store, 1);
+    let store = Arc::clone(&test_store.store);
+    let writer = std::thread::spawn(move || {
+        // The customers' data is in the table of the nodes and in that of the
+        // policies in turn.
+        let mut node_id = None;
+        for customer_id in 2..=LAST {
+            let store = read_store(&store).unwrap();
+            let name = format!("customer-{customer_id}");
+            if customer_id % 2 == 0 {
+                put_node(&store, &name, Some(customer_id), None);
+                node_id = store
+                    .node_map()
+                    .iter(Direction::Forward, None)
+                    .last()
+                    .map(|node| node.unwrap().id);
+                store
+                    .time_series_generation_policy_map()
+                    .remove_customer_policies(customer_id - 1)
+                    .unwrap();
+            } else {
+                put_policy(&store, &name, customer_id, "piglet.a.example");
+                store.node_map().remove(node_id.take().unwrap()).unwrap();
+            }
+        }
+    });
+    let mut lowest = 1;
+    loop {
+        let done = writer.is_finished();
+        let (highest, with_data) = numbers(&test_store).await;
+        let with_data: Vec<u32> = with_data.iter().map(|id| id.parse().unwrap()).collect();
+        assert_eq!(
+            highest,
+            with_data.last().map(ToString::to_string),
+            "{with_data:?}"
         );
-        let logged = events.rendered();
-        for private in ["example", "piglet", "hog", "giganto"] {
-            assert!(!logged.contains(private), "{table}: {logged}");
+        let consistent = match with_data.as_slice() {
+            [only] => *only >= lowest,
+            [before, added] => *before >= lowest && *added == *before + 1,
+            _ => false,
+        };
+        assert!(consistent, "{with_data:?} after {lowest}");
+        lowest = with_data.first().copied().unwrap();
+        if done {
+            break;
         }
     }
+    writer.join().unwrap();
+    assert_eq!(numbers(&test_store).await, answer(LAST, &[LAST]));
 }
 
 #[test]
