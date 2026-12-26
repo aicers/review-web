@@ -24,7 +24,7 @@ use crate::graphql::event::EndpointRole;
 use crate::graphql::filter::RawEventKind;
 use crate::graphql::query_with_constraints;
 use crate::graphql::store_failure::store_failure;
-use crate::graphql::time_series_type::{TimeSeriesTypeRef, TimeSeriesTypeRefInput};
+use crate::graphql::time_series_type::{TimeSeriesTypeRef, TimeSeriesTypeRefInput, offered_types};
 use crate::graphql::timestamp::Timestamp;
 use crate::graphql::training::resolve_generator;
 
@@ -1119,8 +1119,8 @@ impl TimeSeriesGenerationPolicyMutation {
         customer_deletion_guard::check_customers(&store, [customer_id])?;
         check_sensor_names(&store, &sensors, customer_id)?;
         let StringNumber(version) = time_series_type.version;
-        let Some(catalog) = review_database::time_series_type(&time_series_type.id)
-            .filter(|catalog| catalog.version == version)
+        let Some(catalog) = offered_types()
+            .find(|catalog| catalog.id == time_series_type.id && catalog.version == version)
         else {
             return Err(format!(
                 "no time-series type {:?} at version {version}",
@@ -2181,6 +2181,18 @@ mod tests {
         assert_eq!(
             error_message(&res),
             r#"no time-series type "server_daily_tls" at version 2"#
+        );
+        // A type that splits by customer network is not offered.
+        let by_network = "network_daily_tls_destination";
+        assert!(review_database::time_series_type(by_network).is_some());
+        let res = schema
+            .execute_as_system_admin(
+                &from_type_mutation(1, "x", 1, &[&sensor]).replace("server_daily_tls", by_network),
+            )
+            .await;
+        assert_eq!(
+            error_message(&res),
+            r#"no time-series type "network_daily_tls_destination" at version 1"#
         );
 
         let res = schema

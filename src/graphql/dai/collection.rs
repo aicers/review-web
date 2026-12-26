@@ -1,5 +1,5 @@
-//! The collection status of device identification and the candidate
-//! unregistered ranges.
+//! The collection status of device identification, the last receipts of each
+//! sensor and the candidate unregistered ranges.
 
 use async_graphql::{Context, Enum, Object, Result, SimpleObject, StringNumber, types::ID};
 use ipnet::IpNet;
@@ -43,9 +43,35 @@ impl DaiCollectionQuery {
         Ok(DaiCollection { inner })
     }
 
+    /// When each of the customer's current sensors last stored an observation of
+    /// each kind for this customer, ordered by sensor name and then by kind.
+    ///
+    /// A sensor and kind without a receipt has no entry. Only receipts for this
+    /// customer count, so a sensor that moved from another customer has none
+    /// until it sends again. It answers whether or not device identification is
+    /// on, and does not tell whether a receipt was to be expected.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn dai_sensor_kind_receipts(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+    ) -> Result<Vec<DaiSensorKindReceipt>> {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        let store = crate::graphql::get_store(ctx)?;
+        Ok(store
+            .dai_sensor_kind_receipts(customer_id)
+            .map_err(dai_refusal)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
     /// The customer's candidate unregistered ranges now, the ignored ones left
-    /// out: ranges that sensors saw or endpoints reported addresses of, but
-    /// that are not in the customer's networks.
+    /// out: ranges that sensors saw or endpoints reported addresses of, or that
+    /// routers advertised, but that are not in the customer's networks.
     ///
     /// A range is a candidate if one kind of evidence alone has it on at least
     /// 3 of the last 14 complete UTC dates, the window. The fields of a
@@ -55,6 +81,9 @@ impl DaiCollectionQuery {
     /// A range of public addresses can be a candidate, but only from
     /// `ROUTER_ADVERTISEMENT`, `DC_LOG` or `HOST_STATE`. While device identification
     /// is off, only `SENSOR` and `ROUTER_ADVERTISEMENT` count.
+    ///
+    /// An advertised range may belong to an internet provider, so it should be
+    /// checked before it is registered.
     ///
     /// A candidate is accepted by adding it to the customer's networks with
     /// `replaceCustomerNetworks`.
@@ -227,7 +256,9 @@ impl DaiCollection {
         daily(&self.inner.not_applied)
     }
 
-    /// The devices not created because of the ARP device creation cap, per UTC date.
+    /// The devices not created because a site reached its hourly cap on devices
+    /// created from MACs that sensors saw, by ARP or by neighbor discovery, per
+    /// UTC date.
     async fn arp_device_cap_exceeded(&self) -> Result<Vec<DaiDateCount>> {
         daily(&self.inner.arp_device_cap_exceeded)
     }
@@ -303,7 +334,9 @@ impl DaiSiteCollectionEntry<'_> {
         &self.inner.site
     }
 
-    /// The latest receipt of each of DHCP, Kerberos and NTLM, in that order.
+    /// The latest receipt of each of DHCP, Kerberos and NTLM, and of each of
+    /// ARP, RADIUS and `DHCPv6` the customer has on, in that order. For every
+    /// kind and sensor, see `daiSensorKindReceipts`.
     async fn receipts(&self) -> Vec<DaiReceiptEntry<'_>> {
         self.inner
             .receipts
@@ -339,6 +372,25 @@ struct DaiSensorKind {
     kind: DaiObservationKind,
 }
 
+/// When a sensor last stored an observation of a kind for the customer.
+#[derive(SimpleObject)]
+struct DaiSensorKindReceipt {
+    sensor: String,
+    kind: DaiObservationKind,
+    /// The time the observations were stored.
+    time: Timestamp,
+}
+
+impl From<review_database::DaiSensorKindReceipt> for DaiSensorKindReceipt {
+    fn from(inner: review_database::DaiSensorKindReceipt) -> Self {
+        Self {
+            sensor: inner.sensor,
+            kind: inner.kind.into(),
+            time: timestamp(inner.time),
+        }
+    }
+}
+
 /// The latest receipt of a kind's observations at a site.
 struct DaiReceiptEntry<'a> {
     inner: &'a DaiKindReceipt,
@@ -351,7 +403,9 @@ impl DaiReceiptEntry<'_> {
     }
 
     /// The latest time a send carrying observations of the kind finished for
-    /// one of the site's sensors; null if none ever did.
+    /// one of the site's sensors; null if none ever did. Only receipts for this
+    /// customer count, so a sensor that moved from another customer has none
+    /// until it sends again.
     async fn time(&self) -> Option<Timestamp> {
         self.inner.time.map(timestamp)
     }
@@ -379,7 +433,7 @@ impl DaiSensorCollectionEntry<'_> {
         self.inner.site.as_deref()
     }
 
-    /// The time of the last record received from the sensor.
+    /// The time of the last record received from the sensor for this customer.
     async fn last_record_time(&self) -> Option<Timestamp> {
         self.inner.last_record_time.map(timestamp)
     }
@@ -455,6 +509,8 @@ enum DaiRangeEvidence {
     Logon,
     /// A server's own addresses.
     HostState,
+    /// Prefixes that routers advertised in IPv6 router advertisements a sensor
+    /// saw, public ones included. Its `count` is of (sensor, date) values.
     RouterAdvertisement,
 }
 
@@ -485,6 +541,8 @@ impl DaiRangeCandidateEntry {
 
     /// The largest number of distinct addresses in the range on one date of the
     /// window, of one sensor or of one kind of host evidence.
+    /// `ROUTER_ADVERTISEMENT` is left out, so it is 0 for a range with no other
+    /// evidence.
     async fn seen_addrs(&self) -> StringNumber<u64> {
         StringNumber(self.inner.seen_addrs)
     }
@@ -492,6 +550,12 @@ impl DaiRangeCandidateEntry {
     /// Whether `seenAddrs` is a lower bound.
     async fn seen_addrs_at_least(&self) -> bool {
         self.inner.seen_addrs_at_least
+    }
+
+    /// The largest number of routers one sensor saw advertise the range on one
+    /// date of the window; 0 without `ROUTER_ADVERTISEMENT`.
+    async fn router_count(&self) -> StringNumber<u64> {
+        StringNumber(self.inner.router_count)
     }
 
     /// How much evidence of each kind the range has: always the five kinds, in

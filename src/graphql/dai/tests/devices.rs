@@ -244,7 +244,7 @@ fn ip_devices(filter: &str, page: &str) -> String {
 }
 
 /// Returns the nodes of the connection `name` of `value`.
-fn nodes<'a>(value: &'a Value, name: &str) -> Vec<&'a Value> {
+pub(super) fn nodes<'a>(value: &'a Value, name: &str) -> Vec<&'a Value> {
     value[name]["edges"]
         .as_array()
         .unwrap()
@@ -264,7 +264,7 @@ fn listed(value: &Value, name: &str, field: &str) -> Vec<Value> {
 /// Reads every page of the connection `name` that `query` gives for a page
 /// argument, `size` rows at a time, forward and then backward, and returns
 /// the rows of each direction in order, asserting `total` on every page.
-async fn page_both_ways(
+pub(super) async fn page_both_ways(
     schema: &TestSchema,
     query: impl Fn(&str) -> String,
     name: &str,

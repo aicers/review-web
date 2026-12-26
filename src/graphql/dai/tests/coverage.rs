@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::devices::collecting;
 use super::endpoints::{interfaces, office, report_from};
+use super::ipv6::neighbor;
 use super::resolve::radius;
 use super::{
     Agent, CUSTOMER, DAY, HOUR, MINUTE, SLOT, Seen, ack, activity, apply_all, data, data_at, ip,
@@ -13,8 +14,8 @@ use super::{
 };
 use crate::graphql::TestSchema;
 
-const COUNTS: &str = "counts { percent base resolved dhcp dhcpv6 arp radius endpoint fixedIp unresolved \
-    accountOnly shared }";
+const COUNTS: &str = "counts { percent base resolved dhcp dhcpv6 arp ndp radius endpoint fixedIp \
+    unresolved accountOnly shared ipv6NotVisible }";
 
 fn coverage() -> String {
     format!(
@@ -35,8 +36,8 @@ fn subnets(site: &str) -> String {
 fn counts(given: &Value) -> Value {
     let mut counts = json!({
         "percent": null, "base": "0", "resolved": "0", "dhcp": "0", "dhcpv6": "0", "arp": "0",
-        "radius": "0", "endpoint": "0", "fixedIp": "0", "unresolved": "0", "accountOnly": "0",
-        "shared": "0",
+        "ndp": "0", "radius": "0", "endpoint": "0", "fixedIp": "0", "unresolved": "0",
+        "accountOnly": "0", "shared": "0", "ipv6NotVisible": "0",
     });
     for (name, value) in given.as_object().unwrap() {
         assert!(counts.get(name).is_some(), "{name}");
@@ -347,14 +348,100 @@ async fn networks_without_a_base_come_last_with_their_shared_and_account_only_ad
             { "network": "10.0.3.0/24", "counts": counts(&json!({
                 "accountOnly": "2", "shared": "1",
             })) },
-            { "network": "fd00:0:0:1::/64", "counts": counts(&json!({
-                "accountOnly": "1", "shared": "1",
-            })) },
+            // An IPv6 network without a bound address is not visible.
         ])
     );
     assert_eq!(
         data_at(&schema, &subnets(&other), now).await["daiCoverageSubnets"],
         json!([])
+    );
+}
+
+/// Returns the number of addresses in the counts that each address is in one of.
+fn active(counts: &Value) -> u64 {
+    [
+        "dhcp",
+        "dhcpv6",
+        "arp",
+        "ndp",
+        "radius",
+        "endpoint",
+        "fixedIp",
+        "unresolved",
+        "accountOnly",
+        "shared",
+        "ipv6NotVisible",
+    ]
+    .iter()
+    .map(|name| counts[name].as_str().unwrap().parse::<u64>().unwrap())
+    .sum()
+}
+
+#[tokio::test]
+async fn neighbor_discovery_counts_and_addresses_in_networks_without_evidence_count_apart() {
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let now = agent.at(6);
+    let addresses = [
+        // Resolved by ARP.
+        "10.0.0.1",
+        // One of two is resolved, so the network is visible.
+        "fd00::1",
+        "fd00::2",
+        // One of three is, so none counts as resolved or unresolved, and the
+        // shared and the account-only one stay what they are.
+        "fd00:0:0:1::1",
+        "fd00:0:0:1::2",
+        "fd00:0:0:1::3",
+        "fd00:0:0:1::4",
+        "fd00:0:0:1::5",
+    ];
+    {
+        let store = schema.store();
+        let time = agent.at(1);
+        let mut seen = vec![
+            Seen {
+                first: time,
+                last: time,
+                body: DaiObservationBody::ArpPair {
+                    mac: [2, 0, 0, 0, 0, 1],
+                    ip: ip("10.0.0.1"),
+                    vlan: None,
+                    gratuitous: false,
+                },
+            },
+            neighbor(time, "fd00::1", 2),
+            neighbor(time, "fd00:0:0:1::1", 3),
+            radius(time, "fd00:0:0:1::5", "alice", None),
+        ];
+        seen.extend(addresses.map(|addr| activity(agent.at(2), agent.at(3), addr)));
+        agent.send(&store, seen);
+        apply_all(&store);
+        share(&store, &site, &["fd00:0:0:1::4"], agent.at(4));
+        evaluate(&store, now);
+    }
+    let expected = counts(&json!({
+        "percent": 66, "base": "3", "resolved": "2", "arp": "1", "ndp": "1", "unresolved": "1",
+        "accountOnly": "1", "shared": "1", "ipv6NotVisible": "3",
+    }));
+    assert_eq!(active(&expected), u64::try_from(addresses.len()).unwrap());
+    assert_eq!(
+        site_at(&schema, &site, now).await,
+        json!({
+            "site": site, "counts": expected, "alertSince": null,
+            "days": [{ "date": date(now), "counts": expected }],
+        })
+    );
+    assert_eq!(
+        data_at(&schema, &subnets(&site), now).await["daiCoverageSubnets"],
+        json!([
+            { "network": "fd00::/64", "counts": counts(&json!({
+                "percent": 50, "base": "2", "resolved": "1", "ndp": "1", "unresolved": "1",
+            })) },
+            { "network": "10.0.0.0/24", "counts": counts(&json!({
+                "percent": 100, "base": "1", "resolved": "1", "arp": "1",
+            })) },
+        ])
     );
 }
 

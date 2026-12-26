@@ -1296,6 +1296,8 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
         reextract_mark: None,
         lost_before: None,
         counted_from: slot,
+        left_out: 0,
+        left_out_one_device: 0,
     };
     let outcome = store.store_dai_observations(&batch, now).unwrap();
     assert!(

@@ -30,6 +30,7 @@ mod fingerprints;
 mod group_checks;
 mod history;
 mod host;
+mod ipv6;
 mod logons;
 mod names;
 mod network_sites;
@@ -406,6 +407,8 @@ impl Agent {
             reextract_mark: None,
             lost_before,
             counted_from: slot_start,
+            left_out: 0,
+            left_out_one_device: 0,
         };
         let outcome = store.store_dai_observations(&batch, wall_clock()).unwrap();
         assert!(

@@ -72,7 +72,12 @@ fn parse(text: &str) -> toml::Value {
 async fn every_time_series_type_equals_the_catalog() {
     let data = query(TYPES).await;
     let types = data["timeSeriesTypes"].as_array().unwrap();
-    let catalog = database::time_series_types();
+    // The types that split by customer network are not offered.
+    let (catalog, by_network): (Vec<&database::TimeSeriesType>, Vec<_>) =
+        database::time_series_types()
+            .iter()
+            .partition(|t| t.group_by_unit == protocol::GroupByUnit::Ip);
+    assert_eq!(by_network.len(), 10);
     assert_eq!(types.len(), 12);
     assert_eq!(types.len(), catalog.len());
     for (entry, t) in types.iter().zip(catalog) {

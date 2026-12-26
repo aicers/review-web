@@ -91,6 +91,7 @@ fn deviation(second: i64, day_total: Option<DayTotal>, pcap_truncated: Option<u6
         truncated: 0,
         pcap_truncated,
         device_history: None,
+        range_changed: None,
     })
 }
 

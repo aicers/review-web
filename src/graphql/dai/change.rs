@@ -65,8 +65,9 @@ enum DaiFeedChangeKind {
     /// `PRIVILEGED_GROUP_ADDED`, a member was added to a privileged group. There
     /// is one change for each group.
     CheckMatched,
-    /// Too few of a site's active IPs resolve to a device: the share was
-    /// below the threshold in three evaluations in a row.
+    /// Too few of a site's active IPs resolve to a device: the coverage,
+    /// `percent` of `DaiCoverageCounts`, was below the threshold in three
+    /// evaluations in a row.
     CoverageLow,
     /// The coverage of a site reported low is at least 5 points above the
     /// threshold again, or 100 percent.
@@ -248,8 +249,8 @@ struct DaiFeedChange {
     check: Option<DaiCheckKind>,
     /// For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the site token.
     site: Option<String>,
-    /// For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the share of the site's
-    /// active IPs that resolve to a device, a whole percent.
+    /// For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the coverage of the site at
+    /// the change, as `percent` of `DaiCoverageCounts`.
     percent: Option<u8>,
     /// For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the percent below which
     /// the coverage was low.

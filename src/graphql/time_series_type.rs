@@ -3,6 +3,7 @@
 //!
 //! Every value here comes from [`database::time_series_types`], the catalog
 //! review-database keeps in code; nothing is read from the store.
+//! [`offered_types`] says which of its types this API offers.
 
 use async_graphql::{InputObject, Object, Result, SimpleObject, StringNumber};
 use review_database::{self as database};
@@ -15,6 +16,18 @@ use super::{
     model::ModelMethod,
     time_series_generation::{CounterpartScope, GroupByUnit, Measure, SlotSize, WindowSize},
 };
+
+/// Returns the catalog types this API offers, in catalog order: those that
+/// split by single IP.
+///
+/// The catalog also has types that split by customer network. This API refuses
+/// a policy with that unit, so it neither lists these types nor makes a policy
+/// from one.
+pub(super) fn offered_types() -> impl Iterator<Item = &'static database::TimeSeriesType> {
+    database::time_series_types()
+        .iter()
+        .filter(|t| t.group_by_unit == protocol::GroupByUnit::Ip)
+}
 
 /// A time-series type: a fixed recipe for generating time series from one
 /// network raw event kind and training a timeseries model on them.

@@ -1,6 +1,6 @@
 //! The collection status and the candidate unregistered ranges.
 
-use review_database::Store;
+use review_database::{NodeUpdate, Store, event::Direction};
 use review_protocol::types::{
     DaiHostLogonWay, DaiObservationKind as Kind, DaiRangeBlock, DaiRangeDay, DaiRangeEvidence,
     DaiRangeGrant, DaiRangeUnit,
@@ -9,12 +9,13 @@ use serde_json::{Value, json};
 
 use super::devices::collecting;
 use super::endpoints::{controller, interfaces, office, os_table, ticket};
+use super::ipv6::neighbor;
 use super::logons::{Logon, log_on, record};
 use super::network_sites::replace;
 use super::resolve::set_enabled;
 use super::{
-    Agent, CUSTOMER, DAY, HOUR, MINUTE, NS, ack, apply_all, data, data_at, default_site, refused,
-    rfc3339, sensor, wall_clock,
+    Agent, CUSTOMER, DAY, HOUR, MINUTE, NS, OTHER, ack, activity, apply_all, data, data_at,
+    default_site, refused, rfc3339, sensor, wall_clock,
 };
 use crate::graphql::TestSchema;
 
@@ -132,12 +133,28 @@ fn range_days(store: &Store, sensor: &str, customer: u32, blocks: &[&str], now: 
     }
 }
 
-/// Stores, for `sensor`, the range day `date`, counting `blocks`.
+/// Stores, for `sensor`, the range day `date`, counting 5 addresses in each of
+/// `blocks`.
 fn range_day(store: &Store, sensor: &str, customer: u32, date: i32, blocks: &[&str], now: i64) {
+    let blocks: Vec<_> = blocks.iter().map(|block| (*block, 5)).collect();
+    let evidence = DaiRangeEvidence::Sensor;
+    range_day_of(store, (sensor, customer), date, evidence, &blocks, now);
+}
+
+/// Stores, for the sensor `sensor` of a customer, the range day `date` of
+/// `evidence`, with the number of addresses, or of routers, of each of `blocks`.
+fn range_day_of(
+    store: &Store,
+    (sensor, customer): (&str, u32),
+    date: i32,
+    evidence: DaiRangeEvidence,
+    blocks: &[(&str, u32)],
+    now: i64,
+) {
     let unit = DaiRangeUnit {
         sensor: sensor.to_string(),
         date,
-        evidence: DaiRangeEvidence::Sensor,
+        evidence,
     };
     let restore_generation = store.dai_restore_generation().unwrap();
     let Some(DaiRangeGrant::Granted {
@@ -163,9 +180,9 @@ fn range_day(store: &Store, sensor: &str, customer: u32, date: i32, blocks: &[&s
         lease_token,
         blocks: blocks
             .iter()
-            .map(|block| DaiRangeBlock {
+            .map(|(block, distinct_addrs)| DaiRangeBlock {
                 block: block.parse().unwrap(),
-                distinct_addrs: 5,
+                distinct_addrs: *distinct_addrs,
                 conns: 10,
                 saturated: false,
             })
@@ -214,12 +231,18 @@ fn server(store: &Store, addresses: &[&str], time: i64) {
     interfaces(store, CUSTOMER, 3, time, &adapters);
 }
 
-/// Returns `counts` of the existing evidence and no router advertisements.
+/// Returns `counts` of the other kinds of evidence and no router advertisements.
 fn values(counts: [u64; 4]) -> Value {
+    values_with(counts, 0)
+}
+
+/// Returns `counts` of the other kinds of evidence and `advertised` of router
+/// advertisements.
+fn values_with(counts: [u64; 4], advertised: u64) -> Value {
     ["SENSOR", "DC_LOG", "LOGON", "HOST_STATE"]
         .into_iter()
         .zip(counts)
-        .chain(std::iter::once(("ROUTER_ADVERTISEMENT", 0)))
+        .chain(std::iter::once(("ROUTER_ADVERTISEMENT", advertised)))
         .map(|(evidence, count)| json!({ "evidence": evidence, "count": count.to_string() }))
         .collect()
 }
@@ -230,8 +253,8 @@ async fn candidates(schema: &TestSchema, now: i64) -> Vec<Value> {
     let query = format!(
         r#"{{
             daiRangeCandidates(customerId: "{CUSTOMER}") {{
-                range seenAddrs seenAddrsAtLeast values {{ evidence count }} firstDate lastDate sites
-                siteUnknown cgnat
+                range seenAddrs seenAddrsAtLeast routerCount values {{ evidence count }}
+                firstDate lastDate sites siteUnknown cgnat
             }}
             daiCollectionStatus(customerId: "{CUSTOMER}") {{ candidateRanges }}
         }}"#
@@ -293,7 +316,7 @@ async fn each_kind_of_evidence_makes_a_range_a_candidate_and_counts_beside_the_o
     let candidate = |range: &str, seen_addrs: &str, counts: [u64; 4]| {
         json!({
             "range": range, "seenAddrs": seen_addrs, "seenAddrsAtLeast": false,
-            "values": values(counts),
+            "routerCount": "0", "values": values(counts),
             "firstDate": date_text(dates.start), "lastDate": date_text(dates.end - 1),
             "sites": [site], "siteUnknown": false, "cgnat": false,
         })
@@ -337,6 +360,185 @@ async fn each_kind_of_evidence_makes_a_range_a_candidate_and_counts_beside_the_o
             candidate("192.168.5.0/24", "5", [3, 0, 0, 0]),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_range_routers_advertise_is_a_candidate_with_its_routers_also_with_dai_off() {
+    let schema = TestSchema::new().await;
+    let (agent, site) = collecting(&schema);
+    let now = wall_clock();
+    let today = date_of(now);
+    {
+        let store = schema.store();
+        let of = (agent.sensor.as_str(), CUSTOMER);
+        for (date, routers) in (today - 3..today).zip([1, 3, 2]) {
+            let advertised = [
+                ("fd00:0:0:7::/64", routers),
+                ("fd00:0:0:8::/64", 2),
+                ("2001:db8:1::/48", 1),
+            ];
+            let evidence = DaiRangeEvidence::RouterAdvertisement;
+            range_day_of(&store, of, date, evidence, &advertised, now);
+            let seen = [("fd00:0:0:8::/64", 5)];
+            range_day_of(&store, of, date, DaiRangeEvidence::Sensor, &seen, now);
+        }
+    }
+    let candidate = |range: &str, seen: u64, routers: u64| {
+        json!({
+            "range": range, "seenAddrs": seen.to_string(), "seenAddrsAtLeast": false,
+            "routerCount": routers.to_string(),
+            "values": values_with([if seen > 0 { 3 } else { 0 }, 0, 0, 0], 3),
+            "firstDate": date_text(today - 3), "lastDate": date_text(today - 1),
+            "sites": [site], "siteUnknown": false, "cgnat": false,
+        })
+    };
+    let expected = [
+        // Public.
+        candidate("2001:db8:1::/48", 0, 1),
+        candidate("fd00:0:0:7::/64", 0, 3),
+        candidate("fd00:0:0:8::/64", 5, 2),
+    ];
+    assert_eq!(candidates(&schema, now).await, expected);
+    set_enabled(&schema.store(), false);
+    assert_eq!(candidates(&schema, now).await, expected);
+}
+
+/// Gives the node `host` to `customer`.
+fn give(store: &Store, host: &str, customer: u32) {
+    let node = store
+        .node_map()
+        .iter(Direction::Forward, None)
+        .map(Result::unwrap)
+        .find(|node| node.name == host)
+        .unwrap();
+    let old = NodeUpdate::from(node.clone());
+    let mut new = NodeUpdate::from(node.clone());
+    for profile in [&mut new.profile, &mut new.profile_draft] {
+        profile.as_mut().unwrap().customer_id = customer;
+    }
+    store.node_map().update(node.id, &old, &new).unwrap();
+}
+
+/// Returns the last record time and the cursors `daiCollectionStatus` gives of
+/// `sensor` for `customer`, or `None` if it does not list the sensor.
+async fn collected(schema: &TestSchema, customer: u32, sensor: &str) -> Option<Value> {
+    let query = format!(
+        r#"{{ daiCollectionStatus(customerId: "{customer}") {{
+            sensors {{ sensor lastRecordTime cursors {{ cursor }} }}
+        }} }}"#
+    );
+    let value = data(schema, &query).await;
+    let sensors = value["daiCollectionStatus"]["sensors"].as_array().unwrap();
+    let of = sensors.iter().find(|of| of["sensor"] == sensor)?;
+    Some(json!([of["lastRecordTime"], of["cursors"]]))
+}
+
+/// Returns the sensor and kind of each receipt `daiSensorKindReceipts` gives for
+/// `customer`, having asserted that each time lies in the test, from `before` on,
+/// and that `daiCollectionStatus` has the same times of the kinds it lists.
+async fn receipts(schema: &TestSchema, customer: u32, before: i64) -> Vec<Value> {
+    let query = format!(
+        r#"{{
+            daiSensorKindReceipts(customerId: "{customer}") {{ sensor kind time }}
+            daiCollectionStatus(customerId: "{customer}") {{
+                sites {{ receipts {{ sensor kind time }} }}
+            }}
+        }}"#
+    );
+    let value = data(schema, &query).await;
+    let after = wall_clock();
+    let receipts = value["daiSensorKindReceipts"].as_array().unwrap();
+    for receipt in receipts {
+        let time: jiff::Timestamp = receipt["time"].as_str().unwrap().parse().unwrap();
+        let time = i64::try_from(time.as_nanosecond()).unwrap();
+        assert!((before..=after).contains(&time), "{receipt}");
+    }
+    let of_sites = value["daiCollectionStatus"]["sites"].as_array().unwrap();
+    for receipt in of_sites
+        .iter()
+        .flat_map(|site| site["receipts"].as_array().unwrap())
+    {
+        let of_kind = || receipts.iter().filter(|of| of["kind"] == receipt["kind"]);
+        if receipt["time"].is_null() {
+            assert_eq!(of_kind().count(), 0, "{receipt}");
+        } else {
+            assert!(of_kind().any(|of| of == receipt), "{receipt}");
+        }
+    }
+    receipts
+        .iter()
+        .map(|receipt| json!([receipt["sensor"], receipt["kind"]]))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_sensor_has_its_last_receipt_of_each_kind_for_its_customer_only() {
+    let schema = TestSchema::new().await;
+    let (mut a, _) = collecting(&schema);
+    let before = wall_clock();
+    let b = {
+        let store = schema.store();
+        // One without a receipt sorts between the two.
+        sensor(&store, "aa.example.com", CUSTOMER);
+        let b = sensor(&store, "b.example.com", CUSTOMER);
+        let mut b = Agent::start(&store, &b, CUSTOMER);
+        a.send(
+            &store,
+            vec![
+                neighbor(a.at(1), "fd00::1", 1),
+                ack(a.at(1), "10.0.0.1", 1),
+                activity(a.at(1), a.at(2), "10.0.0.1"),
+            ],
+        );
+        b.send(&store, vec![ack(b.at(1), "10.0.0.2", 2)]);
+        // A slot without an observation is no receipt.
+        b.reach(&store, &[Kind::ArpPair], b.at(10));
+        super::enable(&store, OTHER);
+        default_site(&store, OTHER);
+        b
+    };
+    let of_a = [
+        json!([a.sensor, "DHCP_LEASE"]),
+        json!([a.sensor, "IP_ACTIVITY"]),
+        json!([a.sensor, "NEIGHBOR_DISCOVERY"]),
+    ];
+    let of_b = json!([b.sensor, "DHCP_LEASE"]);
+    let both = [&of_a[..], std::slice::from_ref(&of_b)].concat();
+    assert_eq!(receipts(&schema, CUSTOMER, before).await, both);
+    assert_eq!(receipts(&schema, OTHER, before).await, Vec::<Value>::new());
+    set_enabled(&schema.store(), false);
+    assert_eq!(receipts(&schema, CUSTOMER, before).await, both);
+    set_enabled(&schema.store(), true);
+
+    let status = collected(&schema, CUSTOMER, &a.sensor).await.unwrap();
+    assert!(status[0].is_string(), "{status}");
+
+    // Neither customer has a time of a sensor that moved.
+    let left = wall_clock();
+    give(&schema.store(), "a.example.com", OTHER);
+    assert_eq!(
+        receipts(&schema, CUSTOMER, before).await,
+        std::slice::from_ref(&of_b)
+    );
+    assert_eq!(receipts(&schema, OTHER, before).await, Vec::<Value>::new());
+    assert_eq!(collected(&schema, CUSTOMER, &a.sensor).await, None);
+    let status = collected(&schema, OTHER, &a.sensor).await.unwrap();
+    assert_eq!(status[0], Value::Null);
+    // Its cursors start anew after the move.
+    for cursor in status[1].as_array().unwrap() {
+        let time: jiff::Timestamp = cursor["cursor"].as_str().unwrap().parse().unwrap();
+        assert!(time.as_nanosecond() >= i128::from(left), "{cursor}");
+    }
+
+    // What it sends from then on is of the new one.
+    let moved = wall_clock();
+    {
+        let store = schema.store();
+        let mut a = Agent::start(&store, &a.sensor, OTHER);
+        a.send(&store, vec![ack(a.at(1), "10.0.0.1", 1)]);
+    }
+    assert_eq!(receipts(&schema, OTHER, moved).await, of_a[..1]);
+    assert_eq!(receipts(&schema, CUSTOMER, before).await, [of_b]);
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
-//! The device reads: the device list, the IP device rows, the device detail
-//! and search.
+//! The device reads: the device list, the IP device rows and their IPv6
+//! networks, the device detail and search.
 
 mod attributes;
 mod endpoint;
@@ -29,6 +29,7 @@ use super::classification::{
     DaiDeviceType, DaiOperatorClassification, DaiOsFamily, DaiSoftwareProduct,
 };
 use super::context::DaiCriticality;
+use super::coverage::DaiIpv6Visibility;
 use super::fingerprint::DaiFingerprintInput;
 use super::unechoed::Unechoed;
 use super::{
@@ -163,6 +164,21 @@ fn ip_device_key(cursor: &[u8]) -> Result<(String, IpAddr)> {
         .ok_or("invalid cursor")?;
     let ip = ip.parse().map_err(|_| "invalid cursor")?;
     Ok((site.to_string(), ip))
+}
+
+/// Returns the cursor of the IPv6 network `network` of the IP device rows of
+/// `site`.
+fn ip_network_cursor(site: &str, network: IpNet) -> Vec<u8> {
+    format!("{site}/{network}").into_bytes()
+}
+
+/// Returns the (site, network) an IPv6 network cursor holds.
+fn ip_network_key(cursor: &[u8]) -> Result<(String, IpNet)> {
+    let (site, network) = cursor_text(cursor)?
+        .split_once('/')
+        .ok_or("invalid cursor")?;
+    let network = network.parse().map_err(|_| "invalid cursor")?;
+    Ok((site.to_string(), network))
 }
 
 /// Returns the cursor of the change history entry at `key`.
@@ -361,6 +377,58 @@ impl DaiDeviceQuery {
                     page,
                     |row| ip_device_cursor(&row.site, row.ip),
                     |inner| DaiIpDevice { inner },
+                ))
+            },
+        )
+        .await
+    }
+
+    /// The IPv6 rows of `daiIpOnlyDevices` for the same `filter`, one row per
+    /// site and /64 network, ordered by site and network.
+    ///
+    /// A filter with `family: IPV4` gives an empty connection. A cursor stays
+    /// valid when its row is gone. It answers whether or not device
+    /// identification is on.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    #[allow(clippy::too_many_arguments)] // The customer, the filter and the connection arguments.
+    async fn dai_ip_only_networks(
+        &self,
+        ctx: &Context<'_>,
+        customer_id: ID,
+        filter: Option<DaiIpDeviceFilterInput>,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<OpaqueCursor<Vec<u8>>, DaiIpOnlyNetwork, DaiTotalCount, EmptyFields>>
+    {
+        let customer_id = accessible_customer(ctx, &customer_id)?;
+        let filter = filter.map(DaiIpDeviceFilterInput::parse).transpose()?;
+        let now = request_time(ctx)?;
+        query_with_constraints(
+            after,
+            before,
+            first,
+            last,
+            |after, before, first, last| async move {
+                let request = PageRequest::new(after, before, first, last);
+                let from = request.from.as_deref().map(ip_network_key).transpose()?;
+                let store = crate::graphql::get_store(ctx)?;
+                let page = store
+                    .dai_ip_only_networks(
+                        customer_id,
+                        &filter.unwrap_or_default(),
+                        &request.with_key(from),
+                        now,
+                    )
+                    .map_err(dai_refusal)?;
+                Ok::<_, async_graphql::Error>(request.connection(
+                    page,
+                    |row| ip_network_cursor(&row.site, row.network),
+                    DaiIpOnlyNetwork::from,
                 ))
             },
         )
@@ -628,9 +696,25 @@ struct DaiIpDeviceFilterInput {
     network: Option<String>,
     /// Matches a row whose first-to-last seen range overlaps it.
     seen: Option<DaiTimeRangeInput>,
+    /// Matches a row whose address is of this family. Left out or null, both
+    /// families match.
+    family: Option<DaiIpFamily>,
+}
+
+/// The family of an IP address.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "review_database::DaiIpFamily")]
+enum DaiIpFamily {
+    #[graphql(name = "IPV4")]
+    V4,
+    #[graphql(name = "IPV6")]
+    V6,
 }
 
 impl DaiIpDeviceFilterInput {
+    /// Returns the filter review-database takes.
+    ///
+    /// The error does not repeat the text of `network`, which may be an address.
     fn parse(self) -> Result<DaiIpDeviceFilter, String> {
         Ok(DaiIpDeviceFilter {
             sites: self.sites,
@@ -638,8 +722,10 @@ impl DaiIpDeviceFilterInput {
                 .network
                 .as_deref()
                 .map(|network| parse_network(network, "network"))
-                .transpose()?,
+                .transpose()
+                .map_err(|_| "network is not an IP network")?,
             seen: self.seen.map(DaiTimeRangeInput::parse).transpose()?,
+            family: self.family.map(Into::into),
         })
     }
 }
@@ -894,6 +980,40 @@ impl DaiIpDevice {
 
     async fn last_seen(&self) -> Timestamp {
         timestamp(self.inner.last_seen)
+    }
+}
+
+/// The IPv6 rows of `daiIpOnlyDevices` in one /64 network of a site.
+#[derive(SimpleObject)]
+struct DaiIpOnlyNetwork {
+    /// The site token.
+    site: String,
+    /// The /64 network, in CIDR notation: always the /64, also if the filter
+    /// names a smaller network. `daiIpOnlyDevices` with this row's `site` and
+    /// `network` lists its addresses.
+    network: String,
+    /// The number of rows of `daiIpOnlyDevices` in the network that match the
+    /// filter.
+    address_count: StringNumber<usize>,
+    /// The earliest first seen time of these rows.
+    first_seen: Timestamp,
+    /// The latest last seen time of these rows.
+    last_seen: Timestamp,
+    /// The visibility of the /64 now, decided from all its active addresses and
+    /// not only from these rows; null if none was active in the last 24 hours.
+    visibility: Option<DaiIpv6Visibility>,
+}
+
+impl From<review_database::DaiIpOnlyNetwork> for DaiIpOnlyNetwork {
+    fn from(inner: review_database::DaiIpOnlyNetwork) -> Self {
+        Self {
+            site: inner.site,
+            network: inner.network.to_string(),
+            address_count: StringNumber(inner.address_count),
+            first_seen: timestamp(inner.first_seen),
+            last_seen: timestamp(inner.last_seen),
+            visibility: inner.visibility.map(Into::into),
+        }
     }
 }
 
@@ -1421,6 +1541,13 @@ impl DaiIpHistoryEntry<'_> {
     /// found.
     async fn shared_adapter(&self) -> bool {
         self.inner.shared_adapter
+    }
+
+    /// Whether the address is from a `DHCPv6` lease, but which device has it was
+    /// found through neighbor discovery. The answer is then less certain than
+    /// for other leases.
+    async fn device_by_ndp(&self) -> bool {
+        self.inner.device_by_ndp
     }
 }
 

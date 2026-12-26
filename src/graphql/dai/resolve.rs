@@ -491,6 +491,8 @@ enum DaiEvidenceSource {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    /// The MAC and the IPv6 address of a host, from the messages of IPv6 neighbor
+    /// discovery, as `ARP_PAIR` has them for IPv4.
     NeighborDiscovery,
     /// The records of a domain controller's log.
     DcLog,
@@ -1078,6 +1080,13 @@ impl DaiResolveBinding<'_> {
     /// found.
     async fn shared_adapter(&self) -> bool {
         self.inner.shared_adapter
+    }
+
+    /// Whether the address is from a `DHCPv6` lease, but which device has it was
+    /// found through neighbor discovery. The answer is then less certain than
+    /// for other leases.
+    async fn device_by_ndp(&self) -> bool {
+        self.inner.device_by_ndp
     }
 }
 

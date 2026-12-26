@@ -3291,7 +3291,9 @@ type DaiCollectionStatus {
 	"""
 	notApplied: [DaiDateCount!]!
 	"""
-	The devices not created because of the ARP device creation cap, per UTC date.
+	The devices not created because a site reached its hourly cap on devices
+	created from MACs that sensors saw, by ARP or by neighbor discovery, per
+	UTC date.
 	"""
 	arpDeviceCapExceeded: [DaiDateCount!]!
 	"""
@@ -3451,9 +3453,8 @@ type DaiCoverage {
 """
 The active IP addresses of a site or a network, those seen within 24
 hours, by what they resolve to. Each is in exactly one of `dhcp`,
-`dhcpv6`, `arp`, `radius`, `endpoint`, `fixedIp`, `unresolved`,
-`accountOnly` and `shared`, or was resolved by neighbor discovery, which
-only `resolved` counts.
+`dhcpv6`, `arp`, `ndp`, `radius`, `endpoint`, `fixedIp`, `unresolved`,
+`accountOnly`, `shared` and `ipv6NotVisible`.
 """
 type DaiCoverageCounts {
 	"""
@@ -3463,13 +3464,13 @@ type DaiCoverageCounts {
 	percent: Int
 	"""
 	`resolved` plus `unresolved`: the addresses expected to resolve to a
-	device.
+	device. Those of `accountOnly`, `shared` and `ipv6NotVisible` are outside it.
 	"""
 	base: StringNumber!
 	"""
-	The addresses that resolve to a device: the sum of `dhcp`, `dhcpv6`,
-	`arp`, `radius`, `endpoint` and `fixedIp`, and those resolved by
-	neighbor discovery.
+	The sum of `dhcp`, `dhcpv6`, `arp`, `ndp`, `radius`, `endpoint` and
+	`fixedIp`: the addresses that resolve to a device, without those of
+	`ipv6NotVisible`.
 	"""
 	resolved: StringNumber!
 	"""
@@ -3484,6 +3485,10 @@ type DaiCoverageCounts {
 	Resolved by ARP.
 	"""
 	arp: StringNumber!
+	"""
+	Resolved by IPv6 neighbor discovery.
+	"""
+	ndp: StringNumber!
 	"""
 	Resolved by a RADIUS session.
 	"""
@@ -3510,6 +3515,13 @@ type DaiCoverageCounts {
 	and outside `base`.
 	"""
 	shared: StringNumber!
+	"""
+	The IPv6 addresses in networks that are not `VISIBLE`, resolved ones
+	included, and outside `base`. Shared and account-only addresses are not in
+	it: they stay in `shared` and `accountOnly` in every network.
+	`daiIpv6Networks` lists the networks.
+	"""
+	ipv6NotVisible: StringNumber!
 }
 
 """
@@ -3531,7 +3543,7 @@ The coverage of a network of a site.
 """
 type DaiCoverageSubnet {
 	"""
-	A /24 IPv4 or a /64 IPv6 network.
+	A /24 IPv4 network, or a /64 IPv6 network that is `VISIBLE`.
 	"""
 	network: String!
 	counts: DaiCoverageCounts!
@@ -3620,6 +3632,8 @@ type DaiCustomerSettings {
 	kerberosPreauthRealms: [String!]!
 	"""
 	The ten settable observation kinds, in kind number order.
+	`NEIGHBOR_DISCOVERY` is on by default, but off, with null `enabledAt`, for
+	a customer whose settings were saved before it existed.
 	"""
 	observationKinds: [DaiObservationKindSetting!]!
 	"""
@@ -3755,6 +3769,12 @@ type DaiDecidingBinding {
 	found.
 	"""
 	sharedAdapter: Boolean!
+	"""
+	Whether the address is from a `DHCPv6` lease, but which device has it was
+	found through neighbor discovery. The answer is then less certain than
+	for other leases.
+	"""
+	deviceByNdp: Boolean!
 }
 
 type DaiDevice {
@@ -3889,6 +3909,12 @@ type DaiDeviceBinding {
 	found.
 	"""
 	sharedAdapter: Boolean!
+	"""
+	Whether the address is from a `DHCPv6` lease, but which device has it was
+	found through neighbor discovery. The answer is then less certain than
+	for other leases.
+	"""
+	deviceByNdp: Boolean!
 }
 
 type DaiDeviceChange {
@@ -4753,6 +4779,12 @@ enum DaiDuplicateEvidence {
 	devices need not share a name.
 	"""
 	SAME_ENDPOINT
+	"""
+	`DHCPv6` leases connect the two, as for a machine with a wired and a
+	wireless adapter or a replaced one. The devices need not share a name,
+	and are never merged automatically because of it.
+	"""
+	SAME_DHCPV6_LEASE
 }
 
 """
@@ -4878,6 +4910,10 @@ enum DaiEvidenceSource {
 	NBNS_LLMNR_NAME
 	SSDP_ADVERT
 	DHCPV6_LEASE
+	"""
+	The MAC and the IPv6 address of a host, from the messages of IPv6 neighbor
+	discovery, as `ARP_PAIR` has them for IPv4.
+	"""
 	NEIGHBOR_DISCOVERY
 	"""
 	The records of a domain controller's log.
@@ -5007,8 +5043,8 @@ type DaiFeedChange {
 	"""
 	site: String
 	"""
-	For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the share of the site's
-	active IPs that resolve to a device, a whole percent.
+	For `COVERAGE_LOW` and `COVERAGE_RECOVERED`: the coverage of the site at
+	the change, as `percent` of `DaiCoverageCounts`.
 	"""
 	percent: Int
 	"""
@@ -5090,8 +5126,9 @@ enum DaiFeedChangeKind {
 	"""
 	CHECK_MATCHED
 	"""
-	Too few of a site's active IPs resolve to a device: the share was
-	below the threshold in three evaluations in a row.
+	Too few of a site's active IPs resolve to a device: the coverage,
+	`percent` of `DaiCoverageCounts`, was below the threshold in three
+	evaluations in a row.
 	"""
 	COVERAGE_LOW
 	"""
@@ -5906,13 +5943,150 @@ input DaiIpDeviceFilterInput {
 	Matches a row whose first-to-last seen range overlaps it.
 	"""
 	seen: DaiTimeRangeInput
+	"""
+	Matches a row whose address is of this family. Left out or null, both
+	families match.
+	"""
+	family: DaiIpFamily
+}
+
+"""
+The family of an IP address.
+"""
+enum DaiIpFamily {
+	IPV4
+	IPV6
+}
+
+"""
+The IPv6 rows of `daiIpOnlyDevices` in one /64 network of a site.
+"""
+type DaiIpOnlyNetwork {
+	"""
+	The site token.
+	"""
+	site: String!
+	"""
+	The /64 network, in CIDR notation: always the /64, also if the filter
+	names a smaller network. `daiIpOnlyDevices` with this row's `site` and
+	`network` lists its addresses.
+	"""
+	network: String!
+	"""
+	The number of rows of `daiIpOnlyDevices` in the network that match the
+	filter.
+	"""
+	addressCount: StringNumber!
+	"""
+	The earliest first seen time of these rows.
+	"""
+	firstSeen: DateTime!
+	"""
+	The latest last seen time of these rows.
+	"""
+	lastSeen: DateTime!
+	"""
+	The visibility of the /64 now, decided from all its active addresses and
+	not only from these rows; null if none was active in the last 24 hours.
+	"""
+	visibility: DaiIpv6Visibility
+}
+
+type DaiIpOnlyNetworkConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [DaiIpOnlyNetworkEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [DaiIpOnlyNetwork!]!
+	"""
+	The number of rows that match the filter, on every page.
+	"""
+	totalCount: StringNumber!
+}
+
+"""
+An edge in a connection.
+"""
+type DaiIpOnlyNetworkEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: DaiIpOnlyNetwork!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+A /64 IPv6 network of a site with active addresses that is not `VISIBLE`.
+"""
+type DaiIpv6Network {
+	"""
+	The site token.
+	"""
+	site: String!
+	"""
+	The /64 network, in CIDR notation.
+	"""
+	network: String!
+	"""
+	`PARTIAL` or `NONE`.
+	"""
+	visibility: DaiIpv6Visibility!
+	"""
+	The number of addresses counted: those active in the last 24 hours, without
+	those that are shared, account only, resolved by an endpoint's report, or
+	resolved only by a fixed IP.
+	"""
+	activeCount: StringNumber!
+	"""
+	The number of these addresses that a `DHCPv6` lease or neighbor discovery
+	bound to a device when they were last seen.
+	"""
+	boundCount: StringNumber!
+}
+
+"""
+Whether sensors see which devices have the addresses of a /64 IPv6 network of
+a site.
+
+It is decided from the addresses of the network active in the last 24 hours,
+leaving out those that are shared, account only, resolved by an endpoint's
+report, or resolved only by a fixed IP. An address is bound here if a `DHCPv6`
+lease or neighbor discovery bound it to a device when it was last seen.
+`activeCount` of `DaiIpv6Network` is the number of addresses counted, and
+`boundCount` that of the bound ones.
+"""
+enum DaiIpv6Visibility {
+	"""
+	At least half of the addresses were bound, and at least one.
+	"""
+	VISIBLE
+	"""
+	Fewer than half of the addresses were bound, but at least one.
+	"""
+	PARTIAL
+	"""
+	None of the addresses was bound, also if no address is left to count.
+	"""
+	NONE
 }
 
 type DaiKindReceipt {
 	kind: DaiObservationKind!
 	"""
 	The latest time a send carrying observations of the kind finished for
-	one of the site's sensors; null if none ever did.
+	one of the site's sensors; null if none ever did. Only receipts for this
+	customer count, so a sensor that moved from another customer has none
+	until it sends again.
 	"""
 	time: DateTime
 	"""
@@ -6390,6 +6564,10 @@ enum DaiObservationKind {
 	NBNS_LLMNR_NAME
 	SSDP_ADVERT
 	DHCPV6_LEASE
+	"""
+	The MAC and the IPv6 address of a host, from the messages of IPv6 neighbor
+	discovery, as `ARP_PAIR` has them for IPv4.
+	"""
 	NEIGHBOR_DISCOVERY
 	"""
 	The records of a domain controller's log, such as the Kerberos tickets
@@ -6699,12 +6877,19 @@ type DaiRangeCandidate {
 	"""
 	The largest number of distinct addresses in the range on one date of the
 	window, of one sensor or of one kind of host evidence.
+	`ROUTER_ADVERTISEMENT` is left out, so it is 0 for a range with no other
+	evidence.
 	"""
 	seenAddrs: StringNumber!
 	"""
 	Whether `seenAddrs` is a lower bound.
 	"""
 	seenAddrsAtLeast: Boolean!
+	"""
+	The largest number of routers one sensor saw advertise the range on one
+	date of the window; 0 without `ROUTER_ADVERTISEMENT`.
+	"""
+	routerCount: StringNumber!
 	"""
 	How much evidence of each kind the range has: always the five kinds, in
 	the order of `DaiRangeEvidence`, also those with a `count` of 0.
@@ -6762,6 +6947,10 @@ enum DaiRangeEvidence {
 	A server's own addresses.
 	"""
 	HOST_STATE
+	"""
+	Prefixes that routers advertised in IPv6 router advertisements a sensor
+	saw, public ones included. Its `count` is of (sensor, date) values.
+	"""
 	ROUTER_ADVERTISEMENT
 }
 
@@ -7357,7 +7546,7 @@ type DaiSensorCollection {
 	"""
 	site: String
 	"""
-	The time of the last record received from the sensor.
+	The time of the last record received from the sensor for this customer.
 	"""
 	lastRecordTime: DateTime
 	"""
@@ -7372,6 +7561,18 @@ A sensor and an observation kind.
 type DaiSensorKind {
 	sensor: String!
 	kind: DaiObservationKind!
+}
+
+"""
+When a sensor last stored an observation of a kind for the customer.
+"""
+type DaiSensorKindReceipt {
+	sensor: String!
+	kind: DaiObservationKind!
+	"""
+	The time the observations were stored.
+	"""
+	time: DateTime!
 }
 
 """
@@ -7623,7 +7824,9 @@ type DaiSiteCollection {
 	"""
 	site: String!
 	"""
-	The latest receipt of each of DHCP, Kerberos and NTLM, in that order.
+	The latest receipt of each of DHCP, Kerberos and NTLM, and of each of
+	ARP, RADIUS and `DHCPv6` the customer has on, in that order. For every
+	kind and sensor, see `daiSensorKindReceipts`.
 	"""
 	receipts: [DaiKindReceipt!]!
 	"""
@@ -16895,6 +17098,8 @@ type Query {
 	days of evidence aging, no realm, a coverage alert below 50 percent,
 	180 days of history and both revisions 0. The ten settable observation
 	kinds are enabled except `SYN_FINGERPRINT`, all with null `enabledAt`.
+	`NEIGHBOR_DISCOVERY` is off, with null `enabledAt`, for a customer whose
+	settings were saved before it existed.
 	The four `hostObservationKinds` are all on, with null `enabledAt`, also
 	for a customer that saved other settings but never these. One id the
 	caller is not a member of refuses the whole call with `Forbidden`.
@@ -17085,6 +17290,15 @@ type Query {
 	is not a device and is not counted as one.
 	"""
 	daiIpOnlyDevices(customerId: ID!, filter: DaiIpDeviceFilterInput, after: String, before: String, first: Int, last: Int): DaiIpDeviceConnection!
+	"""
+	The IPv6 rows of `daiIpOnlyDevices` for the same `filter`, one row per
+	site and /64 network, ordered by site and network.
+	
+	A filter with `family: IPV4` gives an empty connection. A cursor stays
+	valid when its row is gone. It answers whether or not device
+	identification is on.
+	"""
+	daiIpOnlyNetworks(customerId: ID!, filter: DaiIpDeviceFilterInput, after: String, before: String, first: Int, last: Int): DaiIpOnlyNetworkConnection!
 	"""
 	The device `deviceId` names, in detail, or null if it names no device
 	of the customer. An old id, one a merge made an alias, returns the
@@ -17280,7 +17494,8 @@ type Query {
 	"""
 	The coverage of each of the customer's sites: the share of its active
 	IP addresses that resolves to a device, now and on the last 30 days,
-	with the alert of a low one.
+	with the alert of a low one. `DaiCoverageCounts` tells which active
+	addresses do not count.
 	
 	The alert of a site opens when `percent` is below `alertPercent` in
 	three evaluations in a row, which run about once an hour. It closes
@@ -17300,9 +17515,11 @@ type Query {
 	counted over the 24 hours up to the request.
 	
 	At most 256 networks are returned, the lowest coverage first, then the
-	larger `base`, then by network. A network whose addresses are all
+	larger `base`, then by network. An IPv4 network whose addresses are all
 	`accountOnly` or `shared` has no coverage and comes after those that
-	have one. A site the customer does not have gives an empty list.
+	have one. IPv6 networks that are not `VISIBLE` are left out;
+	`daiIpv6Networks` lists them. A site the customer does not have gives an
+	empty list.
 	"""
 	daiCoverageSubnets(		customerId: ID!,
 		"""
@@ -17310,6 +17527,22 @@ type Query {
 		"""
 		site: String!
 	): [DaiCoverageSubnet!]!
+	"""
+	The /64 IPv6 networks of a site that have active addresses, those seen in
+	the 24 hours up to the request, but are not `VISIBLE`. The coverage counts
+	their addresses only as `ipv6NotVisible`, `shared` or `accountOnly`.
+	
+	At most 256 networks are returned, those with the most addresses of
+	`activeCount` that are not in `boundCount` first, then by network. A site
+	the customer does not have gives an empty list. It answers whether or not
+	device identification is on.
+	"""
+	daiIpv6Networks(		customerId: ID!,
+		"""
+		The site token.
+		"""
+		site: String!
+	): [DaiIpv6Network!]!
 	"""
 	Returns accounts matching the filter, ordered by account id.
 	"""
@@ -17400,9 +17633,19 @@ type Query {
 	"""
 	daiCollectionStatus(customerId: ID!): DaiCollectionStatus!
 	"""
+	When each of the customer's current sensors last stored an observation of
+	each kind for this customer, ordered by sensor name and then by kind.
+	
+	A sensor and kind without a receipt has no entry. Only receipts for this
+	customer count, so a sensor that moved from another customer has none
+	until it sends again. It answers whether or not device identification is
+	on, and does not tell whether a receipt was to be expected.
+	"""
+	daiSensorKindReceipts(customerId: ID!): [DaiSensorKindReceipt!]!
+	"""
 	The customer's candidate unregistered ranges now, the ignored ones left
-	out: ranges that sensors saw or endpoints reported addresses of, but
-	that are not in the customer's networks.
+	out: ranges that sensors saw or endpoints reported addresses of, or that
+	routers advertised, but that are not in the customer's networks.
 	
 	A range is a candidate if one kind of evidence alone has it on at least
 	3 of the last 14 complete UTC dates, the window. The fields of a
@@ -17412,6 +17655,9 @@ type Query {
 	A range of public addresses can be a candidate, but only from
 	`ROUTER_ADVERTISEMENT`, `DC_LOG` or `HOST_STATE`. While device identification
 	is off, only `SENSOR` and `ROUTER_ADVERTISEMENT` count.
+	
+	An advertised range may belong to an internet provider, so it should be
+	checked before it is registered.
 	
 	A candidate is accepted by adding it to the customer's networks with
 	`replaceCustomerNetworks`.
@@ -17465,7 +17711,8 @@ type Query {
 	
 	The pairs are searched for about once a day, and at most 1,000 open
 	ones are kept per customer. A pair whose evidence is `SAME_ENDPOINT`
-	can also appear between two searches, and need not share a name.
+	can also appear between two searches. Such a pair, and one whose evidence
+	is `SAME_DHCPV6_LEASE`, need not share a name.
 	
 	Two devices are merged automatically only when an endpoint shows that
 	they are one. A listed pair waits for an operator: merge the two with

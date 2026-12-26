@@ -274,6 +274,38 @@ async fn kind_settings_track_enable_disable_and_reenable_times() {
 }
 
 #[tokio::test]
+async fn neighbor_discovery_can_be_turned_off_and_on() {
+    let schema = TestSchema::new().await;
+    let kind = |value: &serde_json::Value| {
+        let mut rows = kinds(value).as_array().unwrap().iter();
+        rows.find(|row| row["kind"] == "NEIGHBOR_DISCOVERY")
+            .unwrap()
+            .clone()
+    };
+    let off = json!({"kind": "NEIGHBOR_DISCOVERY", "enabled": false, "enabledAt": null});
+    // It is on by default, so leaving it on gives it no time.
+    let value = data(&schema, &with_kinds(0, "NEIGHBOR_DISCOVERY")).await;
+    assert_eq!(
+        kind(&value),
+        json!({"kind": "NEIGHBOR_DISCOVERY", "enabled": true, "enabledAt": null})
+    );
+    let value = data(&schema, &with_kinds(1, "ARP_PAIR")).await;
+    assert_eq!(kind(&value), off);
+    let before = wall_clock();
+    let value = data(&schema, &with_kinds(2, "ARP_PAIR NEIGHBOR_DISCOVERY")).await;
+    let after = wall_clock();
+    let on = kind(&value);
+    assert_eq!(on["enabled"], true);
+    let enabled_at: jiff::Timestamp = on["enabledAt"].as_str().unwrap().parse().unwrap();
+    assert!((before..=after).contains(&i64::try_from(enabled_at.as_nanosecond()).unwrap()));
+    let read = data(&schema, &settings_query(&[CUSTOMER])).await;
+    assert_eq!(
+        read["daiCustomerSettings"][0]["observationKinds"],
+        *kinds(&value)
+    );
+}
+
+#[tokio::test]
 async fn invalid_kind_lists_do_not_write_settings_or_revision() {
     let schema = TestSchema::new().await;
     data(&schema, &with_kinds(0, "ARP_PAIR")).await;
