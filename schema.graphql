@@ -6694,7 +6694,7 @@ type DaiRangeCandidate {
 	"""
 	seenAddrsAtLeast: Boolean!
 	"""
-	How much evidence of each kind the range has: always the four kinds, in
+	How much evidence of each kind the range has: always the five kinds, in
 	the order of `DaiRangeEvidence`, also those with a `count` of 0.
 	"""
 	values: [DaiRangeEvidenceCount!]!
@@ -6730,6 +6730,8 @@ type DaiRangeCandidate {
 
 """
 The kind of evidence that shows that a customer uses a range.
+All but `SENSOR` and `ROUTER_ADVERTISEMENT` are host evidence, which endpoints
+report.
 """
 enum DaiRangeEvidence {
 	"""
@@ -6757,9 +6759,9 @@ How much evidence of one kind a candidate range has.
 type DaiRangeEvidenceCount {
 	evidence: DaiRangeEvidence!
 	"""
-	For `SENSOR`, the number of (sensor, date) values of the range in the
-	window; for every other kind, the number of dates of the window it has
-	the range on.
+	For `SENSOR` and `ROUTER_ADVERTISEMENT`, the number of (sensor, date)
+	values of the range in the window; for every other kind, the number of
+	dates of the window it has the range on.
 	"""
 	count: StringNumber!
 }
@@ -17245,8 +17247,9 @@ type Query {
 	candidate cover all its evidence in the window, also that below this
 	threshold.
 	
-	A range of public addresses can be a candidate, but only from `DC_LOG` or
-	`HOST_STATE`. While device identification is off, only `SENSOR` counts.
+	A range of public addresses can be a candidate, but only from
+	`ROUTER_ADVERTISEMENT`, `DC_LOG` or `HOST_STATE`. While device identification
+	is off, only `SENSOR` and `ROUTER_ADVERTISEMENT` count.
 	
 	A candidate is accepted by adding it to the customer's networks with
 	`replaceCustomerNetworks`.
@@ -19899,10 +19902,9 @@ type TimeSeriesFirstSeenDetail {
 	The number of sessions not requested as PCAP because of the PCAP
 	request cap; null when the engine could not look the sessions up.
 	When judged by IP, the sessions are those in the detection's time
-	window. When `deviceHistory` is set, they are those of
-	all the device's IPs, each while the device used the IP. They are
-	taken over the time window before it was cut to the device's use of
-	the representative IP.
+	window. When `deviceHistory` is set, they are those of all the device's
+	IPs, each while the device used the IP. They are taken over the time
+	window before it was cut to the device's use of the representative IP.
 	"""
 	pcapTruncated: StringNumber
 	"""

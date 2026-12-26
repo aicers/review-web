@@ -1219,10 +1219,9 @@ impl TimeSeriesFirstSeenDetail<'_> {
     /// The number of sessions not requested as PCAP because of the PCAP
     /// request cap; null when the engine could not look the sessions up.
     /// When judged by IP, the sessions are those in the detection's time
-    /// window. When `deviceHistory` is set, they are those of
-    /// all the device's IPs, each while the device used the IP. They are
-    /// taken over the time window before it was cut to the device's use of
-    /// the representative IP.
+    /// window. When `deviceHistory` is set, they are those of all the device's
+    /// IPs, each while the device used the IP. They are taken over the time
+    /// window before it was cut to the device's use of the representative IP.
     async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
         self.0.pcap_truncated.map(StringNumber)
     }

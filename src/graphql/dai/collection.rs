@@ -52,8 +52,9 @@ impl DaiCollectionQuery {
     /// candidate cover all its evidence in the window, also that below this
     /// threshold.
     ///
-    /// A range of public addresses can be a candidate, but only from `DC_LOG` or
-    /// `HOST_STATE`. While device identification is off, only `SENSOR` counts.
+    /// A range of public addresses can be a candidate, but only from
+    /// `ROUTER_ADVERTISEMENT`, `DC_LOG` or `HOST_STATE`. While device identification
+    /// is off, only `SENSOR` and `ROUTER_ADVERTISEMENT` count.
     ///
     /// A candidate is accepted by adding it to the customer's networks with
     /// `replaceCustomerNetworks`.
@@ -440,6 +441,8 @@ impl DaiCatchupGapEntry<'_> {
 }
 
 /// The kind of evidence that shows that a customer uses a range.
+/// All but `SENSOR` and `ROUTER_ADVERTISEMENT` are host evidence, which endpoints
+/// report.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 #[graphql(remote = "review_database::DaiRangeCandidateEvidence")]
 enum DaiRangeEvidence {
@@ -458,9 +461,9 @@ enum DaiRangeEvidence {
 #[derive(SimpleObject)]
 struct DaiRangeEvidenceCount {
     evidence: DaiRangeEvidence,
-    /// For `SENSOR`, the number of (sensor, date) values of the range in the
-    /// window; for every other kind, the number of dates of the window it has
-    /// the range on.
+    /// For `SENSOR` and `ROUTER_ADVERTISEMENT`, the number of (sensor, date)
+    /// values of the range in the window; for every other kind, the number of
+    /// dates of the window it has the range on.
     count: StringNumber<u64>,
 }
 
@@ -490,7 +493,7 @@ impl DaiRangeCandidateEntry {
         self.inner.seen_addrs_at_least
     }
 
-    /// How much evidence of each kind the range has: always the four kinds, in
+    /// How much evidence of each kind the range has: always the five kinds, in
     /// the order of `DaiRangeEvidence`, also those with a `count` of 0.
     async fn values(&self) -> Vec<DaiRangeEvidenceCount> {
         self.inner
