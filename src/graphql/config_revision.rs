@@ -444,6 +444,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_revisions_use_the_current_applied_profile_then_the_draft() {
+        let schema = TestSchema::new().await;
+        for (index, (applied, draft, customer)) in [
+            (Some(7), Some(8), Some(7)),
+            (None, Some(8), Some(8)),
+            (None, None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = put_named_node(&schema.store(), 7, &format!("missing-{index}"));
+            update_node(&schema.store(), id, |node| {
+                node.profile = applied.map(profile);
+                node.profile_draft = draft.map(profile);
+                for profile in [&mut node.profile, &mut node.profile_draft]
+                    .into_iter()
+                    .flatten()
+                {
+                    profile.hostname = format!("missing-{index}.example.com");
+                }
+            });
+            for customers in [
+                None,
+                Some(vec![7]),
+                Some(vec![8]),
+                Some(vec![7, 8]),
+                Some(vec![9]),
+                Some(vec![]),
+            ] {
+                let allowed = customers
+                    .as_ref()
+                    .is_none_or(|ids| customer.is_some_and(|id| ids.contains(&id)));
+                let res = read(&schema, id, "99", customers).await;
+                if allowed {
+                    assert_eq!(revision_of(res), Value::Null);
+                } else {
+                    assert_eq!(refusal_of(&res), "Forbidden");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn revision_customers_use_the_applied_profile_then_the_draft_or_no_customer() {
         let schema = TestSchema::new().await;
         for (index, (applied, draft, customer)) in [
