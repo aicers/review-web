@@ -35,6 +35,11 @@
 //! the job was created is deleted here, and one stored after it is refused,
 //! so none of the customer's is left once the deletion succeeds.
 //!
+//! A customer of which only detection events are left is deleted as well. The
+//! store does not tell whose an event is that it cannot decode or whose
+//! detection model it does not know, so a request that finds nothing else of
+//! the customer fails while such an event is stored, and changes nothing.
+//!
 //! Each stage decides from the job and the store, so a deletion resumed after
 //! a restart skips what is done. A deletion that stops leaves no result it
 //! did not dispatch `InProgress`.

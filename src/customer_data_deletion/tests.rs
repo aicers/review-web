@@ -1455,6 +1455,9 @@ fn put_detection_event(
 pub(crate) enum Stage {
     ScanJobs,
     CollectNodes,
+    /// Before the search for events of an unknown detection model, once no
+    /// other event of the customer was found.
+    UnknownModelEvents,
     PersistRequest,
     Worker,
     Events,

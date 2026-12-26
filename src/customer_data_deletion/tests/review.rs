@@ -841,13 +841,8 @@ fn arrived_event_keys(test_store: &TestStore) -> Vec<i128> {
 
 /// Closes the store, gives the event of each arrival index row that `chosen`
 /// picks from the number of rows an unknown detection model, and opens the
-/// store again. The events are stored with `value` if there is one, and as
-/// they are otherwise.
-fn give_unknown_model(
-    test_store: TestStore,
-    chosen: impl Fn(usize) -> Vec<usize>,
-    value: Option<&[u8]>,
-) -> TestStore {
+/// store again. The events are stored as they are otherwise.
+fn give_unknown_model(test_store: TestStore, chosen: impl Fn(usize) -> Vec<usize>) -> TestStore {
     const STATES_DIRECTORY: &str = "states.db";
     const ARRIVAL_COLUMN_FAMILY: &str = "detection event arrival";
     const UNKNOWN_MODEL: u32 = 9999;
@@ -878,7 +873,7 @@ fn give_unknown_model(
             unknown[16..20].copy_from_slice(&UNKNOWN_MODEL.to_be_bytes());
             let stored = db.get(&row[8..]).unwrap().unwrap();
             db.delete(&row[8..]).unwrap();
-            db.put(&unknown[8..], value.unwrap_or(&stored)).unwrap();
+            db.put(&unknown[8..], &stored).unwrap();
             db.delete_cf(arrival, row).unwrap();
             db.put_cf(arrival, &unknown, []).unwrap();
         }
@@ -892,72 +887,136 @@ fn give_unknown_model(
     }
 }
 
-/// Whose an event of an unknown model is may be unreadable as well, and then
-/// the request fails and records nothing.
+/// A request that cannot record its job deletes nothing, so a customer of
+/// which only events are left is still found by the next one.
 #[tokio::test]
-async fn an_event_of_an_unknown_model_without_a_readable_customer_fails_the_search() {
+async fn a_request_that_records_no_job_keeps_the_events_for_the_next_one() {
     let test_store = TestStore::new();
     put_detection_event(&test_store, 8, None, 1);
     put_detection_event(&test_store, 7, None, 2);
-    let test_store = give_unknown_model(test_store, |rows| vec![rows - 1], Some(&[0xff]));
-    let keys = arrived_event_keys(&test_store);
+    let hook = HookGuard::install(
+        &test_store.store,
+        Arc::new(|stage, _| {
+            if stage == Stage::PersistRequest {
+                bail!("injected failure");
+            }
+            Ok(())
+        }),
+    );
+    let error = refused_deletion(&test_store, 7).await;
+    assert!(error.contains("injected failure"), "{error}");
+    drop(hook);
+    assert!(job_of(&test_store, 7).is_none());
+    assert_eq!(detection_events(&test_store.store), [(7, None), (8, None)]);
 
-    let error = format!(
-        "{:#}",
-        collect_initial_plan(&test_store.store, 7).unwrap_err()
-    );
-    assert!(
-        error.starts_with("deleting detection events for customer 7: "),
-        "{error}"
-    );
-    assert_eq!(arrived_event_keys(&test_store), keys);
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    let deleted = job(&test_store.store, 7);
+    assert!(all_succeeded(&deleted), "{deleted:?}");
+    assert_eq!(detection_events(&test_store.store), [(8, None)]);
+}
+
+/// Requests the deletion of a customer, which must fail, and returns the
+/// error.
+async fn refused_deletion(test_store: &TestStore, customer_id: u32) -> String {
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    let agent: SharedAgentManager = Arc::new(RecordingAgentManager::with_store(&test_store.store));
+    let error = request_deletion(
+        customer_id,
+        &test_store.store,
+        &agent,
+        &endpoints(),
+        &deployer(test_store),
+        &manager,
+        GiveUp::default(),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(manager.state.lock().await.active.is_none());
+    format!("{error:#}")
 }
 
 /// The store's reads leave out an event whose detection model they do not
-/// know, but a customer of which only such events are left is deleted too.
+/// know, and nothing tells whose it is. So a request that finds nothing else
+/// fails, deletes nothing and records no job, both for the customer of the
+/// event and for one that has nothing. With something else of the customer
+/// left, the deletion runs and deletes the event too.
 #[tokio::test]
-async fn a_customer_with_only_events_of_an_unknown_model_is_deleted() {
+async fn an_event_of_an_unknown_model_fails_the_search_and_goes_with_the_customer() {
     /// More events than one read of the arrival index goes past.
     const READABLE_EVENTS: i64 = 1001;
 
-    // The first and the last event get the unknown model, so that both reads
-    // of the arrival index go past one.
+    // The first and the last event get the unknown model, one of each
+    // customer.
     let test_store = TestStore::new();
     put_detection_event(&test_store, 7, None, 1);
     for second in 2..READABLE_EVENTS + 2 {
         put_detection_event(&test_store, 8, None, second);
     }
     put_detection_event(&test_store, 8, None, READABLE_EVENTS + 2);
-    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
-    let test_store = give_unknown_model(test_store, |rows| vec![0, rows - 1], None);
+    let test_store = give_unknown_model(test_store, |rows| vec![0, rows - 1]);
 
     // The reads return neither event, and the index holds both.
-    let readable = detection_events(&test_store.store);
-    assert_eq!(readable.len(), 1001);
-    assert!(readable.iter().all(|(customer, _)| *customer == 8));
+    assert_eq!(events_of(&test_store, 7), 0);
+    assert_eq!(events_of(&test_store, 8), 1001);
     let mut keys = arrived_event_keys(&test_store);
     assert_eq!(keys.len(), 1003);
 
-    // The events of other customers make no target, so a customer with
-    // nothing gets no job, which would refuse its first real deletion later.
-    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
-    assert!(job_of(&test_store, 9).is_none());
-    assert_eq!(arrived_event_keys(&test_store), keys);
+    for customer_id in [7, 9] {
+        let error = refused_deletion(&test_store, customer_id).await;
+        assert!(
+            error.contains(&format!(
+                "collecting customer deletion detection events: the customer of the stored \
+                 detection event {} cannot be told",
+                keys[0]
+            )),
+            "{error}"
+        );
+        assert!(job_of(&test_store, customer_id).is_none());
+        assert_eq!(arrived_event_keys(&test_store), keys);
+    }
 
+    put_policy(
+        &read_store(&test_store.store).unwrap(),
+        "left",
+        7,
+        REMOVED_NODE_SENSOR,
+    );
     assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
     let deleted = job(&test_store.store, 7);
     assert!(all_succeeded(&deleted), "{deleted:?}");
     keys.remove(0);
     assert_eq!(arrived_event_keys(&test_store), keys);
 
-    // The event of customer 8 that is left still makes no other target.
+    // The one left is past the first read of the index, and is found too.
+    let error = refused_deletion(&test_store, 9).await;
+    assert!(error.contains(&keys[1001].to_string()), "{error}");
+    assert!(job_of(&test_store, 9).is_none());
+}
+
+/// The event of another customer that the event retention removes during the
+/// search makes no target, whichever model it has.
+#[tokio::test]
+async fn an_event_that_expires_during_the_search_makes_no_target() {
+    let test_store = TestStore::new();
+    put_detection_event(&test_store, 8, None, 1);
+    put_detection_event(&test_store, 8, None, 2);
+    let test_store = give_unknown_model(test_store, |_| vec![0]);
+    let hook_store = Arc::clone(&test_store.store);
+    let _hook = HookGuard::install(
+        &test_store.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::UnknownModelEvents {
+                let removed = read_store(&hook_store)?
+                    .events()
+                    .remove_before(jiff::Timestamp::MAX)?;
+                assert_eq!(removed, 2);
+            }
+            Ok(())
+        }),
+    );
+
     assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
     assert!(job_of(&test_store, 9).is_none());
-    put_active_node(&test_store, 9, "nine.example");
-    assert!(
-        collect_initial_plan(&test_store.store, 9)
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(arrived_event_keys(&test_store), keys);
+    assert_eq!(arrived_event_keys(&test_store), [] as [i128; 0]);
 }

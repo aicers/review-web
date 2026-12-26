@@ -12,9 +12,14 @@ const COLLECTING_EVENTS: &str = "collecting customer deletion detection events";
 /// Returns the plan of the first deletion of customer `customer_id`, or
 /// `None` if nothing of the customer is stored.
 ///
-/// It changes nothing, except for a customer of which nothing is left but
-/// events of a detection model the store does not know: those are deleted
-/// here already, see [`delete_events_of_unknown_model`].
+/// It changes nothing: what it finds is deleted only once the job is recorded,
+/// so a request that fails in between can be made again.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be read, or if nothing of the
+/// customer was found but a stored detection event may be the customer's, see
+/// [`has_detection_events`].
 pub(super) fn collect_initial_plan(
     store: &RwLock<Store>,
     customer_id: u32,
@@ -104,10 +109,7 @@ pub(super) fn collect_initial_plan(
     }
     // The events can be very many, so they are read only if nothing else of
     // the customer was found.
-    if !holds_data
-        && !has_detection_events(&store, customer_id)?
-        && !delete_events_of_unknown_model(&store, customer_id)?
-    {
+    if !holds_data && !has_detection_events(&store, customer_id)? {
         return Ok(None);
     }
     Ok(Some(CustomerDataDeletionExecutionPlan {
@@ -126,9 +128,9 @@ pub(super) fn collect_initial_plan(
 /// This is the one definition of what a customer data deletion without an
 /// earlier job finds to delete, apart from detection events:
 /// [`collect_initial_plan`] makes a plan exactly for a customer that holds a
-/// row of one of [`DataTable::ALL`] or for which [`has_detection_events`] or
-/// [`delete_events_of_unknown_model`] finds an event, and `customerNumbers`
-/// returns exactly the customers that hold such a row as `withData`.
+/// row of one of [`DataTable::ALL`] or for which [`has_detection_events`]
+/// finds an event, and `customerNumbers` returns exactly the customers that
+/// hold such a row as `withData`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataTable {
     /// A node is data of the customer of its applied profile only.
@@ -273,15 +275,24 @@ fn any<R>(
     Ok(false)
 }
 
-/// Returns whether a detection event of the customer is stored whose
-/// detection model the store knows.
+/// Returns whether a detection event of the customer is stored.
 ///
 /// It reads the stored events until it finds one of the customer, all of them
-/// if there is none. An event that cannot be read is an error, since it may
-/// be the customer's. The store's reads leave out an event whose detection
-/// model they do not know; [`delete_events_of_unknown_model`] looks for those.
+/// if there is none.
+///
+/// # Errors
+///
+/// Returns an error if none was found but whose a stored event is cannot be
+/// told, since it may be the customer's. That is an event that cannot be
+/// decoded, and one whose detection model the store does not know: the
+/// store's reads leave it out, and nothing the store offers tells its
+/// customer without deleting it. Neither answer would do for such an event:
+/// `false` would leave the customer's data behind, and `true` would record a
+/// deletion of a customer that may have nothing, which refuses its first real
+/// one later.
 fn has_detection_events(store: &Store, customer_id: u32) -> anyhow::Result<bool> {
-    for item in store.events().iter_forward() {
+    let events = store.events();
+    for item in events.iter_forward() {
         let (_, event) = item.map_err(|error| match error {
             InvalidEvent::Iteration(error) => anyhow!(error).context(COLLECTING_EVENTS),
             InvalidEvent::Key(_) | InvalidEvent::Value(_) => {
@@ -292,58 +303,38 @@ fn has_detection_events(store: &Store, customer_id: u32) -> anyhow::Result<bool>
             return Ok(true);
         }
     }
+    #[cfg(test)]
+    tests::checkpoint(store, tests::Stage::UnknownModelEvents, customer_id)?;
+    if let Some(row) = event_of_unknown_model(&events).context(COLLECTING_EVENTS)? {
+        return Err(anyhow!(
+            "the customer of the stored detection event {} cannot be told, since its detection \
+             model is unknown",
+            row.event_key()
+        )
+        .context(COLLECTING_EVENTS));
+    }
     Ok(false)
 }
 
-/// Deletes the events of a customer of which nothing else is stored whose
-/// detection model the store does not know, and returns whether there was
-/// one.
-///
-/// Nothing the store offers tells whose such an event is, except that
-/// [`EventDb::remove_by_customer`] deletes those of the customer and no
-/// other. So the events are deleted, and the customer had one if one is gone.
-/// For a customer that has none, nothing changes, and the request can be
-/// answered that there is no target without recording a deletion.
-///
-/// The deletion was requested, and there is no node of the customer to
-/// remove before it. If the job cannot be recorded afterwards, the events are
-/// gone all the same, and a request made again finds no target. An event that
-/// the store's retention removes at the same moment is taken as the
-/// customer's.
-fn delete_events_of_unknown_model(store: &Store, customer_id: u32) -> anyhow::Result<bool> {
-    let events = store.events();
-    let stored = rows_of_unknown_model(&events).context(COLLECTING_EVENTS)?;
-    if stored.is_empty() {
-        return Ok(false);
-    }
-    events
-        .remove_by_customer(customer_id)
-        .with_context(|| format!("deleting detection events for customer {customer_id}"))?;
-    // An event is stored only with a known model, so no row was added.
-    let left = rows_of_unknown_model(&events).context(COLLECTING_EVENTS)?;
-    Ok(left.len() < stored.len())
-}
-
-/// Returns the arrival index rows of the stored events whose detection model
-/// is unknown, which the store's reads leave out.
+/// Returns the arrival index row of a stored event whose detection model is
+/// unknown, which the store's reads leave out, or `None` if there is none.
 ///
 /// The arrival index has a row for every stored event, and a read of it
 /// returns the last row it went past, whose key holds the detection model. A
 /// read that returns an event for each of its rows left none out, so only the
 /// rows of the others are looked at one by one.
-fn rows_of_unknown_model(events: &EventDb<'_>) -> anyhow::Result<Vec<ArrivalKey>> {
+fn event_of_unknown_model(events: &EventDb<'_>) -> anyhow::Result<Option<ArrivalKey>> {
     let every_event = EventFilter::new(
         None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
         None, None, None,
     );
     let read = |after, rows| events.read_by_arrival(&every_event, after, usize::MAX, rows);
 
-    let mut found = Vec::new();
     let mut after = None;
     loop {
         let page = read(after, ARRIVAL_ROWS_PER_READ)?;
         let Some(last) = page.last_scanned else {
-            return Ok(found);
+            return Ok(None);
         };
         if page.events.len() < ARRIVAL_ROWS_PER_READ {
             let mut before = after;
@@ -354,13 +345,13 @@ fn rows_of_unknown_model(events: &EventDb<'_>) -> anyhow::Result<Vec<ArrivalKey>
                     break;
                 }
                 if has_unknown_model(row) {
-                    found.push(row);
+                    return Ok(Some(row));
                 }
                 before = Some(row);
             }
         }
         if !page.has_more {
-            return Ok(found);
+            return Ok(None);
         }
         after = Some(last);
     }
