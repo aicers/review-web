@@ -210,7 +210,30 @@ async fn forgetting_the_first_customer_never_opens_its_time_to_the_next() {
 }
 
 #[tokio::test]
-async fn a_node_stored_before_history_has_no_time_limits() {
+async fn missing_authorization_context_is_refused() {
+    let schema = TestSchema::new().await;
+    let res = schema.schema.execute(query("1")).await;
+    assert_eq!(res.errors.len(), 1);
+    assert_eq!(res.errors[0].message, "Forbidden");
+    assert_eq!(res.data, async_graphql::Value::Null);
+
+    let res = schema
+        .execute_with_guard(
+            &query("1"),
+            crate::graphql::RoleGuard::Role(Role::SecurityMonitor),
+        )
+        .await;
+    assert_eq!(res.errors.len(), 1);
+    assert_eq!(
+        res.errors[0].message,
+        "Data `review_web::graphql::CustomerIds` does not exist."
+    );
+    assert_eq!(res.data, async_graphql::Value::Null);
+}
+
+async fn schema_with_history_edit(
+    edit: impl FnOnce(&rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>),
+) -> TestSchema {
     let dir = tempfile::tempdir().unwrap();
     let backup = tempfile::tempdir().unwrap();
     {
@@ -225,14 +248,70 @@ async fn a_node_stored_before_history_has_no_time_limits() {
             &options, &path, families,
         )
         .unwrap();
+        edit(&db);
+    }
+    TestSchema::new_in(Arc::new(MockAgentManager {}), dir).await
+}
+
+#[tokio::test]
+async fn a_node_stored_before_history_has_no_time_limits() {
+    let schema = schema_with_history_edit(|db| {
         db.delete_cf(db.cf_handle("sensor_customers").unwrap(), sensor_name(HOST))
             .unwrap();
-    }
-    let schema = TestSchema::new_in(Arc::new(MockAgentManager {}), dir).await;
+    })
+    .await;
     assert_eq!(
         answer(&schema, "1").await,
         json!([row(1, HOST, true, unbounded())])
     );
+    let res = schema
+        .execute_as_scoped_user(
+            &format!(
+                "{{ eventList(filter: {{ sensorNames: [{}] }}) {{ totalCount }} }}",
+                json!(sensor_name(HOST))
+            ),
+            Role::SecurityMonitor,
+            Some(vec![1]),
+        )
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    assert_eq!(
+        res.data.into_json().unwrap()["eventList"]["totalCount"],
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn unreadable_history_refuses_the_query_and_sensor_name_filters() {
+    let schema = schema_with_history_edit(|db| {
+        db.put_cf(
+            db.cf_handle("sensor_customers").unwrap(),
+            sensor_name(HOST),
+            [0xff],
+        )
+        .unwrap();
+    })
+    .await;
+    let filter = format!(
+        r#"sensorNames: [{}], start: "2023-11-14T22:13:20Z", end: "2023-11-14T22:13:21Z""#,
+        json!(sensor_name(HOST))
+    );
+    for query in [
+        query("1, 2"),
+        format!("{{ eventList(filter: {{ {filter} }}) {{ totalCount }} }}"),
+        format!("{{ eventCountsByCategory(filter: {{ {filter} }}, first: 100) {{ counts }} }}"),
+        format!("{{ eventFrequencySeries(filter: {{ {filter} }}, slotSize: 1) }}"),
+    ] {
+        let res = schema
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![1, 2]))
+            .await;
+        assert_eq!(res.errors.len(), 1, "{query}: {:?}", res.errors);
+        assert_eq!(
+            res.errors[0].message,
+            "reading sensor history for customer 1"
+        );
+        assert_eq!(res.data, async_graphql::Value::Null);
+    }
 }
 
 #[test]

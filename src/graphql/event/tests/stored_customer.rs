@@ -571,6 +571,54 @@ async fn every_event_reader_role_can_filter_by_a_historical_sensor_name() {
     }
 }
 
+#[tokio::test]
+async fn renaming_a_sensor_keeps_its_old_events_selectable_by_name() {
+    const RENAMED: &str = "renamed.example.com";
+
+    let f = seed().await;
+    {
+        let store = f.schema.store();
+        let mut nodes = store.node_map();
+        let (node, _, _) = nodes.get_by_id(f.kept_node).unwrap().unwrap();
+        let old = review_database::NodeUpdate::from(node.clone());
+        let mut new = review_database::NodeUpdate::from(node);
+        new.profile.as_mut().unwrap().hostname = RENAMED.to_string();
+        nodes.update(f.kept_node, &old, &new).unwrap();
+    }
+
+    let old_name = format!("sensorNames: [{}]", json!(sensor_name(KEPT)));
+    let new_name = format!("sensorNames: [{}]", json!(sensor_name(RENAMED)));
+    assert_selects(&f, CALLER_OF_OLD, &old_name, &[1, 4]).await;
+    assert_selects(&f, CALLER_OF_OLD, &new_name, &[]).await;
+    let either = format!("{old_name}, sensors: [{}]", f.kept_node);
+    assert_selects(&f, CALLER_OF_OLD, &either, &[1, 4]).await;
+
+    f.schema
+        .store()
+        .time_series_generation_policy_map()
+        .remove_unused(f.policies.kept)
+        .unwrap();
+    assert_selects(&f, CALLER_OF_OLD, &old_name, &[1]).await;
+}
+
+#[tokio::test]
+async fn forgetting_a_customer_removes_its_historical_sensor_name_access() {
+    let f = seed().await;
+    let moved = format!("sensorNames: [{}]", json!(sensor_name(MOVED)));
+    f.schema
+        .store()
+        .sensor_customers_map()
+        .forget_customer(OLD)
+        .unwrap();
+
+    for (name, query) in queries(&ranged(&moved)) {
+        let res = execute(&f.schema, CALLER_OF_OLD, &query).await;
+        assert_eq!(res.errors.len(), 1, "{name}: {:?}", res.errors);
+        assert_eq!(res.errors[0].message, "Forbidden", "{name}");
+    }
+    assert_selects(&f, CALLER_OF_NEW, &moved, &[7, 8]).await;
+}
+
 /// A sensor that came from another customer shows a caller of its new
 /// customer only that one's events, and the other way round.
 #[tokio::test]
