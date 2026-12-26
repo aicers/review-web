@@ -30,16 +30,30 @@ pub(super) async fn inline_policy_schema() -> super::TestSchema {
 pub(crate) trait PutEvent {
     /// Stores `event` with the default stamp and returns its key.
     fn put_event(&self, event: &DetectionEvent) -> anyhow::Result<i128>;
+
+    /// Stores `event` with the default stamp, but for `customer_id`, and
+    /// returns its key.
+    fn put_event_of(&self, customer_id: u32, event: &DetectionEvent) -> anyhow::Result<i128>;
 }
 
 impl PutEvent for EventDb<'_> {
     fn put_event(&self, event: &DetectionEvent) -> anyhow::Result<i128> {
         self.put(event, &stamp())
     }
+
+    fn put_event_of(&self, customer_id: u32, event: &DetectionEvent) -> anyhow::Result<i128> {
+        self.put(
+            event,
+            &DetectionEventStamp {
+                customer_id,
+                ..stamp()
+            },
+        )
+    }
 }
 
 /// Returns a stamp naming engine instance `semi-supervised` on node 1, with
-/// nothing else recorded.
+/// nothing else recorded, for customer 1.
 pub(crate) fn stamp() -> DetectionEventStamp {
     DetectionEventStamp {
         engine_instance: ModelInstance {

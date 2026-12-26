@@ -84,6 +84,15 @@ impl DetectionEvent {
         self.record.event().sensor.as_deref()
     }
 
+    /// The customer the event belongs to: the one its sensor had at the time
+    /// of the event.
+    ///
+    /// It is stored with the event and stays when the sensor moves to another
+    /// customer or is removed. It alone says who may see the event.
+    async fn customer_id(&self) -> ID {
+        ID(self.record.stamp().customer_id.to_string())
+    }
+
     /// The detection model that produced the event.
     async fn detection_model(&self) -> DetectionModel {
         self.record.event().detection_model.into()
