@@ -66,6 +66,9 @@ impl PacketHoldQuery {
     /// All packet holds of the customer, the latest mark first, or an empty
     /// list if it has none.
     ///
+    /// System Administrators, Security Administrators, Security Managers and
+    /// Security Monitors can use the query.
+    ///
     /// A caller scoped to customers may read only those of a customer in
     /// scope.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)

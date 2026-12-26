@@ -60,6 +60,9 @@ impl PacketStorageStatusQuery {
     /// which time is that of other customers. The disk sizes and held bytes
     /// count everything on the disk.
     ///
+    /// System Administrators, Security Administrators, Security Managers and
+    /// Security Monitors can use the query.
+    ///
     /// A caller scoped to customers gets `Forbidden` for a customer that is
     /// not in scope, and for a sensor whose host is not one of a customer in
     /// scope, whether or not there is such a sensor. Other refusals have one of
