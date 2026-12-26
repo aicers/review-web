@@ -1,7 +1,8 @@
 //! Point-in-time resolve.
 
 use review_database::{
-    DaiImportOutcome, DaiImportRow, DaiSearchTarget, DaiSiteUpdate, Store, event::NetworkType,
+    ChannelMember, DaiImportOutcome, DaiImportRow, DaiSearchTarget, DaiSiteUpdate, Store,
+    event::NetworkType,
 };
 use review_protocol::types::DaiObservationKind as Kind;
 use serde_json::{Value, json};
@@ -95,6 +96,51 @@ async fn sensors_choose_the_site_from_history_and_errors_keep_their_position() {
     assert_eq!(got[6]["code"], json!("SITE_AMBIGUOUS"));
     assert_eq!(got[7], got[0]);
     assert_eq!(got[8], got[0]);
+}
+
+/// A sensor stands for its own site and for those of its capture channels, so
+/// it alone selects no site once a channel of it is in another one.
+#[tokio::test]
+async fn a_sensor_with_a_channel_in_another_site_needs_the_site() {
+    let schema = TestSchema::new().await;
+    let (agent, default) = collecting(&schema);
+    let before = agent.at(0);
+    let (north, b) = {
+        let store = schema.store();
+        let b = sensor(&store, "b.example.com", CUSTOMER);
+        let channel = ChannelMember {
+            sensor: agent.sensor.clone(),
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(210),
+        };
+        let north = store
+            .create_dai_site(CUSTOMER, "North", &[], &[channel])
+            .unwrap();
+        (north, b)
+    };
+    let after = agent.at(10);
+    let sensors = json!([agent.sensor]).to_string();
+    let other = json!([b]).to_string();
+    let items = [
+        with_sensors(&at("10.0.0.9", before), &sensors),
+        with_sensors(&at("10.0.0.9", after), &sensors),
+        with_sensors(&window("10.0.0.9", before, after), &sensors),
+        with_sensors(&at("10.0.0.9", after), &other),
+        at_site(&default, "10.0.0.9", after),
+        at_site(&north, "10.0.0.9", after),
+    ];
+    // The site is chosen in the same way with the setting off.
+    for enabled in [true, false] {
+        set_enabled(&schema.store(), enabled);
+        let value = data_at(&schema, &resolve(CUSTOMER, &items, false), after).await;
+        let got = answers(&value);
+        assert_eq!(got[0]["site"], json!(default));
+        assert_eq!(got[1]["code"], json!("SITE_AMBIGUOUS"));
+        assert_eq!(got[2]["code"], json!("SITE_AMBIGUOUS"));
+        assert_eq!(got[3]["site"], json!(default));
+        assert_eq!(got[4]["site"], json!(default));
+        assert_eq!(got[5]["site"], json!(north));
+    }
 }
 
 #[tokio::test]
@@ -597,6 +643,109 @@ async fn the_ip_subject_names_the_site_only_where_the_ip_is_ambiguous_across_sit
     set_enabled(&schema.store(), true);
     let value = data_at(&schema, &query("10.0.0.9"), now).await;
     assert_eq!(subject(&value), json!(format!("ip:{site}/10.0.0.9")));
+}
+
+/// With the setting off, no stored binding, fixed IP, account, past IP, owner or
+/// explanation reaches an answer, and all of them are back once it is on again.
+#[tokio::test]
+async fn stored_evidence_decides_no_answer_while_identification_is_off() {
+    const FLAGS: &str = "withExplanation: true, withAccounts: true, withPastIps: true";
+    const MORE: &str = "certainty siteName deviceName sharedIpOwner { deviceId }
+        classification { __typename } criticality checks";
+
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let start = agent.start;
+    let t = |minutes: i64| start + minutes * MINUTE;
+    let (device, printer) = {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(t(1), "10.0.0.10", 1),
+                named_ack(t(20), "10.0.0.1", 1, "desk-01"),
+                radius(t(21), "10.0.0.1", "carol@corp.example", Some(1)),
+                radius(t(21), "10.0.0.9", "dave@corp.example", None),
+            ],
+        );
+        agent.reach(&store, &[Kind::DhcpLease, Kind::RadiusSession], t(60));
+        apply_all(&store);
+        let printer = fixed(&store, "PRN-1", &[], &site, "10.0.0.2");
+        (device_of_mac(&store, 1), printer)
+    };
+    data_at(
+        &schema,
+        &format!(
+            r#"mutation {{ replaceDaiSharedIps(customerId: "{CUSTOMER}", revision: "0",
+                entries: [{{ site: "{site}", ip: "10.0.0.3", memo: "", ownerDeviceId: "{printer}" }}]) }}"#
+        ),
+        t(24),
+    )
+    .await;
+    let addrs = ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.9"];
+    let mut items = addrs.map(|addr| at(addr, t(24))).to_vec();
+    items.push(window("10.0.0.1", t(20), t(24)));
+    // Past the compared time, which is an evidence gap with the setting on.
+    items.push(at("10.0.0.1", t(61)));
+    let query = detailed(&items, FLAGS).replace(DETAILS, &format!("{DETAILS} {MORE}"));
+
+    let on = data_at(&schema, &query, t(62)).await;
+    let got = answers(&on);
+    assert_eq!(got[0]["subjectId"], json!(format!("dev:{device}")));
+    assert_eq!(got[0]["deviceName"], json!("desk-01"));
+    assert_ne!(got[0]["accounts"], json!([]));
+    assert_ne!(got[0]["pastIps"], json!([]));
+    assert_ne!(got[0]["explanation"]["bindings"], json!([]));
+    assert_eq!(got[1]["subjectId"], json!(format!("dev:{printer}")));
+    assert_eq!(got[2]["sharedIpOwner"]["deviceId"], json!(printer));
+    assert_ne!(got[3]["accounts"], json!([]));
+    assert_eq!(got[4]["subjectId"], got[0]["subjectId"]);
+    assert_eq!(got[5]["kind"], json!("EVIDENCE_GAP"));
+
+    set_enabled(&schema.store(), false);
+    let off = data_at(&schema, &query, t(62)).await;
+    let expected: Vec<Value> = [addrs.as_slice(), &["10.0.0.1", "10.0.0.1"]]
+        .concat()
+        .into_iter()
+        .map(|addr| {
+            json!({
+                "__typename": "DaiResolveAnswer",
+                "kind": "IP_SUBJECT",
+                "subjectId": format!("ip:{addr}"),
+                "site": site,
+                "deviceIds": [],
+                "evidenceSources": [],
+                "explanation": { "bindings": [], "gapCauses": [] },
+                "certainty": null,
+                "multiSite": false,
+                "accounts": [],
+                "pastIps": [],
+                "siteName": null,
+                "deviceName": null,
+                "sharedIpOwner": null,
+                "classification": null,
+                "criticality": null,
+                "checks": [],
+            })
+        })
+        .collect();
+    assert_eq!(answers(&off), &expected);
+
+    // Turning it on again moves the cursors, so only the subjects and what is
+    // stored with them are compared, not the kinds.
+    set_enabled(&schema.store(), true);
+    let again = data_at(&schema, &query, t(62)).await;
+    for (again, on) in answers(&again).iter().zip(got) {
+        for field in [
+            "subjectId",
+            "deviceIds",
+            "accounts",
+            "pastIps",
+            "sharedIpOwner",
+        ] {
+            assert_eq!(again[field], on[field], "{field}");
+        }
+    }
 }
 
 /// Turns device account identification of [`CUSTOMER`] on or off.

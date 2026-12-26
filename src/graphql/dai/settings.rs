@@ -139,7 +139,8 @@ impl DaiCustomerSettings {
         ID(self.customer_id.to_string())
     }
 
-    /// Whether device account identification is enabled.
+    /// Whether device account identification is enabled. While it is off,
+    /// `daiResolve` answers with IP subjects only.
     async fn device_account_identification(&self) -> bool {
         self.inner.device_account_identification
     }
@@ -236,7 +237,8 @@ struct DaiCustomerSettingsInput {
     /// Always-on kinds, `DC_LOG`, `WINDOWS_LOGON`, `LINUX_LOGON`,
     /// `HOST_STATE` and `ENDPOINT_REPORT`, and duplicates are refused.
     observation_kinds: Vec<DaiObservationKind>,
-    /// Whether device account identification is enabled.
+    /// Whether device account identification is enabled. While it is off,
+    /// `daiResolve` answers with IP subjects only.
     device_account_identification: bool,
     /// The multiple of a lease time after which a device with a lease is
     /// inactive; at least 1.
