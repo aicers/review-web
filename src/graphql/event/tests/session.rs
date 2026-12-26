@@ -13,6 +13,7 @@ use super::{
     *,
 };
 use crate::graphql::{
+    event::session::{ARRIVAL_PAGE, EventSnapshot, LateEvents},
     event_test_support::{conn_body, raw_event, subject_event},
     time_series_generation_test_support::{insert_generator_node, sensor_name},
 };
@@ -557,6 +558,93 @@ async fn events_stored_during_a_call_do_not_change_its_repetition() {
             *answer
         );
     }
+}
+
+/// The keys of every event.
+const EVERY_KEY: (i128, i128) = (i128::MIN, i128::MAX);
+
+/// Returns the keys of the events of `snapshot` that arrived up to
+/// `arrived_until`.
+fn keys_until(snapshot: EventSnapshot<'_>, arrived_until: i64) -> Vec<String> {
+    snapshot
+        .arrived_until(arrived_until)
+        .unwrap()
+        .map(|item| item.unwrap().0.to_string())
+        .collect()
+}
+
+/// An event that arrives after `arrivedUntil`, is read, and is removed before
+/// the arrival index is read has no row there, but does not count.
+#[tokio::test]
+async fn a_late_event_removed_during_a_call_is_left_out() {
+    let schema = schema().await;
+    let a = sensor_name(HOST_A);
+    let store = schema.store();
+    let events = store.events();
+    let first = put(
+        &schema,
+        &[conn(at(10), &a, 1000, None), conn(at(30), &a, 1000, None)],
+    );
+    let until = events.latest_arrival().unwrap().unwrap();
+
+    // Without a late event, the events are those of the snapshot, whatever is
+    // stored after it was taken.
+    let snapshot = EventSnapshot::new(&events, EVERY_KEY).unwrap();
+    put(&schema, &[conn(at(40), &a, 1000, None)]);
+    assert_eq!(keys_until(snapshot, until), first);
+
+    let late = [conn(at(20), &a, 1000, None), conn(at(50), &a, 1000, None)];
+    let keys = put_of(&schema, CUSTOMER_B, &late);
+    let snapshot = EventSnapshot::new(&events, EVERY_KEY).unwrap();
+    events.remove_by_customer(CUSTOMER_B).unwrap();
+    assert_eq!(keys_until(snapshot, until), first);
+
+    // The same, with other events stored under the freed keys since, more than
+    // a page of the index after the last arrival of the snapshot.
+    assert_eq!(put_of(&schema, CUSTOMER_B, &late), keys);
+    let snapshot = EventSnapshot::new(&events, EVERY_KEY).unwrap();
+    events.remove_by_customer(CUSTOMER_B).unwrap();
+    let page: Vec<_> = (0..i64::try_from(ARRIVAL_PAGE).unwrap())
+        .map(|i| conn(at(100 + i), &a, 1000, None))
+        .collect();
+    put(&schema, &page);
+    assert_eq!(put(&schema, &late), keys);
+    assert_eq!(keys_until(snapshot, until), first);
+
+    // An event in time that was removed is left out as well.
+    let snapshot = EventSnapshot::new(&events, EVERY_KEY).unwrap();
+    events.remove_before(at(20)).unwrap();
+    assert_eq!(keys_until(snapshot, until), first[1..]);
+}
+
+/// The arrival index is read up to the given arrival time, by whole pages,
+/// and not on to events that arrived later.
+#[tokio::test]
+async fn later_arrivals_do_not_prolong_the_read_of_late_events() {
+    let schema = schema().await;
+    let a = sensor_name(HOST_A);
+    let store = schema.store();
+    let events = store.events();
+    put(&schema, &[conn(at(0), &a, 1000, None)]);
+    let until = events.latest_arrival().unwrap().unwrap();
+    let mut late = LateEvents::new(EVERY_KEY, until);
+    late.read(&events, until).unwrap();
+    assert!(late.keys.is_empty());
+
+    put(&schema, &[conn(at(1), &a, 1000, None)]);
+    let latest = events.latest_arrival().unwrap().unwrap();
+    let count = i64::try_from(2 * ARRIVAL_PAGE).unwrap();
+    let later: Vec<_> = (0..count)
+        .map(|i| conn(at(2 + i), &a, 1000, None))
+        .collect();
+    put(&schema, &later);
+    late.read(&events, latest).unwrap();
+    assert_eq!(late.keys.len(), ARRIVAL_PAGE);
+
+    // Reading on takes up the rest.
+    late.read(&events, events.latest_arrival().unwrap().unwrap())
+        .unwrap();
+    assert_eq!(late.keys.len(), 1 + later.len());
 }
 
 #[tokio::test]

@@ -10,12 +10,15 @@
 //! A caller scoped to customers names only sensors these have now, and gets
 //! only the events stored for these customers.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    iter::Peekable,
+};
 
 use async_graphql::{Context, Result, SimpleObject};
 use review_database::{
     Store, StoredDetectionEvent,
-    event::{ArrivalKey, Direction, EventDb, EventFilter},
+    event::{ArrivalKey, Direction, EventDb, EventFilter, EventIterator, InvalidEvent},
 };
 use review_protocol::types::{
     DetectionEvent, RawEventBody, Target,
@@ -23,7 +26,7 @@ use review_protocol::types::{
 };
 use tracing::error;
 
-use super::{exclusive_range, readable_event, timestamp_nanos};
+use super::{exclusive_range, is_event_read_failure, readable_event, timestamp_nanos};
 use crate::{
     error_with_caller,
     graphql::{
@@ -40,7 +43,7 @@ const MAX_SESSIONS: usize = 10_000;
 const MAX_SESSION_TIMES: usize = 50_000;
 /// The most arrival index rows read at once. Their records are held in memory
 /// together.
-const ARRIVAL_PAGE: usize = 1_000;
+pub(super) const ARRIVAL_PAGE: usize = 1_000;
 /// The key of the last arrival index row an arrival time can have: rows are
 /// ordered by the bytes of the event key, of which these are the highest.
 const LAST_EVENT_KEY_OF_ARRIVAL: i128 = -1;
@@ -164,29 +167,18 @@ fn detected_sessions(
     range: (i128, i128),
     selection: &KeysSelection,
 ) -> Result<BTreeMap<SessionKey, Vec<Timestamp>>> {
-    let (earliest, latest) = range;
-    let mut late = LateEvents::new(range, selection.arrived_until);
-    late.read(events)
-        .map_err(|e| read_failure(ctx, "events", &e))?;
-    // The iterator reads the events as they are now, so every late one it
-    // yields has arrived before the index is read again. The first read leaves
-    // little to the second, in which an event could be removed unseen.
-    let iter = events.iter_from(earliest, Direction::Forward);
-    late.read(events)
+    let arrived = EventSnapshot::new(events, range)
+        .and_then(|snapshot| snapshot.arrived_until(selection.arrived_until))
         .map_err(|e| read_failure(ctx, "events", &e))?;
 
     let mut sessions = BTreeMap::<SessionKey, Vec<Timestamp>>::new();
     let mut count = 0;
-    for item in iter {
-        let Some((key, record)) = readable_event(ctx, item)? else {
+    for item in arrived {
+        let Some((_, record)) = readable_event(ctx, item)? else {
             continue;
         };
-        if key > latest {
-            break;
-        }
         let event = record.event();
-        if late.keys.contains(&key)
-            || !is_member(selection.customers.as_deref(), record.stamp().customer_id)
+        if !is_member(selection.customers.as_deref(), record.stamp().customer_id)
             || !event
                 .sensor
                 .as_ref()
@@ -209,18 +201,153 @@ fn detected_sessions(
     Ok(sessions)
 }
 
+/// The stored events with a key in a range, as they were at one moment.
+///
+/// A record does not tell when it arrived, and the arrival index is read from
+/// snapshots of its own, each later than that of the records.
+/// [`EventSnapshot::arrived_until`] makes up for what changed in between.
+pub(super) struct EventSnapshot<'e> {
+    events: &'e EventDb<'e>,
+    range: (i128, i128),
+    records: EventIterator<'e>,
+    /// An arrival time no event of the snapshot is later than, or `None` if
+    /// none has arrived.
+    latest_arrival: Option<i64>,
+}
+
+impl<'e> EventSnapshot<'e> {
+    /// Takes a snapshot of the events with a key in `range`, both ends
+    /// inclusive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the arrival time of the latest event cannot be
+    /// read.
+    pub(super) fn new(events: &'e EventDb<'e>, range: (i128, i128)) -> anyhow::Result<Self> {
+        // The arrival time is read after the snapshot is taken, to cover it.
+        let records = events.iter_from(range.0, Direction::Forward);
+        Ok(Self {
+            events,
+            range,
+            records,
+            latest_arrival: events.latest_arrival()?,
+        })
+    }
+
+    /// Returns the events of the snapshot that arrived up to `arrived_until`,
+    /// which is not negative, without those removed since the snapshot.
+    ///
+    /// The index row of an event goes when the event is removed, so a late
+    /// event of the snapshot can be missing from the index. It is then missing
+    /// from the records read after the index, too, and only an event found in
+    /// both reads of the records is returned.
+    ///
+    /// A removed event also frees its key, which another event can be stored
+    /// under before the second read. That event arrived after the snapshot, so
+    /// the index is read on for the arrivals up to the second read. Only a key
+    /// that is freed twice during the call, around that read, escapes this:
+    /// the store has no read of records along with their arrival times that
+    /// would rule it out.
+    ///
+    /// Each read of the index ends at an arrival time taken before it, so that
+    /// events that keep arriving do not prolong it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the arrival index cannot be read.
+    pub(super) fn arrived_until(self, arrived_until: i64) -> anyhow::Result<ArrivedEvents<'e>> {
+        let mut late = LateEvents::new(self.range, arrived_until);
+        let kept = match self.latest_arrival {
+            Some(latest) if latest > arrived_until => {
+                late.read(self.events, latest)?;
+                let kept = self.events.iter_from(self.range.0, Direction::Forward);
+                if let Some(latest) = self.events.latest_arrival()? {
+                    late.read(self.events, latest)?;
+                }
+                Some(kept.peekable())
+            }
+            // The snapshot holds no late event.
+            _ => None,
+        };
+        Ok(ArrivedEvents {
+            last_key: self.range.1,
+            records: self.records,
+            late: late.keys,
+            kept,
+        })
+    }
+}
+
+/// An iterator over the events [`EventSnapshot::arrived_until`] returns, in
+/// key order, and over the errors of reading them.
+pub(super) struct ArrivedEvents<'e> {
+    last_key: i128,
+    records: EventIterator<'e>,
+    /// The keys of the events that arrived too late.
+    late: HashSet<i128>,
+    /// The events stored after `late` was read, or `None` if `records` holds
+    /// no late event.
+    kept: Option<Peekable<EventIterator<'e>>>,
+}
+
+impl ArrivedEvents<'_> {
+    /// Returns whether the event `key` was still stored after the late events
+    /// were read. The keys have to be asked for in ascending order.
+    fn is_kept(&mut self, key: i128) -> Result<bool, InvalidEvent> {
+        let Some(kept) = &mut self.kept else {
+            return Ok(true);
+        };
+        // A record that cannot be decoded is passed over: `records` reports
+        // it.
+        while let Some(item) =
+            kept.next_if(|item| !matches!(item, Ok((kept_key, _)) if *kept_key >= key))
+        {
+            if let Err(e) = item
+                && is_event_read_failure(&e)
+            {
+                return Err(e);
+            }
+        }
+        Ok(matches!(kept.peek(), Some(Ok((kept_key, _))) if *kept_key == key))
+    }
+}
+
+impl Iterator for ArrivedEvents<'_> {
+    type Item = Result<(i128, StoredDetectionEvent), InvalidEvent>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let (key, record) = match self.records.next()? {
+                Ok(event) => event,
+                Err(e) => return Some(Err(e)),
+            };
+            if key > self.last_key {
+                return None;
+            }
+            if self.late.contains(&key) {
+                continue;
+            }
+            match self.is_kept(key) {
+                Ok(true) => return Some(Ok((key, record))),
+                Ok(false) => {}
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+}
+
 /// The keys in a range of the events that arrived after a given time.
-struct LateEvents {
+pub(super) struct LateEvents {
     range: (i128, i128),
     /// The position in the arrival index up to which it was read.
     read_until: ArrivalKey,
-    keys: HashSet<i128>,
+    pub(super) keys: HashSet<i128>,
 }
 
 impl LateEvents {
     /// Creates the empty set of the events in `range` that arrived after
     /// `arrived_until`, which is not negative.
-    fn new(range: (i128, i128), arrived_until: i64) -> Self {
+    pub(super) fn new(range: (i128, i128), arrived_until: i64) -> Self {
         Self {
             range,
             read_until: ArrivalKey::new(arrived_until, LAST_EVENT_KEY_OF_ARRIVAL),
@@ -228,14 +355,21 @@ impl LateEvents {
         }
     }
 
-    /// Adds the events that arrived since the last read.
-    fn read(&mut self, events: &EventDb<'_>) -> anyhow::Result<()> {
+    /// Adds the events that arrived since the last read, up to the arrival
+    /// time `latest`. The last page read can add some that arrived later.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the arrival index cannot be read.
+    pub(super) fn read(&mut self, events: &EventDb<'_>, latest: i64) -> anyhow::Result<()> {
         let every_event = EventFilter::new(
             None, None, None, None, None, None, None, None, None, None, None, None, None, None,
             None, None, None, None,
         );
-        let (earliest, latest) = self.range;
-        loop {
+        let (earliest, last_key) = self.range;
+        // No two events have the same arrival time, so none is left at
+        // `latest` once it is reached.
+        while self.read_until.arrival() < latest {
             let page = events.read_by_arrival(
                 &every_event,
                 Some(self.read_until),
@@ -246,15 +380,16 @@ impl LateEvents {
                 page.events
                     .iter()
                     .map(|(key, _)| *key)
-                    .filter(|key| (earliest..=latest).contains(key)),
+                    .filter(|key| (earliest..=last_key).contains(key)),
             );
             if let Some(last) = page.last_scanned {
                 self.read_until = last;
             }
             if !page.has_more {
-                return Ok(());
+                break;
             }
         }
+        Ok(())
     }
 }
 
