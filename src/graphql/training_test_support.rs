@@ -426,3 +426,22 @@ pub(crate) fn custom_csv_definition(text: &str, joint: bool) -> String {
     }
     toml::to_string(&table).unwrap()
 }
+
+/// Returns a custom HTTP definition that clusters by joint distance, or by
+/// centroids, holding `min_cluster_size` if given.
+pub(crate) fn min_cluster_size_definition(
+    text: &str,
+    joint: bool,
+    min_cluster_size: Option<i64>,
+) -> String {
+    let mut table: toml::Table = custom_csv_definition(text, joint).parse().unwrap();
+    if !joint {
+        // Without prefix columns, the clusters form around centroids.
+        let csv = table.get_mut("csv").unwrap().as_table_mut().unwrap();
+        csv.remove("prefix_columns").unwrap();
+    }
+    if let Some(size) = min_cluster_size {
+        table.insert("min_cluster_size".into(), size.into());
+    }
+    toml::to_string(&table).unwrap()
+}

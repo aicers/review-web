@@ -1732,6 +1732,32 @@ fn a_custom_column_transform_and_mixed_distance_are_kept() {
 }
 
 #[test]
+fn the_min_cluster_size_of_a_custom_multidimension_definition_is_kept() {
+    use crate::graphql::training_test_support::min_cluster_size_definition;
+
+    for joint in [false, true] {
+        for size in [Some(5), None] {
+            let text = min_cluster_size_definition(&VALID, joint, size);
+            let (document, model_type) = TrainingDocument::check(&text).unwrap();
+            assert_eq!(model_type, ClusteringModelTypeRef::Custom);
+            assert_eq!(
+                document.min_cluster_size,
+                size.map(|size| u64::try_from(size).unwrap())
+            );
+            let serialized = document.to_text().unwrap();
+            let rewritten: toml::Table = serialized.parse().unwrap();
+            assert_eq!(
+                rewritten.get("min_cluster_size"),
+                size.map(toml::Value::from).as_ref(),
+                "joint: {joint}"
+            );
+            let (reparsed, _) = TrainingDocument::check(&serialized).unwrap();
+            assert_eq!(reparsed, document);
+        }
+    }
+}
+
+#[test]
 fn a_custom_tls_definition_takes_the_tls_sni_csv() {
     use crate::graphql::training_test_support::catalog_definition;
 
