@@ -125,5 +125,40 @@ pub(crate) fn store_failure_as_anyhow(operation: &str, error: &anyhow::Error) ->
     anyhow::Error::msg(store_failure(operation, error).message)
 }
 
+/// Store results mapped at the resolver or mixed-helper boundary.
+pub(crate) trait StoreResultExt<T> {
+    /// Returns a fixed answer and logs the cause if the store failed.
+    ///
+    /// # Errors
+    /// Returns the fixed GraphQL error on any store error, including bookkeeping refusals.
+    fn map_store_failure(self, operation: &str) -> async_graphql::Result<T>;
+
+    /// Maps caller-selected writes to typed refusals or a logged failure.
+    ///
+    /// # Errors
+    /// Returns a coded refusal for a typed entry error, or the fixed error otherwise.
+    fn map_store_write(self, operation: &str, kind: &str) -> async_graphql::Result<T>;
+
+    /// Keeps a mixed helper's result type while sanitizing store failures.
+    ///
+    /// # Errors
+    /// Returns an anyhow error holding only the fixed text on a store error.
+    fn map_store_failure_as_anyhow(self, operation: &str) -> anyhow::Result<T>;
+}
+
+impl<T> StoreResultExt<T> for anyhow::Result<T> {
+    fn map_store_failure(self, operation: &str) -> async_graphql::Result<T> {
+        self.map_err(|error| store_failure(operation, &error))
+    }
+
+    fn map_store_write(self, operation: &str, kind: &str) -> async_graphql::Result<T> {
+        self.map_err(|error| store_write(operation, kind, &error))
+    }
+
+    fn map_store_failure_as_anyhow(self, operation: &str) -> anyhow::Result<T> {
+        self.map_err(|error| store_failure_as_anyhow(operation, &error))
+    }
+}
+
 #[cfg(test)]
 mod tests;

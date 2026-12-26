@@ -12,6 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 
 #[derive(Default)]
 pub(super) struct QualifierQuery;
@@ -59,13 +60,7 @@ impl QualifierMutation {
         let map = db.qualifier_map();
         Ok(ID(map
             .insert(&description)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write qualifier",
-                    "qualifier",
-                    &e,
-                )
-            })?
+            .map_store_write("cannot write qualifier", "qualifier")?
             .to_string()))
     }
 
@@ -79,20 +74,14 @@ impl QualifierMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.qualifier_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read qualifier", &e)
-        })?
+        let Some(old) = map
+            .get_by_id(id)
+            .map_store_failure("cannot read qualifier")?
         else {
             return Err("no such qualifier".into());
         };
         map.update(id, &old.description, &description)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write qualifier",
-                    "qualifier",
-                    &e,
-                )
-            })?;
+            .map_store_write("cannot write qualifier", "qualifier")?;
         Ok(ID(id.to_string()))
     }
 }
@@ -129,9 +118,9 @@ impl QualifierTotalCount {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.qualifier_map();
-        Ok(StringNumber(map.count().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read qualifier", &e)
-        })?))
+        Ok(StringNumber(
+            map.count().map_store_failure("cannot read qualifier")?,
+        ))
     }
 }
 

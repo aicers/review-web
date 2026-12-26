@@ -1,6 +1,7 @@
 use async_graphql::{Context, Result, types::ID};
 
 use super::{is_member, users_customers};
+use crate::graphql::store_failure::StoreResultExt;
 
 /// Extracts the customer ID for node-level CRUD authorization.
 ///
@@ -60,7 +61,7 @@ pub(crate) fn load_accessible_node(
     let map = store.node_map();
     let Some((node, _, _)) = map
         .get_by_id(node_id)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read node", &e))?
+        .map_store_failure("cannot read node")?
     else {
         return Err("no such node".into());
     };

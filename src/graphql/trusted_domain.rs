@@ -9,6 +9,7 @@ use tracing::info;
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -60,13 +61,8 @@ impl TrustedDomainMutation {
             let store = crate::graphql::get_store(ctx)?;
             let map = store.trusted_domain_map();
             let entry = review_database::TrustedDomain { name, remarks };
-            map.put(&entry).map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write trusted domain",
-                    "trusted domain",
-                    &e,
-                )
-            })?;
+            map.put(&entry)
+                .map_store_write("cannot write trusted domain", "trusted domain")?;
             entry.name
         };
 
@@ -90,13 +86,8 @@ impl TrustedDomainMutation {
             let map = store.trusted_domain_map();
             let old = review_database::TrustedDomain::from(old);
             let new = review_database::TrustedDomain::from(new);
-            map.update(&old, &new).map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write trusted domain",
-                    "trusted domain",
-                    &e,
-                )
-            })?;
+            map.update(&old, &new)
+                .map_store_write("cannot write trusted domain", "trusted domain")?;
             (old.name, new.name)
         };
 

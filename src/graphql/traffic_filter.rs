@@ -24,6 +24,7 @@ use super::customer_access::{
 };
 use super::node::applied_customer_and_hostname;
 use super::{Role, RoleGuard, SharedAgentManager};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller, warn_with_caller};
 
@@ -223,9 +224,7 @@ impl TrafficFilterQuery {
         let res = store
             .traffic_filter_map()
             .get_list(&host_fqdns)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read traffic filter", &e)
-            })?;
+            .map_store_failure("cannot read traffic filter")?;
         Ok(res.map(|r| r.into_iter().map(Into::into).collect()))
     }
 }
@@ -258,13 +257,7 @@ impl TrafficFilterMutation {
 
         table
             .add_rules(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write traffic filter",
-                    "traffic filter",
-                    &e,
-                )
-            })
+            .map_store_write("cannot write traffic filter", "traffic filter")
     }
 
     /// updates traffic filtering rules
@@ -290,13 +283,7 @@ impl TrafficFilterMutation {
 
         table
             .update(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write traffic filter",
-                    "traffic filter",
-                    &e,
-                )
-            })
+            .map_store_write("cannot write traffic filter", "traffic filter")
     }
 
     /// clears traffic filtering rules
@@ -318,13 +305,7 @@ impl TrafficFilterMutation {
         info_with_caller!(ctx, "All traffic filters have been deleted");
         table
             .remove(&host_fqdn)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write traffic filter",
-                    "traffic filter",
-                    &e,
-                )
-            })
+            .map_store_write("cannot write traffic filter", "traffic filter")
             .map(|()| 0)
     }
 
@@ -349,13 +330,9 @@ impl TrafficFilterMutation {
         let store = crate::graphql::get_store(ctx)?;
         let table = store.traffic_filter_map();
 
-        table.remove_rules(&host_fqdn, &new_rules).map_err(|e| {
-            crate::graphql::store_failure::store_write(
-                "cannot write traffic filter",
-                "traffic filter",
-                &e,
-            )
-        })
+        table
+            .remove_rules(&host_fqdn, &new_rules)
+            .map_store_write("cannot write traffic filter", "traffic filter")
     }
 
     /// applies traffic filtering rules to the agents if it is connected
@@ -380,12 +357,7 @@ impl TrafficFilterMutation {
                 let table = store.traffic_filter_map();
                 table
                     .get(host_fqdn)
-                    .map_err(|e| {
-                        crate::graphql::store_failure::store_failure(
-                            "cannot read traffic filter",
-                            &e,
-                        )
-                    })?
+                    .map_store_failure("cannot read traffic filter")?
                     .map_or(vec![], |tf| tf.rules())
             };
             if let Err(e) = agent_manager
@@ -396,9 +368,9 @@ impl TrafficFilterMutation {
             } else {
                 let store = crate::graphql::get_store(ctx)?;
                 let table = store.traffic_filter_map();
-                table.update_time(host_fqdn).map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read traffic filter", &e)
-                })?;
+                table
+                    .update_time(host_fqdn)
+                    .map_store_failure("cannot read traffic filter")?;
                 res.push(format!("{host_fqdn}: {} rules are updated.", rules.len()));
             }
         }

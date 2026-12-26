@@ -8,6 +8,7 @@ use review_database::{BackupConfig as DbBackupConfig, BackupConfigUpdate, Store,
 use tracing::info;
 
 use super::{Role, RoleGuard};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::info_with_caller;
 
@@ -133,9 +134,7 @@ impl DbManagementQuery {
     async fn backups(&self, ctx: &Context<'_>) -> Result<Vec<BackupInfo>> {
         let store = ctx.data::<Arc<std::sync::RwLock<Store>>>()?;
         info_with_caller!(ctx, "Database backup list is being fetched");
-        let backup_infos = backup::list(store).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read database backup", &e)
-        })?;
+        let backup_infos = backup::list(store).map_store_failure("cannot read database backup")?;
 
         // Convert from review_database::backup::BackupInfo to our GraphQL BackupInfo
         // Sort by timestamp in descending order (latest first)
@@ -163,9 +162,7 @@ impl DbManagementQuery {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .backup_config()
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read database backup", &e)
-            })?
+            .map_store_failure("cannot read database backup")?
             .map(BackupConfig::from))
     }
 }
@@ -190,9 +187,7 @@ impl DbManagementMutation {
             .data::<crate::active_query::ActiveQuerySendGate>()?
             .write()
             .await;
-        backup::restore(store, None).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read database backup", &e)
-        })?;
+        backup::restore(store, None).map_store_failure("cannot read database backup")?;
         Ok(true)
     }
 
@@ -213,9 +208,7 @@ impl DbManagementMutation {
             .data::<crate::active_query::ActiveQuerySendGate>()?
             .write()
             .await;
-        backup::restore(store, Some(id)).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read database backup", &e)
-        })?;
+        backup::restore(store, Some(id)).map_store_failure("cannot read database backup")?;
         info_with_caller!(ctx, "Database successfully restored from backup {}", id);
         Ok(true)
     }
@@ -247,27 +240,24 @@ impl DbManagementMutation {
     ) -> Result<BackupConfig> {
         let store = crate::graphql::get_store(ctx)?;
         let config: DbBackupConfig = input.into();
-        match store.backup_config().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read database backup", &e)
-        })? {
+        match store
+            .backup_config()
+            .map_store_failure("cannot read database backup")?
+        {
             Some(old) => {
                 let update = BackupConfigUpdate {
                     backup_duration: Some(config.backup_duration),
                     backup_time: Some(config.backup_time.clone()),
                     num_of_backups_to_keep: Some(config.num_of_backups_to_keep),
                 };
-                store.update_backup_config(&old, &update).map_err(|e| {
-                    crate::graphql::store_failure::store_write(
-                        "cannot write database backup",
-                        "backup configuration",
-                        &e,
-                    )
-                })?;
+                store
+                    .update_backup_config(&old, &update)
+                    .map_store_write("cannot write database backup", "backup configuration")?;
             }
             None => {
-                store.init_backup_config(&config).map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read database backup", &e)
-                })?;
+                store
+                    .init_backup_config(&config)
+                    .map_store_failure("cannot read database backup")?;
             }
         }
         info_with_caller!(ctx, "Backup configuration has been set");
@@ -309,13 +299,7 @@ impl DbManagementMutation {
         };
         store
             .update_backup_config(&old_config, &update)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write database backup",
-                    "backup configuration",
-                    &e,
-                )
-            })?;
+            .map_store_write("cannot write database backup", "backup configuration")?;
         info_with_caller!(ctx, "Backup configuration has been updated");
         Ok(BackupConfig {
             backup_duration: new.backup_duration,

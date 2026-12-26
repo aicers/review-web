@@ -8,6 +8,7 @@ use review_database::{BatchInfo, UniqueKey};
 use serde_json::Value as JsonValue;
 
 use super::{Role, RoleGuard, customer_access, slicing, training_result};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{query, query_with_constraints, timestamp::Timestamp};
 
 #[derive(Default)]
@@ -44,9 +45,7 @@ impl StatisticsQuery {
         let map = training_result::column_stats_map(&store, previous);
         let result = map
             .get_column_statistics(model, cluster, time)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read statistics", &e)
-            })?;
+            .map_store_failure("cannot read statistics")?;
         Ok(serde_json::to_value(result)?)
     }
 
@@ -152,9 +151,7 @@ impl TotalCountByCluster {
         let map = training_result::column_stats_map(&store, self.previous);
         Ok(StringNumber(
             map.count_rounds_by_cluster(self.model, self.cluster)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read statistics", &e)
-                })?,
+                .map_store_failure("cannot read statistics")?,
         ))
     }
 }
@@ -170,9 +167,10 @@ impl TotalCountByModel {
     async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
         let store = super::get_store(ctx)?;
         let map = training_result::batch_info_map(&store, self.previous);
-        Ok(StringNumber(map.count(self.model).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read statistics", &e)
-        })?))
+        Ok(StringNumber(
+            map.count(self.model)
+                .map_store_failure("cannot read statistics")?,
+        ))
     }
 }
 
@@ -246,7 +244,7 @@ async fn load_rounds_by_cluster(
             is_first,
             limit + 1,
         )
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read statistics", &e))?;
+        .map_store_failure("cannot read statistics")?;
 
     let (batches, has_previous, has_next) = slicing::page_info(is_first, limit, batches);
     let batch_infos: Vec<_> = {

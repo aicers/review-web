@@ -27,6 +27,7 @@ use review_database::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{
     customer_access::{customer_sensor_names, customer_source_names},
     refusal::{RefusalCode, refusal},
@@ -662,12 +663,8 @@ impl TrainingDocument {
                 custom_keys,
                 &self.data_store.server_name,
             )
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure(
-                    "cannot read time series generation policies",
-                    &e,
-                )
-            })? {
+            .map_store_failure("cannot read time series generation policies")?
+            {
                 Some(refused) => Err(refused.into_error("")),
                 None => Ok(()),
             };
@@ -727,15 +724,15 @@ impl TrainingDocument {
 /// Returns an error if the store cannot be read.
 pub(crate) fn is_customer_indicator(store: &Store, name: &str, customer_id: u32) -> Result<bool> {
     Ok(
-        match store.model_indicator_map().get(name).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read definition", &e)
-        })? {
+        match store
+            .model_indicator_map()
+            .get(name)
+            .map_store_failure("cannot read definition")?
+        {
             Some(indicator) => store
                 .model_map()
                 .get_by_id(indicator.model_id)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read definition", &e)
-                })?
+                .map_store_failure("cannot read definition")?
                 .is_some_and(|model| model.customer_id == customer_id),
             None => false,
         },

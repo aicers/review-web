@@ -9,6 +9,7 @@ use tracing::error;
 
 use super::list_uses;
 use crate::graphql::customer_access::event_sensor_names;
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The key of the Data Store name in a Time Series Generator's configuration.
 const GIGANTO_NAME: &str = "giganto_name";
@@ -76,15 +77,11 @@ pub(in crate::graphql) fn check_data_store_changes(
         };
         for policy in store
             .time_series_generation_policies_assigned_to(&instance)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read node apply", &e)
-            })?
+            .map_store_failure("cannot read node apply")?
         {
             let uses = store
                 .time_series_generation_policy_uses(policy.id)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read node apply", &e)
-                })?;
+                .map_store_failure("cannot read node apply")?;
             if uses.is_empty() {
                 unused.push((&agent.key, policy));
             } else {
@@ -169,9 +166,7 @@ fn sensor_names_after(
 ) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
     for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry.map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read node apply", &e)
-        })?;
+        let node = entry.map_store_failure("cannot read node apply")?;
         if node.id != stored.id
             && node
                 .profile
@@ -247,9 +242,7 @@ pub(in crate::graphql) fn generators_of_node(
         .time_series_generation_policy_map()
         .iter(Direction::Forward, None)
     {
-        let policy = entry.map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read node apply", &e)
-        })?;
+        let policy = entry.map_store_failure("cannot read node apply")?;
         let Some(assignee) = policy.assignee else {
             continue;
         };

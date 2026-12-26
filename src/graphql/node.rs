@@ -55,6 +55,7 @@ use super::{
     install_state::{self, Lifecycle},
     operation_attempt::{self, OperationAttempt},
 };
+use crate::graphql::store_failure::StoreResultExt;
 
 pub(super) const SEMI_SUPERVISED_AGENT: &str = "hog";
 
@@ -275,15 +276,11 @@ fn scoped_node_count(ctx: &Context<'_>) -> Result<usize> {
     let map = store.node_map();
 
     match users_customers.as_deref() {
-        None => Ok(map
-            .count()
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read node", &e))?),
+        None => Ok(map.count().map_store_failure("cannot read node")?),
         Some(users_customers) => {
             let mut count = 0;
             for entry in map.iter(Direction::Forward, None) {
-                let node = entry.map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read node row", &e)
-                })?;
+                let node = entry.map_store_failure("cannot read node row")?;
                 if super::customer_access::can_access_node(Some(users_customers), &node) {
                     count += 1;
                 }

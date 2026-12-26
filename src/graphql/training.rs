@@ -39,6 +39,7 @@ use super::{
     unsupervised::{DataStore, data_store_addrs},
 };
 use crate::backend::EngineRefused;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 /// The reason a run fails when its request or cancel did not reach the
@@ -62,7 +63,7 @@ impl TrainingQuery {
         let store = super::get_store(ctx)?;
         Ok(store
             .training_definitions()
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+            .map_store_failure("cannot read training")?
             .into_iter()
             .filter(|definition| is_member(users_customers.as_deref(), definition.customer_id))
             .map(Into::into)
@@ -85,9 +86,9 @@ impl TrainingQuery {
     ) -> Result<Option<TrainingDefinition>> {
         let users_customers = users_customers(ctx)?;
         let store = super::get_store(ctx)?;
-        let Some(definition) = store.training_definition(&name).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read training", &e)
-        })?
+        let Some(definition) = store
+            .training_definition(&name)
+            .map_store_failure("cannot read training")?
         else {
             return Ok(None);
         };
@@ -148,7 +149,7 @@ impl TrainingQuery {
         }
         Ok(store
             .model_runs(&model)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+            .map_store_failure("cannot read training")?
             .into_iter()
             .filter_map(|run| visible_run(run, &model, system_admin))
             .collect())
@@ -160,7 +161,7 @@ impl TrainingQuery {
 fn name_customer(store: &Store, name: &str) -> Result<Option<u32>> {
     if let Some(definition) = store
         .training_definition(name)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+        .map_store_failure("cannot read training")?
     {
         return Ok(Some(definition.customer_id));
     }
@@ -519,9 +520,9 @@ impl TrainingMutation {
         let agent_lookup_key = {
             let users_customers = users_customers(ctx)?;
             let store = super::get_store(ctx)?;
-            let Some(run) = store.model_run(id).map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read training", &e)
-            })?
+            let Some(run) = store
+                .model_run(id)
+                .map_store_failure("cannot read training")?
             else {
                 return Err(not_found());
             };
@@ -704,12 +705,8 @@ impl TrainingMutation {
                 target.customer_id,
                 &addrs,
                 &trained_pair,
-                trained_shape(&store, &source, &model.trained_sources).map_err(|e| {
-                    crate::graphql::store_failure::store_failure(
-                        "cannot read time series generation policies",
-                        &e,
-                    )
-                })?,
+                trained_shape(&store, &source, &model.trained_sources)
+                    .map_store_failure("cannot read time series generation policies")?,
                 &model.clustering_model_type,
                 system_admin,
             )?;
@@ -850,7 +847,7 @@ fn accessible_definition(
 ) -> Result<database::TrainingDefinition> {
     let Some(definition) = store
         .training_definition(name)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+        .map_store_failure("cannot read training")?
     else {
         return Err(refusal(
             RefusalCode::NotFound,
@@ -892,12 +889,9 @@ fn retrain_shape<'a>(store: &Store, name: &'a str) -> Result<ShapeReference<'a>>
         return Ok(ShapeReference::FirstSource);
     }
     Ok(
-        match trained_shape(store, name, &model.trained_sources).map_err(|e| {
-            crate::graphql::store_failure::store_failure(
-                "cannot read time series generation policies",
-                &e,
-            )
-        })? {
+        match trained_shape(store, name, &model.trained_sources)
+            .map_store_failure("cannot read time series generation policies")?
+        {
             ShapeReference::Model { shape: None, .. } => ShapeReference::FirstSource,
             shape => shape,
         },
@@ -1024,7 +1018,7 @@ fn accessible_node(
     let Some((mut node, _, _)) = store
         .node_map()
         .get_by_id(node_id)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+        .map_store_failure("cannot read training")?
     else {
         return Err(not_eligible(
             node_id,
@@ -1117,7 +1111,7 @@ fn applied_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
     Ok(store
         .node_map()
         .get_by_id(node_id)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+        .map_store_failure("cannot read training")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.hostname)
         .filter(|hostname| !hostname.is_empty()))
@@ -1462,7 +1456,7 @@ pub(super) fn visible_active_run(
     let system_admin = is_system_admin(ctx);
     Ok(store
         .active_run(name)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+        .map_store_failure("cannot read training")?
         .and_then(|run| visible_run(run, name, system_admin)))
 }
 
@@ -1552,7 +1546,7 @@ impl TrainingDefinition {
         let store = super::get_store(ctx)?;
         store
             .training_definition_state(&self.inner.name)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+            .map_store_failure("cannot read training")?
             .map(Into::into)
             .ok_or_else(|| format!("training definition {:?} not found", self.inner.name).into())
     }
@@ -1578,7 +1572,7 @@ impl TrainingDefinition {
         let system_admin = is_system_admin(ctx);
         Ok(store
             .model_run(run_id)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read training", &e))?
+            .map_store_failure("cannot read training")?
             .and_then(|run| visible_run(run, &self.inner.name, system_admin)))
     }
 

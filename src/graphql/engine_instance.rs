@@ -25,6 +25,7 @@ use super::{
     time_series_generation::{SourceDelivery, source_deliveries},
     training::{TargetInstance, relay_refusal, resolve_instance},
 };
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::info_with_caller;
 
@@ -54,13 +55,14 @@ impl EngineInstanceQuery {
     ) -> Result<EngineInstance> {
         let target = eligible_instance(ctx, &node_id, &agent_key)?;
         let store = super::get_store(ctx)?;
-        let state = store.engine_instance_state(&target.instance).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read engine instance", &e)
-        })?;
+        let state = store
+            .engine_instance_state(&target.instance)
+            .map_store_failure("cannot read engine instance")?;
         let mut detectors = Vec::new();
-        for (detector_id, status) in store.detector_statuses(&target.instance).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read engine instance", &e)
-        })? {
+        for (detector_id, status) in store
+            .detector_statuses(&target.instance)
+            .map_store_failure("cannot read engine instance")?
+        {
             let applied = state
                 .applied
                 .detectors
@@ -168,9 +170,9 @@ impl EngineInstanceMutation {
         let (agent_lookup_key, id) = {
             let target = eligible_instance(ctx, &node_id, &agent_key)?;
             let store = super::get_store(ctx)?;
-            let state = store.engine_instance_state(&target.instance).map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read engine instance", &e)
-            })?;
+            let state = store
+                .engine_instance_state(&target.instance)
+                .map_store_failure("cannot read engine instance")?;
             if state.stopped {
                 return Err(refusal(
                     RefusalCode::InstanceStopped,

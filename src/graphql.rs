@@ -144,6 +144,7 @@ use crate::backend::{
 use crate::backend::{CertManager, HostOnboarder, SharedEndpointManager};
 pub(crate) use crate::backend::{SharedAgentManager, SharedPackageDeployer};
 use crate::customer_data_deletion::CustomerDataDeletionTaskManager;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::maintenance::{MaintenanceExtension, MaintenanceGate};
 
 /// GraphQL schema type.
@@ -641,11 +642,7 @@ where
 
     let nodes = nodes
         .into_iter()
-        .map(|res| {
-            res.map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read page row", &e)
-            })
-        })
+        .map(|res| res.map_store_failure("cannot read page row"))
         .collect::<Result<Vec<_>>>()?;
     Ok((nodes, has_previous, has_next))
 }

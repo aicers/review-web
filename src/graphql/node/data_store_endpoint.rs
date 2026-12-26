@@ -7,6 +7,7 @@ use super::super::{
     SharedAgentManager, get_store,
     install_state::{self, Lifecycle},
 };
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The endpoint at which `REview` reaches one installed Data Store (Giganto)
 /// instance.
@@ -143,9 +144,8 @@ async fn endpoint(agent_manager: &SharedAgentManager, row: ListedRow) -> DataSto
 }
 
 pub(super) async fn load(ctx: &Context<'_>) -> Result<Vec<DataStoreEndpoint>> {
-    let rows = read_listed_rows(&*get_store(ctx)?).map_err(|e| {
-        crate::graphql::store_failure::store_failure("cannot read data store endpoint row", &e)
-    })?;
+    let rows = read_listed_rows(&*get_store(ctx)?)
+        .map_store_failure("cannot read data store endpoint row")?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }

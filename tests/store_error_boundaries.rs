@@ -134,3 +134,16 @@ fn guard_detects_a_new_bare_store_call() {
         assert_eq!(boundaries.bare, ["insert"]);
     }
 }
+
+#[test]
+fn guard_accepts_explicit_result_boundaries() {
+    for source in [
+        r#"fn example() -> Result<()> { store.network_map().insert(value).map_store_write("write", "network")?; Ok(()) }"#,
+        r#"fn example() -> Result<()> { get_store(ctx)?.network_map().get(key).map_store_failure("read")?; Ok(()) }"#,
+    ] {
+        let file = syn::parse_file(source).unwrap();
+        let mut boundaries = Boundaries::default();
+        boundaries.visit_file(&file);
+        assert_eq!(boundaries.bare, Vec::<String>::new());
+    }
+}

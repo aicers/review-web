@@ -20,6 +20,7 @@ use super::{
     StringNumber, database, host_address, install_state, scoped_node_count,
 };
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::info_with_caller;
 
 /// How long a node's Host Agent is given to report its time synchronization.
@@ -73,11 +74,7 @@ async fn load(
             });
         let node_list = node_list
             .into_iter()
-            .map(|res| {
-                res.map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read status row", &e)
-                })
-            })
+            .map(|res| res.map_store_failure("cannot read status row"))
             .collect::<Result<Vec<_>>>()?;
         (node_list, has_previous, has_next)
     };

@@ -23,6 +23,7 @@ use crate::graphql::engine_config::lock_engine_config;
 use crate::graphql::event::EndpointRole;
 use crate::graphql::filter::RawEventKind;
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::store_failure::store_failure;
 use crate::graphql::time_series_type::{TimeSeriesTypeRef, TimeSeriesTypeRefInput};
 use crate::graphql::timestamp::Timestamp;
@@ -520,12 +521,7 @@ impl Policy {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .time_series_generation_policy_uses(self.inner.id)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure(
-                    "cannot read time series generation",
-                    &e,
-                )
-            })?
+            .map_store_failure("cannot read time series generation")?
             .into_iter()
             .map(Into::into)
             .collect())
@@ -651,9 +647,7 @@ fn accessible_policy(
     let Some(policy) = store
         .time_series_generation_policy_map()
         .get_by_id(id)
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read time series generation", &e)
-        })?
+        .map_store_failure("cannot read time series generation")?
     else {
         return Err(NO_SUCH_POLICY.into());
     };
@@ -746,22 +740,15 @@ impl TimeSeriesGenerationPolicyTotalCount {
         let map = store.time_series_generation_policy_map();
 
         let Some(scope) = users_cids else {
-            return Ok(StringNumber(map.count().map_err(|e| {
-                crate::graphql::store_failure::store_failure(
-                    "cannot read time series generation",
-                    &e,
-                )
-            })?));
+            return Ok(StringNumber(
+                map.count()
+                    .map_store_failure("cannot read time series generation")?,
+            ));
         };
         let mut count = 0;
         for entry in map.iter(Direction::Forward, None) {
             if in_scope(
-                &entry.map_err(|e| {
-                    crate::graphql::store_failure::store_failure(
-                        "cannot read time series generation",
-                        &e,
-                    )
-                })?,
+                &entry.map_store_failure("cannot read time series generation")?,
                 Some(&scope),
             ) {
                 count += 1;
@@ -900,8 +887,7 @@ async fn load(
     let edges = nodes
         .into_iter()
         .map(|node| -> Result<_> {
-            let node = node
-                .map_err(|e| store_failure("cannot read time series generation policy row", &e))?;
+            let node = node.map_store_failure("cannot read time series generation policy row")?;
             let key: Vec<u8> = node.unique_key().to_vec();
             Ok(Edge::new(OpaqueCursor(key), node.into()))
         })
@@ -977,18 +963,14 @@ pub fn time_series_generation_policies_for_generator(
 ) -> Result<Vec<TimeSeriesGenerationPolicy>> {
     let assigned = db
         .time_series_generation_policies_assigned_to(instance)
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read time series generation", &e)
-        })?;
+        .map_store_failure("cannot read time series generation")?;
     if assigned.is_empty() {
         return Ok(Vec::new());
     }
     let customer_id = db
         .node_map()
         .get_by_id(instance.node_id)
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read time series generation", &e)
-        })?
+        .map_store_failure("cannot read time series generation")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.customer_id);
     let sensors = match customer_id {
@@ -1235,12 +1217,9 @@ impl TimeSeriesGenerationPolicyMutation {
             let mut checked = Vec::with_capacity(ids.len());
             for policy in policies {
                 let i = policy.id;
-                let uses = store.time_series_generation_policy_uses(i).map_err(|e| {
-                    crate::graphql::store_failure::store_failure(
-                        "cannot read time series generation",
-                        &e,
-                    )
-                })?;
+                let uses = store
+                    .time_series_generation_policy_uses(i)
+                    .map_store_failure("cannot read time series generation")?;
                 if !uses.is_empty() {
                     return Err(format!(
                         "time series generation policy {:?} is in use by {}",

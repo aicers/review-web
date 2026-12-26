@@ -8,6 +8,7 @@ use review_database::{self as database, Store};
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 #[derive(Default)]
@@ -67,13 +68,8 @@ impl UserAgentMutation {
                     user_agent,
                     updated_at: jiff::Timestamp::now(),
                 };
-                map.put(&entry).map_err(|e| {
-                    crate::graphql::store_failure::store_write(
-                        "cannot write trusted user agent",
-                        "trusted user agent",
-                        &e,
-                    )
-                })?;
+                map.put(&entry)
+                    .map_store_write("cannot write trusted user agent", "trusted user agent")?;
             }
             get_trusted_user_agent_list(&store)?
         };
@@ -146,13 +142,8 @@ impl UserAgentMutation {
                 user_agent: new,
                 updated_at: jiff::Timestamp::now(),
             };
-            map.update(&old, &new).map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write trusted user agent",
-                    "trusted user agent",
-                    &e,
-                )
-            })?;
+            map.update(&old, &new)
+                .map_store_write("cannot write trusted user agent", "trusted user agent")?;
             get_trusted_user_agent_list(&store)?
         };
 
@@ -202,9 +193,7 @@ fn get_trusted_user_agent_list(db: &Store) -> Result<Vec<String>> {
     map.iter(Direction::Forward, None)
         .map(|res| res.map(|entry| entry.user_agent))
         .collect::<Result<Vec<_>, anyhow::Error>>()
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read trusted user agent", &e)
-        })
+        .map_store_failure("cannot read trusted user agent")
 }
 
 async fn load(

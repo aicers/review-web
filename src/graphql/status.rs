@@ -12,6 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 
 #[derive(Default)]
 pub(super) struct StatusQuery;
@@ -58,9 +59,7 @@ impl StatusMutation {
         let map = db.status_map();
         Ok(ID(map
             .insert(&description)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write("cannot write status", "status", &e)
-            })?
+            .map_store_write("cannot write status", "status")?
             .to_string()))
     }
 
@@ -74,16 +73,11 @@ impl StatusMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.status_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map
-            .get_by_id(id)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read status", &e))?
-        else {
+        let Some(old) = map.get_by_id(id).map_store_failure("cannot read status")? else {
             return Err("no such status".into());
         };
         map.update(id, &old.description, &description)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write("cannot write status", "status", &e)
-            })?;
+            .map_store_write("cannot write status", "status")?;
         Ok(ID(id.to_string()))
     }
 }
@@ -120,9 +114,9 @@ impl StatusTotalCount {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
-        Ok(StringNumber(map.count().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read status", &e)
-        })?))
+        Ok(StringNumber(
+            map.count().map_store_failure("cannot read status")?,
+        ))
     }
 }
 

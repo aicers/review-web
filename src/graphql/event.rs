@@ -47,6 +47,7 @@ use super::{
     timestamp::Timestamp,
     triage::{PacketAttrInput, ResponseInput, ScoreConditionInput},
 };
+use crate::graphql::store_failure::StoreResultExt;
 use crate::{error_with_caller, graphql::query, warn_with_caller};
 
 const DEFAULT_CONNECTION_SIZE: usize = 100;
@@ -829,9 +830,9 @@ fn from_filter_input(
         sensors.dedup();
         Some((
             sensors,
-            store.time_series_policy_sensors().map_err(|e| {
-                crate::graphql::store_failure::store_failure_as_anyhow("cannot read event", &e)
-            })?,
+            store
+                .time_series_policy_sensors()
+                .map_store_failure_as_anyhow("cannot read event")?,
         ))
     } else {
         None
@@ -902,9 +903,9 @@ fn convert_endpoint_input(
                 .as_str()
                 .parse::<u32>()
                 .context(format!("invalid ID: {}", id.as_str()))?;
-            let Some(network) = network_map.get_by_id(i).map_err(|e| {
-                crate::graphql::store_failure::store_failure_as_anyhow("cannot read event", &e)
-            })?
+            let Some(network) = network_map
+                .get_by_id(i)
+                .map_store_failure_as_anyhow("cannot read event")?
             else {
                 bail!("no such network")
             };
@@ -938,17 +939,16 @@ fn internal_networks(store: &Store, customers: Option<&[u32]>) -> anyhow::Result
     let mut groups = HashMap::new();
     if let Some(customers) = customers {
         for &customer_id in customers {
-            if let Some(set) = table.get(customer_id).map_err(|e| {
-                crate::graphql::store_failure::store_failure_as_anyhow("cannot read event", &e)
-            })? {
+            if let Some(set) = table
+                .get(customer_id)
+                .map_store_failure_as_anyhow("cannot read event")?
+            {
                 groups.insert(customer_id, set.internal_groups());
             }
         }
     } else {
         for row in table.iter() {
-            let (customer_id, set) = row.map_err(|e| {
-                crate::graphql::store_failure::store_failure_as_anyhow("cannot read event", &e)
-            })?;
+            let (customer_id, set) = row.map_store_failure_as_anyhow("cannot read event")?;
             groups.insert(customer_id, set.internal_groups());
         }
     }
@@ -993,9 +993,7 @@ fn check_sensor_names(
             store
                 .sensors_of_customer(*customer_id)
                 .with_context(|| format!("reading sensor history for customer {customer_id}"))
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure_as_anyhow("cannot read event", &e)
-                })?
+                .map_store_failure_as_anyhow("cannot read event")?
                 .into_iter()
                 .map(|sensor| sensor.sensor),
         );
@@ -1017,10 +1015,9 @@ fn convert_sensors(
             .as_str()
             .parse::<u32>()
             .context(format!("invalid ID: {}", id.as_str()))?;
-        let Some((node, _invalid_agents, _invalid_external_services)) =
-            map.get_by_id(i).map_err(|e| {
-                crate::graphql::store_failure::store_failure_as_anyhow("cannot read event", &e)
-            })?
+        let Some((node, _invalid_agents, _invalid_external_services)) = map
+            .get_by_id(i)
+            .map_store_failure_as_anyhow("cannot read event")?
         else {
             bail!("no such sensor")
         };

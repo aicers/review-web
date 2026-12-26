@@ -17,6 +17,7 @@ use super::{
     timestamp::Timestamp,
 };
 use crate::backend::{SignatureRuleFilter, SignatureSnapshotMutation};
+use crate::graphql::store_failure::StoreResultExt;
 
 const DEFAULT_RULE_PAGE_SIZE: i32 = 100;
 const MAX_RULE_PAGE_SIZE: i32 = 1_000;
@@ -150,7 +151,7 @@ struct SignatureSourceState {
 fn named_version(store: &Store, id: u64) -> Result<SignatureSourceVersion> {
     Ok(store
         .signature_version(id)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read signature", &e))?
+        .map_store_failure("cannot read signature")?
         .ok_or("a signature source names a missing version")?
         .into())
 }
@@ -435,7 +436,7 @@ impl SignatureStatusOverview {
         let customers = customer_access::users_customers(ctx)?;
         Ok(get_store(ctx)?
             .signature_truncation_daily(date, customers.as_deref())
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read signature", &e))?
+            .map_store_failure("cannot read signature")?
             .into_iter()
             .map(|row| SignatureTruncationDailySum {
                 detection_model: row.detection_model.into(),
@@ -459,9 +460,9 @@ impl SignatureQuery {
         SOURCES
             .into_iter()
             .map(|source| {
-                let row = store.signature_source(source).map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read signature", &e)
-                })?;
+                let row = store
+                    .signature_source(source)
+                    .map_store_failure("cannot read signature")?;
                 Ok(SignatureSourceState {
                     source: source.into(),
                     enabled: row.enabled,
@@ -477,12 +478,7 @@ impl SignatureQuery {
                         .collect::<Result<_>>()?,
                     versions: store
                         .signature_versions_of_source(source)
-                        .map_err(|e| {
-                            crate::graphql::store_failure::store_failure(
-                                "cannot read signature",
-                                &e,
-                            )
-                        })?
+                        .map_store_failure("cannot read signature")?
                         .into_iter()
                         .rev()
                         .map(Into::into)
@@ -503,7 +499,7 @@ impl SignatureQuery {
     ) -> Result<Option<SignatureSourceVersion>> {
         Ok(get_store(ctx)?
             .signature_version(version_id(&id)?)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read signature", &e))?
+            .map_store_failure("cannot read signature")?
             .map(Into::into))
     }
 
@@ -527,9 +523,9 @@ impl SignatureQuery {
             .data::<SharedAgentManager>()?
             .signature_rules(&filter, usize::try_from(offset)?, usize::try_from(limit)?)
             .await?;
-        let overrides = get_store(ctx)?.signature_disabled_rules().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read signature", &e)
-        })?;
+        let overrides = get_store(ctx)?
+            .signature_disabled_rules()
+            .map_store_failure("cannot read signature")?;
         let disabled: HashSet<_> = overrides
             .iter()
             .map(|(source, id)| (*source, id.as_str()))
@@ -563,13 +559,15 @@ impl SignatureQuery {
         let customers = customer_access::users_customers(ctx)?;
         let store = get_store(ctx)?;
         let mut reports = Vec::new();
-        for (instance, status) in store.signature_statuses().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read signature", &e)
-        })? {
+        for (instance, status) in store
+            .signature_statuses()
+            .map_store_failure("cannot read signature")?
+        {
             if customers.is_some() {
-                let node = store.node_map().get_by_id(instance.node_id).map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read signature", &e)
-                })?;
+                let node = store
+                    .node_map()
+                    .get_by_id(instance.node_id)
+                    .map_store_failure("cannot read signature")?;
                 if !node.is_some_and(|(node, _, _)| {
                     customer_access::can_access_node(customers.as_deref(), &node)
                 }) {

@@ -8,6 +8,7 @@ use tracing::warn;
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 #[derive(Default)]
@@ -67,9 +68,7 @@ impl TorExitNodeMutation {
                         updated_at,
                     }),
             )
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read tor exit node", &e)
-            })?;
+            .map_store_failure("cannot read tor exit node")?;
         }
 
         // The table is already written, and a Hog that misses this push pulls

@@ -4,6 +4,7 @@ use review_database::{self as database, Referrer, Store, TrainingError};
 use super::customer_access::{is_member, users_customers};
 use super::engine_config::lock_engine_config;
 use super::refusal::{RefusalCode, refusal};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::graphql::{Role, RoleGuard};
 
@@ -22,9 +23,10 @@ impl IndicatorQuery {
     async fn indicator(&self, ctx: &Context<'_>, name: String) -> Result<Option<ModelIndicator>> {
         let users_customers = users_customers(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        let Some(indicator) = store.model_indicator_map().get(&name).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read indicator", &e)
-        })?
+        let Some(indicator) = store
+            .model_indicator_map()
+            .get(&name)
+            .map_store_failure("cannot read indicator")?
         else {
             return Ok(None);
         };
@@ -52,9 +54,7 @@ impl IndicatorQuery {
         let map = store.model_indicator_map();
         let mut indicators = Vec::new();
         for res in map.iter(database::event::Direction::Forward, None) {
-            let indicator = res.map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read indicator", &e)
-            })?;
+            let indicator = res.map_store_failure("cannot read indicator")?;
             if is_visible(&store, users_customers.as_deref(), &indicator)? {
                 indicators.push(indicator.into());
             }
@@ -75,9 +75,8 @@ fn is_visible(
         match store
             .model_map()
             .get_by_id(indicator.model_id)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read indicator", &e)
-            })? {
+            .map_store_failure("cannot read indicator")?
+        {
             Some(model) => is_member(users_customers, model.customer_id),
             None => users_customers.is_none(),
         },
@@ -109,7 +108,7 @@ impl IndicatorMutation {
         let result = if store
             .model_indicator_map()
             .get(&name)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read indicator", &e))?
+            .map_store_failure("cannot read indicator")?
             .is_some()
         {
             store.update_model_indicator(indicator)

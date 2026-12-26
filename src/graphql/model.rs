@@ -17,6 +17,7 @@ use super::{
     training::{self, ModelDetectorUse, ModelRun, TrainingDefinition, TrainingDefinitionState},
     training_result, zero_filled_length,
 };
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{query, statistics::i64_to_timestamp, timestamp::Timestamp};
 
 const DEFAULT_MIN_SLOPE: f64 = 10.0;
@@ -79,7 +80,7 @@ impl ModelQuery {
         let map = db.csv_column_extra_map();
         Ok(map
             .get_by_model(model_id)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?
+            .map_store_failure("cannot read model")?
             .map(|config| CsvColumnExtraConfig { inner: config }))
     }
 
@@ -105,7 +106,7 @@ impl ModelQuery {
         let map = store.column_stats_map();
         let types = map
             .get_column_types_of_model(model)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+            .map_store_failure("cannot read model")?;
         Ok(types.into_iter().map(Into::into).collect())
     }
 
@@ -127,7 +128,7 @@ impl ModelQuery {
         let map = store.time_series_map();
         let time_range = map
             .get_time_range_of_model(model)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+            .map_store_failure("cannot read model")?;
         let (lower, upper) = time_range.map_or((None, None), |(l, u)| {
             (Some(i64_to_timestamp(l)), Some(i64_to_timestamp(u)))
         });
@@ -191,7 +192,7 @@ impl ModelQuery {
         };
         let time_series = map
             .get_top_time_series_of_model(model, time, range)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+            .map_store_failure("cannot read model")?;
 
         check_computation_budget(&time_series, time.is_some())?;
 
@@ -250,9 +251,9 @@ impl ModelQuery {
         let cluster_ids = load_cluster_ids_with_size_limit(&store, model_id, portion_of_clusters)?;
 
         let csv_column_extra_map = store.csv_column_extra_map();
-        let Some(csv_extra) = csv_column_extra_map.get_by_model(model_id).map_err(|e| {
-            crate::graphql::store_failure::store_failure("failed to get csv column extra", &e)
-        })?
+        let Some(csv_extra) = csv_column_extra_map
+            .get_by_model(model_id)
+            .map_store_failure("failed to get csv column extra")?
         else {
             return Ok(Vec::new());
         };
@@ -263,7 +264,7 @@ impl ModelQuery {
         let column_stats_map = store.column_stats_map();
         let counts = column_stats_map
             .get_top_columns_of_model(model_id, cluster_ids, &top_n, size, time, portion_of_top_n)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+            .map_store_failure("cannot read model")?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
 
@@ -308,7 +309,7 @@ impl ModelQuery {
                 time,
                 portion_of_top_elements,
             )
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+            .map_store_failure("cannot read model")?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
 
@@ -349,9 +350,9 @@ impl ModelQuery {
         let cluster_ids = load_cluster_ids(&store, model_id, None)?;
 
         let csv_column_extra_map = store.csv_column_extra_map();
-        let csv_extra = csv_column_extra_map.get_by_model(model_id).map_err(|e| {
-            crate::graphql::store_failure::store_failure("failed to get csv column extra", &e)
-        })?;
+        let csv_extra = csv_column_extra_map
+            .get_by_model(model_id)
+            .map_store_failure("failed to get csv column extra")?;
         let (column_1, column_n) = if let Some(csv_extra) = csv_extra {
             (csv_extra.column_1, csv_extra.column_n)
         } else {
@@ -368,7 +369,7 @@ impl ModelQuery {
                 min_map_size,
                 time,
             )
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+            .map_store_failure("cannot read model")?;
         Ok(maps.into_iter().map(Into::into).collect())
     }
 }
@@ -415,13 +416,7 @@ impl ModelMutation {
                 column_1.as_deref(),
                 column_n.as_deref(),
             )
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write(
-                    "cannot write CSV column extra",
-                    "CSV column extra",
-                    &e,
-                )
-            })?
+            .map_store_write("cannot write CSV column extra", "CSV column extra")?
             .to_string()))
     }
 
@@ -453,13 +448,13 @@ impl ModelMutation {
         let map = db.csv_column_extra_map();
         let model_id = map
             .get_by_id(extra_id)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?
+            .map_store_failure("cannot read model")?
             .ok_or_else(|| format!("csv column extra {extra_id} unavailable"))?
             .model_id;
         let Some(model) = db
             .model_map()
             .get_by_id(model_id)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?
+            .map_store_failure("cannot read model")?
         else {
             return Err(refusal(
                 RefusalCode::NotFound,
@@ -480,13 +475,7 @@ impl ModelMutation {
             column_1.as_deref(),
             column_n.as_deref(),
         )
-        .map_err(|e| {
-            crate::graphql::store_failure::store_write(
-                "cannot write CSV column extra",
-                "CSV column extra",
-                &e,
-            )
-        })?;
+        .map_store_write("cannot write CSV column extra", "CSV column extra")?;
         Ok(id)
     }
 }
@@ -646,9 +635,8 @@ impl ModelDigest {
         Ok(
             match store
                 .training_definition_state(&self.inner.name)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read model", &e)
-                })? {
+                .map_store_failure("cannot read model")?
+            {
                 Some(state) => state.into(),
                 None if self.inner.instance.is_none() => TrainingDefinitionState::NoInstance,
                 None => TrainingDefinitionState::Ready,
@@ -662,7 +650,7 @@ impl ModelDigest {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .training_definition(&self.inner.name)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?
+            .map_store_failure("cannot read model")?
             .map(Into::into))
     }
 
@@ -719,7 +707,7 @@ impl ModelDigest {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .model_users(&self.inner.name)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?
+            .map_store_failure("cannot read model")?
             .into_iter()
             .map(Into::into)
             .collect())
@@ -791,9 +779,7 @@ impl PreviousTrainingResult {
         let map = training_result::cluster_map(&store, true);
         Ok(StringNumber(
             map.count_clusters(self.model_id, None, None, None, None)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read model", &e)
-                })?,
+                .map_store_failure("cannot read model")?,
         ))
     }
 
@@ -1331,17 +1317,13 @@ fn scoped_model_count(ctx: &Context<'_>) -> Result<usize> {
     let map = store.model_map();
 
     match users_customers.as_deref() {
-        None => Ok(map
-            .count_models()
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?),
+        None => Ok(map.count_models().map_store_failure("cannot read model")?),
         Some(users_customers) => {
             use database::Iterable;
 
             let mut count = 0;
             for entry in map.iter(Direction::Forward, None) {
-                let model = entry.map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read model row", &e)
-                })?;
+                let model = entry.map_store_failure("cannot read model row")?;
                 if customer_access::can_access_model(Some(users_customers), &model) {
                     count += 1;
                 }
@@ -1379,11 +1361,7 @@ async fn load(
         });
     let rows = rows
         .into_iter()
-        .map(|res| {
-            res.map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read model row", &e)
-            })
-        })
+        .map(|res| res.map_store_failure("cannot read model row"))
         .collect::<Result<Vec<_>>>()?;
 
     let mut connection =
@@ -1422,7 +1400,7 @@ fn load_cluster_ids(
             true,
             usize::MAX,
         )
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+        .map_store_failure("cannot read model")?;
 
     let ids: Vec<u32> = clusters
         .into_iter()
@@ -1457,7 +1435,7 @@ fn load_cluster_ids_with_size_limit(
             true,
             usize::MAX,
         )
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read model", &e))?;
+        .map_store_failure("cannot read model")?;
 
     // Filter out "Uncategorized" and sort by size descending
     let mut clusters: Vec<database::Cluster> = clusters

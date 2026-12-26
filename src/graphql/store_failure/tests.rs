@@ -11,7 +11,7 @@ use review_database::{
 use review_protocol::types::EndpointScope;
 
 use super::{
-    STORE_FAILURE, store_failure,
+    STORE_FAILURE, StoreResultExt, store_failure,
     test_support::{answered, assert_store_failure},
 };
 use crate::graphql::{
@@ -38,6 +38,37 @@ const ENROLLMENT_ATTEMPTS: &str = "senta endpoint enrollment attempts";
 const TRAINING_FILTER_REPORTS: &str = "training filter reports";
 /// A value no table decodes.
 const UNDECODABLE: [u8; 1] = [0xff];
+
+#[test]
+fn result_boundaries_preserve_success_without_logging() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "result_boundaries_preserve_success_without_logging",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    assert_eq!(Ok(7).map_store_failure("read").unwrap(), 7);
+    assert_eq!(Ok(8).map_store_write("write", "network").unwrap(), 8);
+    assert_eq!(Ok(9).map_store_failure_as_anyhow("read").unwrap(), 9);
+    assert_eq!(events.messages(), Vec::<String>::new());
+}
+
+#[test]
+fn mixed_helper_failure_is_sanitized_and_logged_once() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "mixed_helper_failure_is_sanitized_and_logged_once",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    let result: anyhow::Result<()> = Err(anyhow!("private row").context("private table"));
+    let error = result.map_store_failure_as_anyhow("read").unwrap_err();
+    assert_eq!(error.to_string(), STORE_FAILURE);
+    assert_eq!(events.errors(), ["read: private table: private row"]);
+    assert_eq!(events.messages(), events.errors());
+}
 
 /// Returns a schema on a store that `fill` populates and whose rows `edit`
 /// then changes in the closed database.
@@ -396,7 +427,9 @@ fn shared_write_refusals_are_safe_under_context_and_not_logged() {
             if contextual {
                 error = error.context("another customer's private row");
             }
-            let answer = super::store_write("cannot write network", "network", &error);
+            let answer = Err::<(), _>(error)
+                .map_store_write("cannot write network", "network")
+                .unwrap_err();
             assert_eq!(answer.message, sentence);
             assert_eq!(
                 answer.extensions.unwrap().get("code"),
@@ -442,16 +475,18 @@ fn untyped_writes_and_bookkeeping_refusals_are_logged_failures() {
         } else {
             anyhow!("private disk failure").context("private table")
         };
+        let expected = format!("cannot update bookkeeping: {error:#}");
         let answer = if bookkeeping {
-            store_failure("cannot update bookkeeping", &error)
+            Err::<(), _>(error)
+                .map_store_failure("cannot update bookkeeping")
+                .unwrap_err()
         } else {
-            super::store_write("cannot update bookkeeping", "network", &error)
+            Err::<(), _>(error)
+                .map_store_write("cannot update bookkeeping", "network")
+                .unwrap_err()
         };
         assert_store_failure(&answered(answer), &events, "cannot update bookkeeping");
-        assert_eq!(
-            events.errors(),
-            [format!("cannot update bookkeeping: {error:#}")]
-        );
+        assert_eq!(events.errors(), [expected]);
     }
 }
 
@@ -551,4 +586,150 @@ async fn data_store_read_failures_preserve_deletion_stop_text() {
     assert_read_fails(&schema, "cannot list Data Stores", |store| {
         crate::graphql::unsupervised::data_store_retention(store, "001.giganto.sent.example")
     });
+}
+
+async fn successful_data(schema: &TestSchema, query: &str) -> serde_json::Value {
+    let response = schema.execute_as_system_admin(query).await;
+    assert!(response.errors.is_empty(), "{query}: {:?}", response.errors);
+    response.data.into_json().unwrap()
+}
+
+#[tokio::test]
+async fn shared_metadata_writes_remain_readable_after_renaming() {
+    let schema = TestSchema::new().await;
+    for (kind, list, field) in [
+        ("Category", "categories", "name"),
+        ("Qualifier", "qualifiers", "description"),
+        ("Status", "statuses", "description"),
+    ] {
+        let add = format!("add{kind}");
+        let data = successful_data(
+            &schema,
+            &format!(r#"mutation {{ {add}({field}: "original") }}"#),
+        )
+        .await;
+        let id = data.get(&add).unwrap().as_str().unwrap();
+        let updated = successful_data(
+            &schema,
+            &format!(r#"mutation {{ update{kind}(id: "{id}", {field}: "renamed") }}"#),
+        )
+        .await;
+        assert_eq!(updated.get(format!("update{kind}")).unwrap(), id);
+        let data = successful_data(
+            &schema,
+            &format!("{{ {list} {{ totalCount nodes {{ id {field} }} }} }}"),
+        )
+        .await;
+        let connection = data.get(list).unwrap();
+        assert!(
+            connection["totalCount"]
+                .as_str()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            connection["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| { node["id"] == id && node.get(field).unwrap() == "renamed" })
+        );
+    }
+}
+
+#[tokio::test]
+async fn workflow_tag_writes_round_trip_through_the_list() {
+    let schema = TestSchema::new().await;
+    let added = successful_data(
+        &schema,
+        r#"mutation { insertWorkflowTag(name: "original") }"#,
+    )
+    .await;
+    let id = added["insertWorkflowTag"].as_str().unwrap();
+    let updated = successful_data(
+        &schema,
+        &format!(
+            r#"mutation {{ updateWorkflowTag(id: "{id}", old: "original", new: "renamed") }}"#
+        ),
+    )
+    .await;
+    assert_eq!(updated["updateWorkflowTag"], true);
+    let listed = successful_data(&schema, "{ workflowTagList { id name } }").await;
+    assert_eq!(
+        listed["workflowTagList"],
+        serde_json::json!([{"id": id, "name": "renamed"}])
+    );
+    let removed = successful_data(
+        &schema,
+        &format!(r#"mutation {{ removeWorkflowTag(id: "{id}") }}"#),
+    )
+    .await;
+    assert_eq!(removed["removeWorkflowTag"], "renamed");
+}
+
+#[tokio::test]
+async fn trusted_user_agent_writes_preserve_the_agent_refusal_after_persisting() {
+    let schema = TestSchema::new().await;
+    for query in [
+        r#"mutation { insertTrustedUserAgents(userAgents: ["original"]) }"#,
+        r#"mutation { updateTrustedUserAgent(old: "original", new: "renamed") }"#,
+    ] {
+        let response = schema.execute_as_system_admin(query).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "Not supported");
+        assert!(response.errors[0].extensions.is_none());
+    }
+    let data = successful_data(&schema, "{ trustedUserAgentList { nodes { userAgent } } }").await;
+    assert_eq!(
+        data["trustedUserAgentList"]["nodes"],
+        serde_json::json!([{"userAgent": "renamed"}])
+    );
+}
+
+#[tokio::test]
+async fn label_database_writes_preserve_the_encoded_input_contract() {
+    use std::io::Write;
+
+    use base64::Engine;
+    use bincode::Options;
+    use flate2::{Compression, write::GzEncoder};
+
+    let schema = TestSchema::new().await;
+    for version in ["1", "2"] {
+        let entry = review_database::LabelDb {
+            id: 1,
+            name: "labels".into(),
+            description: None,
+            kind: review_database::LabelDbKind::Regex,
+            category: review_database::EventCategory::Reconnaissance,
+            version: version.into(),
+            patterns: vec![],
+        };
+        let mut compressor = GzEncoder::new(Vec::new(), Compression::default());
+        compressor
+            .write_all(&bincode::DefaultOptions::new().serialize(&entry).unwrap())
+            .unwrap();
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(compressor.finish().unwrap());
+        let mutation = if version == "1" {
+            format!(r#"mutation {{ insertLabelDb(dbfile: "{encoded}") {{ name version }} }}"#)
+        } else {
+            format!(
+                r#"mutation {{ updateLabelDb(name: "labels", new: "{encoded}") {{ name version }} }}"#
+            )
+        };
+        let written = successful_data(&schema, &mutation).await;
+        assert_eq!(
+            written.as_object().unwrap().values().next().unwrap(),
+            &serde_json::json!({"name": "labels", "version": version})
+        );
+        let data = successful_data(&schema, r#"{ labelDb(name: "labels") { name version } labelDbRule(name: "labels", ruleId: "1") { name } }"#).await;
+        assert_eq!(
+            data["labelDb"],
+            serde_json::json!({"name": "labels", "version": version})
+        );
+        assert_eq!(data["labelDbRule"], serde_json::Value::Null);
+    }
 }

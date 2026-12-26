@@ -21,6 +21,7 @@ use super::customer_access::check_customer_membership;
 use super::node::{SEMI_SUPERVISED_AGENT, agent_lookup_key_service_token};
 use super::time_series_generation::{generators_of_customer, notify_generators};
 use super::{Role, RoleGuard, agent_lookup_keys_by_customer_id};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller};
 
@@ -48,9 +49,7 @@ impl CustomerNetworkQuery {
         Ok(store
             .customer_networks_map()
             .get(customer_id)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read customer network", &e)
-            })?
+            .map_store_failure("cannot read customer network")?
             .map(|inner| OwnedNetworkSet { customer_id, inner }))
     }
 }
@@ -101,13 +100,7 @@ impl CustomerNetworkMutation {
             let outcome = store
                 .customer_networks_map()
                 .replace(customer_id, revision, set.networks)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_write(
-                        "cannot write customer network",
-                        "customer network",
-                        &e,
-                    )
-                })?;
+                .map_store_write("cannot write customer network", "customer network")?;
             let previous = match outcome {
                 ReplaceOutcome::Written { previous } => previous,
                 ReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -156,13 +149,7 @@ impl CustomerNetworkMutation {
             if !store
                 .customer_networks_map()
                 .remove(customer_id)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_write(
-                        "cannot write customer network",
-                        "customer network",
-                        &e,
-                    )
-                })?
+                .map_store_write("cannot write customer network", "customer network")?
             {
                 return Ok(false);
             }

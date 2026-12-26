@@ -15,6 +15,7 @@ use review_database::{self as database, Store, event::Direction};
 
 use super::{Role, RoleGuard, customer_access, install_state, node::deploy::bind_package_class};
 use crate::backend::{CORE_PACKAGE_IDS, MODULE_PACKAGE_IDS};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 /// The refusal message every role and customer-scope rejection in this crate
@@ -361,9 +362,8 @@ impl OperationAttemptQuery {
         let attempt = {
             let store = super::get_store(ctx)?;
             let map = store.operation_attempt_map();
-            map.get(&id).map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-            })?
+            map.get(&id)
+                .map_store_failure("cannot read operation attempt")?
         };
         let Some(attempt) = attempt else {
             return Ok(None);
@@ -426,9 +426,7 @@ impl OperationAttemptQuery {
         let keep = in_flight_install_of(&host, &target);
         let mut candidates = Vec::new();
         for row in map.iter(Direction::Forward, None) {
-            let row = row.map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-            })?;
+            let row = row.map_store_failure("cannot read operation attempt")?;
             if keep(&row) {
                 candidates.push(row);
             }
@@ -492,9 +490,7 @@ impl OperationAttemptQuery {
         let keep = install_of(&host, &target);
         let mut candidates = Vec::new();
         for row in map.iter(Direction::Forward, None) {
-            let row = row.map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-            })?;
+            let row = row.map_store_failure("cannot read operation attempt")?;
             if keep(&row) {
                 candidates.push(row);
             }
@@ -559,18 +555,17 @@ pub(crate) fn operator_installs(
     let system_keys = store
         .system_log_collector_map()
         .install_keys()
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-        })?;
+        .map_store_failure("cannot read operation attempt")?;
     let map = store.operation_attempt_map();
     let mut attempts = Vec::new();
     for candidate in candidates {
         if system_keys.contains(&candidate.idempotency_key) {
             continue;
         }
-        if let Some(row) = map.get(&candidate.idempotency_key).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-        })? && keep(&row)
+        if let Some(row) = map
+            .get(&candidate.idempotency_key)
+            .map_store_failure("cannot read operation attempt")?
+            && keep(&row)
         {
             attempts.push(row);
         }
@@ -613,9 +608,7 @@ pub(super) fn latest_attempt(
     Ok(store
         .operation_attempt_map()
         .latest_attempt(host, target, instance)
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-        })?
+        .map_store_failure("cannot read operation attempt")?
         .map(Into::into))
 }
 
@@ -653,18 +646,17 @@ pub(super) fn latest_attempt_for_node_entry(
     Ok(store
         .operation_attempt_map()
         .latest_attempt(&host, target, instance)
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-        })?
+        .map_store_failure("cannot read operation attempt")?
         .map(Into::into))
 }
 
 /// Returns the hostname of the node `node_id` names, or `None` if there is no
 /// such node or it carries no applied profile.
 fn node_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
-    let Some((node, _, _)) = store.node_map().get_by_id(node_id).map_err(|e| {
-        crate::graphql::store_failure::store_failure("cannot read operation attempt", &e)
-    })?
+    let Some((node, _, _)) = store
+        .node_map()
+        .get_by_id(node_id)
+        .map_store_failure("cannot read operation attempt")?
     else {
         return Ok(None);
     };

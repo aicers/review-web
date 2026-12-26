@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SharedAgentManager;
 use super::node::agent_lookup_key_service_token;
+use crate::graphql::store_failure::StoreResultExt;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct NetworksTargetAgentLookupKeysPair {
@@ -232,7 +233,7 @@ pub fn get_customer_networks(db: &Store, customer_id: u32) -> Result<database::H
     Ok(db
         .customer_networks_map()
         .get(customer_id)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read customer", &e))?
+        .map_store_failure("cannot read customer")?
         .map_or_default(|set| set.internal_group()))
 }
 

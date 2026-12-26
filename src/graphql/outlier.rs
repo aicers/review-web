@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::{Role, RoleGuard, customer_access, model::ModelDigest, query, training_result};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 const MAX_EVENT_NUM_OF_OUTLIER: usize = 50;
@@ -68,9 +69,10 @@ impl OutlierMutation {
         for outlier_key in input {
             let preserve: PreserveOutliersInput = outlier_key.clone();
             let key: review_database::OutlierInfoKey = outlier_key.into();
-            if !(map.update_is_saved(&key).map_err(|e| {
-                crate::graphql::store_failure::store_write("cannot write outlier", "outlier", &e)
-            })?) {
+            if !(map
+                .update_is_saved(&key)
+                .map_store_write("cannot write outlier", "outlier")?)
+            {
                 outdated_items.push(PreserveOutliersOutput::from(preserve));
             }
         }
@@ -272,11 +274,7 @@ async fn load_saved_outliers(
     );
     let nodes = nodes
         .into_iter()
-        .map(|res| {
-            res.map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read outlier row", &e)
-            })
-        })
+        .map(|res| res.map_store_failure("cannot read outlier row"))
         .collect::<Result<Vec<_>>>()?;
 
     let mut connection = Connection::with_additional_fields(
@@ -477,9 +475,8 @@ impl OutlierTotalCount {
 
         Ok(StringNumber(
             iter.map(|res| {
-                res.map(|entry| entry.timestamp).map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read outlier", &e)
-                })
+                res.map(|entry| entry.timestamp)
+                    .map_store_failure("cannot read outlier")
             })
             .collect::<Result<HashSet<_>>>()?
             .len(),
@@ -525,8 +522,7 @@ async fn load(
     let mut batches = HashMap::new();
     let mut has_more = false;
     for res in iter {
-        let entry = res
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read outlier", &e))?;
+        let entry = res.map_store_failure("cannot read outlier")?;
         if !batches.contains_key(&entry.timestamp) && batches.len() >= count {
             has_more = true;
             break;
@@ -649,8 +645,7 @@ async fn load_ranked_outliers_with_filter(
     // should be the one immediately after or before the cursor. If not, the very first item should
     // be returned.
     if let Some(res) = ranked_outlier_iter.next() {
-        let node = res
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read outlier", &e))?;
+        let node = res.map_store_failure("cannot read outlier")?;
         let key = node.unique_key();
         if let Some(from) = from {
             if from != key {
@@ -662,8 +657,7 @@ async fn load_ranked_outliers_with_filter(
     }
 
     for res in ranked_outlier_iter {
-        let node = res
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read outlier", &e))?;
+        let node = res.map_store_failure("cannot read outlier")?;
         let key = node.unique_key();
 
         if check_filter_to_ranked_outlier(&node, filter.as_ref(), time_range) {

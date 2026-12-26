@@ -12,6 +12,7 @@ use async_graphql::{Context, Enum, Result, SimpleObject};
 use review_database::{Store, TimeSeriesGenerationPolicy};
 
 use super::{policy_id, withholding_reason};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{
     SharedAgentManager, customer_access::customer_sensor_names, gen_agent_lookup_key, get_store,
 };
@@ -106,9 +107,7 @@ pub(in crate::graphql) async fn source_deliveries(
             let policy = match policy_id(source) {
                 Some(id) => map
                     .get_by_id(id)
-                    .map_err(|e| {
-                        crate::graphql::store_failure::store_failure("cannot read delivery", &e)
-                    })?
+                    .map_store_failure("cannot read delivery")?
                     .filter(|policy| policy.customer_id == customer_id),
                 None => None,
             };
@@ -148,7 +147,7 @@ fn stored_delivery(
     let profile = store
         .node_map()
         .get_by_id(assignee.node_id)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read delivery", &e))?
+        .map_store_failure("cannot read delivery")?
         .and_then(|(node, _, _)| node.profile);
     let customer_id = profile.as_ref().map(|profile| profile.customer_id);
     let none = HashSet::new();

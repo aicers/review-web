@@ -5,6 +5,7 @@ use async_graphql::{
 use review_database::{AgentKind, Node, event::Direction, sensor_role};
 
 use super::super::customer_access::{is_member, users_customers};
+use crate::graphql::store_failure::StoreResultExt;
 
 /// A node belonging to a customer that has at least one deployed sensor agent
 /// (a `SENSOR`-kind agent whose `config` is set).
@@ -140,9 +141,7 @@ fn collect_sensors(
     let map = store.node_map();
     let mut sensors: Vec<(Vec<u8>, Sensor)> = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read customer sensor list row", &e)
-        })?;
+        let node = entry.map_store_failure("cannot read customer sensor list row")?;
         let Some(profile) = node.profile.as_ref() else {
             continue;
         };

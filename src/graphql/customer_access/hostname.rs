@@ -4,6 +4,7 @@ use async_graphql::{Context, Result};
 use review_database::{Store, event::Direction};
 
 use super::{is_member, users_customers};
+use crate::graphql::store_failure::StoreResultExt;
 
 /// Derives the customer ID from a sensor hostname by looking up the node
 /// whose `profile.hostname` matches.
@@ -24,9 +25,7 @@ pub(crate) fn derive_customer_id_from_hostname(
     let map = store.node_map();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|e| {
-            crate::graphql::store_failure::store_failure("failed to iterate nodes", &e)
-        })?;
+        let node = entry.map_store_failure("failed to iterate nodes")?;
         if let Some(profile) = node.profile.as_ref()
             && profile.hostname == hostname
         {
@@ -109,9 +108,7 @@ pub(crate) fn hostname_customer_id_map(store: &Store) -> Result<HashMap<String, 
     let mut hostname_map = HashMap::<String, u32>::new();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|e| {
-            crate::graphql::store_failure::store_failure("failed to iterate nodes", &e)
-        })?;
+        let node = entry.map_store_failure("failed to iterate nodes")?;
         if let Some(profile) = node.profile.as_ref() {
             hostname_map.insert(profile.hostname.clone(), profile.customer_id);
         }

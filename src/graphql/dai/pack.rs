@@ -6,6 +6,7 @@ use async_graphql::{
 use review_database::{self as database, ClassificationPackError, PackVersion};
 
 use crate::backend::SharedAgentManager;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{Role, RoleGuard, customer_access, get_store, timestamp::Timestamp};
 
 /// The lifecycle state of a classification pack version.
@@ -149,14 +150,14 @@ impl DaiClassificationPack {
     async fn changes(&self, ctx: &Context<'_>) -> Result<Option<DaiClassificationPackChanges>> {
         Ok(get_store(ctx)?
             .classification_pack_notes(self.0.version())
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?
+            .map_store_failure("cannot read pack")?
             .map(|n| n.changes.into()))
     }
     /// Returns the pack notice, or null for DISCARDED.
     async fn notice(&self, ctx: &Context<'_>) -> Result<Option<String>> {
         Ok(get_store(ctx)?
             .classification_pack_notes(self.0.version())
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?
+            .map_store_failure("cannot read pack")?
             .map(|n| n.notice))
     }
     /// Returns device-change counts in customer ID order, limited to the caller's customers.
@@ -211,7 +212,7 @@ impl DaiPackQuery {
     ) -> Result<Vec<DaiClassificationPack>> {
         let mut records = get_store(ctx)?
             .classification_packs()
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?;
+            .map_store_failure("cannot read pack")?;
         records.sort_unstable_by_key(|r| std::cmp::Reverse(r.version()));
         Ok(records.into_iter().map(DaiClassificationPack).collect())
     }
@@ -229,7 +230,7 @@ impl DaiPackQuery {
     ) -> Result<Option<DaiClassificationRecompute>> {
         Ok(get_store(ctx)?
             .dai_recompute_state()
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read pack", &e))?
+            .map_store_failure("cannot read pack")?
             .map(|s| DaiClassificationRecompute {
                 target_version: s.target.to_string(),
                 started_at: s.started_at.into(),

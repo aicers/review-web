@@ -14,6 +14,7 @@ use super::{
     customer::{HostNetworkGroup, HostNetworkGroupInput},
 };
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::info_with_caller;
 
@@ -56,10 +57,7 @@ impl NetworkQuery {
 
         let store = crate::graphql::get_store(ctx)?;
         let map = store.network_map();
-        let Some(inner) = map
-            .get_by_id(i)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read network", &e))?
-        else {
+        let Some(inner) = map.get_by_id(i).map_store_failure("cannot read network")? else {
             return Err("no such network".into());
         };
         info_with_caller!(ctx, "Network configuration for {} retrieved", inner.name);
@@ -86,9 +84,9 @@ impl NetworkMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.network_map();
         let entry = review_database::Network::new(name.clone(), description, networks.try_into()?);
-        let id = map.insert(entry).map_err(|e| {
-            crate::graphql::store_failure::store_write("cannot write network", "network", &e)
-        })?;
+        let id = map
+            .insert(entry)
+            .map_store_write("cannot write network", "network")?;
         info_with_caller!(ctx, "Network {name} has been registered");
         Ok(ID(id.to_string()))
     }
@@ -108,9 +106,9 @@ impl NetworkMutation {
         let mut removed = Vec::with_capacity(ids.len());
         for id in ids {
             let i = id.as_str().parse::<u32>().map_err(|_| "invalid ID")?;
-            let key = map.remove(i).map_err(|e| {
-                crate::graphql::store_failure::store_write("cannot write network", "network", &e)
-            })?;
+            let key = map
+                .remove(i)
+                .map_store_write("cannot write network", "network")?;
             let name = match String::from_utf8(key) {
                 Ok(key) => key,
                 Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
@@ -137,9 +135,7 @@ impl NetworkMutation {
         let store = crate::graphql::get_store(ctx)?;
         let mut map = store.network_map();
         map.update(i, &old.try_into()?, &new.try_into()?)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write("cannot write network", "network", &e)
-            })?;
+            .map_store_write("cannot write network", "network")?;
         info_with_caller!(
             ctx,
             "Network {:?} has been updated to {:?}",
@@ -210,9 +206,12 @@ impl NetworkTotalCount {
     async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
         let store = crate::graphql::get_store(ctx)?;
 
-        Ok(StringNumber(store.network_map().count().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read network", &e)
-        })?))
+        Ok(StringNumber(
+            store
+                .network_map()
+                .count()
+                .map_store_failure("cannot read network")?,
+        ))
     }
 }
 

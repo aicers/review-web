@@ -23,6 +23,7 @@ use review_database::{
     NodeProfile, NodeUpdate, Referrer, Store, complete_engine_document,
 };
 
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{
     customer_access::model_by_name,
     engine_document::{
@@ -765,9 +766,7 @@ fn check_owned_models(store: &Store, node_id: u32, engines: &[&str]) -> Result<(
         };
         if let Some(owned) = store
             .engine_instance_owns_models(&instance)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read engine write", &e)
-            })?
+            .map_store_failure("cannot read engine write")?
             .first()
         {
             return Err(refusal(
@@ -817,7 +816,7 @@ fn check_source_holders(
     let mut node_customers = HashMap::new();
     for reference in store
         .source_references(&names)
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read engine write", &e))?
+        .map_store_failure("cannot read engine write")?
     {
         let holder_customer = match &reference.by {
             Referrer::Detector { instance, .. } => {
@@ -827,12 +826,7 @@ fn check_source_holders(
                     let customer = store
                         .node_map()
                         .get_by_id(instance.node_id)
-                        .map_err(|e| {
-                            crate::graphql::store_failure::store_failure(
-                                "cannot read engine write",
-                                &e,
-                            )
-                        })?
+                        .map_store_failure("cannot read engine write")?
                         .and_then(|(node, _, _)| node.profile)
                         .map(|profile| profile.customer_id);
                     node_customers.insert(instance.node_id, customer);
@@ -841,9 +835,7 @@ fn check_source_holders(
             }
             Referrer::Definition { name } => store
                 .training_definition(name)
-                .map_err(|e| {
-                    crate::graphql::store_failure::store_failure("cannot read engine write", &e)
-                })?
+                .map_store_failure("cannot read engine write")?
                 .map(|definition| definition.customer_id),
         };
         if holder_customer != Some(resulting.customer_id) {

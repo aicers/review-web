@@ -31,6 +31,7 @@ use crate::backend::{
     self, AGENTIC_ATTACK_INDICATOR_LIST_ID, IndicatorListCommand, IndicatorListMutationError,
     IndicatorListUpsert, InvalidIndicatorDefinition,
 };
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The most samples a version summary exposes.
 const MAX_SAMPLES: usize = 20;
@@ -268,9 +269,7 @@ impl IndicatorList {
     fn read(store: &Store, list: database::IndicatorList) -> Result<Self> {
         let versions = store
             .indicator_list_versions(list.id())
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read indicator list", &e)
-            })?
+            .map_store_failure("cannot read indicator list")?
             .into_iter()
             .map(|version| (version.id, Arc::new(version)))
             .collect();
@@ -399,9 +398,7 @@ impl IndicatorListQuery {
         let store = get_store(ctx)?;
         store
             .indicator_lists()
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read indicator list", &e)
-            })?
+            .map_store_failure("cannot read indicator list")?
             .into_iter()
             .map(|list| IndicatorList::read(&store, list))
             .collect()
@@ -419,9 +416,7 @@ impl IndicatorListQuery {
         let id = parse_version_id(&id).ok_or("invalid indicator list version ID")?;
         Ok(get_store(ctx)?
             .indicator_list_version(id)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_failure("cannot read indicator list", &e)
-            })?
+            .map_store_failure("cannot read indicator list")?
             .map(|version| IndicatorListVersion(Arc::new(version))))
     }
 }
@@ -703,9 +698,7 @@ fn is_protected(ctx: &Context<'_>, list_id: &str) -> Result<bool> {
     }
     Ok(get_store(ctx)?
         .indicator_list(list_id)
-        .map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read indicator list", &e)
-        })?
+        .map_store_failure("cannot read indicator list")?
         .is_some_and(|list| list.fields.prefilled))
 }
 

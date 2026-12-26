@@ -12,6 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 
 #[derive(Default)]
 pub(super) struct CategoryQuery;
@@ -56,9 +57,9 @@ impl CategoryMutation {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
-        let id = map.insert(&name).map_err(|e| {
-            crate::graphql::store_failure::store_write("cannot write category", "category", &e)
-        })?;
+        let id = map
+            .insert(&name)
+            .map_store_write("cannot write category", "category")?;
         Ok(ID(id.to_string()))
     }
 
@@ -72,15 +73,14 @@ impl CategoryMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.category_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id).map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read category", &e)
-        })?
+        let Some(old) = map
+            .get_by_id(id)
+            .map_store_failure("cannot read category")?
         else {
             return Err("no such category".into());
         };
-        map.update(id, &old.name, &name).map_err(|e| {
-            crate::graphql::store_failure::store_write("cannot write category", "category", &e)
-        })?;
+        map.update(id, &old.name, &name)
+            .map_store_write("cannot write category", "category")?;
         Ok(ID(id.to_string()))
     }
 }
@@ -119,9 +119,9 @@ impl CategoryTotalCount {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
 
-        Ok(StringNumber(map.count().map_err(|e| {
-            crate::graphql::store_failure::store_failure("cannot read category", &e)
-        })?))
+        Ok(StringNumber(
+            map.count().map_store_failure("cannot read category")?,
+        ))
     }
 }
 

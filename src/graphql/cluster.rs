@@ -21,6 +21,7 @@ use super::{
     status::Status,
     training_result, zero_filled_length,
 };
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{query, statistics::i64_to_timestamp, timestamp::Timestamp};
 
 #[derive(Default)]
@@ -129,7 +130,7 @@ impl ClusterQuery {
         let map = training_result::column_stats_map(&store, previous);
         let counts = map
             .get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
+            .map_store_failure("cannot read cluster")?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
 
@@ -190,7 +191,7 @@ impl ClusterQuery {
         let map = store.time_series_map();
         let (earliest, latest, columns) = map
             .get_top_time_series_of_cluster(model, id, super::time_series_range(start, end))
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
+            .map_store_failure("cannot read cluster")?;
 
         check_response_budget(&columns)?;
         // Fill once here so that `series` and `seriesTrend` share the result,
@@ -250,9 +251,7 @@ impl ClusterMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.cluster_map();
         map.update_cluster(model, id.as_str().parse()?, category, qualifier, status)
-            .map_err(|e| {
-                crate::graphql::store_failure::store_write("cannot write cluster", "cluster", &e)
-            })?;
+            .map_store_write("cannot write cluster", "cluster")?;
         Ok(id)
     }
 }
@@ -294,7 +293,7 @@ impl Cluster {
         let map = db.category_map();
         let Some(res) = map
             .get_by_id(u32::try_from(self.category)?)
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?
+            .map_store_failure("cannot read cluster")?
         else {
             return Err("no such category".into());
         };
@@ -322,7 +321,7 @@ impl Cluster {
         let map = db.qualifier_map();
         let Some(res) = map
             .get_by_id(u32::try_from(self.qualifier).expect("invalid id"))
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?
+            .map_store_failure("cannot read cluster")?
         else {
             return Err("no such qualifier".into());
         };
@@ -337,7 +336,7 @@ impl Cluster {
         let map = db.status_map();
         let Some(res) = map
             .get_by_id(u32::try_from(self.status).expect("invalid id"))
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?
+            .map_store_failure("cannot read cluster")?
         else {
             return Err("no such status".into());
         };
@@ -373,7 +372,7 @@ impl ClusterTotalCount {
                 self.filter.qualifiers.as_deref(),
                 self.filter.statuses.as_deref(),
             )
-            .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?,
+            .map_store_failure("cannot read cluster")?,
         ))
     }
 }
@@ -543,7 +542,7 @@ async fn load(
             is_first,
             usize::MAX,
         )
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
+        .map_store_failure("cannot read cluster")?;
     rows.truncate(limit.saturating_add(1));
     if !is_first {
         rows.reverse();
@@ -623,7 +622,7 @@ fn load_cluster_ids(
             true,
             usize::MAX,
         )
-        .map_err(|e| crate::graphql::store_failure::store_failure("cannot read cluster", &e))?;
+        .map_store_failure("cannot read cluster")?;
 
     let ids: Vec<u32> = clusters
         .into_iter()
