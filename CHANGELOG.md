@@ -4,6 +4,22 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.89.0](https://github.com/aicers/review-web/compare/0.88.0...0.89.0) - 2026-12-26
+
+### Added
+
+- show each customer the detection events stored for it, and select events by customer ([#1529](https://github.com/aicers/review-web/pull/1529))
+- tell in the GraphQL API when a device answer, binding, or MAC address rests on an adapter that several computers share ([#1533](https://github.com/aicers/review-web/pull/1533))
+- [**breaking**] return the part number of FTP and NFS events and the counts of entries left out of DCE/RPC, LDAP, MQTT and HTTP events ([#1531](https://github.com/aicers/review-web/pull/1531))
+
+### Fixed
+
+- return both customerNumbers fields from one moment, and no longer fail the query on an unreadable agent or external service ([#1532](https://github.com/aicers/review-web/pull/1532))
+
+### Other
+
+- cover the largest count of omitted DCE/RPC requests ([#1537](https://github.com/aicers/review-web/pull/1537))
+
 ## [0.88.0](https://github.com/aicers/review-web/compare/0.87.0...0.88.0) - 2026-12-26
 
 ### Added
