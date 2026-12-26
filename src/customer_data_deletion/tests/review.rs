@@ -777,31 +777,9 @@ async fn a_detection_without_a_sensor_is_deleted_with_its_customer() {
 /// `NO_TARGET`.
 #[tokio::test]
 async fn an_unreadable_detection_event_fails_the_search_for_a_target() {
-    const STATES_DIRECTORY: &str = "states.db";
-
-    let permit = TEST_DB_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let db_dir = tempfile::tempdir().unwrap();
-    let backup_dir = tempfile::tempdir().unwrap();
-    {
-        // review-database keeps the events in the default column family.
-        let mut options = Options::default();
-        options.create_if_missing(true);
-        let db = OptimisticTransactionDB::<SingleThreaded>::open(
-            &options,
-            db_dir.path().join(STATES_DIRECTORY),
-        )
-        .unwrap();
+    let test_store = edit_closed_store(TestStore::new(), |db| {
         db.put(1_i128.to_be_bytes(), [0xff]).unwrap();
-    }
-    let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
-    let test_store = TestStore {
-        _permit: permit,
-        _db_dir: db_dir,
-        _backup_dir: backup_dir,
-        store: Arc::new(RwLock::new(store)),
-    };
+    });
 
     let error = collect_initial_plan(&test_store.store, 7).unwrap_err();
     assert_eq!(
@@ -839,13 +817,13 @@ fn arrived_event_keys(test_store: &TestStore) -> Vec<i128> {
     keys
 }
 
-/// Closes the store, gives the event of each arrival index row that `chosen`
-/// picks from the number of rows an unknown detection model, and opens the
-/// store again. The events are stored as they are otherwise.
-fn give_unknown_model(test_store: TestStore, chosen: impl Fn(usize) -> Vec<usize>) -> TestStore {
+/// Closes the store, lets `edit` change its database, whose default column
+/// family holds the events, and opens the store again.
+fn edit_closed_store(
+    test_store: TestStore,
+    edit: impl FnOnce(&OptimisticTransactionDB<SingleThreaded>),
+) -> TestStore {
     const STATES_DIRECTORY: &str = "states.db";
-    const ARRIVAL_COLUMN_FAMILY: &str = "detection event arrival";
-    const UNKNOWN_MODEL: u32 = 9999;
 
     let TestStore {
         _permit: permit,
@@ -858,8 +836,25 @@ fn give_unknown_model(test_store: TestStore, chosen: impl Fn(usize) -> Vec<usize
         let path = db_dir.path().join(STATES_DIRECTORY);
         let options = Options::default();
         let families = OptimisticTransactionDB::<SingleThreaded>::list_cf(&options, &path).unwrap();
-        let db =
-            OptimisticTransactionDB::<SingleThreaded>::open_cf(&options, &path, families).unwrap();
+        edit(&OptimisticTransactionDB::open_cf(&options, &path, families).unwrap());
+    }
+    let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
+    TestStore {
+        _permit: permit,
+        _db_dir: db_dir,
+        _backup_dir: backup_dir,
+        store: Arc::new(RwLock::new(store)),
+    }
+}
+
+/// Gives the event of each arrival index row that `chosen` picks from the
+/// number of rows an unknown detection model. The events are stored as they
+/// are otherwise.
+fn give_unknown_model(test_store: TestStore, chosen: impl Fn(usize) -> Vec<usize>) -> TestStore {
+    const ARRIVAL_COLUMN_FAMILY: &str = "detection event arrival";
+    const UNKNOWN_MODEL: u32 = 9999;
+
+    edit_closed_store(test_store, |db| {
         let arrival = db.cf_handle(ARRIVAL_COLUMN_FAMILY).unwrap();
         let rows: Vec<_> = db
             .iterator_cf(arrival, rocksdb::IteratorMode::Start)
@@ -877,14 +872,63 @@ fn give_unknown_model(test_store: TestStore, chosen: impl Fn(usize) -> Vec<usize
             db.delete_cf(arrival, row).unwrap();
             db.put_cf(arrival, &unknown, []).unwrap();
         }
+    })
+}
+
+/// An arrival index row whose event is gone makes a read return fewer events
+/// than it goes past, as an event of an unknown model does, but is none. The
+/// rows after that read are looked at too.
+#[tokio::test]
+async fn an_index_row_without_an_event_does_not_fail_the_search() {
+    /// More events than one read of the arrival index goes past.
+    const EVENTS: i64 = 1002;
+
+    let test_store = TestStore::new();
+    for second in 1..=EVENTS {
+        put_detection_event(&test_store, 8, None, second);
     }
-    let store = Store::new(db_dir.path(), backup_dir.path(), None).unwrap();
-    TestStore {
-        _permit: permit,
-        _db_dir: db_dir,
-        _backup_dir: backup_dir,
-        store: Arc::new(RwLock::new(store)),
-    }
+    let keys = arrived_event_keys(&test_store);
+    let test_store = edit_closed_store(test_store, |db| {
+        db.delete(keys[0].to_be_bytes()).unwrap();
+    });
+    assert_eq!(events_of(&test_store, 8), 1001);
+    assert_eq!(arrived_event_keys(&test_store), keys);
+
+    assert_eq!(delete_customer_data(&test_store, 9).await, "NO_TARGET");
+
+    // An event of an unknown model past the first read is still found.
+    let test_store = give_unknown_model(test_store, |rows| vec![rows - 1]);
+    let error = refused_deletion(&test_store, 9).await;
+    assert!(error.contains("detection model is unknown"), "{error}");
+}
+
+/// The store deletes no event while it cannot read whose one of them is, and
+/// the Review stage fails with its error until it can.
+#[tokio::test]
+async fn an_unreadable_detection_event_fails_the_review_stage_naming_the_customer() {
+    let unreadable = 1_i128.to_be_bytes();
+
+    let test_store = TestStore::new();
+    let hosts = put_endpoint_detection_customers(&test_store, true);
+    let test_store = edit_closed_store(test_store, |db| db.put(unreadable, [0xff]).unwrap());
+    let keys = arrived_event_keys(&test_store);
+    assert_eq!(
+        run_customer_7_review_stage(&test_store, &hosts).await,
+        CustomerDataDeletionStatus::Failed
+    );
+    let error = review_of(&job(&test_store.store, 7)).error.clone().unwrap();
+    assert!(
+        error.contains("deleting detection events for customer 7: "),
+        "{error}"
+    );
+    assert_eq!(arrived_event_keys(&test_store), keys);
+
+    let test_store = edit_closed_store(test_store, |db| db.delete(unreadable).unwrap());
+    assert_eq!(
+        run_customer_7_review_stage(&test_store, &hosts).await,
+        CustomerDataDeletionStatus::Succeeded
+    );
+    assert_eq!(detection_events(&test_store.store), events_kept());
 }
 
 /// A request that cannot record its job deletes nothing, so a customer of
