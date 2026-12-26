@@ -1810,7 +1810,9 @@ type CustomerSensorTimes {
 	"""
 	The times whose records this customer may see, in order of time and
 	joined where they touch. The time before registration belongs only to
-	the customer that had the sensor first.
+	the customer that had the sensor first. Empty, with `current` true, if
+	the customer's data was deleted while one of its nodes still has the
+	sensor's name: none of the records may be seen then.
 	"""
 	periods: [SensorPeriod!]!
 }
@@ -12646,7 +12648,8 @@ type Mutation {
 	`time_series_policies`.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of `customerId` is
-	unfinished, also while it is stopped, and while any unfinished deletion saved `hostname`.
+	unfinished, also while it is stopped, and while any unfinished deletion saved `hostname`
+	or holds it in a sensor period without an end.
 	"""
 	insertNode(name: String!, customerId: ID!, description: String!, hostname: String!, agents: [AgentDraftInput!]!, externalServices: [ExternalServiceInput!]!): ID!
 	"""
@@ -12734,7 +12737,7 @@ type Mutation {
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
-	that deletion saved.
+	that deletion saved or holds in a sensor period without an end.
 	"""
 	updateNodeDraft(id: ID!, old: NodeInput!, new: NodeDraftInput!): ID!
 	"""

@@ -207,7 +207,8 @@ impl NodeMutation {
     /// `time_series_policies`.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of `customerId` is
-    /// unfinished, also while it is stopped, and while any unfinished deletion saved `hostname`.
+    /// unfinished, also while it is stopped, and while any unfinished deletion saved `hostname`
+    /// or holds it in a sensor period without an end.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     #[allow(clippy::too_many_arguments)]
@@ -499,7 +500,7 @@ impl NodeMutation {
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
-    /// that deletion saved.
+    /// that deletion saved or holds in a sensor period without an end.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn update_node_draft(
