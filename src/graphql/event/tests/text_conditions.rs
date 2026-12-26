@@ -133,9 +133,21 @@ fn ranged(filter: &str) -> String {
 /// Returns what every query answers with `filter`, its counts sorted, since
 /// equal counts come in no fixed order.
 pub(super) async fn answers(schema: &TestSchema, filter: &str) -> Vec<(&'static str, Value)> {
+    answers_to(schema, Role::SystemAdministrator, None, filter).await
+}
+
+/// Returns what [`answers`] does, for a caller of `role` limited to `customers`.
+pub(super) async fn answers_to(
+    schema: &TestSchema,
+    role: Role,
+    customers: Option<Vec<u32>>,
+    filter: &str,
+) -> Vec<(&'static str, Value)> {
     let mut answers = Vec::new();
     for (name, query) in queries(&ranged(filter)) {
-        let res = schema.execute_as_system_admin(&query).await;
+        let res = schema
+            .execute_as_scoped_user(&query, role, customers.clone())
+            .await;
         assert!(res.errors.is_empty(), "{query}: {:?}", res.errors);
         let mut answer = res.data.into_json().unwrap()[name].take();
         if let Some(values) = answer.get("values").and_then(Value::as_array) {
