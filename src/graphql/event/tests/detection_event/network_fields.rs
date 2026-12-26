@@ -269,8 +269,14 @@ async fn part_numbers_and_omitted_entry_counts_are_returned_as_stored() {
         with!(Mqtt, omitted_subscriptions, [7, 0, u64::MAX]),
         with!(Http, omitted_files, [8, 0, u64::MAX]),
     ];
+    // The other of the two counts of a DCE/RPC body at its largest value.
+    let largest_requests = dce_rpc(u64::MAX - 1, u64::MAX);
     let returned = bodies(
-        stored.into_iter().flatten().collect::<Vec<_>>(),
+        stored
+            .into_iter()
+            .flatten()
+            .chain([largest_requests])
+            .collect::<Vec<_>>(),
         "... on FtpBody { part }
         ... on NfsBody { part }
         ... on DceRpcBody { omittedContexts omittedRequests }
@@ -303,6 +309,10 @@ async fn part_numbers_and_omitted_entry_counts_are_returned_as_stored() {
             json!({ "omittedFiles": "8" }),
             json!({ "omittedFiles": "0" }),
             json!({ "omittedFiles": "18446744073709551615" }),
+            json!({
+                "omittedContexts": "18446744073709551614",
+                "omittedRequests": "18446744073709551615",
+            }),
         ]
     );
 }
