@@ -4,8 +4,9 @@
 //! `detectionModels`.
 
 use review_protocol::types::{
-    DayTotal, DeviatingSlot, DeviationBasis, DeviationHistory, TimeOfWeekDeviationDetail,
-    TimeSeriesFirstSeenDetail, WindowClusterNoveltyDetail, WindowClusterShiftDetail,
+    DayTotal, DeviatingSlot, DeviationBasis, DeviationHistory, DeviceHistory,
+    TimeOfWeekDeviationDetail, TimeSeriesFirstSeenDetail, WindowClusterNoveltyDetail,
+    WindowClusterShiftDetail,
 };
 
 use super::*;
@@ -347,5 +348,100 @@ async fn each_time_series_model_returns_its_detail_and_is_selected_by_its_model(
         ),
     ] {
         assert_eq!(DetectionModel::from(graphql), protocol);
+    }
+}
+
+/// Device history is an explanation stored with each detection, not an
+/// address source for the event's target or country list.
+#[tokio::test]
+async fn device_history_is_returned_as_stored_for_each_model() {
+    let schema = TestSchema::new().await;
+    let ips = ["2001:db8::9", "198.51.100.9", "192.0.2.1", "2001:db8::1"];
+    for (history, expected) in [
+        (
+            Some(DeviceHistory {
+                other_ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+                other_ip_count: u64::MAX,
+                shared_adapter: true,
+            }),
+            json!({
+                "otherIps": ips,
+                "otherIpCount": u64::MAX.to_string(),
+                "sharedAdapter": true,
+            }),
+        ),
+        (
+            Some(DeviceHistory {
+                other_ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+                other_ip_count: 17,
+                shared_adapter: false,
+            }),
+            json!({ "otherIps": ips, "otherIpCount": "17", "sharedAdapter": false }),
+        ),
+        (
+            Some(DeviceHistory {
+                other_ips: Vec::new(),
+                other_ip_count: 0,
+                shared_adapter: false,
+            }),
+            json!({ "otherIps": [], "otherIpCount": "0", "sharedAdapter": false }),
+        ),
+        (None, Value::Null),
+    ] {
+        for (type_name, mut detail) in [
+            ("WindowClusterShiftDetail", shift(0, None, None)),
+            ("TimeOfWeekDeviationDetail", deviation(0, None, None)),
+            ("TimeSeriesFirstSeenDetail", first_seen(0, None, None)),
+        ] {
+            match &mut detail {
+                Detail::WindowClusterShift(detail) => detail.device_history = history.clone(),
+                Detail::TimeOfWeekDeviation(detail) => detail.device_history = history.clone(),
+                Detail::TimeSeriesFirstSeen(detail) => detail.device_history = history.clone(),
+                _ => unreachable!("the fixtures use only the three device-history models"),
+            }
+            let event = subject_event(
+                at(0),
+                None,
+                PrimarySubject::Host {
+                    ip: "10.0.0.1".parse().unwrap(),
+                    role: ThreatRole::Target,
+                },
+                vec![crate::graphql::event_test_support::related(
+                    "203.0.113.1",
+                    review_protocol::types::EndpointRole::Destination,
+                )],
+                detail,
+            );
+            let key = schema.store().events().put_event(&event).unwrap();
+            let query = format!(
+                r#"{{ event(id: "{key}") {{
+                    detail {{ ... on {type_name} {{
+                        deviceHistory {{ otherIps otherIpCount sharedAdapter }}
+                    }} }}
+                    target {{ ... on SubjectTarget {{ relatedIps {{ ip role }} }} }}
+                    endpointCountries {{ ip country }}
+                }} }}"#
+            );
+            let response = schema.execute_as_system_admin(&query).await;
+            assert!(
+                response.errors.is_empty(),
+                "{type_name}: {:?}",
+                response.errors
+            );
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({ "event": {
+                    "detail": { "deviceHistory": expected },
+                    "target": { "relatedIps": [
+                        { "ip": "203.0.113.1", "role": "DESTINATION" },
+                    ] },
+                    "endpointCountries": [
+                        { "ip": "10.0.0.1", "country": "XX" },
+                        { "ip": "203.0.113.1", "country": "XX" },
+                    ],
+                } }),
+                "{type_name}"
+            );
+        }
     }
 }

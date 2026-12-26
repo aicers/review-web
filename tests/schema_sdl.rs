@@ -1348,6 +1348,7 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
 /// models type their counts as `StringNumber` and their optional values as
 /// nullable.
 #[test]
+#[allow(clippy::too_many_lines)] // Pins the related time-series detail shapes together.
 fn hog_uses_and_time_series_details_have_their_shapes() {
     let sdl = rendered_sdl();
     let lines = |header: &str| -> Vec<String> {
@@ -1387,6 +1388,7 @@ fn hog_uses_and_time_series_details_have_their_shapes() {
                 "topSlots: [SlotDeviation!]!",
                 "truncated: StringNumber!",
                 "pcapTruncated: StringNumber",
+                "deviceHistory: DeviceHistory",
             ],
         ),
         (
@@ -1400,6 +1402,52 @@ fn hog_uses_and_time_series_details_have_their_shapes() {
                 "activeSlots: StringNumber!",
                 "value: Float!",
                 "newHosts: StringNumber!",
+                "truncated: StringNumber!",
+                "pcapTruncated: StringNumber",
+                "deviceHistory: DeviceHistory",
+            ],
+        ),
+        (
+            "type TimeOfWeekDeviationDetail {",
+            vec![
+                "timeSeriesId: String!",
+                "windowStart: DateTime!",
+                "basis: DeviationBasis!",
+                "history: DeviationHistory!",
+                "historyWindows: StringNumber!",
+                "value: Float!",
+                "usualMax: Float!",
+                "usualMean: Float!",
+                "usualStdDev: Float!",
+                "slots: [DeviatingSlot!]!",
+                "slotCount: StringNumber!",
+                "dayTotal: DayTotal",
+                "coDeviatingHosts: StringNumber!",
+                "truncated: StringNumber!",
+                "pcapTruncated: StringNumber",
+                "deviceHistory: DeviceHistory",
+            ],
+        ),
+        (
+            "type DeviceHistory {",
+            vec![
+                "otherIps: [String!]!",
+                "otherIpCount: StringNumber!",
+                "sharedAdapter: Boolean!",
+            ],
+        ),
+        (
+            "type WindowClusterNoveltyDetail {",
+            vec![
+                "timeSeriesId: String!",
+                "windowStart: DateTime!",
+                "nearestClusterId: StringNumber!",
+                "distance: Float!",
+                "eps: Float!",
+                "windows: StringNumber!",
+                "hosts: StringNumber!",
+                "topSlots: [SlotDeviation!]!",
+                "truncatedRelatedIps: StringNumber!",
                 "truncated: StringNumber!",
                 "pcapTruncated: StringNumber",
             ],

@@ -833,17 +833,30 @@ impl WindowClusterNoveltyDetail<'_> {
     }
 }
 
-/// The detail of a `WindowClusterShift` detection event: a window of a
-/// per-IP time series whose cluster membership left the host's usual
-/// cluster.
+/// The detail of a `WindowClusterShift` detection event: a window whose
+/// cluster membership left the host's usual cluster.
+///
+/// When `deviceHistory` is set, a host is a device, or an IP without a known
+/// device. For each day, the device's most active IP is chosen separately
+/// for IPv4 and IPv6, leaving out IPs another device also used that day.
+/// The window is that of a chosen IP, compared only with windows of IPs of
+/// the same address family chosen on earlier days. No values are summed:
+/// `distance` and `topSlots` are those of the chosen IP's window.
 pub(super) struct WindowClusterShiftDetail<'a>(&'a protocol::WindowClusterShiftDetail);
 
-/// The detail of a `WindowClusterShift` detection event: a window of a
-/// per-IP time series whose cluster membership left the host's usual
-/// cluster.
+/// The detail of a `WindowClusterShift` detection event: a window whose
+/// cluster membership left the host's usual cluster.
+///
+/// When `deviceHistory` is set, a host is a device, or an IP without a known
+/// device. For each day, the device's most active IP is chosen separately
+/// for IPv4 and IPv6, leaving out IPs another device also used that day.
+/// The window is that of a chosen IP, compared only with windows of IPs of
+/// the same address family chosen on earlier days. No values are summed:
+/// `distance` and `topSlots` are those of the chosen IP's window.
 #[Object]
 impl WindowClusterShiftDetail<'_> {
-    /// The time series the window belongs to, `<policy id>/<IP>`.
+    /// The representative IP's time series, `<policy id>/<IP>`, also when
+    /// `deviceHistory` is set.
     async fn time_series_id(&self) -> &str {
         &self.0.time_series_id
     }
@@ -897,6 +910,51 @@ impl WindowClusterShiftDetail<'_> {
     async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
         self.0.pcap_truncated.map(StringNumber)
     }
+
+    /// Set when the engine judged by the device that used the IP. Null when
+    /// it judged by IP, as always for a customer with DAI off.
+    async fn device_history(&self) -> Option<DeviceHistory<'_>> {
+        self.0.device_history.as_ref().map(DeviceHistory)
+    }
+}
+
+/// Device history that only explains the detection.
+///
+/// It is what the engine was told when it judged, so a later lookup of the
+/// device can give another answer. The addresses in `otherIps` are not
+/// related IPs or endpoint addresses of the event, and event filters do not
+/// consider them.
+pub(super) struct DeviceHistory<'a>(&'a protocol::DeviceHistory);
+
+/// Device history that only explains the detection.
+///
+/// It is what the engine was told when it judged, so a later lookup of the
+/// device can give another answer. The addresses in `otherIps` are not
+/// related IPs or endpoint addresses of the event, and event filters do not
+/// consider them.
+#[Object]
+impl DeviceHistory<'_> {
+    /// Other IPs that the same device used in the window and that had a
+    /// value above 0, largest total first, at most 16. For
+    /// `TimeOfWeekDeviation`, only IPs whose values are in the sum.
+    async fn other_ips(&self) -> Vec<String> {
+        self.0.other_ips.iter().map(ToString::to_string).collect()
+    }
+
+    /// The number of such IPs before the cut to 16.
+    async fn other_ip_count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.other_ip_count)
+    }
+
+    /// Whether the values used, in the window or in the history it was
+    /// compared with, can include activity over a network adapter that
+    /// several computers take turns using, where the computer that used it
+    /// was not found. The activity may then be that of another computer.
+    /// For `WindowClusterShift` the history is judged by whole days, so this
+    /// can be true although nothing happened during the shared time.
+    async fn shared_adapter(&self) -> bool {
+        self.0.shared_adapter
+    }
 }
 
 /// The judgement that decided a `TimeOfWeekDeviation` detection's score.
@@ -921,16 +979,25 @@ pub(super) enum DeviationHistory {
 }
 
 /// The detail of a `TimeOfWeekDeviation` detection event: a host whose
-/// per-IP time series deviates from its usual values for the time of the
-/// week.
+/// values deviate from its usual values for the time of the week.
+///
+/// When `deviceHistory` is set, a host is a device, or an IP without a known
+/// device, also in `coDeviatingHosts`. Values, slots, totals and usual values
+/// are those of the device, summed over its IPs. The sum can leave out some
+/// of the device's IPs.
 pub(super) struct TimeOfWeekDeviationDetail<'a>(&'a protocol::TimeOfWeekDeviationDetail);
 
 /// The detail of a `TimeOfWeekDeviation` detection event: a host whose
-/// per-IP time series deviates from its usual values for the time of the
-/// week.
+/// values deviate from its usual values for the time of the week.
+///
+/// When `deviceHistory` is set, a host is a device, or an IP without a known
+/// device, also in `coDeviatingHosts`. Values, slots, totals and usual values
+/// are those of the device, summed over its IPs. The sum can leave out some
+/// of the device's IPs.
 #[Object]
 impl TimeOfWeekDeviationDetail<'_> {
-    /// The time series the window belongs to, `<policy id>/<IP>`.
+    /// The representative IP's time series, `<policy id>/<IP>`, also when
+    /// `deviceHistory` is set.
     async fn time_series_id(&self) -> &str {
         &self.0.time_series_id
     }
@@ -1005,11 +1072,21 @@ impl TimeOfWeekDeviationDetail<'_> {
         StringNumber(self.0.truncated)
     }
 
-    /// The number of sessions in the detection's time window that were not
-    /// requested as PCAP because of the PCAP request cap; null when the
-    /// engine could not look the sessions up.
+    /// The number of sessions not requested as PCAP because of the PCAP
+    /// request cap; null when the engine could not look the sessions up.
+    /// When judged by IP, the sessions are those in the detection's time
+    /// window. When `deviceHistory` is set, they are those of only the
+    /// device's IPs whose values are in the sum, each while the device used
+    /// the IP. They are taken over the time window before it was cut to the
+    /// device's use of the representative IP.
     async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
         self.0.pcap_truncated.map(StringNumber)
+    }
+
+    /// Set when the engine judged by the device that used the IP. Null when
+    /// it judged by IP, as always for a customer with DAI off.
+    async fn device_history(&self) -> Option<DeviceHistory<'_>> {
+        self.0.device_history.as_ref().map(DeviceHistory)
     }
 }
 
@@ -1070,14 +1147,25 @@ impl DayTotal<'_> {
 }
 
 /// The detail of a `TimeSeriesFirstSeen` detection event: a host active in
-/// a window of its per-IP time series after 14 idle completed windows.
+/// a window after 14 idle completed windows.
+///
+/// When `deviceHistory` is set, a host is a device, or an IP without a known
+/// device, also in `newHosts`. Values, slots and totals are those of the
+/// device, summed over its IPs; `lastSeen` and `idleDays` follow the device's
+/// history.
 pub(super) struct TimeSeriesFirstSeenDetail<'a>(&'a protocol::TimeSeriesFirstSeenDetail);
 
 /// The detail of a `TimeSeriesFirstSeen` detection event: a host active in
-/// a window of its per-IP time series after 14 idle completed windows.
+/// a window after 14 idle completed windows.
+///
+/// When `deviceHistory` is set, a host is a device, or an IP without a known
+/// device, also in `newHosts`. Values, slots and totals are those of the
+/// device, summed over its IPs; `lastSeen` and `idleDays` follow the device's
+/// history.
 #[Object]
 impl TimeSeriesFirstSeenDetail<'_> {
-    /// The time series the window belongs to, `<policy id>/<IP>`.
+    /// The representative IP's time series, `<policy id>/<IP>`, also when
+    /// `deviceHistory` is set.
     async fn time_series_id(&self) -> &str {
         &self.0.time_series_id
     }
@@ -1099,7 +1187,9 @@ impl TimeSeriesFirstSeenDetail<'_> {
         StringNumber(self.0.idle_days)
     }
 
-    /// The start of the first slot with a value greater than 0.
+    /// The start of the first slot with a value greater than 0. When
+    /// `deviceHistory` is set, it can come from another IP and be earlier
+    /// than the event's `time`.
     async fn first_slot(&self) -> Timestamp {
         self.0.first_slot.into()
     }
@@ -1126,11 +1216,21 @@ impl TimeSeriesFirstSeenDetail<'_> {
         StringNumber(self.0.truncated)
     }
 
-    /// The number of sessions in the detection's time window that were not
-    /// requested as PCAP because of the PCAP request cap; null when the
-    /// engine could not look the sessions up.
+    /// The number of sessions not requested as PCAP because of the PCAP
+    /// request cap; null when the engine could not look the sessions up.
+    /// When judged by IP, the sessions are those in the detection's time
+    /// window. When `deviceHistory` is set, they are those of
+    /// all the device's IPs, each while the device used the IP. They are
+    /// taken over the time window before it was cut to the device's use of
+    /// the representative IP.
     async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
         self.0.pcap_truncated.map(StringNumber)
+    }
+
+    /// Set when the engine judged by the device that used the IP. Null when
+    /// it judged by IP, as always for a customer with DAI off.
+    async fn device_history(&self) -> Option<DeviceHistory<'_>> {
+        self.0.device_history.as_ref().map(DeviceHistory)
     }
 }
 

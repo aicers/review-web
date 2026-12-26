@@ -452,6 +452,7 @@ enum DaiRangeEvidence {
     Logon,
     /// A server's own addresses.
     HostState,
+    RouterAdvertisement,
 }
 
 /// How much evidence of one kind a candidate range has.

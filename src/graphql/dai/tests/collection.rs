@@ -214,11 +214,12 @@ fn server(store: &Store, addresses: &[&str], time: i64) {
     interfaces(store, CUSTOMER, 3, time, &adapters);
 }
 
-/// Returns `counts` of the four kinds of evidence as a candidate gives them.
+/// Returns `counts` of the existing evidence and no router advertisements.
 fn values(counts: [u64; 4]) -> Value {
     ["SENSOR", "DC_LOG", "LOGON", "HOST_STATE"]
         .into_iter()
         .zip(counts)
+        .chain(std::iter::once(("ROUTER_ADVERTISEMENT", 0)))
         .map(|(evidence, count)| json!({ "evidence": evidence, "count": count.to_string() }))
         .collect()
 }
