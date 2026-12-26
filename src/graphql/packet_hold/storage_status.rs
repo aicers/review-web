@@ -6,6 +6,7 @@
 
 use std::{collections::HashSet, ops::Range};
 
+use anyhow::Context as _;
 use async_graphql::{Context, Enum, Object, Result, SimpleObject, StringNumber, types::ID};
 use futures::future::join_all;
 use review_database::{AgentKind, SensorCustomerParts};
@@ -110,14 +111,15 @@ impl PacketStorageStatusQuery {
             .into_iter()
             .zip(answers)
             .map(|(sensor, answer)| {
-                let (status, failure) = match answer {
+                let answer = match answer {
                     Ok(status) => {
                         let owned = sensor_parts(&store, customer_id, &sensor, ALL_TIME)?;
-                        (
-                            Some(PacketStorageStatus::new(status, &owned, &recent)),
-                            None,
-                        )
+                        PacketStorageStatus::new(status, &owned, &recent)
                     }
+                    Err(failure) => Err(failure),
+                };
+                let (status, failure) = match answer {
+                    Ok(status) => (Some(status), None),
                     Err(failure) => (None, Some(failure.into())),
                 };
                 Ok(SensorPacketStorage {
@@ -222,15 +224,20 @@ impl PacketStorageStatus {
     ///
     /// `recent` is the time in which an extraction that was unfinished when the
     /// sensor answered can have started.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a value that is that of the customer does not fit
+    /// its field.
     fn new(
         status: protocol::PacketStorageStatus,
         owned: &SensorCustomerParts,
         recent: &Range<i64>,
-    ) -> Self {
+    ) -> Result<Self, backend::PacketStorageFailure> {
         let moved_recently = closed(owned, &ALL_TIME)
             .iter()
             .any(|closed| closed.start < recent.end && recent.start < closed.end);
-        Self {
+        Ok(Self {
             availability: status
                 .availability
                 .segments
@@ -257,8 +264,8 @@ impl PacketStorageStatus {
                         .iter()
                         .any(|part| part.start <= range.start && range.end <= part.end)
                 })
-                .map(Into::into)
-                .collect(),
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
             extractions: if moved_recently {
                 Vec::new()
             } else {
@@ -268,7 +275,7 @@ impl PacketStorageStatus {
                     .filter_map(PacketExtractionSummary::of_unfinished)
                     .collect()
             },
-        }
+        })
     }
 }
 
@@ -286,18 +293,33 @@ struct UnlistedPacketHold {
     end: Timestamp,
     /// After how many more seconds the sensor releases the hold. Only time in
     /// which the sensor is connected counts.
+    ///
+    /// A sensor that sends more seconds than an `Int` can have gets no status,
+    /// but a failure with the reason `ERROR`.
     released_after_seconds: i32,
 }
 
-impl From<protocol::UnlistedPacketHold> for UnlistedPacketHold {
-    fn from(unlisted: protocol::UnlistedPacketHold) -> Self {
-        Self {
-            id: ID(unlisted.hold.id.to_string()),
-            start: from_nanos(unlisted.hold.range.start).into(),
-            end: from_nanos(unlisted.hold.range.end).into(),
-            // A sensor sends at most 24 hours. `Int` has no more than 32 bits.
-            released_after_seconds: i32::try_from(unlisted.remaining_seconds).unwrap_or(i32::MAX),
-        }
+impl TryFrom<protocol::UnlistedPacketHold> for UnlistedPacketHold {
+    type Error = backend::PacketStorageFailure;
+
+    fn try_from(unlisted: protocol::UnlistedPacketHold) -> Result<Self, Self::Error> {
+        let protocol::UnlistedPacketHold {
+            hold,
+            remaining_seconds,
+        } = unlisted;
+        let released_after_seconds = i32::try_from(remaining_seconds).with_context(|| {
+            format!(
+                "the sensor releases the unlisted hold {} after {remaining_seconds} seconds, \
+                 which is more than can be returned",
+                hold.id
+            )
+        })?;
+        Ok(Self {
+            id: ID(hold.id.to_string()),
+            start: from_nanos(hold.range.start).into(),
+            end: from_nanos(hold.range.end).into(),
+            released_after_seconds,
+        })
     }
 }
 

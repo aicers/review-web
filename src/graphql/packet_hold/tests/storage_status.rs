@@ -454,6 +454,48 @@ async fn several_sensors_that_never_answer_take_no_longer_than_one() {
     }
 }
 
+#[tokio::test]
+async fn a_hold_timer_that_does_not_fit_fails_only_its_sensor() {
+    let test = Fixture::answering(|data_dir| {
+        put_history(data_dir, A, &[(ALWAYS, Some(2)), (1000, Some(1))]);
+    })
+    .await;
+    let largest = u64::from(i32::MAX.unsigned_abs());
+    let sends = |id, range, remaining_seconds| {
+        test.sends(
+            A,
+            PacketStorageStatus {
+                unlisted_holds: vec![unlisted(id, range, remaining_seconds)],
+                ..status(1)
+            },
+        );
+    };
+    for seconds in [largest + 1, u64::MAX] {
+        sends(1, between(1000, 2000), seconds);
+        let message = format!(
+            "the sensor releases the unlisted hold {} after {seconds} seconds, which is more \
+             than can be returned: {}",
+            Uuid::from_u128(1),
+            i32::try_from(seconds).unwrap_err()
+        );
+        assert_eq!(
+            test.statuses(1, &[A, B]).await,
+            json!([failed(A, "ERROR", Some(&message)), entry(B, 2)])
+        );
+
+        // Nothing tells of a hold that is left out.
+        sends(2, between(500, 1000), seconds);
+        assert_eq!(
+            test.statuses(1, &[A, B]).await,
+            json!([entry(A, 1), entry(B, 2)])
+        );
+    }
+
+    sends(1, between(1000, 2000), largest);
+    let status = test.status(1, A).await;
+    assert_eq!(status["unlistedHolds"][0]["releasedAfterSeconds"], i32::MAX);
+}
+
 /// An implementation of `AgentManager` written before it had the method for
 /// the status has only its default.
 #[tokio::test]

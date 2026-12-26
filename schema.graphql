@@ -20647,6 +20647,9 @@ type UnlistedPacketHold {
 	"""
 	After how many more seconds the sensor releases the hold. Only time in
 	which the sensor is connected counts.
+	
+	A sensor that sends more seconds than an `Int` can have gets no status,
+	but a failure with the reason `ERROR`.
 	"""
 	releasedAfterSeconds: Int!
 }
