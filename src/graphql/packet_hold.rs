@@ -41,7 +41,7 @@ use crate::maintenance::MutationAdmission;
 mod closed_times;
 mod operations;
 
-pub(super) use closed_times::PacketClosedTimeQuery;
+pub(super) use closed_times::{PacketClosedTimeQuery, UnreadableTime, unreadable_times};
 pub(crate) use operations::PacketHoldOperations;
 
 const PACKET_HOLD_SENSORS_EMPTY: &str = "PACKET_HOLD_SENSORS_EMPTY";

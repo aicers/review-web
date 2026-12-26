@@ -414,9 +414,10 @@ impl NodeMutation {
     /// An Unsupervised Engine agent's draft that differs from its stored draft is validated as an
     /// engine document (RFC 0006 §5.3) for the node's applied customer; one left unchanged is not.
     /// Refusals carry `extensions.code`: `INVALID_DOCUMENT`, `UNKNOWN_FIELD`, `FIELD_NOT_ALLOWED`,
-    /// `DUPLICATE_ENTRY`, `BOUND_VIOLATED`, `SOURCE_NOT_ALLOWED`, `SOURCES_INCOMPATIBLE`,
-    /// `MODEL_NOT_OF_INSTANCE`, `NOT_FOUND`, `DATA_STORE_NOT_INSTALLED`, `ADDRESS_OVERRIDE_FORBIDDEN`
-    /// and `INDICATOR_NOT_ALLOWED`, with `detectorId` for a detector's refusal; and
+    /// `DUPLICATE_ENTRY`, `BOUND_VIOLATED`, `SOURCE_NOT_ALLOWED`, `SOURCE_OF_ANOTHER_CUSTOMER`,
+    /// `SOURCES_INCOMPATIBLE`, `MODEL_NOT_OF_INSTANCE`, `NOT_FOUND`, `DATA_STORE_NOT_INSTALLED`,
+    /// `ADDRESS_OVERRIDE_FORBIDDEN` and `INDICATOR_NOT_ALLOWED`, with `detectorId` for a
+    /// detector's refusal; and
     /// `CUSTOMER_CHANGE_REFUSED` for a customer or hostname change the node guards of RFC 0006
     /// §5.11 refuse, which names another customer's detector or definition only to a System
     /// Administrator. An `old` Unsupervised Engine draft that is not the stored one is refused with
@@ -429,6 +430,15 @@ impl NodeMutation {
     /// `BOUND_VIOLATED`; and a label DB that is not stored, with `NOT_FOUND`. A missing section of
     /// an allowed model, and a missing value that has a default, are accepted: Apply stores the
     /// document completed with them.
+    ///
+    /// A detector, enabled or not, is refused with `SOURCE_OF_ANOTHER_CUSTOMER` if one of its
+    /// sources is a network sensor that belonged to another customer at or after the detector's
+    /// `start`. Time before the sensor was registered counts as such time unless the customer had
+    /// the sensor first. `field` and `value` are those of the first source concerned, and
+    /// `extensions.sources` lists every one of that detector, in the order of the document, each
+    /// with `source`, its name, and `earliestStart`, the earliest `start` allowed for it, as RFC
+    /// 3339 to the nanosecond, or null if there is none. The latest `earliestStart` is accepted for
+    /// all of them.
     ///
     /// A detector of a timeseries model reads time series generation policies of the customer of
     /// the shape of those its model was trained on. One whose model was trained as a time-series

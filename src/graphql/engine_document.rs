@@ -28,9 +28,10 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use toml::de::{DeTable, DeValue};
 
 use super::{
-    customer_access::{customer_source_names, model_by_name},
+    customer_access::{customer_sensor_names, customer_source_names, model_by_name},
     model::TIMESERIES_KIND,
     refusal::{RefusalCode, refusal},
+    source_time::{ReadTime, check_source_times},
     store_failure::store_failure,
     time_series_generation::{
         check_policy_sources, policy_id, stored_policies, time_series_type_of, trained_shape,
@@ -311,14 +312,18 @@ impl EngineDocument {
     /// stored, the shape is unknown and any source is refused. A detector of
     /// a model whose recorded clustering model type is a time-series type
     /// reads only policies made from that type at that version. Any other
-    /// detector reads source names of the customer.
+    /// detector reads source names of the customer, and is refused, whether
+    /// enabled or not, if one of them is a network sensor that belonged to
+    /// another customer at or after the detector's `start`, as
+    /// [`check_source_times`] checks it.
     ///
     /// After its sources, a detector's `source_sensors` is checked, as
     /// [`check_source_sensors`] does.
     ///
     /// # Errors
     ///
-    /// Returns a refusal with `SOURCE_NOT_ALLOWED`, `MODEL_NOT_OF_INSTANCE`,
+    /// Returns a refusal with `SOURCE_NOT_ALLOWED`,
+    /// `SOURCE_OF_ANOTHER_CUSTOMER`, `MODEL_NOT_OF_INSTANCE`,
     /// `INVALID_DOCUMENT`, `UNKNOWN_FIELD`, `FIELD_NOT_ALLOWED`,
     /// `BOUND_VIOLATED`, `NOT_FOUND`, `SOURCES_INCOMPATIBLE`,
     /// `DATA_STORE_NOT_INSTALLED`, `ADDRESS_OVERRIDE_FORBIDDEN` or
@@ -395,9 +400,12 @@ impl EngineDocument {
                         .extend_with(|_, extensions| extensions.set("detectorId", id)));
                 }
             } else if !super::host_scope::is_host_kind(&model.raw_event_kind) {
-                let names = match customer_sources.take() {
-                    Some(names) => names,
-                    None => customer_source_names(store, customer_id)?,
+                let (names, sensors) = match customer_sources.take() {
+                    Some(sources) => sources,
+                    None => (
+                        customer_source_names(store, customer_id)?,
+                        customer_sensor_names(store, customer_id)?,
+                    ),
                 };
                 for (j, source) in detector.source_names().iter().enumerate() {
                     if !names.contains(source) {
@@ -411,7 +419,25 @@ impl EngineDocument {
                         ));
                     }
                 }
-                customer_sources = Some(names);
+                let start = super::rfc3339::parse(&detector.start).map_err(|e| {
+                    detector_refusal(
+                        RefusalCode::InvalidDocument,
+                        format!("start is not RFC 3339 with an offset{}", e.detail()),
+                        i,
+                        "start",
+                        detector.start.clone(),
+                        detector,
+                    )
+                })?;
+                check_source_times(
+                    store,
+                    customer_id,
+                    detector.source_names(),
+                    &sensors,
+                    ReadTime::From(start),
+                )
+                .map_err(|error| with_detector_path(error, i, detector.id))?;
+                customer_sources = Some((names, sensors));
             }
             check_source_sensors(store, i, detector, &model)?;
 

@@ -80,19 +80,13 @@ impl LeapAwareTime {
     ///
     /// Returns the same errors as [`parse`].
     pub(super) fn parse(text: &str) -> Result<Self, Rfc3339Error> {
-        let timestamp = parse(text)?;
-        let mut second = timestamp.as_second();
-        let mut nanosecond = timestamp.subsec_nanosecond();
-        if nanosecond < 0 {
-            second -= 1;
-            nanosecond += NANOS_PER_SECOND;
-        }
+        let mut time = Self::from(parse(text)?);
         // The shape check has passed, so the text is ASCII and its seconds
         // are the two digits after `YYYY-MM-DDTHH:MM:`.
         if text.get(17..19) == Some("60") {
-            nanosecond += NANOS_PER_SECOND;
+            time.nanosecond += NANOS_PER_SECOND;
         }
-        Ok(Self { second, nanosecond })
+        Ok(time)
     }
 
     /// Returns the time from `earlier` to `self` as `REconverge` measures it.
@@ -112,6 +106,18 @@ impl LeapAwareTime {
         }
         SignedDuration::from_secs(seconds)
             + SignedDuration::from_nanos(i64::from(self.nanosecond - earlier.nanosecond))
+    }
+}
+
+impl From<jiff::Timestamp> for LeapAwareTime {
+    fn from(timestamp: jiff::Timestamp) -> Self {
+        let mut second = timestamp.as_second();
+        let mut nanosecond = timestamp.subsec_nanosecond();
+        if nanosecond < 0 {
+            second -= 1;
+            nanosecond += NANOS_PER_SECOND;
+        }
+        Self { second, nanosecond }
     }
 }
 

@@ -61,6 +61,7 @@ mod run_test_support;
 mod senta_endpoint;
 mod signature;
 mod slicing;
+mod source_time;
 mod statistics;
 mod status;
 pub(crate) mod store_failure;

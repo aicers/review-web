@@ -11,11 +11,11 @@ use std::{
 
 use review_database::{
     Agent, AgentKind, AgentStatus, ExternalService, ExternalServiceKind, ExternalServiceStatus,
-    Lifecycle, ModelInstance, Node, NodeProfile, RunId, Store,
+    Lifecycle, ModelInstance, Node, NodeProfile, NodeUpdate, RunId, Store, event::Direction,
 };
 use tokio::sync::Notify;
 
-use super::TestSchema;
+use super::{TestSchema, customer_access::event_sensor_names};
 use crate::backend::{DataStoreReadEndpoint, EngineRefused};
 
 /// The port of `publish_srv_addr` in every test Data Store's draft.
@@ -501,4 +501,99 @@ pub(super) fn insert_agent_node(
         node_id,
         agent_key: agent_key.to_string(),
     }
+}
+
+/// Returns the node whose events carry the sensor name `sensor`.
+fn sensor_node(store: &Store, sensor: &str) -> Node {
+    store
+        .node_map()
+        .iter(Direction::Forward, None)
+        .map(|node| node.expect("read node"))
+        .find(|node| event_sensor_names(node).iter().any(|name| name == sensor))
+        .expect("the sensor's node")
+}
+
+/// Returns since when `sensor` belongs to `customer_id`, which has it now.
+fn belongs_since(store: &Store, sensor: &str, customer_id: u32) -> jiff::Timestamp {
+    let owned = store
+        .sensor_customers_map()
+        .parts(customer_id, sensor, 0..i64::MAX)
+        .expect("read the history of the sensor");
+    let since = owned.parts.last().expect("the customer has it").start;
+    jiff::Timestamp::from_nanosecond(since.into()).expect("a time")
+}
+
+/// Moves the node of `sensor` to `customer_id` through the store, which
+/// refuses no move, and returns the time of the move.
+pub(super) fn move_sensor_in_store(
+    store: &Store,
+    sensor: &str,
+    customer_id: u32,
+) -> jiff::Timestamp {
+    let node = sensor_node(store, sensor);
+    let old = NodeUpdate::from(node.clone());
+    let mut new = NodeUpdate::from(node.clone());
+    for profile in [&mut new.profile, &mut new.profile_draft]
+        .into_iter()
+        .flatten()
+    {
+        profile.customer_id = customer_id;
+    }
+    store
+        .node_map()
+        .update(node.id, &old, &new)
+        .expect("move the node");
+    belongs_since(store, sensor, customer_id)
+}
+
+/// Moves the node of `sensor`, stored by [`insert_sensor_node`], to
+/// `customer_id` by saving and applying it as a System Administrator, and
+/// returns the time of the move.
+pub(super) async fn move_sensor(
+    schema: &TestSchema,
+    sensor: &str,
+    customer_id: u32,
+) -> jiff::Timestamp {
+    let node = sensor_node(&schema.store(), sensor);
+    let name = &node.name;
+    let applied = node.profile.as_ref().expect("an applied profile");
+    let hostname = &applied.hostname;
+    let from = applied.customer_id;
+    let text = |config: Option<&str>| config.map_or("null", |_| "\"\"");
+    let agent = node.agents.first().expect("the sensor's agent");
+    let config = text(agent.config.as_ref().map(AsRef::as_ref));
+    let draft = text(agent.draft.as_ref().map(AsRef::as_ref));
+    let profile = |customer_id: u32| {
+        format!(r#"{{ customerId: "{customer_id}", description: "", hostname: "{hostname}" }}"#)
+    };
+    let input = |customer_id: u32, draft: &str| {
+        format!(
+            r#"{{ name: "{name}", nameDraft: "{name}", profile: {}, profileDraft: {},
+                agents: [{{ kind: SENSOR, key: "001.piglet", status: ENABLED,
+                    config: {config}, draft: {draft} }}],
+                externalServices: [] }}"#,
+            profile(from),
+            profile(customer_id),
+        )
+    };
+    // An agent without a draft would be removed by the apply.
+    let save = format!(
+        r#"mutation {{ updateNodeDraft(id: "{}", old: {}, new: {{
+            nameDraft: "{name}", profileDraft: {},
+            agents: [{{ kind: SENSOR, key: "001.piglet", status: ENABLED, draft: "" }}],
+            externalServices: [] }}) }}"#,
+        node.id,
+        input(from, draft),
+        profile(customer_id),
+    );
+    let apply = format!(
+        r#"mutation {{ applyNodeDraft(id: "{}", node: {}) {{ id }} }}"#,
+        node.id,
+        input(customer_id, "\"\""),
+    );
+    for query in [save, apply] {
+        let res = schema.execute_as_system_admin(&query).await;
+        assert!(res.errors.is_empty(), "{query}: {res:?}");
+    }
+    belongs_since(&schema.store(), sensor, customer_id)
 }

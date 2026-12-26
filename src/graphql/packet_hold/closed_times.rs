@@ -11,6 +11,9 @@ use crate::graphql::{
     customer_network::parse_customer_id, timestamp::Timestamp,
 };
 
+/// All time a history of customers can tell of, in nanoseconds since 1970.
+const ALL_TIME: Range<i64> = i64::MIN..i64::MAX;
+
 #[derive(Default)]
 pub(in crate::graphql) struct PacketClosedTimeQuery;
 
@@ -88,15 +91,16 @@ fn closed_times(
     Ok(SensorClosedTimes {
         sensor: sensor.to_string(),
         registered_at: owned.registered_since.map(|time| from_nanos(time).into()),
-        closed: time_ranges(&closed(&owned, now)),
+        closed: time_ranges(&closed(&owned, &(0..now))),
     })
 }
 
-/// Returns the ranges from the registration, or from 1970 without one, until
-/// `now` that are not in the parts of `owned`, which are of the time from 1970
-/// until `now`.
-fn closed(owned: &SensorCustomerParts, now: i64) -> Vec<Range<i64>> {
-    let mut start = owned.registered_since.unwrap_or(0).max(0);
+/// Returns the ranges of `range` from the registration on that are not in the
+/// parts of `owned`, which are those of `range`.
+fn closed(owned: &SensorCustomerParts, range: &Range<i64>) -> Vec<Range<i64>> {
+    let mut start = owned
+        .registered_since
+        .map_or(range.start, |since| since.max(range.start));
     let mut closed = Vec::new();
     for part in &owned.parts {
         if start < part.start {
@@ -104,8 +108,51 @@ fn closed(owned: &SensorCustomerParts, now: i64) -> Vec<Range<i64>> {
         }
         start = part.end;
     }
-    if start < now {
-        closed.push(start..now);
+    if start < range.end {
+        closed.push(start..range.end);
     }
     closed
+}
+
+/// A time whose records of a sensor the customer that has the sensor now may
+/// not read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::graphql) struct UnreadableTime {
+    /// The first nanosecond, or `None` if the time has no beginning.
+    pub(in crate::graphql) start: Option<jiff::Timestamp>,
+    /// The nanosecond after the last, or `None` if the time has no end.
+    pub(in crate::graphql) end: Option<jiff::Timestamp>,
+}
+
+/// Returns, in order of time, the times whose records of `sensor`, which
+/// belongs to customer `customer_id` now, the customer may not read.
+///
+/// They are the times in which the sensor belonged to another customer. The
+/// time before its registration is one of them unless the customer had the
+/// sensor first.
+///
+/// # Errors
+///
+/// Returns an error if the history of the sensor cannot be read.
+pub(in crate::graphql) fn unreadable_times(
+    store: &Store,
+    customer_id: u32,
+    sensor: &str,
+) -> Result<Vec<UnreadableTime>> {
+    let owned = sensor_parts(store, customer_id, sensor, ALL_TIME)?;
+    let mut closed = closed(&owned, &ALL_TIME);
+    // A closed time that starts with the registration is that of another first
+    // customer.
+    if let Some(first) = closed.first_mut()
+        && owned.registered_since == Some(first.start)
+    {
+        first.start = ALL_TIME.start;
+    }
+    Ok(closed
+        .into_iter()
+        .map(|range| UnreadableTime {
+            start: (range.start != ALL_TIME.start).then(|| from_nanos(range.start)),
+            end: (range.end != ALL_TIME.end).then(|| from_nanos(range.end)),
+        })
+        .collect())
 }

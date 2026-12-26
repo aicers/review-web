@@ -27,9 +27,10 @@ use review_database::{
 use serde::{Deserialize, Serialize};
 
 use crate::graphql::{
-    customer_access::customer_source_names,
+    customer_access::{customer_sensor_names, customer_source_names},
     refusal::{RefusalCode, refusal},
-    rfc3339::{self, LeapAwareTime},
+    rfc3339::{self, LeapAwareTime, Rfc3339Error},
+    source_time::{ReadTime, check_source_times},
     time_series_generation::{CustomKeys, ShapeReference, check_policy_sources},
     toml_refusal::parse_refusal,
     unsupervised::{DataStore, check_data_store, data_store_retention},
@@ -522,14 +523,7 @@ impl TrainingDocument {
                 self.window_end.as_str(),
             ));
         }
-        let start = rfc3339::parse(&self.window_start).map_err(|e| {
-            refusal(
-                RefusalCode::InvalidDocument,
-                format!("window_start is not RFC 3339 with an offset{}", e.detail()),
-                "window_start",
-                self.window_start.as_str(),
-            )
-        })?;
+        let start = self.window_start_timestamp()?;
         if now
             .checked_sub(retention)
             .is_ok_and(|earliest| start < earliest)
@@ -546,6 +540,40 @@ impl TrainingDocument {
             ));
         }
         Ok(())
+    }
+
+    /// Returns `window_start` as a timestamp, which reads a leap second as the
+    /// second before it.
+    fn window_start_timestamp(&self) -> Result<Timestamp> {
+        rfc3339::parse(&self.window_start)
+            .map_err(|e| invalid_time("window_start", &self.window_start, &e))
+    }
+
+    /// Checks that no source that is a network sensor belonged to another
+    /// customer than `customer_id` in the window, both ends included, as
+    /// [`check_source_times`] does. Sources that [`Self::check_sources`]
+    /// refuses are not checked, nor are policies, endpoints and Log
+    /// Collectors.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal with `SOURCE_OF_ANOTHER_CUSTOMER`, or with
+    /// `INVALID_DOCUMENT` for a bound that is not RFC 3339 with an offset, or
+    /// an error if the store cannot be read.
+    pub(crate) fn check_source_times(&self, store: &Store, customer_id: u32) -> Result<()> {
+        if self.endpoint_scope.is_some() || self.method == Method::Timeseries {
+            return Ok(());
+        }
+        check_source_times(
+            store,
+            customer_id,
+            &self.sources,
+            &customer_sensor_names(store, customer_id)?,
+            ReadTime::Window {
+                start: self.window_start_timestamp()?,
+                end: leap_aware("window_end", &self.window_end)?,
+            },
+        )
     }
 
     /// Checks the rules that read the store, with the engine configuration
@@ -753,14 +781,17 @@ fn definition_refusal_code(code: TrainingDefinitionRefusalCode) -> RefusalCode {
 
 /// Checks that `value` is RFC 3339 with an offset.
 fn leap_aware(field: &str, value: &str) -> Result<LeapAwareTime> {
-    LeapAwareTime::parse(value).map_err(|e| {
-        refusal(
-            RefusalCode::InvalidDocument,
-            format!("{field} is not RFC 3339 with an offset{}", e.detail()),
-            field,
-            value,
-        )
-    })
+    LeapAwareTime::parse(value).map_err(|e| invalid_time(field, value, &e))
+}
+
+/// Returns the refusal of `value`, which is not RFC 3339 with an offset.
+fn invalid_time(field: &str, value: &str, error: &Rfc3339Error) -> async_graphql::Error {
+    refusal(
+        RefusalCode::InvalidDocument,
+        format!("{field} is not RFC 3339 with an offset{}", error.detail()),
+        field,
+        value,
+    )
 }
 
 #[cfg(test)]
