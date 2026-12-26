@@ -138,27 +138,30 @@ async fn a_sensor_is_in_one_site_of_its_customer() {
         .unwrap()
         .to_string();
 
-    // Another site holding the sensor is named.
-    let error = refused(&schema, &create("South", &[&b, &a])).await;
-    assert!(
-        error.message.contains(&a)
-            && error.message.contains("North")
-            && error.message.contains(&north),
-        "{}",
-        error.message
-    );
-    // An update is refused the same way, and one that keeps the site's own
-    // sensor is not.
-    let south = data(&schema, &create("South", &[&b])).await["createDaiSite"]["token"]
+    // A creation and then an update can take sensors from another site.
+    let south = data(&schema, &create("South", &[&b, &a])).await["createDaiSite"]["token"]
         .as_str()
         .unwrap()
         .to_string();
-    let error = refused(&schema, &update(&south, "South", &[&b, &a])).await;
     assert_eq!(
-        error.message,
-        format!("sensor {a:?} is in site \"North\" ({north})")
+        schema
+            .store()
+            .dai_site(CUSTOMER, &north)
+            .unwrap()
+            .unwrap()
+            .sensors,
+        Vec::<String>::new()
     );
     data(&schema, &update(&north, "North", &[&a])).await;
+    assert_eq!(
+        schema
+            .store()
+            .dai_site(CUSTOMER, &south)
+            .unwrap()
+            .unwrap()
+            .sensors,
+        [b]
+    );
     let stored = schema.store().dai_sites(CUSTOMER).unwrap();
     // A name that is not a sensor of the customer.
     for name in [c.as_str(), "piglet.nowhere.example.com"] {

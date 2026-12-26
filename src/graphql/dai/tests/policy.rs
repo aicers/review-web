@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{CUSTOMER, MINUTE, after, code, data, default_site, extension, refused, sensor};
+use super::{CUSTOMER, MINUTE, after, code, data, extension, refused, sensor};
 use crate::graphql::TestSchema;
 use crate::graphql::time_series_generation_test_support::{
     PolicyShape, insert_internal_network, insert_policy, insert_shaped_policy,
@@ -87,19 +87,10 @@ fn policies(schema: &TestSchema) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// Returns the `sites` extension listing `sites`, each a token and its
-/// sensors, as it is expected: in token order, the sensors sorted.
+/// Returns the sorted site tokens of a policy refusal.
 fn expected_sites(mut sites: Vec<(String, Vec<String>)>) -> Value {
     sites.sort_unstable();
-    Value::Array(
-        sites
-            .into_iter()
-            .map(|(site, mut sensors)| {
-                sensors.sort_unstable();
-                json!({ "site": site, "sensors": sensors })
-            })
-            .collect(),
-    )
+    json!(sites.into_iter().map(|(site, _)| site).collect::<Vec<_>>())
 }
 
 #[tokio::test]
@@ -138,7 +129,7 @@ async fn a_policy_whose_sensors_span_two_sites_is_refused_with_the_sites() {
         let error = refused(&schema, &mutation).await;
         assert_eq!(
             code(&error).as_deref(),
-            Some("SENSORS_SPAN_SITES"),
+            Some("POLICY_SITE_REQUIRED"),
             "{mutation}"
         );
         assert_eq!(extension(&error, "sites"), sites, "{mutation}");
@@ -200,44 +191,204 @@ fn stored_policy(store: &review_database::Store, name: &str, sensors: &[&str]) -
     insert_shaped_policy(store, name, CUSTOMER, sensors, PolicyShape::default())
 }
 
-/// Two sensors moved into one site at 12:02: a policy over both is refused
-/// at 12:03, while the change is scheduled for 12:05, and accepted after
-/// 12:05.
+/// A newly saved policy selects from the latest stored site table, including
+/// assignments that take effect at the next boundary.
 #[tokio::test]
-async fn a_policy_follows_the_site_change_from_the_boundary_it_takes_effect() {
+async fn a_new_policy_uses_the_latest_site_assignment() {
     let schema = TestSchema::new().await;
     let (a, b) = {
         let store = schema.store();
+        insert_internal_network(&store, CUSTOMER);
         (
             sensor(&store, "a.example.com", CUSTOMER),
             sensor(&store, "b.example.com", CUSTOMER),
         )
     };
-    // Sensor a has been in North for a while; b is in the default site.
     let north = data(&schema, &create_site("North", &[&a])).await["createDaiSite"]["token"]
         .as_str()
         .unwrap()
         .to_string();
     let schema = after(schema, 10 * MINUTE).await;
-    let default = default_site(&schema.store(), CUSTOMER);
-
-    // 12:02: b moves into North, from the next boundary.
     data(&schema, &update_site(&north, "North", &[&a, &b])).await;
-
-    // 12:03: the assignment in effect still has b in the default site.
-    let error = refused(&schema, &insert("both", &[&a, &b])).await;
-    assert_eq!(code(&error).as_deref(), Some("SENSORS_SPAN_SITES"));
+    let id = data(&schema, &insert("both", &[&a, &b])).await["insertTimeSeriesGenerationPolicy"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(
-        extension(&error, "sites"),
-        expected_sites(vec![
-            (north.clone(), vec![a.clone()]),
-            (default, vec![b.clone()])
-        ])
+        schema
+            .store()
+            .time_series_generation_policy_map()
+            .get_by_id(id)
+            .unwrap()
+            .unwrap()
+            .site,
+        north
     );
-    assert_eq!(policies(&schema), Vec::new());
-
-    // After 12:05 both are in North.
-    let schema = after(schema, 5 * MINUTE).await;
-    data(&schema, &insert("both", &[&a, &b])).await;
     assert_eq!(policies(&schema), [("both".to_string(), vec![a, b])]);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Exercises site refusals and successive updates of one policy.
+async fn explicit_policy_sites_and_omitted_update_sites_are_checked_by_kind() {
+    let schema = TestSchema::new().await;
+    let (a, b) = {
+        let store = schema.store();
+        insert_internal_network(&store, CUSTOMER);
+        (
+            sensor(&store, "a.example.com", CUSTOMER),
+            sensor(&store, "b.example.com", CUSTOMER),
+        )
+    };
+    let north = data(&schema, &create_site("North", &[&a])).await["createDaiSite"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let south = data(&schema, &create_site("South", &[&b])).await["createDaiSite"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    data(&schema, &format!(r#"mutation {{ updateDaiSite(customerId: "{CUSTOMER}", token: "{south}", name: "South", sensors: [{b:?}], channels: [{{ sensor: {a:?}, inputPort: "port" }}]) {{ token }} }}"#)).await;
+    let with_site = |input: &str, site: &str| {
+        input.replacen("sensors:", &format!("site: {site:?}, sensors:"), 1)
+    };
+    let id: u32 = data(&schema, &with_site(&insert("draft", &[&a]), &north)).await["insertTimeSeriesGenerationPolicy"].as_str().unwrap().parse().unwrap();
+    let before = schema
+        .store()
+        .time_series_generation_policy_map()
+        .get_by_id(id)
+        .unwrap()
+        .unwrap();
+    let c = sensor(&schema.store(), "c.example.com", CUSTOMER);
+    for (site, expected, faulty) in [
+        (None, "POLICY_SITE_REQUIRED", None),
+        (Some("nosuchst"), "POLICY_SITE_UNKNOWN", None),
+        (
+            Some(south.as_str()),
+            "POLICY_SENSORS_NOT_IN_SITE",
+            Some("missing"),
+        ),
+    ] {
+        // A sensor with no records in South is rejected there.
+        let sensors = if faulty.is_some() {
+            vec![c.as_str(), b.as_str()]
+        } else {
+            vec![a.as_str()]
+        };
+        let mutations = [
+            insert("custom", &sensors),
+            insert_from_type("typed", &sensors),
+            format!(
+                r#"mutation {{ updateTimeSeriesGenerationPolicy(id: "{id}", old: {}, new: {}) }}"#,
+                policy_input("draft", &[&a]),
+                policy_input("draft", &sensors)
+            ),
+        ];
+        for (index, mutation) in mutations.into_iter().enumerate() {
+            let mutation = if let Some(site) = site {
+                if index == 2 {
+                    mutation.replacen("new: {", &format!("new: {{ site: {site:?},"), 1)
+                } else {
+                    with_site(&mutation, site)
+                }
+            } else {
+                mutation
+            };
+            // Unchanged sensors with no site keep the draft's site.
+            if site.is_none() && index == 2 {
+                continue;
+            }
+            let error = refused(&schema, &mutation).await;
+            assert_eq!(
+                code(&error).as_deref(),
+                Some(expected),
+                "{mutation}: {error:?}"
+            );
+            if let Some(site) = site {
+                assert_eq!(extension(&error, "site"), site);
+            } else {
+                let mut sites = vec![north.clone(), south.clone()];
+                sites.sort_unstable();
+                assert_eq!(extension(&error, "sites"), json!(sites));
+            }
+            if faulty.is_some() {
+                assert_eq!(extension(&error, "sensors"), json!([c]));
+            }
+            assert_eq!(
+                schema
+                    .store()
+                    .time_series_generation_policy_map()
+                    .get_by_id(id)
+                    .unwrap()
+                    .unwrap(),
+                before
+            );
+        }
+    }
+    // Both insertion paths accept a non-default site, including a sensor
+    // present only through its channel there.
+    data(
+        &schema,
+        &with_site(&insert_from_type("typed", &[&a, &b]), &south),
+    )
+    .await;
+    let old = policy_input("draft", &[&a]);
+    let new = with_site(&policy_input("draft", &[&a]), &south);
+    data(
+        &schema,
+        &format!(
+            r#"mutation {{ updateTimeSeriesGenerationPolicy(id: "{id}", old: {old}, new: {new}) }}"#
+        ),
+    )
+    .await;
+    data(&schema, &update(id, "draft", &[&a], &[&a])).await;
+    assert_eq!(
+        schema
+            .store()
+            .time_series_generation_policy_map()
+            .get_by_id(id)
+            .unwrap()
+            .unwrap()
+            .site,
+        south
+    );
+    // Omitted new site with changed sensors is inferred; old can specify it.
+    let old = with_site(&policy_input("draft", &[&a]), &south);
+    let new = policy_input("draft", &[&b]);
+    data(
+        &schema,
+        &format!(
+            r#"mutation {{ updateTimeSeriesGenerationPolicy(id: "{id}", old: {old}, new: {new}) }}"#
+        ),
+    )
+    .await;
+    data(
+        &schema,
+        &format!(r#"mutation {{ fixTimeSeriesGenerationPolicy(id: "{id}") }}"#),
+    )
+    .await;
+    let old = policy_input("draft", &[&b]);
+    let new = policy_input("renamed", &[&b]);
+    data(
+        &schema,
+        &format!(
+            r#"mutation {{ updateTimeSeriesGenerationPolicy(id: "{id}", old: {old}, new: {new}) }}"#
+        ),
+    )
+    .await;
+    let old = policy_input("renamed", &[&b]);
+    let new = with_site(&old, &north);
+    let error = refused(
+        &schema,
+        &format!(
+            r#"mutation {{ updateTimeSeriesGenerationPolicy(id: "{id}", old: {old}, new: {new}) }}"#
+        ),
+    )
+    .await;
+    assert!(error.message.contains("fixed policy"), "{error:?}");
+    let query = format!(r#"{{ timeSeriesGenerationPolicy(id: "{id}") {{ name site }} }}"#);
+    assert_eq!(
+        data(&schema, &query).await["timeSeriesGenerationPolicy"],
+        json!({"name": "renamed", "site": south})
+    );
 }

@@ -15,6 +15,7 @@ use super::{
     accessible_customer, dai_refusal, parse_device_id_of, parse_ip, request_time, timestamp,
     utc_date, writable_customer,
 };
+use crate::graphql::channel::{ChannelMember, ChannelMemberInput};
 use crate::graphql::customer_access::customer_sensor_names;
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
@@ -74,9 +75,69 @@ impl DaiSiteQuery {
                     name: site.name,
                     is_default: site.is_default,
                     sensors,
+                    channels: site.channels.into_iter().map(Into::into).collect(),
                 })
             })
             .collect()
+    }
+
+    /// Checks a proposed site creation or update without writing anything.
+    /// Blocking policies are a result, not an error. Every other refusal is
+    /// the same as for the write, including `CUSTOMER_DELETION_IN_PROGRESS`.
+    /// The write judges the policies again by itself; a client should ask
+    /// for confirmation before taking sensors or channels from another site.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))")]
+    async fn dai_site_change_check(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The customer whose site would change.")] customer_id: ID,
+        #[graphql(desc = "The site to update; null or omitted checks a creation.")] token: Option<
+            String,
+        >,
+        #[graphql(desc = "The display name; required except for the default site.")] name: Option<
+            String,
+        >,
+        #[graphql(desc = "The sensor names; required except for the default site.")]
+        sensors: Option<Vec<String>>,
+        #[graphql(
+            desc = "The capture channels; null or omitted keeps them on update and means none on creation. An empty list removes all."
+        )]
+        channels: Option<Vec<ChannelMemberInput>>,
+    ) -> Result<DaiSiteChangeCheck> {
+        let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
+        let channels = channels
+            .map(|channels| {
+                channels
+                    .into_iter()
+                    .map(ChannelMemberInput::into_member)
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        let check = if let Some(token) = token {
+            let update = site_update(
+                &store,
+                customer_id,
+                &token,
+                name.as_deref(),
+                sensors.as_deref(),
+                channels.as_deref(),
+            )?;
+            store.check_dai_site_update(customer_id, &token, &update)
+        } else {
+            let name = name.as_deref().ok_or("name is required for a new site")?;
+            let sensors = sensors
+                .as_deref()
+                .ok_or("sensors is required for a new site")?;
+            store.check_dai_site_creation(
+                customer_id,
+                name,
+                sensors,
+                channels.as_deref().unwrap_or_default(),
+            )
+        }
+        .map_err(dai_refusal)?;
+        Ok(check.into())
     }
 
     /// The customer's declared shared IPs, in site-token then IP order, and revision.
@@ -142,7 +203,9 @@ impl DaiSiteQuery {
     /// that appears in a server's record. A customer with one site in use does
     /// not need it. The rows whose `server` is the endpoint or the server in
     /// question come before the rows without a `server`, and in each group the
-    /// longest matching prefix decides.
+    /// longest matching prefix decides. `daiResolve` uses this table with DAI
+    /// off too. A network used in two sites needs a row per endpoint: a row
+    /// without `server` cannot tell those sites apart.
     ///
     /// The table has no history: a change affects what is decided from then
     /// on.
@@ -176,10 +239,11 @@ impl DaiSiteMutation {
     /// The customer's default site is created first if it has none. The
     /// name is non-empty, unique within the customer, and contains none of
     /// `|`, `;`, `,` and `"`. Each listed sensor must be a sensor of the
-    /// customer that no other site lists, and moves out of the default site
-    /// from the next 5-minute boundary after the write. A change that would
-    /// make a time series generation policy of the customer read sensors of
-    /// two sites is refused with the error code
+    /// customer. A sensor or channel listed by another site moves here; a
+    /// client should ask for confirmation first. Changes take effect from the
+    /// next 5-minute boundary after the write. Policies may follow their records
+    /// or keep their site and count different records. A change leaving a
+    /// policy without its records is refused with the error code
     /// `SITE_CHANGE_BREAKS_POLICY`, whose `policies` extension lists each
     /// such policy as `{ id, name }`, sorted by id.
     ///
@@ -193,24 +257,32 @@ impl DaiSiteMutation {
         customer_id: ID,
         name: String,
         sensors: Vec<String>,
+        #[graphql(
+            desc = "The capture channels to list; null or omitted means none. Members listed by another site move here."
+        )]
+        channels: Option<Vec<ChannelMemberInput>>,
     ) -> Result<DaiSite> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        store
-            .check_dai_site_creation(customer_id, &name, &sensors, &[])
-            .map_err(dai_refusal)?;
-        refuse_sensors_of_other_sites(&store, customer_id, None, &sensors)?;
+        let channels = channels
+            .unwrap_or_default()
+            .into_iter()
+            .map(ChannelMemberInput::into_member)
+            .collect::<Result<Vec<_>>>()?;
         let token = store
-            .create_dai_site(customer_id, &name, &sensors, &[])
+            .create_dai_site(customer_id, &name, &sensors, &channels)
             .map_err(dai_refusal)?;
         stored_site(&store, customer_id, &token)
     }
 
-    /// Replaces the name and the sensors of the customer's site `token`, and
-    /// returns it.
+    /// Replaces the name, sensors and channels of the customer's site `token`,
+    /// and returns it.
     ///
-    /// The default site cannot be changed. A sensor added moves out of the
-    /// default site, and one removed returns to it, from the next 5-minute
-    /// boundary after the write. Otherwise checked as `createDaiSite`.
+    /// Only channels of the default site can be changed: omit both name and
+    /// sensors. Every other site requires both. A sensor or channel added
+    /// moves from the site that listed it; a client should ask for confirmation
+    /// first. A sensor removed returns to the default site, and a channel
+    /// removed returns to its sensor's site, from the next 5-minute boundary.
+    /// Otherwise checked as `createDaiSite`.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -221,20 +293,30 @@ impl DaiSiteMutation {
         ctx: &Context<'_>,
         customer_id: ID,
         token: String,
-        name: String,
-        sensors: Vec<String>,
+        name: Option<String>,
+        sensors: Option<Vec<String>>,
+        #[graphql(
+            desc = "The capture channels; null or omitted keeps stored channels, and an empty list removes all. Members listed by another site move here."
+        )]
+        channels: Option<Vec<ChannelMemberInput>>,
     ) -> Result<DaiSite> {
         let (customer_id, _lock, store) = writable_customer(ctx, &customer_id).await?;
-        // The site's channels, which this API does not know, stay.
-        let update = DaiSiteUpdate {
-            name: Some(&name),
-            sensors: Some(&sensors),
-            channels: None,
-        };
-        store
-            .check_dai_site_update(customer_id, &token, &update)
-            .map_err(dai_refusal)?;
-        refuse_sensors_of_other_sites(&store, customer_id, Some(&token), &sensors)?;
+        let channels = channels
+            .map(|channels| {
+                channels
+                    .into_iter()
+                    .map(ChannelMemberInput::into_member)
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        let update = site_update(
+            &store,
+            customer_id,
+            &token,
+            name.as_deref(),
+            sensors.as_deref(),
+            channels.as_deref(),
+        )?;
         store
             .update_dai_site(customer_id, &token, &update)
             .map_err(dai_refusal)?;
@@ -246,7 +328,10 @@ impl DaiSiteMutation {
     /// The default site, a site that lists sensors, a site the relay site
     /// table names, a site a row of the network-to-site table names, a site a
     /// shared IP names, and a site a sensor is still assigned to, in effect or
-    /// scheduled, cannot be removed.
+    /// scheduled, cannot be removed. A site listing channels or still assigned
+    /// a channel cannot be removed either. A policy using it now or from a
+    /// scheduled time refuses removal with `SITE_USED_BY_POLICY`, whose
+    /// `policies` extension lists `{ id, name }`, sorted by id.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -387,7 +472,9 @@ impl DaiSiteMutation {
     /// that appears in a server's record. A customer with one site in use does
     /// not need it. The rows whose `server` is the endpoint or the server in
     /// question come before the rows without a `server`, and in each group the
-    /// longest matching prefix decides.
+    /// longest matching prefix decides. `daiResolve` uses this table with DAI
+    /// off too. A network used in two sites needs a row per endpoint: a row
+    /// without `server` cannot tell those sites apart.
     ///
     /// The table has no history: a change affects what is decided from then
     /// on.
@@ -424,45 +511,64 @@ impl DaiSiteMutation {
     }
 }
 
-/// Refuses a write of the customer's site `token`, or of a new one without
-/// it, whose `sensors` name one that another site lists.
-///
-/// review-database would move the sensor from the other site. The caller
-/// holds the lock every write of a site takes, so the sites stay as read.
-fn refuse_sensors_of_other_sites(
+/// Applies the API's required fields for updates of named sites.
+fn site_update<'a>(
     store: &Store,
     customer_id: u32,
-    token: Option<&str>,
-    sensors: &[String],
-) -> Result<()> {
-    let sites = store.dai_sites(customer_id).map_err(dai_refusal)?;
-    for sensor in sensors {
-        if let Some(site) = sites
-            .iter()
-            .find(|site| Some(site.token.as_str()) != token && site.sensors.contains(sensor))
-        {
-            return Err(format!(
-                "sensor {sensor:?} is in site {:?} ({})",
-                site.name, site.token
+    token: &str,
+    name: Option<&'a str>,
+    sensors: Option<&'a [String]>,
+    channels: Option<&'a [review_database::ChannelMember]>,
+) -> Result<DaiSiteUpdate<'a>> {
+    let site = store
+        .dai_site(customer_id, token)
+        .map_err(dai_refusal)?
+        .ok_or_else(|| {
+            dai_refusal(
+                review_database::DaiConfigError::SiteNotFound {
+                    token: token.to_owned(),
+                }
+                .into(),
             )
-            .into());
-        }
+        })?;
+    if !site.is_default && (name.is_none() || sensors.is_none()) {
+        return Err("name and sensors are required for a non-default site".into());
     }
-    Ok(())
+    Ok(DaiSiteUpdate {
+        name,
+        sensors,
+        channels,
+    })
 }
 
-/// Returns the customer's stored site `token`, which is not the default
-/// site.
+/// Returns the customer's stored site, including the default site's sensors.
 fn stored_site(store: &Store, customer_id: u32, token: &str) -> Result<DaiSite> {
     let site = store
         .dai_site(customer_id, token)
         .map_err(dai_refusal)?
         .ok_or_else(|| format!("site {token:?} was removed by another write"))?;
+    let sensors = if site.is_default {
+        let sites = store.dai_sites(customer_id).map_err(dai_refusal)?;
+        let listed: BTreeSet<_> = sites
+            .iter()
+            .filter(|site| !site.is_default)
+            .flat_map(|site| &site.sensors)
+            .collect();
+        let mut sensors: Vec<_> = customer_sensor_names(store, customer_id)?
+            .into_iter()
+            .filter(|sensor| !listed.contains(sensor))
+            .collect();
+        sensors.sort_unstable();
+        sensors
+    } else {
+        site.sensors
+    };
     Ok(DaiSite {
         token: Some(site.token),
         name: site.name,
         is_default: site.is_default,
-        sensors: site.sensors,
+        sensors,
+        channels: site.channels.into_iter().map(Into::into).collect(),
     })
 }
 
@@ -473,6 +579,7 @@ struct DaiSite {
     name: String,
     is_default: bool,
     sensors: Vec<String>,
+    channels: Vec<ChannelMember>,
 }
 
 #[Object]
@@ -493,10 +600,72 @@ impl DaiSite {
         self.is_default
     }
 
+    /// The capture channels explicitly listed in the site. Other channels
+    /// belong to the site of their sensor.
+    async fn channels(&self) -> &[ChannelMember] {
+        &self.channels
+    }
+
     /// The names of the sensors in the site. The default site has the
     /// customer's sensors that no other site lists.
     async fn sensors(&self) -> &[String] {
         &self.sensors
+    }
+}
+
+/// The effects of a proposed site write, each list ordered by policy id.
+#[derive(SimpleObject)]
+struct DaiSiteChangeCheck {
+    /// Policies that would follow their records to another site.
+    following: Vec<DaiSiteChangeFollowingPolicy>,
+    /// Policies that would keep their site and count more or fewer records.
+    count_changing: Vec<DaiSiteChangePolicy>,
+    /// Policies that would refuse the write, leaving the store unchanged.
+    blocking: Vec<DaiSiteChangePolicy>,
+}
+
+/// A policy affected by a proposed site write.
+#[derive(SimpleObject)]
+struct DaiSiteChangePolicy {
+    /// The policy id.
+    id: ID,
+    /// The policy name.
+    name: String,
+}
+
+/// A policy that would follow its records to another site.
+#[derive(SimpleObject)]
+struct DaiSiteChangeFollowingPolicy {
+    /// The policy id.
+    id: ID,
+    /// The policy name.
+    name: String,
+    /// The new site token; null for the site being created.
+    site: Option<String>,
+}
+
+impl From<review_database::DaiSiteWriteCheck> for DaiSiteChangeCheck {
+    fn from(check: review_database::DaiSiteWriteCheck) -> Self {
+        let policy = |(id, name): (u32, String)| DaiSiteChangePolicy {
+            id: ID(id.to_string()),
+            name,
+        };
+        Self {
+            following: check
+                .following
+                .into_iter()
+                .map(|p| DaiSiteChangeFollowingPolicy {
+                    id: ID(p.id.to_string()),
+                    name: p.name,
+                    site: match p.site {
+                        review_database::DaiFollowedSite::Stored(site) => Some(site),
+                        review_database::DaiFollowedSite::Created => None,
+                    },
+                })
+                .collect(),
+            count_changing: check.count_changing.into_iter().map(policy).collect(),
+            blocking: check.blocking.into_iter().map(policy).collect(),
+        }
     }
 }
 

@@ -24,6 +24,7 @@ use super::{
     DaiObservationKind, ObservationKind, accessible_customer, dai_refusal, nanos, parse_ip,
     request_time, timestamp,
 };
+use crate::graphql::channel::ChannelMemberInput;
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
 #[derive(Default)]
@@ -40,10 +41,13 @@ impl DaiResolveQuery {
     /// the site their history selects at that time or over that window;
     /// sensors spanning sites fail only that item. A sensor stands for its own
     /// site and the sites its capture channels are assigned to, so one sensor
-    /// can span sites; such an item needs `site` instead. Giving both `site` and
-    /// non-empty `sensors` also fails only that item. Without either, the
-    /// customer's one site in use is selected; a multi-site customer needs
-    /// a site or sensors. Null and empty `sensors` mean no sensors. More
+    /// can span sites; such an item needs `site` or `channels` instead.
+    /// Giving both `site` and non-empty `sensors` also fails only that item.
+    /// `channels` selects the
+    /// site of the listed channels, or their sensors for unlisted channels.
+    /// Give at most one of `site`, non-empty `sensors` and non-empty `channels`.
+    /// Without any, the customer's one site in use is selected; a multi-site
+    /// customer needs one of them. Null and empty lists mean none. More
     /// than 1,000 items refuse the whole call. With `withExplanation`, each answer
     /// carries the bindings that decided it and the causes of an evidence
     /// gap. `withAccounts` and `withPastIps` request account and past IP lists
@@ -53,8 +57,8 @@ impl DaiResolveQuery {
     /// is an IP subject, whatever time its item asks about. The site is chosen,
     /// and an item refused, by the same rules, but nothing stored about devices,
     /// accounts and addresses is used, and the requested account and past IP
-    /// lists and explanations are empty. The stored evidence decides the
-    /// answers again once the setting is back on.
+    /// lists and explanations are empty, with no evidence gap. The stored
+    /// evidence decides the answers again once the setting is back on.
     ///
     /// `sensors` also takes endpoint ids. For a customer with one site in
     /// use, an endpoint id gives that site. Otherwise the network-to-site
@@ -296,18 +300,18 @@ fn parse_when(
 /// window.
 #[derive(InputObject)]
 struct DaiResolveItemInput {
-    /// The site token; cannot be given with non-empty `sensors`. If null,
-    /// sensors select the site from their history at the time or over the
-    /// window. Without sensors, uses the customer's one site in use, which
-    /// only a customer that is not multi-site has.
+    /// The site token; cannot be given with non-empty `sensors` or `channels`.
+    /// Without it, sensors or channels select the site from their history.
+    /// Without any, uses the customer's one site in use; a multi-site customer
+    /// must select a site.
     site: Option<String>,
     /// The sensors that saw the address; their site history selects one
     /// site at the time or over the window. Null and empty mean no sensors.
-    /// Cannot be non-empty when `site` is given.
+    /// Cannot be non-empty when `site` or non-empty `channels` is given.
     ///
     /// A sensor stands for its own site and the sites its capture channels are
     /// assigned to. If those differ, even one sensor alone makes the item
-    /// `SITE_AMBIGUOUS`; give `site` instead.
+    /// `SITE_AMBIGUOUS`; give `site` or `channels` instead.
     ///
     /// An entry can also be an endpoint id. It gives the customer's one site
     /// in use, or else the site of the matching row of the network-to-site
@@ -318,6 +322,11 @@ struct DaiResolveItemInput {
     /// because an endpoint has no site: its subject is `ip:<IP>`, and its
     /// `site` then means nothing.
     sensors: Option<Vec<String>>,
+    /// The capture channels whose history selects the site. An unlisted
+    /// channel uses its sensor's site, even with an empty input port. Null
+    /// and empty mean none. Cannot be non-empty with `site` or non-empty
+    /// `sensors`. A VLAN outside 0 to 65535 is `INVALID_CHANNEL`.
+    channels: Option<Vec<ChannelMemberInput>>,
     /// The IP address.
     ip: String,
     /// The time; given alone, without `from` and `to`.
@@ -337,10 +346,30 @@ impl DaiResolveItemInput {
             message,
         })?;
         let when = parse_when(self.at, self.from, self.to, "an item")?;
+        let sensors = self.sensors.unwrap_or_default();
+        let channels = self.channels.unwrap_or_default();
+        if usize::from(self.site.is_some())
+            + usize::from(!sensors.is_empty())
+            + usize::from(!channels.is_empty())
+            > 1
+        {
+            return Err(DaiResolveItemError::SiteAndSensors.into());
+        }
+        let channels = channels
+            .into_iter()
+            .map(|channel| {
+                channel
+                    .into_member()
+                    .map_err(|error| DaiResolveItemFailure {
+                        code: DaiResolveItemErrorCode::InvalidChannel,
+                        message: error.message,
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(DaiResolveItem {
             site: self.site,
-            sensors: self.sensors.unwrap_or_default(),
-            channels: Vec::new(),
+            sensors,
+            channels,
             ip,
             when,
         })
@@ -359,18 +388,20 @@ enum DaiResolveOutcome {
 enum DaiResolveItemErrorCode {
     /// The site token is not one of the customer's sites.
     UnknownSite,
-    /// The item has neither a site token nor sensors and the customer is
-    /// multi-site.
+    /// The item has no site token, non-empty sensors or channels and the
+    /// customer is multi-site.
     SiteRequired,
-    /// The item gives both a site token and a non-empty sensor list.
+    /// The item gives two or more of a site token, non-empty sensors and
+    /// non-empty channels.
     SiteAndSensors,
-    /// The entries of `sensors`, sensors and endpoint ids, do not agree on one
+    /// The channels, or the entries of `sensors`, do not agree on one
     /// site at the time or over the window. A single sensor does not either if
     /// one of its capture channels is assigned to another site than its own. If
     /// one of the endpoints has no site, the item is `NO_SITE` instead.
     SiteAmbiguous,
     /// The item has no site token and no site can be chosen for it: the
-    /// customer has no site at all, or has several in use and `sensors` holds
+    /// customer has no site at all, a sensor (also that of a channel) has no
+    /// history at the requested time and no default site exists, or `sensors` holds
     /// an endpoint id that gives none, because the endpoint is unknown or no
     /// row of the network-to-site table matches it and the address. Such an
     /// item is not answered from the default site. An address outside the
@@ -379,6 +410,8 @@ enum DaiResolveItemErrorCode {
     NoSite,
     /// The window's `from` is after its `to`.
     InvertedWindow,
+    /// A channel VLAN is outside 0 to 65535.
+    InvalidChannel,
     /// The IP address does not parse.
     InvalidIp,
     /// The item gives neither `at` nor a window, or both, or only one end of
