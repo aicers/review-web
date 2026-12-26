@@ -1064,3 +1064,235 @@ async fn an_event_that_expires_during_the_search_makes_no_target() {
     assert!(job_of(&test_store, 9).is_none());
     assert_eq!(arrived_event_keys(&test_store), [] as [i128; 0]);
 }
+
+/// Writes a range change for the same two network names for either customer.
+fn put_network_changes(test_store: &TestStore, customer: u32) {
+    let store = read_store(&test_store.store).unwrap();
+    let networks = store.customer_networks_map();
+    for revision in 1..=2 {
+        let group = HostNetworkGroup::new(
+            vec![format!("192.0.2.{revision}").parse().unwrap()],
+            Vec::new(),
+            Vec::new(),
+        );
+        networks
+            .replace(
+                customer,
+                revision,
+                ["office", "retired"]
+                    .map(|name| OwnedNetwork {
+                        name: name.to_string(),
+                        network_type: NetworkType::Intranet,
+                        group: group.clone(),
+                    })
+                    .to_vec(),
+            )
+            .unwrap();
+    }
+}
+
+fn network_changes(test_store: &TestStore, customer: u32) -> Vec<Option<jiff::Timestamp>> {
+    let store = read_store(&test_store.store).unwrap();
+    ["office", "retired"]
+        .map(|name| {
+            store
+                .customer_networks_map()
+                .last_change(customer, name, jiff::Timestamp::MIN..jiff::Timestamp::MAX)
+                .unwrap()
+        })
+        .to_vec()
+}
+
+fn network_detection(
+    customer: u32,
+    policy: u32,
+    sensor: Option<&str>,
+    second: i64,
+) -> review_protocol::types::DetectionEvent {
+    use review_protocol::types::{
+        DayTotal, DeviationBasis, DeviationHistory, TimeOfWeekDeviationDetail,
+    };
+    let time = jiff::Timestamp::from_second(second).unwrap();
+    subject_event(
+        time,
+        sensor,
+        PrimarySubject::Network {
+            customer,
+            name: "office".to_string(),
+            role: ThreatRole::Actor,
+        },
+        Vec::new(),
+        Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+            time_series_id: format!("{policy}/net:office"),
+            window_start: time,
+            basis: DeviationBasis::DayTotal,
+            history: DeviationHistory::SameWeekday,
+            history_windows: 4,
+            value: 100.0,
+            usual_max: 10.0,
+            usual_mean: 5.0,
+            usual_std_dev: 1.0,
+            slots: Vec::new(),
+            slot_count: 0,
+            day_total: Some(DayTotal {
+                value: 100.0,
+                usual_max: 10.0,
+                usual_mean: 5.0,
+                score: Some(10.0),
+            }),
+            co_deviating_hosts: 1,
+            truncated: 0,
+            pcap_truncated: None,
+            device_history: None,
+            range_changed: None,
+        }),
+    )
+}
+
+fn put_network_detection_customers(test_store: &TestStore) {
+    let catalog = review_database::time_series_type("network_daily_activity_source").unwrap();
+    for (customer, host) in [(7, "network-seven.example"), (8, "network-eight.example")] {
+        put_customer_node(test_store, customer, host, Vec::new());
+        put_network_changes(test_store, customer);
+        let sensor = format!("piglet.{host}");
+        let sensors = [sensor.as_str(), "piglet.second.example"];
+        for (index, selected) in [&sensors[..1], &sensors[..]].into_iter().enumerate() {
+            let policy = read_store(&test_store.store)
+                .unwrap()
+                .time_series_generation_policy_map()
+                .insert(review_database::NewTimeSeriesGenerationPolicy {
+                    name: format!("network-{customer}-{index}"),
+                    customer_id: customer,
+                    raw_event_kind: catalog.raw_event_kind,
+                    measure: catalog.measure,
+                    group_by: Some(catalog.group_by),
+                    group_by_unit: catalog.group_by_unit,
+                    counterpart_scope: catalog.counterpart_scope,
+                    slot_size: catalog.slot_size,
+                    window_size: catalog.window_size,
+                    utc_offset: 0,
+                    src_ip: None,
+                    dst_ip: None,
+                    sensors: selected.iter().map(ToString::to_string).collect(),
+                    time_series_type: Some(review_protocol::types::TimeSeriesTypeRef {
+                        id: catalog.id.to_string(),
+                        version: catalog.version,
+                    }),
+                    site: None,
+                })
+                .unwrap();
+            let sensor = if selected.len() == 1 {
+                Some(sensor.as_str())
+            } else {
+                None
+            };
+            let event = network_detection(
+                customer,
+                policy,
+                sensor,
+                i64::from(customer) * 100 + i64::try_from(index).unwrap(),
+            );
+            store_event(test_store, customer, &event);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_clears_network_changes_and_detections_even_when_networks_are_already_gone() {
+    for remove_before in [false, true] {
+        let test_store = TestStore::new();
+        put_network_detection_customers(&test_store);
+        let other_changes = network_changes(&test_store, 8);
+        assert!(other_changes.iter().all(Option::is_some));
+        assert!(network_changes(&test_store, 7).iter().all(Option::is_some));
+        if remove_before {
+            read_store(&test_store.store)
+                .unwrap()
+                .customer_networks_map()
+                .remove(7)
+                .unwrap();
+        }
+        let kept: Vec<_> = detection_events(&test_store.store)
+            .into_iter()
+            .filter(|(c, _)| *c == 8)
+            .collect();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+        assert!(all_succeeded(&job(&test_store.store, 7)));
+        assert_eq!(network_changes(&test_store, 7), [None, None]);
+        assert_eq!(network_changes(&test_store, 8), other_changes);
+        assert_eq!(detection_events(&test_store.store), kept);
+        assert_eq!(
+            delete_customer_data(&test_store, 7).await,
+            "ALREADY_COMPLETED"
+        );
+        assert_eq!(network_changes(&test_store, 7), [None, None]);
+        assert_eq!(detection_events(&test_store.store), kept);
+    }
+}
+
+#[tokio::test]
+async fn network_change_deletion_retries_and_resumes_after_its_own_or_a_later_failure() {
+    for fail_stage in [
+        Stage::NetworkChanges,
+        Stage::NetworkLists,
+        Stage::Events,
+        Stage::Endpoints,
+    ] {
+        for resume in [false, true] {
+            let test_store = TestStore::new();
+            put_network_detection_customers(&test_store);
+            let kept: Vec<_> = detection_events(&test_store.store)
+                .into_iter()
+                .filter(|(c, _)| *c == 8)
+                .collect();
+            let other_changes = network_changes(&test_store, 8);
+            let hook = HookGuard::install(
+                &test_store.store,
+                Arc::new(move |stage, customer| {
+                    if stage == fail_stage && customer == 7 {
+                        bail!("injected network deletion failure");
+                    }
+                    Ok(())
+                }),
+            );
+            assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+            let failed = job(&test_store.store, 7);
+            let result = review_of(&failed);
+            assert_eq!(result.status, CustomerDataDeletionStatus::Failed);
+            if fail_stage == Stage::NetworkChanges {
+                assert!(
+                    result
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .contains("deleting customer network changes for customer 7")
+                );
+                assert!(network_changes(&test_store, 7).iter().all(Option::is_some));
+            } else {
+                assert_eq!(network_changes(&test_store, 7), [None, None]);
+            }
+            assert!(
+                read_store(&test_store.store)
+                    .unwrap()
+                    .customer_networks_map()
+                    .get(7)
+                    .unwrap()
+                    .is_none()
+            );
+            drop(hook);
+            if resume {
+                let hosts = review_of(&job(&test_store.store, 7)).host_fqdns.clone();
+                assert_eq!(
+                    run_customer_7_review_stage(&test_store, &hosts).await,
+                    CustomerDataDeletionStatus::Succeeded
+                );
+            } else {
+                assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+            }
+            assert_eq!(network_changes(&test_store, 7), [None, None]);
+            assert_eq!(network_changes(&test_store, 8), other_changes);
+            assert_eq!(detection_events(&test_store.store), kept);
+        }
+    }
+}

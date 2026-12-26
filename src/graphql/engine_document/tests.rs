@@ -2368,3 +2368,47 @@ fn network_source_shapes_and_repeats_keep_their_refusals_after_model_lookup() {
         );
     }
 }
+
+#[test]
+fn network_policies_are_refused_for_custom_and_typed_detectors() {
+    let f = TlsDetectors::new();
+    let store = &f.detectors.policies.store;
+    let shape = PolicyShape::network_daily_tls(EndpointRole::Destination);
+    let of = || Some(type_ref("network_daily_tls_destination", 1));
+    let networks = ["network-1", "network-2"].map(|name| {
+        insert_assigned_policy_of(
+            store,
+            name,
+            POLICY_CUSTOMER,
+            &f.detectors.policies.generator,
+            shape,
+            of(),
+        )
+        .to_string()
+    });
+    for model in [TLS_MODEL, CUSTOM_TLS_MODEL] {
+        for (sources, j) in [
+            (vec![networks[0].clone()], 0),
+            (networks.to_vec(), 0),
+            (vec![f.typed[0].clone(), networks[0].clone()], 1),
+            (vec![networks[0].clone(), f.typed[0].clone()], 0),
+        ] {
+            let ((code, field, value, detector_id), message) =
+                f.refused(&f.document(model, &sources, ""));
+            assert_eq!(
+                (code.as_str(), field, value, detector_id),
+                (
+                    "SOURCES_INCOMPATIBLE",
+                    format!("detectors[0].sources[{j}]"),
+                    sources[j].clone(),
+                    Value::from(7)
+                )
+            );
+            assert!(
+                message.contains(
+                    "splits its series by customer network, on which no model is trained"
+                )
+            );
+        }
+    }
+}

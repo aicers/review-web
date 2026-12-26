@@ -221,7 +221,11 @@ impl TrainingMutation {
     /// be its sources' values; the first that is not is refused with
     /// `SOURCES_INCOMPATIBLE` at that key, with the definition's value. The
     /// sources are checked in this order: the customer's assigned policies,
-    /// the shape, the type, a custom definition's keys, then the Data Store.
+    /// the grouping unit, the shape, the type, a custom definition's keys,
+    /// then the Data Store. A policy that splits its series by customer
+    /// network, on which no model is trained, is refused with
+    /// `SOURCES_INCOMPATIBLE` at the first such source, whatever the
+    /// clustering model type.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the instance's customer is unfinished, also while it is stopped.
@@ -302,8 +306,8 @@ impl TrainingMutation {
     /// definition's `log_kind` would change after the model exists.
     ///
     /// Once its timeseries model exists, a timeseries definition's sources
-    /// must have the shape of the policies the model was trained on, which
-    /// the model's detectors read; otherwise they are refused with
+    /// must use the IP grouping unit and have the shape of the policies the
+    /// model was trained on, which its detectors read; otherwise they are refused with
     /// `SOURCES_INCOMPATIBLE`. They must also be of the definition's
     /// time-series type, and a custom definition's keys their values, as
     /// `insertTrainingDefinition` checks them.
@@ -563,8 +567,9 @@ impl TrainingMutation {
     /// Left out, `suspiciousTokens` keeps the trained definition's indicator
     /// for a clone within a customer and clears it for a clone to another
     /// customer; null clears it. The target keeps the source's classifier,
-    /// so a timeseries target's sources must have the shape of the policies
-    /// the source was trained on, and while none of those is stored, the
+    /// so a timeseries target's sources must use the IP grouping unit and
+    /// have the shape of the policies the source was trained on. While none
+    /// of those is stored, the
     /// shape is unknown and any source is refused with
     /// `SOURCES_INCOMPATIBLE`. A source model trained as a time-series type,
     /// such as `server_daily_tls`, gives its target that type, so the

@@ -130,6 +130,15 @@ pub(super) fn delete_review_data(
         .customer_networks_map()
         .remove(customer_id)
         .with_context(|| format!("deleting customer networks for customer {customer_id}"))?;
+    // Removing the networks records changes too. Forget their times afterwards,
+    // even when no networks remain, as on a resumed deletion.
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::NetworkChanges, customer_id)
+        .with_context(|| format!("deleting customer network changes for customer {customer_id}"))?;
+    store
+        .customer_networks_map()
+        .forget_changes(customer_id)
+        .with_context(|| format!("deleting customer network changes for customer {customer_id}"))?;
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::NetworkLists, customer_id)
         .with_context(|| format!("deleting network lists for customer {customer_id}"))?;

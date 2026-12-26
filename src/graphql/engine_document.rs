@@ -307,7 +307,10 @@ impl EngineDocument {
     /// no such list), and, in `db`, a stored label DB.
     ///
     /// A detector of a timeseries model reads time series generation policies
-    /// of the customer, as [`check_policy_sources`] checks them, each of the
+    /// of the customer, as [`check_policy_sources`] checks them. A policy
+    /// that splits by customer network, on which no model is trained, is
+    /// refused with `SOURCES_INCOMPATIBLE` at the first such source, after
+    /// ownership and assignment are checked. Every source must be of the
     /// shape of the policies the model was trained on; while none of those is
     /// stored, the shape is unknown and any source is refused. A detector of
     /// a model whose recorded clustering model type is a time-series type

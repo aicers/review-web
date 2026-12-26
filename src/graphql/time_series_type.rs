@@ -78,7 +78,8 @@ impl TimeSeriesType {
         self.0.measure.into()
     }
 
-    /// The endpoint whose IP splits the series. Every type splits by one.
+    /// The endpoint whose address splits the series, by `groupByUnit`.
+    /// Every type splits by one endpoint.
     async fn group_by(&self) -> EndpointRole {
         self.0.group_by.into()
     }

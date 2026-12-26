@@ -468,10 +468,14 @@ impl NodeMutation {
     /// 3339 to the nanosecond, or null if there is none. The latest `earliestStart` is accepted for
     /// all of them.
     ///
-    /// A detector of a timeseries model reads time series generation policies of the customer of
-    /// the shape of those its model was trained on. One whose model was trained as a time-series
-    /// type, such as `server_daily_tls`, reads only policies made from that type at that version,
-    /// and takes only the sections of the type's detection models; another policy, a custom one of
+    /// A detector of a timeseries model reads assigned time series generation policies of the
+    /// customer. After ownership and assignment are checked, a policy that splits its series by
+    /// customer network, on which no model is trained, is refused with `SOURCES_INCOMPATIBLE` at
+    /// the first such source, with `detectorId`, whatever the clustering model type. Every source
+    /// must have the shape of those its model was trained on. One whose model was trained as a
+    /// time-series type, such as `server_daily_tls`, reads only policies made from that type at
+    /// that version, and takes only the sections of the type's detection models; another policy,
+    /// a custom one of
     /// the same shape included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a
     /// detector alone may have `source_sensors`, a table from source policy ids to sensor lists,
     /// which Apply fills in from the stored policies; on any other detector it is refused with

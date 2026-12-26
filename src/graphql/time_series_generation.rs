@@ -245,7 +245,11 @@ impl From<Measure> for protocol::Measure {
 pub(in crate::graphql) enum GroupByUnit {
     /// Splits by single IP.
     Ip,
-    /// Reserved for a later per-network unit; a policy with it is refused.
+    /// One series per Intranet or Gateway network of the customer. An
+    /// address in several overlapping networks counts in each, and an
+    /// address whose narrowest network is an Extranet network counts in
+    /// none. Only a policy made from a time-series type can have this unit,
+    /// so `insertTimeSeriesGenerationPolicy` refuses it.
     OwnedNetwork,
 }
 
@@ -418,8 +422,8 @@ impl Policy {
         self.inner.measure.into()
     }
 
-    /// The endpoint whose IP splits the policy into one series per internal
-    /// IP; null if the policy is not split and produces one series.
+    /// The endpoint whose address splits the policy into series, by
+    /// `groupByUnit`; null if the policy is not split and produces one series.
     async fn group_by(&self) -> Option<EndpointRole> {
         self.inner.group_by.map(Into::into)
     }
@@ -888,7 +892,7 @@ async fn load(
 ///
 /// The Central Manager converts it into review-protocol's
 /// `TimeSeriesGenerationPolicy`, filling `internal_networks` from the
-/// networks of `customer_id`.
+/// networks of `customer_id`, and also `owned_networks` for a network policy.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TimeSeriesGenerationPolicy {
     pub id: u32,
@@ -2153,6 +2157,52 @@ mod tests {
         let renamed = stored_policy(&schema, 0);
         assert_eq!(renamed.name, "renamed");
         assert_eq!(renamed.time_series_type, stored.time_series_type);
+    }
+
+    #[tokio::test]
+    async fn every_network_type_creates_a_network_policy_but_custom_network_policies_are_refused() {
+        let schema = TestSchema::new().await;
+        insert_generator_node(&schema.store(), HOST_A, 1);
+        insert_internal_network(&schema.store(), 1);
+        let sensor = sensor_name(HOST_A);
+        for t in review_database::time_series_types()
+            .iter()
+            .filter(|t| t.group_by_unit == protocol::GroupByUnit::OwnedNetwork)
+        {
+            let mutation = from_type_mutation(1, t.id, 1, &[&sensor])
+                .replace("id: \"server_daily_tls\"", &format!("id: {:?}", t.id));
+            let res = schema.execute_as_system_admin(&mutation).await;
+            assert_ok(&res);
+            let id = res.data.into_json().unwrap()["insertTimeSeriesGenerationPolicyFromType"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let stored = stored_policy(&schema, id);
+            assert_eq!(stored.group_by_unit, protocol::GroupByUnit::OwnedNetwork);
+            assert_eq!(stored.time_series_type.unwrap().id, t.id);
+            let res = schema
+                .execute_as_system_admin(&format!(
+                    "{{ timeSeriesGenerationPolicy(id: \"{id}\") {{ groupByUnit }} }}"
+                ))
+                .await;
+            assert_ok(&res);
+            assert_eq!(
+                res.data.into_json().unwrap()["timeSeriesGenerationPolicy"]["groupByUnit"],
+                "OWNED_NETWORK"
+            );
+        }
+        let before = listed_names_of_store(&schema);
+        let mutation = insert_mutation(1, "custom network", &[&sensor]).replace(
+            "groupByUnit: IP",
+            "groupBy: SOURCE, groupByUnit: OWNED_NETWORK",
+        );
+        let res = schema.execute_as_system_admin(&mutation).await;
+        assert_eq!(
+            error_message(&res),
+            review_database::TimeSeriesGenerationPolicyError::NetworkUnitNotSupported.to_string()
+        );
+        assert_eq!(listed_names_of_store(&schema), before);
     }
 
     #[tokio::test]

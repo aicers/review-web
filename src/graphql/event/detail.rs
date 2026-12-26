@@ -978,26 +978,29 @@ pub(super) enum DeviationHistory {
     WeekdayOrWeekend,
 }
 
-/// The detail of a `TimeOfWeekDeviation` detection event: a host whose
+/// The detail of a `TimeOfWeekDeviation` detection event: a host or network whose
 /// values deviate from its usual values for the time of the week.
 ///
 /// When `deviceHistory` is set, a host is a device, or an IP without a known
 /// device, also in `coDeviatingHosts`. Values, slots, totals and usual values
 /// are those of the device, summed over its IPs. The sum can leave out some
-/// of the device's IPs.
+/// of the device's IPs. For a network detection, values are counted over the
+/// network's addresses.
 pub(super) struct TimeOfWeekDeviationDetail<'a>(&'a protocol::TimeOfWeekDeviationDetail);
 
-/// The detail of a `TimeOfWeekDeviation` detection event: a host whose
+/// The detail of a `TimeOfWeekDeviation` detection event: a host or network whose
 /// values deviate from its usual values for the time of the week.
 ///
 /// When `deviceHistory` is set, a host is a device, or an IP without a known
 /// device, also in `coDeviatingHosts`. Values, slots, totals and usual values
 /// are those of the device, summed over its IPs. The sum can leave out some
-/// of the device's IPs.
+/// of the device's IPs. For a network detection, values are counted over the
+/// network's addresses.
 #[Object]
 impl TimeOfWeekDeviationDetail<'_> {
-    /// The representative IP's time series, `<policy id>/<IP>`, also when
-    /// `deviceHistory` is set.
+    /// The time series, `<policy id>/net:<name>` for a network, with the
+    /// network's name percent-encoded. For a host, the representative IP's
+    /// time series, `<policy id>/<IP>`, also when `deviceHistory` is set.
     async fn time_series_id(&self) -> &str {
         &self.0.time_series_id
     }
@@ -1005,6 +1008,15 @@ impl TimeOfWeekDeviationDetail<'_> {
     /// The start of the window that deviates.
     async fn window_start(&self) -> Timestamp {
         self.0.window_start.into()
+    }
+
+    /// The last time, in the 35 days before `windowStart`, at which the set
+    /// of addresses counted for this network changed. Usual values from
+    /// before that time were counted over other addresses, so the deviation
+    /// can come from the change. Null when there was no such change, and
+    /// always for a host.
+    async fn range_changed(&self) -> Option<Timestamp> {
+        self.0.range_changed.map(Into::into)
     }
 
     /// Which judgement decided the score; `value` and the `usual*` fields
@@ -1053,15 +1065,15 @@ impl TimeOfWeekDeviationDetail<'_> {
         StringNumber(self.0.slot_count)
     }
 
-    /// The window's day total; present only for `sum_orig_bytes` and
-    /// `sum_resp_bytes` series.
+    /// The window's day total; present for every type for a network, and
+    /// only for `sum_orig_bytes` and `sum_resp_bytes` series for a host.
     async fn day_total(&self) -> Option<DayTotal<'_>> {
         self.0.day_total.as_ref().map(DayTotal)
     }
 
     /// The number of other hosts that qualified in the same slot (basis
     /// `SLOT`) or on the same day total (basis `DAY_TOTAL`), counted before
-    /// the output cap.
+    /// the output cap. For a network detection, counts other networks.
     async fn co_deviating_hosts(&self) -> StringNumber<u64> {
         StringNumber(self.0.co_deviating_hosts)
     }
@@ -1078,13 +1090,15 @@ impl TimeOfWeekDeviationDetail<'_> {
     /// window. When `deviceHistory` is set, they are those of only the
     /// device's IPs whose values are in the sum, each while the device used
     /// the IP. They are taken over the time window before it was cut to the
-    /// device's use of the representative IP.
+    /// device's use of the representative IP. Always null for a network,
+    /// because no packets are requested.
     async fn pcap_truncated(&self) -> Option<StringNumber<u64>> {
         self.0.pcap_truncated.map(StringNumber)
     }
 
     /// Set when the engine judged by the device that used the IP. Null when
-    /// it judged by IP, as always for a customer with DAI off.
+    /// it judged by IP, as always for a customer with DAI off, and always
+    /// null for a network.
     async fn device_history(&self) -> Option<DeviceHistory<'_>> {
         self.0.device_history.as_ref().map(DeviceHistory)
     }

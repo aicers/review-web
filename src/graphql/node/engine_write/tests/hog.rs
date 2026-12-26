@@ -739,3 +739,27 @@ fn a_selected_policy_that_cannot_be_read_fails_the_check() {
         "cannot read time series generation policies",
     );
 }
+
+#[tokio::test]
+async fn network_policies_can_be_selected_alone_or_with_ip_policies() {
+    let h = hogs().await;
+    let network = insert_assigned_policy_of(
+        &h.f.store(),
+        "network",
+        A,
+        &h.generator,
+        PolicyShape::network_daily_tls(EndpointRole::Destination),
+        Some(type_ref("network_daily_tls_destination", 1)),
+    )
+    .to_string();
+    h.accepted_everywhere(&h.doc(&[&network])).await;
+    h.accepted_everywhere(&h.doc(&[&network, &h.typed[0]]))
+        .await;
+    h.accepted_everywhere(&h.doc(&[&h.typed[0], &network]))
+        .await;
+    let elsewhere = hog_doc("wrong-store", &[&network]);
+    assert_eq!(
+        h.refused_everywhere(&elsewhere).await,
+        expected("SOURCES_INCOMPATIBLE", "giganto_name", "wrong-store")
+    );
+}

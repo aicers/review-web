@@ -2816,3 +2816,85 @@ async fn host_write_apply_keeps_applied_pending_scopes_and_refuses_invalid_write
 
 mod hog;
 mod source_time;
+
+#[tokio::test]
+async fn network_policy_detectors_are_refused_on_draft_save_and_every_apply() {
+    use review_database::EndpointRole;
+
+    use crate::graphql::time_series_generation_test_support::{
+        PolicyShape, generator_config, insert_assigned_policy_of, insert_generator_node_with,
+        insert_internal_network, insert_policy_of, sensor_name, type_ref,
+    };
+    let f = fixture().await;
+    let p = f.tls_policies();
+    let (networks, unassigned, other) = {
+        let store = f.store();
+        let generator = insert_generator_node_with(
+            &store,
+            "network-gen.example.com",
+            A,
+            Some(generator_config(&f.server_name)),
+        );
+        insert_internal_network(&store, B);
+        let generator_b = insert_generator_node_with(
+            &store,
+            "network-gen-b.example.com",
+            B,
+            Some(generator_config(&f.server_name)),
+        );
+        let shape = PolicyShape::network_daily_tls(EndpointRole::Destination);
+        let of = || Some(type_ref("network_daily_tls_destination", 1));
+        let networks = ["network-1", "network-2"].map(|name| {
+            insert_assigned_policy_of(&store, name, A, &generator, shape, of()).to_string()
+        });
+        let unassigned = insert_policy_of(
+            &store,
+            "unassigned-network",
+            A,
+            &[&sensor_name("network-gen.example.com")],
+            shape,
+            of(),
+        )
+        .to_string();
+        let other = insert_assigned_policy_of(&store, "network-b", B, &generator_b, shape, of())
+            .to_string();
+        (networks, unassigned, other)
+    };
+    for model in [TLS_MODEL, SERIES_MODEL] {
+        for (sources, j, code) in [
+            (vec![networks[0].as_str()], 0, "SOURCES_INCOMPATIBLE"),
+            (
+                vec![networks[0].as_str(), networks[1].as_str()],
+                0,
+                "SOURCES_INCOMPATIBLE",
+            ),
+            (
+                vec![p.typed[0].as_str(), networks[0].as_str()],
+                1,
+                "SOURCES_INCOMPATIBLE",
+            ),
+            (
+                vec![networks[0].as_str(), p.typed[0].as_str()],
+                0,
+                "SOURCES_INCOMPATIBLE",
+            ),
+            (vec![unassigned.as_str()], 0, "SOURCE_NOT_ALLOWED"),
+            (vec![other.as_str()], 0, "SOURCE_NOT_ALLOWED"),
+            (
+                vec![networks[0].as_str(), other.as_str()],
+                1,
+                "SOURCE_NOT_ALLOWED",
+            ),
+        ] {
+            assert_eq!(
+                f.refused_everywhere(&f.doc(model, &sources, "")).await,
+                (
+                    code.to_string(),
+                    format!("detectors[0].sources[{j}]"),
+                    sources[j].to_string(),
+                    Value::from(1)
+                )
+            );
+        }
+    }
+}

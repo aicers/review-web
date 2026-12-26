@@ -616,8 +616,9 @@ impl TrainingDocument {
     /// Checks the sources for the customer `customer_id`.
     ///
     /// A timeseries definition's sources must be assigned time series
-    /// generation policies of the customer, of the shape `shape` gives, all
-    /// kept in the Data Store `[data_store]` names, as
+    /// generation policies of the customer with the IP grouping unit, of
+    /// the shape `shape` gives, all kept in the Data Store `[data_store]`
+    /// names, as
     /// [`check_policy_sources`] checks them. `model_type` is the definition's
     /// clustering model type: when it is a time-series type, every source
     /// policy must be of that type and version, and when it is `Custom`, the

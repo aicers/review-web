@@ -3,10 +3,10 @@
 //! series of time series generation policies, named by their decimal IDs.
 //!
 //! Every source must be an assigned policy of the customer, all sources must
-//! have one shape, a definition or model of a time-series type reads only
-//! policies of that type and version, a custom definition's keys must equal
-//! its sources' values, and they must all be kept in the one Data Store the
-//! definition or the detector reads. The caller holds the engine
+//! use the IP grouping unit and have one shape, a definition or model of a
+//! time-series type reads only policies of that type and version, a custom
+//! definition's keys must equal its sources' values, and they must all be
+//! kept in the one Data Store the definition or the detector reads. The caller holds the engine
 //! configuration lock, as every writer that checks a source does.
 
 use review_database::{
@@ -207,25 +207,27 @@ pub(in crate::graphql) fn trained_shape<'a>(
 /// 1. Every source is the decimal ID of a time series generation policy of
 ///    the customer that has an assignee; otherwise `SOURCE_NOT_ALLOWED` at
 ///    the source.
-/// 2. Every source has the shape `reference` gives: the same raw event
+/// 2. No source splits its series by customer network, on which no model
+///    is trained; otherwise `SOURCES_INCOMPATIBLE` at the first such source.
+/// 3. Every source has the shape `reference` gives: the same raw event
 ///    kind, measure, grouping endpoint, grouping unit, counterpart scope,
 ///    slot size, window size and UTC offset; otherwise
 ///    `SOURCES_INCOMPATIBLE` at the first source that differs. A model whose
 ///    shape is unknown gives none a source can have, so any source is
 ///    refused with `SOURCES_INCOMPATIBLE` at `sources[0]`.
-/// 3. When `model_type` names a time-series type, every source policy was
+/// 4. When `model_type` names a time-series type, every source policy was
 ///    made from that type at that version; otherwise `SOURCES_INCOMPATIBLE`
 ///    at the first source that was not, a custom policy, one of another
 ///    type and one of another version of the type alike.
-/// 4. With `custom_keys`, its `raw_event_kind`, `group_by` and `slot_size`,
+/// 5. With `custom_keys`, its `raw_event_kind`, `group_by` and `slot_size`,
 ///    in that order, equal the source policies' raw event kind, grouping
 ///    endpoint (absent exactly when the policies are not grouped) and slot
 ///    size in seconds; otherwise `SOURCES_INCOMPATIBLE` at the first key
 ///    that differs, with the definition's value, empty when absent.
-/// 5. Every source's assignee has a non-empty `giganto_name` in its applied
+/// 6. Every source's assignee has a non-empty `giganto_name` in its applied
 ///    configuration; otherwise `DATA_STORE_NOT_INSTALLED` at
 ///    `data_store.server_name`.
-/// 6. `server_name` is every source's stored `data_store` and its
+/// 7. `server_name` is every source's stored `data_store` and its
 ///    assignee's applied `giganto_name`; otherwise `SOURCES_INCOMPATIBLE` at
 ///    `data_store.server_name`.
 ///
@@ -270,6 +272,22 @@ pub(in crate::graphql) fn check_policy_sources(
         policies.push(policy);
     }
 
+    if let Some((j, policy)) = policies
+        .iter()
+        .enumerate()
+        .find(|(_, policy)| policy.group_by_unit == GroupByUnit::OwnedNetwork)
+    {
+        return Ok(Some(SourceRefusal {
+            code: RefusalCode::SourcesIncompatible,
+            message: format!(
+                "time series generation policy {} splits its series by customer network, on \
+                 which no model is trained",
+                policy.id
+            ),
+            field: SourceField::Source(j),
+            value: policy.id.to_string(),
+        }));
+    }
     if let Some(refused) = check_shape(&policies, sources, reference) {
         return Ok(Some(refused));
     }
@@ -285,7 +303,7 @@ pub(in crate::graphql) fn check_policy_sources(
     check_data_stores(store, &policies, server_name)
 }
 
-/// Returns the refusal of steps 5 and 6 of [`check_policy_sources`] for
+/// Returns the refusal of steps 6 and 7 of [`check_policy_sources`] for
 /// `policies`, read from the Data Store `server_name`; `None` if every one
 /// is kept in it.
 fn check_data_stores(
@@ -354,7 +372,7 @@ fn check_data_stores(
 ///    catalog whose detection models include one the Semi-supervised Engine
 ///    runs, otherwise `SOURCES_INCOMPATIBLE` at the entry, a custom policy
 ///    included.
-/// 2. With any entry, the Data Store rule of steps 5 and 6 of
+/// 2. With any entry, the Data Store rule of steps 6 and 7 of
 ///    [`check_policy_sources`] against `giganto_name`, refused at
 ///    [`SourceField::DataStore`].
 ///

@@ -4319,3 +4319,154 @@ async fn a_clone_keeps_min_cluster_size_and_its_absence() {
 }
 
 mod source_time;
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn network_policies_are_refused_through_every_training_writer() {
+    let f = fixture().await;
+    let p = tls_policies(&f);
+    let (networks, other, unassigned) = {
+        let store = f.store();
+        insert_internal_network(&store, B);
+        let generator = insert_generator_node_with(
+            &store,
+            "network-gen.example.com",
+            A,
+            Some(generator_config(&f.server_name)),
+        );
+        let generator_b = insert_generator_node_with(
+            &store,
+            "network-gen-b.example.com",
+            B,
+            Some(generator_config(&f.server_name)),
+        );
+        let shape = PolicyShape::network_daily_tls(EndpointRole::Destination);
+        let of = || Some(type_ref("network_daily_tls_destination", 1));
+        let networks = ["network-1", "network-2"].map(|name| {
+            insert_assigned_policy_of(&store, name, A, &generator, shape, of()).to_string()
+        });
+        let other = insert_assigned_policy_of(&store, "network-b", B, &generator_b, shape, of())
+            .to_string();
+        let unassigned = crate::graphql::time_series_generation_test_support::insert_policy_of(
+            &store,
+            "network-unassigned",
+            A,
+            &[&sensor_name("network-gen.example.com")],
+            shape,
+            of(),
+        )
+        .to_string();
+        (networks, other, unassigned)
+    };
+    let ip = &p.typed[0];
+    let [n1, n2] = &networks;
+    for typed in [false, true] {
+        let name = if typed { "typed" } else { "custom-network" };
+        let text = |sources: &[&str]| {
+            let text = server_daily_tls_definition(sources, &f.server_name, OWN_ADDRESS, "");
+            if typed {
+                text
+            } else {
+                text.replace(
+                    "type = \"server_daily_tls\"\ntype_version = 1\n",
+                    "type = \"custom\"\n",
+                )
+                .replace("threat_role = \"target\"\n", "")
+            }
+        };
+        let cases = [
+            (vec![n1.as_str()], 0, "SOURCES_INCOMPATIBLE"),
+            (vec![n1.as_str(), n2.as_str()], 0, "SOURCES_INCOMPATIBLE"),
+            (vec![ip.as_str(), n1.as_str()], 1, "SOURCES_INCOMPATIBLE"),
+            (vec![n1.as_str(), ip.as_str()], 0, "SOURCES_INCOMPATIBLE"),
+            (vec![other.as_str()], 0, "SOURCE_NOT_ALLOWED"),
+            (vec![unassigned.as_str()], 0, "SOURCE_NOT_ALLOWED"),
+            // Ownership of every source is checked before its grouping unit.
+            (vec![n1.as_str(), other.as_str()], 1, "SOURCE_NOT_ALLOWED"),
+        ];
+        for (sources, j, code) in &cases {
+            let res = f.sys(&insert(&f.engine_a, name, &text(sources))).await;
+            assert_eq!(
+                refused(&res),
+                (
+                    code.to_string(),
+                    format!("sources[{j}]"),
+                    sources[*j].to_string()
+                )
+            );
+            if *code == "SOURCES_INCOMPATIBLE" {
+                assert!(res.errors[0].message.contains(
+                    "splits its series by customer network, on which no model is trained"
+                ));
+            }
+            assert!(stored(&f.store(), name).is_none());
+        }
+        let valid = text(&[ip]);
+        f.define(&f.engine_a, name, &valid).await;
+        let original = stored(&f.store(), name).unwrap();
+        for (sources, j, code) in &cases {
+            let res = f.sys(&update(name, &text(sources))).await;
+            assert_eq!(
+                refused(&res),
+                (
+                    code.to_string(),
+                    format!("sources[{j}]"),
+                    sources[*j].to_string()
+                )
+            );
+            assert_eq!(
+                stored(&f.store(), name).unwrap().definition,
+                original.definition
+            );
+            store_text(&f.store(), name, &text(sources));
+            let res = f.sys(&train(name)).await;
+            assert_eq!(
+                refused(&res),
+                (
+                    code.to_string(),
+                    format!("sources[{j}]"),
+                    sources[*j].to_string()
+                )
+            );
+            assert_eq!(f.store().model_runs(name).unwrap(), []);
+            store_text(&f.store(), name, &valid);
+        }
+        let run = f.train(name).await;
+        f.store()
+            .complete_run(
+                run,
+                &f.engine_a,
+                review_database::Model {
+                    clustering_model_type: if typed {
+                        server_daily_tls(1)
+                    } else {
+                        ClusteringModelTypeRef::Custom
+                    },
+                    ..upload(name, (TIMESERIES_KIND, "tls"))
+                },
+            )
+            .unwrap();
+        for (sources, j, code) in &cases {
+            let res = f
+                .sys(&clone(
+                    name,
+                    "network-copy",
+                    &f.engine_a2,
+                    (&f.server_name, OWN_ADDRESS),
+                    sources,
+                    "",
+                ))
+                .await;
+            assert_eq!(
+                refused(&res),
+                (
+                    code.to_string(),
+                    format!("sources[{j}]"),
+                    sources[*j].to_string()
+                )
+            );
+            assert!(stored(&f.store(), "network-copy").is_none());
+            assert_eq!(f.store().model_runs("network-copy").unwrap(), []);
+        }
+    }
+}
