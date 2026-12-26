@@ -224,8 +224,12 @@ impl EventQuery {
     /// `arrivedUntil` do not count. Both limits may change.
     ///
     /// A caller scoped to customers gets the error `Forbidden` if any listed
-    /// sensor is outside its scope, also one that no node has any more. A
-    /// System Administrator may name any sensor.
+    /// sensor is outside its scope, also one that no node has any more. Of the
+    /// sensors in its scope, only the detections whose `customerId` is one of
+    /// its customers are considered: those from before a sensor came from
+    /// another customer are left out, and do not count towards the limits. A
+    /// System Administrator may name any sensor, and gets the detections of
+    /// every customer.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -273,8 +277,10 @@ impl EventQuery {
     /// port and `channelVlan` are those of the raw event's body.
     ///
     /// A caller scoped to customers gets the error `Forbidden` if the sensor
-    /// is outside its scope, also one that no node has any more. A System
-    /// Administrator may name any sensor.
+    /// is outside its scope, also one that no node has any more. Of a sensor
+    /// in its scope, it gets only the detections whose `customerId` is one of
+    /// its customers. A System Administrator may name any sensor, and gets the
+    /// detections of every customer.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -581,8 +587,8 @@ struct EventListFilterInput {
     /// or of every customer for a System Administrator. An ID that is not
     /// found there, or whose channel has no members, adds nothing and is not
     /// an error, so a channel of another customer cannot be told from a
-    /// removed one. A channel never lets a caller see events of sensors
-    /// outside its scope.
+    /// removed one. A channel never lets a caller see events of customers
+    /// outside its scope, whichever sensors it names.
     ///
     /// For a System Administrator, a channel is not found if its customer has
     /// no node, no networks, no network lists and no event in the time range
@@ -665,7 +671,7 @@ impl EventSelection {
     fn matches(&self, event: &StoredDetectionEvent) -> anyhow::Result<bool> {
         match self {
             Self::Filter(conditions) => conditions.matches(event),
-            Self::Session(session) => Ok(session.contains(event.event())),
+            Self::Session(session) => Ok(session.contains(event)),
         }
     }
 }

@@ -83,6 +83,16 @@ fn put(schema: &TestSchema, events: &[DetectionEvent]) -> Vec<String> {
         .collect()
 }
 
+/// Stores `events` for `customer`.
+fn put_of(schema: &TestSchema, customer: u32, events: &[DetectionEvent]) -> Vec<String> {
+    let store = schema.store();
+    let db = store.events();
+    events
+        .iter()
+        .map(|event| db.put_event_of(customer, event).unwrap().to_string())
+        .collect()
+}
+
 /// A schema with a sensor node of each of two customers.
 async fn schema() -> TestSchema {
     let schema = TestSchema::new().await;
@@ -587,6 +597,16 @@ async fn more_than_the_limits_is_refused() {
     let full = session_keys(&schema, at(0), at(ROUNDS), &[&a], "").await;
     assert_eq!(sizes(&full), (10_000, 50_000));
 
+    // One more time of another customer counts only for who may see it.
+    put_of(&schema, CUSTOMER_B, &[conn(time(4, 2), &a, 0, None)]);
+    let query = keys_query(at(0), at(ROUNDS), &[&a], "");
+    refused(schema.execute_as_system_admin(&query).await);
+    let scoped = schema
+        .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![CUSTOMER_A]))
+        .await;
+    let scoped = data(scoped, &query)["detectionSessionKeys"].take();
+    assert!(scoped["keys"] == full["keys"], "the scoped list differs");
+
     // One more time, of a session in the list.
     put(&schema, &[conn(time(4, 1), &a, 0, None)]);
     let query = keys_query(at(0), at(ROUNDS), &[&a], "");
@@ -663,10 +683,9 @@ async fn a_scoped_caller_reads_only_its_own_sensors() {
     let schema = schema().await;
     let (a, b) = (sensor_name(HOST_A), sensor_name(HOST_B));
     let removed = "piglet.removed.example.com";
-    put(
-        &schema,
-        &[&a, &b, removed].map(|sensor| conn(at(0), sensor, 1000, None)),
-    );
+    for (customer, sensor) in [(CUSTOMER_A, &*a), (CUSTOMER_B, &*b), (CUSTOMER_A, removed)] {
+        put_of(&schema, customer, &[conn(at(0), sensor, 1000, None)]);
+    }
     let id = id_of(1000, 0);
     let session = |sensor| entry(sensor, PORT, None, &id, &[at(0)]);
     let by_session = |sensor| {
@@ -735,6 +754,137 @@ async fn a_scoped_caller_reads_only_its_own_sensors() {
         json!([session(&a), session(&b), session(removed)])
     );
     assert_entries_return_their_events(&schema, &answer, 0).await;
+}
+
+/// A sensor that had another customer shows a scoped caller only the
+/// detections stored for the caller's customers, in the list, in each session,
+/// in its total and on every page.
+#[tokio::test]
+async fn a_scoped_caller_gets_only_the_events_stored_for_its_customers() {
+    let schema = schema().await;
+    let a = sensor_name(HOST_A);
+    // The sensor belongs to customer A now. Both customers have detections of
+    // one session, and customer B alone has those of another one.
+    let of_a = put_of(
+        &schema,
+        CUSTOMER_A,
+        &[0, 2, 4].map(|second| conn(at(second), &a, 1000, None)),
+    );
+    let of_b = put_of(
+        &schema,
+        CUSTOMER_B,
+        &[1, 2, 5].map(|second| conn(at(second), &a, 1000, None)),
+    );
+    put_of(&schema, CUSTOMER_B, &[conn(at(3), &a, 1001, None)]);
+    let (shared, other) = (id_of(1000, 0), id_of(1001, 0));
+    let entry_of = |id: &str, seconds: &[i64]| {
+        let times: Vec<_> = seconds.iter().map(|&second| at(second)).collect();
+        entry(&a, PORT, None, id, &times)
+    };
+    let mut every_entry = vec![
+        entry_of(&shared, &[0, 1, 2, 2, 4, 5]),
+        entry_of(&other, &[3]),
+    ];
+    if other < shared {
+        every_entry.reverse();
+    }
+    let mut every_key = [of_a.clone(), of_b].concat();
+    every_key.sort_unstable_by_key(|key| key.parse::<i128>().unwrap());
+
+    let keys = keys_query(at(0), at(10), &[&a], "");
+    let events = |id: &str, more: &str| {
+        events_query(
+            &entry_of(id, &[]),
+            &json!(at(0).to_string()),
+            &json!(at(10).to_string()),
+            more,
+        )
+    };
+    for role in [
+        Role::SecurityAdministrator,
+        Role::SecurityManager,
+        Role::SecurityMonitor,
+    ] {
+        for (customers, entries, shared_keys, of_other) in [
+            (
+                vec![CUSTOMER_A],
+                vec![entry_of(&shared, &[0, 2, 4])],
+                &of_a,
+                "0",
+            ),
+            (
+                vec![CUSTOMER_A, CUSTOMER_B],
+                every_entry.clone(),
+                &every_key,
+                "1",
+            ),
+        ] {
+            let run = async |query: &str| {
+                let res = schema
+                    .execute_as_scoped_user(query, role, Some(customers.clone()))
+                    .await;
+                data(res, query)
+            };
+            let answer = run(&keys).await["detectionSessionKeys"].take();
+            assert_eq!(answer["keys"], json!(entries), "{role:?} {customers:?}");
+            let again = run(&keys_query(at(0), at(10), &[&a], &until(&answer))).await;
+            assert_eq!(again["detectionSessionKeys"], answer);
+
+            let page = run(&events(&shared, "")).await["detectionEventsBySession"].take();
+            assert_eq!(&cursors(&page), shared_keys, "{role:?} {customers:?}");
+            assert_eq!(page["totalCount"], shared_keys.len().to_string());
+            let page = run(&events(&other, "")).await["detectionEventsBySession"].take();
+            assert_eq!(page["totalCount"], of_other, "{role:?} {customers:?}");
+
+            // The first and the last page of two.
+            let count = shared_keys.len();
+            for (size, more, expected) in [
+                ("first", "hasNextPage", &shared_keys[..2]),
+                ("last", "hasPreviousPage", &shared_keys[count - 2..]),
+            ] {
+                let query = events(&shared, &format!(", {size}: 2"));
+                let page = run(&query).await["detectionEventsBySession"].take();
+                assert_eq!(cursors(&page), expected, "{size}");
+                assert_eq!(page["pageInfo"][more], true, "{size}");
+                assert_eq!(page["totalCount"], count.to_string(), "{size}");
+            }
+        }
+        // The customer the sensor had before does not have it any more.
+        for query in [&keys, &events(&shared, "")] {
+            let res = schema
+                .execute_as_scoped_user(query, role, Some(vec![CUSTOMER_B]))
+                .await;
+            assert_eq!(res.errors.len(), 1, "{role:?}: {query}");
+            assert_eq!(res.errors[0].message, "Forbidden", "{role:?}: {query}");
+        }
+    }
+
+    let answer = session_keys(&schema, at(0), at(10), &[&a], "").await;
+    assert_eq!(answer["keys"], json!(every_entry));
+    assert_entries_return_their_events(&schema, &answer, 0).await;
+}
+
+/// The id of an endpoint is the sensor of its events, so a caller may name
+/// those of its customers. Their events are in no session.
+#[tokio::test]
+async fn a_scoped_caller_may_name_its_own_endpoints() {
+    const OWN: &str = "00000000-0000-0000-0000-0000000000a1";
+    const OTHER: &str = "00000000-0000-0000-0000-0000000000b1";
+
+    let schema = schema().await;
+    endpoint_customer_scope::enroll(&schema.store(), CUSTOMER_A, OWN);
+    endpoint_customer_scope::enroll(&schema.store(), CUSTOMER_B, OTHER);
+    for (endpoint, refused) in [(OWN, false), (OTHER, true)] {
+        let query = keys_query(at(0), at(1), &[endpoint], "");
+        let res = schema
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![CUSTOMER_A]))
+            .await;
+        if refused {
+            assert_eq!(res.errors[0].message, "Forbidden");
+        } else {
+            assert_eq!(data(res, &query)["detectionSessionKeys"]["keys"], json!([]));
+        }
+    }
 }
 
 #[tokio::test]

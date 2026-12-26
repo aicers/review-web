@@ -6,12 +6,15 @@
 //! input port and the channel VLAN tag of the body, never the event's own
 //! `origin`. The Community ID is computed by review-protocol for the seed a
 //! caller gives, and is not stored.
+//!
+//! A caller scoped to customers names only sensors these have now, and gets
+//! only the events stored for these customers.
 
 use std::collections::{BTreeMap, HashSet};
 
 use async_graphql::{Context, Result, SimpleObject};
 use review_database::{
-    Store,
+    Store, StoredDetectionEvent,
     event::{ArrivalKey, Direction, EventDb, EventFilter},
 };
 use review_protocol::types::{
@@ -24,7 +27,7 @@ use super::{exclusive_range, readable_event, timestamp_nanos};
 use crate::{
     error_with_caller,
     graphql::{
-        customer_access::{customer_sensor_names, users_customers},
+        customer_access::{customer_sensor_names, is_member, users_customers},
         dai::coded,
         timestamp::Timestamp,
     },
@@ -94,13 +97,13 @@ pub(super) struct SessionKeysInput {
 }
 
 /// Returns the sessions that have detections in the time range of `input` on
-/// its sensors.
+/// its sensors, among the events the caller may see.
 pub(super) fn load_keys(
     ctx: &Context<'_>,
     input: SessionKeysInput,
 ) -> Result<DetectionSessionKeys> {
     let store = crate::graphql::get_store(ctx)?;
-    check_sensors(ctx, &store, &input.sensors)?;
+    let customers = check_sensors(ctx, &store, &input.sensors)?;
     let range = exclusive_range(Some(input.start.into()), Some(input.end.into()))?;
     let sensors: HashSet<String> = input.sensors.into_iter().collect();
     let events = store.events();
@@ -117,7 +120,13 @@ pub(super) fn load_keys(
         // An arrival time is never negative, and a negative one would sort
         // after the others in the index.
         Some(range) if arrived_until >= 0 && !sensors.is_empty() => {
-            detected_sessions(ctx, &events, range, &sensors, input.seed, arrived_until)?
+            let selection = KeysSelection {
+                customers,
+                sensors,
+                seed: input.seed,
+                arrived_until,
+            };
+            detected_sessions(ctx, &events, range, &selection)?
         }
         _ => BTreeMap::new(),
     };
@@ -137,25 +146,34 @@ pub(super) fn load_keys(
     })
 }
 
-/// Returns the sessions of the events whose key is in `range`, whose sensor
-/// is one of `sensors` and which arrived at `arrived_until` or before, with
-/// the times of their events in order.
+/// The events `detectionSessionKeys` considers in its time range.
+struct KeysSelection {
+    /// The customers whose events the caller may see, or `None` for all.
+    customers: Option<Vec<u32>>,
+    sensors: HashSet<String>,
+    seed: u16,
+    /// The latest arrival time of the events, which is not negative.
+    arrived_until: i64,
+}
+
+/// Returns the sessions of the events of `selection` whose key is in `range`,
+/// with the times of their events in order.
 fn detected_sessions(
     ctx: &Context<'_>,
     events: &EventDb<'_>,
     range: (i128, i128),
-    sensors: &HashSet<String>,
-    seed: u16,
-    arrived_until: i64,
+    selection: &KeysSelection,
 ) -> Result<BTreeMap<SessionKey, Vec<Timestamp>>> {
     let (earliest, latest) = range;
-    let mut late = LateEvents::new(range, arrived_until);
-    late.read(events).map_err(|e| read_failure(ctx, "events", &e))?;
+    let mut late = LateEvents::new(range, selection.arrived_until);
+    late.read(events)
+        .map_err(|e| read_failure(ctx, "events", &e))?;
     // The iterator reads the events as they are now, so every late one it
     // yields has arrived before the index is read again. The first read leaves
     // little to the second, in which an event could be removed unseen.
     let iter = events.iter_from(earliest, Direction::Forward);
-    late.read(events).map_err(|e| read_failure(ctx, "events", &e))?;
+    late.read(events)
+        .map_err(|e| read_failure(ctx, "events", &e))?;
 
     let mut sessions = BTreeMap::<SessionKey, Vec<Timestamp>>::new();
     let mut count = 0;
@@ -168,14 +186,15 @@ fn detected_sessions(
         }
         let event = record.event();
         if late.keys.contains(&key)
+            || !is_member(selection.customers.as_deref(), record.stamp().customer_id)
             || !event
                 .sensor
                 .as_ref()
-                .is_some_and(|sensor| sensors.contains(sensor))
+                .is_some_and(|sensor| selection.sensors.contains(sensor))
         {
             continue;
         }
-        let Some(session) = SessionKey::of(event, seed) else {
+        let Some(session) = SessionKey::of(event, selection.seed) else {
             continue;
         };
         count += 1;
@@ -262,8 +281,10 @@ impl SessionKey {
     }
 }
 
-/// The selection of the events of one session.
+/// The selection of the events of one session that the caller may see.
 pub(super) struct Session {
+    /// The customers whose events the caller may see, or `None` for all.
+    customers: Option<Vec<u32>>,
     key: SessionKey,
     seed: u16,
 }
@@ -280,8 +301,9 @@ impl Session {
         community_id: String,
         seed: u16,
     ) -> Result<Self> {
-        check_sensors(ctx, store, std::slice::from_ref(&sensor))?;
+        let customers = check_sensors(ctx, store, std::slice::from_ref(&sensor))?;
         Ok(Self {
+            customers,
             key: SessionKey {
                 sensor,
                 input_port,
@@ -292,9 +314,13 @@ impl Session {
         })
     }
 
-    /// Returns whether `event` belongs to the session.
-    pub(super) fn contains(&self, event: &DetectionEvent) -> bool {
-        let Some((sensor, origin, body)) = capture_point(event) else {
+    /// Returns whether `event` belongs to the session and the caller may see
+    /// it.
+    pub(super) fn contains(&self, event: &StoredDetectionEvent) -> bool {
+        if !is_member(self.customers.as_deref(), event.stamp().customer_id) {
+            return false;
+        }
+        let Some((sensor, origin, body)) = capture_point(event.event()) else {
             return false;
         };
         // The Community ID is a hash, so it is computed last.
@@ -305,18 +331,22 @@ impl Session {
     }
 }
 
-/// Refuses a list of sensors of which one is outside the caller's scope.
+/// Refuses a list of sensors of which one is outside the caller's scope, and
+/// returns the customers whose events the caller may see, or `None` for all.
+///
+/// A sensor in scope may have events of an earlier customer, so the events
+/// have to be checked against the customers as well.
 ///
 /// # Errors
 ///
 /// Returns `Forbidden` for a sensor the caller may not read, also one that no
 /// node has, and an error if the scope cannot be read.
-fn check_sensors(ctx: &Context<'_>, store: &Store, sensors: &[String]) -> Result<()> {
+fn check_sensors(ctx: &Context<'_>, store: &Store, sensors: &[String]) -> Result<Option<Vec<u32>>> {
     let Some(customers) = users_customers(ctx)? else {
-        return Ok(());
+        return Ok(None);
     };
     let mut scope = HashSet::new();
-    for customer_id in customers {
+    for &customer_id in &customers {
         scope.extend(customer_sensor_names(store, customer_id)?);
         // The id of an endpoint is the sensor of the events about it.
         let endpoints = store
@@ -330,7 +360,7 @@ fn check_sensors(ctx: &Context<'_>, store: &Store, sensors: &[String]) -> Result
         );
     }
     if sensors.iter().all(|sensor| scope.contains(sensor)) {
-        Ok(())
+        Ok(Some(customers))
     } else {
         Err("Forbidden".into())
     }

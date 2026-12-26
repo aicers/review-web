@@ -372,9 +372,11 @@ fn put_tagged(schema: &TestSchema, time: Timestamp, sensor: &str, customer: u32)
         RawEventBody::Conn(conn),
         Detail::TorExitNode,
     );
-    let mut stamp = crate::graphql::event_test_support::stamp();
-    stamp.customer_id = customer;
-    schema.store().events().put(&event, &stamp).unwrap();
+    schema
+        .store()
+        .events()
+        .put_event_of(customer, &event)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -406,7 +408,7 @@ async fn channels_are_those_of_the_callers_customers() {
             ),
             (vec![CUSTOMER_A], format!("channels: [{of_b}]"), json!([])),
             (vec![CUSTOMER_A], "channels: [999]".to_string(), json!([])),
-            // Of the caller, though the sensor is not any more.
+            // Of the caller, but the only event of the sensor is not.
             (
                 vec![CUSTOMER_A],
                 format!("channels: [{moved_b}]"),
@@ -433,6 +435,41 @@ async fn channels_are_those_of_the_callers_customers() {
     ] {
         assert_eq!(sensors(&schema, admin, None, &filter).await, expected);
     }
+}
+
+/// A channel with a sensor that belongs to another customer now selects the
+/// events stored for the caller's customer, and none of the other one's.
+#[tokio::test]
+async fn a_channel_selects_by_the_stored_customer_after_a_sensor_moved() {
+    let schema = schema().await;
+    let moved = sensor_name(HOST_B);
+    put_tagged(&schema, at(0), &moved, CUSTOMER_A);
+    put_tagged(&schema, at(1), &moved, CUSTOMER_B);
+    put_tagged(&schema, at(2), &moved, CUSTOMER_B);
+    let members = [member(&moved, PORT, Some(100))];
+    let of_a = add_channel(&schema, CUSTOMER_A, "x", &members);
+    let of_b = add_channel(&schema, CUSTOMER_B, "x", &members);
+    let role = Role::SecurityMonitor;
+    for (customers, channel, count) in [
+        (vec![CUSTOMER_A], of_a, 1),
+        (vec![CUSTOMER_A], of_b, 0),
+        (vec![CUSTOMER_B], of_b, 2),
+        (vec![CUSTOMER_B], of_a, 0),
+        (vec![CUSTOMER_A, CUSTOMER_B], of_a, 3),
+    ] {
+        let filter = format!("channels: [{channel}]");
+        assert_eq!(
+            sensors(&schema, role, Some(customers.clone()), &filter).await,
+            json!(vec![&moved; count]),
+            "{customers:?} {filter}"
+        );
+    }
+    // The customers of the filter choose among the events of the channel.
+    let filter = format!("channels: [{of_a}], customers: [{CUSTOMER_B}]");
+    assert_eq!(
+        sensors(&schema, Role::SystemAdministrator, None, &filter).await,
+        json!([moved, moved])
+    );
 }
 
 #[tokio::test]
