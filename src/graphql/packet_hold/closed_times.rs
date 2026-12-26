@@ -21,6 +21,8 @@ pub(in crate::graphql) struct PacketClosedTimeQuery;
 impl PacketClosedTimeQuery {
     /// The times in which sensors that belong to the customer now belonged to
     /// another customer, whose packets this customer can't hold or extract.
+    /// This query covers packets only. For traffic records, statistics and
+    /// detections, use `customerSensorTimes`.
     ///
     /// The answer has one entry per sensor, in the order given, a sensor
     /// named twice once. An empty list gives an empty answer.

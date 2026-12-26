@@ -1791,6 +1791,30 @@ type CustomerNumbers {
 	withData: [ID!]!
 }
 
+"""
+A sensor a customer has or had, and the times whose records it may see.
+"""
+type CustomerSensorTimes {
+	"""
+	One of the customers asked for.
+	"""
+	customerId: ID!
+	"""
+	The sensor name, as events and records carry it.
+	"""
+	sensor: String!
+	"""
+	Whether the sensor belongs to the customer now.
+	"""
+	current: Boolean!
+	"""
+	The times whose records this customer may see, in order of time and
+	joined where they touch. The time before registration belongs only to
+	the customer that had the sensor first.
+	"""
+	periods: [SensorPeriod!]!
+}
+
 type DaiAccount {
 	accountId: ID!
 	aliasIds: [ID!]!
@@ -9478,8 +9502,10 @@ input EventListFilterInput {
 	Selects an event whose sensor is the sensor of one of the listed nodes.
 	An event without a sensor is selected only when it is a time series
 	detection whose policy still exists and names one of these sensors. An
-	empty list selects nothing. A caller limited to customers may list only
-	nodes that belong to one of them now; any other is refused.
+	empty list without `sensorNames` selects nothing. Together with
+	`sensorNames`, events of either choice are selected. A caller limited
+	to customers may list only nodes that belong to one of them now; any
+	other is refused.
 	
 	This is only a choice of sensors and does not tell whose events are
 	meant: a sensor that moved between customers has events of each, of
@@ -9487,6 +9513,20 @@ input EventListFilterInput {
 	may see, are selected.
 	"""
 	sensors: [ID!]
+	"""
+	The names of the sensors whose events to select.
+	
+	Together with `sensors`, selects events of either choice. An empty
+	list without `sensors` selects nothing. Events without a sensor are
+	selected through their time series policy, as with `sensors`.
+	
+	This is only a choice of sensors: `customers` and the caller's scope
+	still select by the customer stored with each event. A caller limited
+	to customers may name only sensors one of these customers has or had;
+	any other is refused. For an unlimited caller, an unknown name selects
+	nothing.
+	"""
+	sensorNames: [String!]
 	"""
 	Not supported: a detection event carries no operating system id to
 	compare with. A query that gives a value other than null, even an empty
@@ -15775,6 +15815,21 @@ type Query {
 	"""
 	customerSensorList(customerIds: [Int!], after: String, before: String, first: Int, last: Int): SensorConnection!
 	"""
+	The sensors each customer has or had, with the periods whose traffic
+	records, statistics and detections it may see. Packets are not covered;
+	use `packetClosedTimes` for their separate restrictions.
+	
+	One entry per customer and sensor, in the order of the customers given
+	and then by sensor name. A customer named twice counts once. An empty
+	list gives an empty answer. A customer outside the caller's scope
+	refuses the whole query. The answer never says who else had a sensor.
+	
+	The periods include time before registration only for the customer
+	that had the sensor first. If that customer's data was deleted, no
+	caller limited to customers can see that time.
+	"""
+	customerSensorTimes(customerIds: [ID!]!): [CustomerSensorTimes!]!
+	"""
 	A list of the endpoints at which `REview` reaches every installed Data
 	Store (Giganto) instance, sorted by `serverName`.
 	
@@ -15805,6 +15860,8 @@ type Query {
 	"""
 	The times in which sensors that belong to the customer now belonged to
 	another customer, whose packets this customer can't hold or extract.
+	This query covers packets only. For traffic records, statistics and
+	detections, use `customerSensorTimes`.
 	
 	The answer has one entry per sensor, in the order given, a sensor
 	named twice once. An empty list gives an empty answer.
@@ -17453,6 +17510,21 @@ type SensorEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+A period whose traffic records, statistics and detections a customer may
+see. Packets are not covered.
+"""
+type SensorPeriod {
+	"""
+	The start, included, or null for no limit.
+	"""
+	start: DateTime
+	"""
+	The end, excluded, or null if the period goes on.
+	"""
+	end: DateTime
 }
 
 """
