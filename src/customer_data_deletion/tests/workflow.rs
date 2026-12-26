@@ -512,13 +512,14 @@ async fn deletion_fails_while_another_customer_names_its_indicator() {
 async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
     const DAI_SENSOR: &str = "piglet.one.example";
     const DAI_IP: Ipv4Addr = Ipv4Addr::new(10, 1, 0, 1);
-    const STAGES: [Stage; 11] = [
+    const STAGES: [Stage; 12] = [
         Stage::Dai,
         Stage::TrafficFilters,
         Stage::CustomerNetworks,
         Stage::NetworkLists,
         Stage::Channels,
         Stage::Nodes,
+        Stage::EngineCounts,
         Stage::Events,
         Stage::SensorCustomers,
         Stage::ConfigHistory,
@@ -623,6 +624,9 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
             Stage::NetworkLists => Some("deleting network lists for customer 1"),
             Stage::Channels => Some("deleting channels for customer 1"),
             Stage::Events => Some("deleting detection events for customer 1"),
+            Stage::EngineCounts => {
+                Some("deleting engine truncation sums and exclusion reports for customer 1")
+            }
             Stage::SensorCustomers => Some("forgetting customer 1 in the sensor history"),
             Stage::ConfigHistory => Some("deleting configuration history for customer 1"),
             Stage::Unsupervised => Some("deleting Unsupervised Engine records for customer 1"),

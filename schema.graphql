@@ -15655,7 +15655,9 @@ type Query {
 	detection results. The two count different things and are never added
 	together, so an entry and day can have one count of each.
 	`SEMI_SUPERVISED` counts are only of entries in the customer's stored
-	exclusion list. A customer with no counts gets an empty list.
+	exclusion list, and belong to the customer stored with the report,
+	even if its node has since moved. `UNSUPERVISED` counts follow the
+	node's current customer. A customer with no counts gets an empty list.
 	"""
 	exclusionCounts(customerId: ID!): [ExclusionCount!]!
 	"""
@@ -15864,15 +15866,17 @@ type Query {
 	A configuration revision of the agent `agentKey` of node `nodeId`: the
 	completed engine configuration document an apply stored, and when.
 	
-	Node access is checked as `node(id)` checks it, before any history is
-	read: an unknown or removed node is refused with `no such node`, and a
-	node outside the caller's customers with `Forbidden`. The scope is the
-	node's current customer, so after a node moves to another customer,
-	that customer's users read the revisions applied before the move.
+	Access follows the customer stored with the revision: the node's
+	applied profile, or its draft if there was no applied profile, when
+	the revision was stored. It survives a move or removal of the node.
+	A caller limited to customers gets `Forbidden` for a revision stored
+	for another customer or without a customer.
 	
 	Returns null if the revision was never issued or its history was
-	removed by a customer data deletion. Whether the agent still exists, or
-	what kind it is now, is not checked.
+	removed by a customer data deletion. A caller limited to customers
+	gets null only if they can access the node now, otherwise `Forbidden`.
+	A caller without a limit gets null even for an unknown or removed node.
+	Whether the agent still exists, or what kind it is now, is not checked.
 	"""
 	configRevision(nodeId: ID!, agentKey: String!, revision: StringNumber!): ConfigRevision
 	"""
@@ -18349,6 +18353,12 @@ enum SignatureSourceVersionState {
 
 type SignatureStatusOverview {
 	reports: [SignatureEngineStatus!]!
+	"""
+	The counts stored for the caller's customers on this UTC date, added
+	up per model and rule or indicator, regardless of the nodes' current
+	customers. A caller without a customer limit gets all customers' sums;
+	a caller with an empty customer list gets none.
+	"""
 	truncationDailySums(date: String!): [SignatureTruncationDailySum!]!
 }
 

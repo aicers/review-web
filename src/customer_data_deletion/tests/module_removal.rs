@@ -1168,3 +1168,155 @@ async fn stage_2_leaves_siro_and_flared_rows_alone() {
     );
     assert_eq!(kept.agents, Vec::<Agent>::new());
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture checks ordering, moved nodes and repeated deletion.
+fn engine_counts_are_removed_after_nodes_by_their_stored_customer_and_only_once() {
+    use review_protocol::types::{
+        DetectionModel, EngineExclusionReport, ExcludedCount, IndicatorKind, SignatureStatusReport,
+        TruncatedCount, TruncationKey, TruncationOrigin,
+    };
+
+    let test_store = TestStore::new();
+    let own = put_hog_node(&test_store, 7, "own.example");
+    let moved = put_hog_node(&test_store, 7, "moved.example");
+    let other = put_hog_node(&test_store, 8, "other.example");
+    let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let day = jiff::civil::date(2023, 11, 14);
+    {
+        let store = read_store(&test_store.store).unwrap();
+        for customer in [7, 8] {
+            store
+                .network_lists_map()
+                .replace(
+                    customer,
+                    1,
+                    vec![NetworkListEntry {
+                        id: 5,
+                        name: "entry".to_string(),
+                        group: HostNetworkGroup::new(vec![], vec![], vec![]),
+                    }],
+                    vec![],
+                )
+                .unwrap();
+        }
+        for (instance, count) in [(&own, 7), (&moved, 11), (&other, 13)] {
+            store
+                .set_signature_status_report(
+                    instance,
+                    &SignatureStatusReport {
+                        loaded: vec![],
+                        truncated: vec![TruncatedCount {
+                            detection_model: DetectionModel::ThreatFeedMatch,
+                            key: TruncationKey::Indicator {
+                                list_id: "feed".into(),
+                                indicator_kind: IndicatorKind::Domain,
+                                indicator: "evil.example".into(),
+                            },
+                            origin: TruncationOrigin::Addr("10.0.0.1".parse().unwrap()),
+                            window_start: time.as_nanosecond().try_into().unwrap(),
+                            count,
+                        }],
+                        truncated_overflow: 0,
+                        os_gated_skipped: vec![],
+                        home_net_fallback: false,
+                        indicator_lists: vec![],
+                        applied_revision: None,
+                        first_seen_binary: None,
+                    },
+                    time,
+                )
+                .unwrap();
+            store
+                .set_engine_exclusion_report(
+                    instance,
+                    &EngineExclusionReport {
+                        counts: vec![ExcludedCount {
+                            entry: 5,
+                            day,
+                            count,
+                        }],
+                    },
+                )
+                .unwrap();
+        }
+        let (node, _, _) = store.node_map().get_by_id(moved.node_id).unwrap().unwrap();
+        let old = review_database::NodeUpdate::from(node.clone());
+        let mut new = review_database::NodeUpdate::from(node);
+        new.profile.as_mut().unwrap().customer_id = 8;
+        store.node_map().update(moved.node_id, &old, &new).unwrap();
+        assert_eq!(
+            store
+                .signature_truncation_daily(day, Some(&[7]))
+                .unwrap()
+                .first()
+                .unwrap()
+                .count,
+            18
+        );
+        assert_eq!(
+            store
+                .engine_exclusion_totals(7)
+                .unwrap()
+                .first()
+                .unwrap()
+                .count,
+            18
+        );
+    }
+    let other_counts = {
+        let store = read_store(&test_store.store).unwrap();
+        (
+            store.signature_truncation_daily(day, Some(&[8])).unwrap(),
+            store.engine_exclusion_totals(8).unwrap(),
+        )
+    };
+    let targets = collect_initial_plan(&test_store.store, 7)
+        .unwrap()
+        .unwrap()
+        .review_targets
+        .unwrap();
+    let own_id = own.node_id;
+    let worker_store = Arc::clone(&test_store.store);
+    let hook = HookGuard::install(
+        &test_store.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::EngineCounts {
+                assert!(
+                    read_store(&worker_store)
+                        .unwrap()
+                        .node_map()
+                        .get_by_id(own_id)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            Ok(())
+        }),
+    );
+    for _ in 0..2 {
+        delete_review_data(
+            &test_store.store,
+            &TimeSeriesGenerationPoliciesLock::default(),
+            &PacketHoldOperations::default(),
+            7,
+            &targets,
+        )
+        .unwrap();
+        let store = read_store(&test_store.store).unwrap();
+        assert_eq!(
+            store.signature_truncation_daily(day, Some(&[7])).unwrap(),
+            []
+        );
+        // Check the stored reports too: the exclusion list has already gone.
+        assert_eq!(store.remove_customer_engine_counts(7).unwrap(), (0, 0));
+        assert_eq!(
+            store.signature_truncation_daily(day, None).unwrap(),
+            other_counts.0
+        );
+        assert_eq!(store.engine_exclusion_totals(8).unwrap(), other_counts.1);
+        assert!(store.node_map().get_by_id(moved.node_id).unwrap().is_some());
+        assert!(store.node_map().get_by_id(other.node_id).unwrap().is_some());
+    }
+    drop(hook);
+}

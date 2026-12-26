@@ -182,6 +182,18 @@ pub(super) fn delete_review_data(
             &invalid_external_services,
         )?;
     }
+    // An engine registered by hand can report until its node is removed.
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::EngineCounts, customer_id).with_context(|| {
+        format!("deleting engine truncation sums and exclusion reports for customer {customer_id}")
+    })?;
+    store
+        .remove_customer_engine_counts(customer_id)
+        .with_context(|| {
+            format!(
+                "deleting engine truncation sums and exclusion reports for customer {customer_id}"
+            )
+        })?;
     // An engine registered by hand keeps running, and `REview` stores its
     // events until its node is removed, so they are deleted only now.
     #[cfg(test)]
