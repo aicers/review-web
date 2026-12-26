@@ -300,6 +300,7 @@ struct SubQueryOneB(
     node::NodeStatusQuery,
     packet_hold::PacketClosedTimeQuery,
     packet_hold::PacketHoldQuery,
+    packet_hold::PacketStorageStatusQuery,
     qualifier::QualifierQuery,
     outlier::OutlierQuery,
 );

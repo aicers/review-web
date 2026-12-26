@@ -5,14 +5,17 @@ use std::{collections::HashSet, ops::Range};
 use async_graphql::{Context, Object, Result, SimpleObject, types::ID};
 use review_database::{SensorCustomerParts, Store};
 
-use super::{PacketTimeRange, check_sensors, from_nanos, sensor_parts, time_ranges};
+use super::{
+    PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER, PacketTimeRange, check_sensors, from_nanos, sensor_parts,
+    time_ranges,
+};
 use crate::graphql::{
     Role, RoleGuard, customer_access::check_customer_membership,
     customer_network::parse_customer_id, timestamp::Timestamp,
 };
 
 /// All time a history of customers can tell of, in nanoseconds since 1970.
-const ALL_TIME: Range<i64> = i64::MIN..i64::MAX;
+pub(super) const ALL_TIME: Range<i64> = i64::MIN..i64::MAX;
 
 #[derive(Default)]
 pub(in crate::graphql) struct PacketClosedTimeQuery;
@@ -52,7 +55,12 @@ impl PacketClosedTimeQuery {
         check_customer_membership(ctx, &customer_id)?;
         let customer_id = parse_customer_id(&customer_id)?;
         let store = crate::graphql::get_store(ctx)?;
-        check_sensors(&store, customer_id, &sensors)?;
+        check_sensors(
+            &store,
+            customer_id,
+            &sensors,
+            PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER,
+        )?;
 
         let now = review_database::timestamp::to_i64_nanos(jiff::Timestamp::now())
             .map_err(|_| "the current time is outside the supported range")?;
@@ -99,7 +107,7 @@ fn closed_times(
 
 /// Returns the ranges of `range` from the registration on that are not in the
 /// parts of `owned`, which are those of `range`.
-fn closed(owned: &SensorCustomerParts, range: &Range<i64>) -> Vec<Range<i64>> {
+pub(super) fn closed(owned: &SensorCustomerParts, range: &Range<i64>) -> Vec<Range<i64>> {
     let mut start = owned
         .registered_since
         .map_or(range.start, |since| since.max(range.start));

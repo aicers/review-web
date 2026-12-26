@@ -21,7 +21,10 @@ use review_database::{
     PortOwner, RunId, SentaEndpointDeletionState, SentaEndpointError,
 };
 pub use review_protocol::types::ResourceUsage;
-use review_protocol::types::node::{BootstrapMaterial, DeliveryMode, FailurePolicy, PackageState};
+use review_protocol::types::{
+    PacketStorageStatus,
+    node::{BootstrapMaterial, DeliveryMode, FailurePolicy, PackageState},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -1438,6 +1441,32 @@ pub trait AgentManager: Send + Sync {
     async fn packet_storage_rules_changed(&self, _sensors: &[String]) -> Result<(), anyhow::Error> {
         Err(anyhow!("Not supported"))
     }
+
+    /// Asks one sensor for the state of its packet store: which times it
+    /// stored and still has, how full its disk is, how much is held, and which
+    /// extractions are unfinished.
+    ///
+    /// `sensor` is the sensor name that events carry, such as
+    /// `piglet.sensor.example.com`. The implementation returns the status as
+    /// the sensor sent it. It can tell of packets, holds and extractions of a
+    /// customer the sensor belonged to earlier; the caller leaves those out
+    /// before it shows the status to anyone.
+    ///
+    /// The caller waits 10 seconds for the answer, then drops the returned
+    /// future and takes the answer for [`PacketStorageFailure::NoAnswer`]. It
+    /// asks several sensors at the same time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`PacketStorageFailure`] that tells why there is no status.
+    /// The default implementation always returns
+    /// [`PacketStorageFailure::Unsupported`].
+    async fn packet_storage_status(
+        &self,
+        _sensor: &str,
+    ) -> Result<PacketStorageStatus, PacketStorageFailure> {
+        Err(PacketStorageFailure::Unsupported)
+    }
 }
 
 /// A range of time of the packets a sensor stores.
@@ -1492,6 +1521,24 @@ pub enum PacketHoldFailure {
     /// Anything else, such as a connection lost after the request was sent.
     /// The sensor may have taken the hold. The text is shown to the user who
     /// makes the hold.
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+/// Why a sensor's packet storage status could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum PacketStorageFailure {
+    /// The sensor is not connected, so nothing was sent to it.
+    #[error("the sensor is not connected")]
+    NotConnected,
+    /// The sensor was asked and did not answer in time.
+    #[error("the sensor did not answer")]
+    NoAnswer,
+    /// The sensor or the manager does not support the request.
+    #[error("the packet storage status is not supported")]
+    Unsupported,
+    /// Anything else, such as a connection lost after the request was sent.
+    /// The text is shown to the user who asks for the status.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }

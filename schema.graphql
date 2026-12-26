@@ -14935,6 +14935,81 @@ input PacketAttrInput {
 }
 
 """
+What a sensor stored of a channel that had a storage rule.
+"""
+type PacketChannelCoverage {
+	"""
+	The device name of the sensor's input port, such as `0000:3b:00.0`.
+	"""
+	inputPort: String!
+	"""
+	The outermost VLAN ID that the sensor reads as a channel tag, or null
+	for a channel without one.
+	"""
+	channelVlan: Int
+	"""
+	What was stored of the channel.
+	"""
+	coverage: PacketCoverage!
+}
+
+"""
+Which frames of a channel a sensor stored.
+"""
+enum PacketCoverage {
+	"""
+	Every frame was stored.
+	"""
+	ALL
+	"""
+	Only the packets the sensor parsed were stored.
+	"""
+	PARSED_ONLY
+	"""
+	Nothing was stored. This does not count as time whose packets are still
+	there.
+	"""
+	NONE
+}
+
+"""
+What a sensor is doing for an unfinished extraction.
+"""
+enum PacketExtractionState {
+	"""
+	The extraction has not started yet. It waits for another one or for
+	free disk space.
+	"""
+	QUEUED
+	"""
+	The sensor is searching its stored packets.
+	"""
+	SCANNING
+	"""
+	The file is complete and waits to be uploaded.
+	"""
+	FILE_READY
+	"""
+	The sensor is uploading the file.
+	"""
+	UPLOADING
+}
+
+"""
+An unfinished extraction of stored packets into a file on the sensor.
+"""
+type PacketExtractionSummary {
+	"""
+	The ID of the extraction on this sensor, a UUID.
+	"""
+	id: ID!
+	"""
+	What the sensor is doing for it.
+	"""
+	state: PacketExtractionState!
+}
+
+"""
 A mark on a time range whose packets the listed sensors must not delete.
 
 A sensor deletes its oldest packets when its disk fills up. It keeps those
@@ -15020,6 +15095,127 @@ type PacketHoldSensor {
 	stopped is missing too.
 	"""
 	remaining: [PacketTimeRange!]!
+}
+
+"""
+Why the packet storage status of a sensor could not be read.
+"""
+type PacketStorageFailure {
+	"""
+	The kind of failure.
+	"""
+	reason: PacketStorageFailureReason!
+	"""
+	The text of the failure if `reason` is `ERROR`, and null otherwise.
+	"""
+	message: String
+}
+
+"""
+The kinds of failure to read the packet storage status of a sensor.
+"""
+enum PacketStorageFailureReason {
+	"""
+	The sensor is not connected.
+	"""
+	NOT_CONNECTED
+	"""
+	The sensor did not answer within 10 seconds.
+	"""
+	NO_ANSWER
+	"""
+	The sensor or the manager does not support the request.
+	"""
+	UNSUPPORTED
+	"""
+	Anything else. `message` has the text.
+	"""
+	ERROR
+}
+
+"""
+A range of time and what a sensor stored and still has of it.
+
+Neither time with `stopped` nor a coverage of `NONE` counts as time whose
+packets are still there.
+"""
+type PacketStorageSegment {
+	"""
+	The start, which is in the segment.
+	"""
+	start: DateTime!
+	"""
+	The end, which is not in the segment.
+	"""
+	end: DateTime!
+	"""
+	Whether the sensor was not running, so that nothing was stored.
+	`coverage` is then null and `channels` is empty. This does not count as
+	time whose packets are still there.
+	"""
+	stopped: Boolean!
+	"""
+	What was stored of every channel that is not in `channels`, or null if
+	the sensor was stopped.
+	"""
+	coverage: PacketCoverage
+	"""
+	What was stored of each channel that had a storage rule.
+	"""
+	channels: [PacketChannelCoverage!]!
+}
+
+"""
+What a sensor still has of the packets it stored, cut to the time in which
+it belonged to the customer.
+"""
+type PacketStorageStatus {
+	"""
+	What the sensor stored and still has, in segments in order of time that
+	do not overlap.
+	
+	Time that no segment covers is time whose packets were deleted or never
+	stored. Time in which the sensor did not belong to the customer, or was
+	not registered yet, is left out too: a segment that spans a move is cut
+	at the move and keeps its other values.
+	"""
+	availability: [PacketStorageSegment!]!
+	"""
+	The total bytes of the file system that holds the packets.
+	"""
+	diskTotalBytes: StringNumber!
+	"""
+	The used bytes of the file system that holds the packets, whatever uses
+	them.
+	"""
+	diskUsedBytes: StringNumber!
+	"""
+	All bytes the sensor holds, those of unlisted holds and of holds of
+	other customers included.
+	"""
+	heldBytes: StringNumber!
+	"""
+	The most bytes the sensor holds.
+	"""
+	holdLimitBytes: StringNumber!
+	"""
+	The holds that the sensor still has although the list it was last sent
+	lacks them, as after a database was restored from a backup.
+	
+	A hold whose range is not entirely in time in which the sensor belonged
+	to the customer is left out.
+	"""
+	unlistedHolds: [UnlistedPacketHold!]!
+	"""
+	The extractions that are unfinished.
+	
+	Empty if the sensor belonged to another customer at any time in the
+	last 24 hours, because an extraction, which ends after at most 24
+	hours, can be that customer's until then. The customer's own are not
+	listed in that time either. Time before the registration of the sensor
+	does not count as that of another customer here.
+	"""
+	extractions: [PacketExtractionSummary!]!
 }
 
 """
@@ -15888,6 +16084,47 @@ type Query {
 	scope.
 	"""
 	packetHolds(customerId: ID!): [PacketHold!]!
+	"""
+	The packet storage status of sensors of the customer: which times each
+	stored and still has, how full its disk is, how much is held, and which
+	extractions are unfinished.
+	
+	`sensors` are the sensor names that events carry, such as
+	`piglet.sensor.example.com`. A sensor of every role is accepted,
+	because one that no longer stores packets may still have some. The
+	answer has one entry per sensor, in the order given. A sensor named
+	twice is asked and returned once, and an empty list gives an empty
+	answer.
+	
+	All sensors are asked at the same time, each with 10 seconds to answer.
+	One that fails has the reason in its entry and does not affect the
+	entries of the others. Nothing is stored.
+	
+	A sensor can have packets, holds and extractions of a customer it
+	belonged to earlier. Only what is of the time in which it belonged to
+	this customer is returned, as the fields describe, and nothing in the
+	answer tells that something was left out. `packetClosedTimes` tells
+	which time is that of other customers. The disk sizes and held bytes
+	count everything on the disk.
+	
+	A caller scoped to customers gets `Forbidden` for a customer that is
+	not in scope, and for a sensor whose host is not one of a customer in
+	scope, whether or not there is such a sensor. Other refusals have one of
+	these error codes in `extensions.code`:
+	
+	- `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
+	of the customer: one that a node whose applied profile belongs to the
+	customer gives to its events. This holds for every caller, and the
+	answer does not tell whether the sensor exists elsewhere. The
+	`sensor` extension holds it.
+	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
+	unfinished, also while it is stopped.
+	
+	Every refusal is of the whole query, and no sensor is asked. If a sensor
+	left the customer, or a deletion started, while the sensors were asked,
+	the query is refused with the same codes afterwards.
+	"""
+	packetStorageStatuses(customerId: ID!, sensors: [String!]!): [SensorPacketStorage!]!
 	"""
 	A list of qualifiers.
 	"""
@@ -17510,6 +17747,26 @@ type SensorEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+The packet storage status of one sensor, or why there is none. Exactly one
+of `status` and `failure` is set.
+"""
+type SensorPacketStorage {
+	"""
+	The sensor name that events carry, such as
+	`piglet.sensor.example.com`.
+	"""
+	sensor: String!
+	"""
+	What the sensor answered, or null if it failed.
+	"""
+	status: PacketStorageStatus
+	"""
+	Why there is no status, or null if there is one.
+	"""
+	failure: PacketStorageFailure
 }
 
 """
@@ -20366,6 +20623,35 @@ The id is absent from the target's catalog. Refresh the template list.
 type UnknownConfigTemplate {
 	target: String!
 	configTemplate: String!
+}
+
+"""
+A hold that a sensor still has although the list it was last sent lacks it.
+
+The sensor releases it after some more time in which it is connected. To
+keep the packets, add a hold for the range.
+"""
+type UnlistedPacketHold {
+	"""
+	The ID of the hold, a UUID.
+	"""
+	id: ID!
+	"""
+	The start of the time range, which is in the range.
+	"""
+	start: DateTime!
+	"""
+	The end of the time range, which is not in the range.
+	"""
+	end: DateTime!
+	"""
+	After how many more seconds the sensor releases the hold. Only time in
+	which the sensor is connected counts.
+	
+	A sensor that sends more seconds than an `Int` can have gets no status,
+	but a failure with the reason `ERROR`.
+	"""
+	releasedAfterSeconds: Int!
 }
 
 enum UnstructuredClusteringAlgorithm {
