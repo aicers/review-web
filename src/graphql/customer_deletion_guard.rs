@@ -11,12 +11,15 @@
 //! that node's data deleted. A channel or packet hold written after the
 //! deletion removed those of the customer would outlive the customer's data.
 //!
-//! These checks read before the resolver's write. The store also guards sensor
-//! ownership changes transactionally against deletion-job creation. A write of
-//! packet holds keeps a deletion from starting between its check and write,
-//! with `PacketHoldOperations::block_deletion_start`. The deletion's own stages
-//! write through the store and the deployer, never through these resolvers, so
-//! they are never refused.
+//! The packet storage status of the customer's sensors is refused in the same
+//! way, although it is only read: it would show what is being deleted.
+//!
+//! The checks of writes read before the resolver's write. The store also guards
+//! sensor ownership changes transactionally against deletion-job creation. A
+//! write of packet holds keeps a deletion from starting between its check and
+//! write, with `PacketHoldOperations::block_deletion_start`. The deletion's own
+//! stages write through the store and the deployer, never through these
+//! resolvers, so they are never refused.
 //!
 //! A deletion in turn is refused while a Data Store on one of the customer's
 //! nodes, which the deletion removes with the node, is used by another
@@ -97,15 +100,40 @@ pub(super) fn check_customers(
     customer_ids: impl IntoIterator<Item = u32>,
 ) -> Result<()> {
     for customer_id in customer_ids {
-        if customer_deletion_in_progress(store, customer_id)
-            .map_err(|e| store_failure("cannot check for a customer data deletion", &e))?
-        {
-            return Err(in_progress(format!(
-                "the data of customer {customer_id} is being deleted; its nodes, services, \
-                 channels, packet holds, time series generation policies, models and training \
-                 definitions cannot change until the deletion completes"
-            )));
-        }
+        check_customer(
+            store,
+            customer_id,
+            "its nodes, services, channels, packet holds, time series generation policies, models \
+             and training definitions cannot change until the deletion completes",
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuses to read `what` of customer `customer_id` while the customer has an
+/// unfinished deletion.
+///
+/// # Errors
+///
+/// Returns `CUSTOMER_DELETION_IN_PROGRESS` if it has one, and an error if the
+/// job cannot be read.
+pub(super) fn check_customer_read(store: &Store, customer_id: u32, what: &str) -> Result<()> {
+    check_customer(
+        store,
+        customer_id,
+        &format!("{what} cannot be read until the deletion completes"),
+    )
+}
+
+/// Refuses with `consequence` if customer `customer_id` has an unfinished
+/// deletion.
+fn check_customer(store: &Store, customer_id: u32, consequence: &str) -> Result<()> {
+    if customer_deletion_in_progress(store, customer_id)
+        .map_err(|e| store_failure("cannot check for a customer data deletion", &e))?
+    {
+        return Err(in_progress(format!(
+            "the data of customer {customer_id} is being deleted; {consequence}"
+        )));
     }
     Ok(())
 }

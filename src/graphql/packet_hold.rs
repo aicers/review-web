@@ -40,9 +40,11 @@ use crate::maintenance::MutationAdmission;
 
 mod closed_times;
 mod operations;
+mod storage_status;
 
 pub(super) use closed_times::{PacketClosedTimeQuery, UnreadableTime, unreadable_times};
 pub(crate) use operations::PacketHoldOperations;
+pub(super) use storage_status::PacketStorageStatusQuery;
 
 const PACKET_HOLD_SENSORS_EMPTY: &str = "PACKET_HOLD_SENSORS_EMPTY";
 const PACKET_HOLD_SENSOR_DUPLICATED: &str = "PACKET_HOLD_SENSOR_DUPLICATED";
@@ -494,7 +496,12 @@ impl HoldChange {
         let customer_id = addition.customer_id;
         let store = self.store();
         customer_deletion_guard::check_customers(&store, [customer_id])?;
-        check_sensors(&store, customer_id, &addition.hold.sensors)?;
+        check_sensors(
+            &store,
+            customer_id,
+            &addition.hold.sensors,
+            PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER,
+        )?;
         for sensor in &addition.hold.sensors {
             let owned = sensor_parts(&store, customer_id, sensor, addition.range.clone())?;
             if owned.parts != [addition.range.clone()] {
@@ -597,9 +604,14 @@ fn may_hold(failure: &PacketHoldFailure) -> bool {
 ///
 /// # Errors
 ///
-/// Returns `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER` for that sensor, and an error
-/// if the nodes cannot be read.
-fn check_sensors(store: &Store, customer_id: u32, sensors: &[String]) -> Result<()> {
+/// Returns an error with `code` for that sensor, and one without if the nodes
+/// cannot be read.
+fn check_sensors(
+    store: &Store,
+    customer_id: u32,
+    sensors: &[String],
+    code: &'static str,
+) -> Result<()> {
     if sensors.is_empty() {
         return Ok(());
     }
@@ -607,7 +619,7 @@ fn check_sensors(store: &Store, customer_id: u32, sensors: &[String]) -> Result<
     match sensors.iter().find(|sensor| !names.contains(*sensor)) {
         Some(sensor) => Err(sensor_error(
             format!("{sensor:?} is not a sensor name of customer {customer_id}"),
-            PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER,
+            code,
             sensor,
         )),
         None => Ok(()),

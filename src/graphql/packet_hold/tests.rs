@@ -12,12 +12,16 @@ use async_graphql::Response;
 use review_database::{
     Agent, AgentKind, AgentStatus, Lifecycle, Node, NodeProfile, NodeUpdate, Store,
 };
+use review_protocol::types::PacketStorageStatus;
 use serde_json::{Value, json};
 use tokio::{sync::Semaphore, time::Instant};
 use uuid::Uuid;
 
+use self::storage_status::StatusAnswer;
 use super::ANSWER_TIMEOUT;
-use crate::backend::{AcceptedPacketHold, PacketHoldFailure, PacketTimeRange};
+use crate::backend::{
+    AcceptedPacketHold, PacketHoldFailure, PacketStorageFailure, PacketTimeRange,
+};
 use crate::graphql::{
     MockAgentManager, Role, SharedAgentManager, TestSchema,
     customer_deletion_guard::test_support::{
@@ -27,6 +31,7 @@ use crate::graphql::{
 };
 
 mod closed_times;
+mod storage_status;
 
 /// The sensors of customer 1.
 const A: &str = "piglet.a.example.com";
@@ -56,6 +61,7 @@ enum Answer {
 enum Call {
     Hold(String, Uuid, PacketTimeRange),
     Release(String, Uuid),
+    Status(String),
     /// The sensors, and how many holds each customer had then.
     Changed(Vec<String>, [usize; 2]),
 }
@@ -76,6 +82,10 @@ struct Manager {
     fails_to_send: AtomicBool,
     /// Whether it never returns when it is told of a change.
     hangs_on_change: AtomicBool,
+    /// How the sensors answer when they are asked for their status.
+    statuses: Mutex<HashMap<String, StatusAnswer>>,
+    /// Runs as a sensor is asked for its status.
+    on_status: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     calls: Mutex<Vec<Call>>,
 }
 
@@ -108,7 +118,7 @@ impl Manager {
                     released.push(sensor);
                     ids.insert(id);
                 }
-                Call::Changed(..) => panic!("{call:?}"),
+                Call::Status(_) | Call::Changed(..) => panic!("{call:?}"),
             }
         }
         assert!(ids.len() <= 1, "{ids:?}");
@@ -181,6 +191,22 @@ impl_test_agent_manager! { Manager {
             anyhow::bail!("cannot start sending");
         }
         Ok(())
+    }
+
+    async fn packet_storage_status(
+        &self,
+        sensor: &str,
+    ) -> Result<PacketStorageStatus, PacketStorageFailure> {
+        self.record(Call::Status(sensor.to_string()));
+        if let Some(hook) = self.on_status.lock().unwrap().take() {
+            hook();
+        }
+        let answer = self.statuses.lock().unwrap().get(sensor).cloned();
+        match answer.expect("a sensor that is asked has an answer") {
+            StatusAnswer::Status(status) => Ok(status),
+            StatusAnswer::Fail(failure) => Err(failure()),
+            StatusAnswer::Silent => std::future::pending().await,
+        }
     }
 } }
 
@@ -344,6 +370,17 @@ fn put_unreadable_hold(data_dir: &Path, id: Uuid) {
     let holds = db.cf_handle("packet_holds").unwrap();
     let key = [&1_u32.to_be_bytes()[..], id.as_bytes()].concat();
     db.put_cf(holds, key, [0xff]).unwrap();
+}
+
+/// Gives `sensor` the history `entries`: from each time on, in nanoseconds
+/// since 1970, it belonged to the customer, or to nobody who may be named.
+fn put_history(data_dir: &Path, sensor: &str, entries: &[(i64, Option<u32>)]) {
+    use bincode::Options;
+
+    let db = open_tables(data_dir);
+    let history = db.cf_handle("sensor_customers").unwrap();
+    let row = bincode::DefaultOptions::new().serialize(entries).unwrap();
+    db.put_cf(history, sensor, row).unwrap();
 }
 
 /// Opens the tables of a store that is closed.
@@ -1186,6 +1223,7 @@ async fn changes_of_one_customer_run_one_at_a_time_and_do_not_hold_up_another() 
         .map(|call| match call {
             Call::Hold(sensor, ..) | Call::Release(sensor, _) => sensor,
             Call::Changed(sensors, _) => sensors.concat(),
+            Call::Status(_) => panic!("{call:?}"),
         })
         .collect();
     assert_eq!(sensors, [A, C, C, C, C]);
