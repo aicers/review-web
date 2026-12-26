@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use super::*;
 use crate::graphql::event_test_support::{dns_body, raw_event, subject_event};
 
-fn at(second: i64) -> Timestamp {
+pub(super) fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_700_000_000 + second).expect("a test time")
 }
 
 /// Returns a body with every field at its zero value.
-fn zero_body<T: serde::de::DeserializeOwned>() -> T {
+pub(super) fn zero_body<T: serde::de::DeserializeOwned>() -> T {
     bincode::deserialize(&[0; 1024]).expect("a body decodable from zero bytes")
 }
 
@@ -124,14 +124,15 @@ pub(super) fn queries(filter: &str) -> Vec<(&'static str, String)> {
     queries
 }
 
-/// Returns `filter` with a time range over every seeded event.
+/// Returns `filter` with a time range over every seeded event, the six
+/// seconds from `at(0)`.
 fn ranged(filter: &str) -> String {
     format!(r#"start: "{}", end: "{}", {filter}"#, at(0), at(6))
 }
 
 /// Returns what every query answers with `filter`, its counts sorted, since
 /// equal counts come in no fixed order.
-async fn answers(schema: &TestSchema, filter: &str) -> Vec<(&'static str, Value)> {
+pub(super) async fn answers(schema: &TestSchema, filter: &str) -> Vec<(&'static str, Value)> {
     let mut answers = Vec::new();
     for (name, query) in queries(&ranged(filter)) {
         let res = schema.execute_as_system_admin(&query).await;

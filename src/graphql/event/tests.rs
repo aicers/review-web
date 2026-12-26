@@ -92,6 +92,28 @@ async fn corrupted_event_store() -> (TestSchema, Vec<i128>, i128, i128) {
     (schema, keys, last_good, first_bad)
 }
 
+/// A schema whose only event record, five seconds before 1970, cannot be
+/// decoded.
+async fn undecodable_event_store() -> TestSchema {
+    const STATES_DIRECTORY: &str = "states.db";
+
+    let db_dir = tempfile::tempdir().unwrap();
+    {
+        // The events table is review-database's default column family. Close
+        // the raw database before Store opens it.
+        let mut options = rocksdb::Options::default();
+        options.create_if_missing(true);
+        let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open(
+            &options,
+            db_dir.path().join(STATES_DIRECTORY),
+        )
+        .unwrap();
+        db.put((-5_000_000_000_i128 << 64).to_be_bytes(), [0xff])
+            .unwrap();
+    }
+    TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), db_dir).await
+}
+
 #[tokio::test]
 async fn corrupted_event_store_returns_field_errors() {
     let (schema, keys, last_good, first_bad) = corrupted_event_store().await;
@@ -104,6 +126,11 @@ async fn corrupted_event_store_returns_field_errors() {
         ("eventCountsByDetectionModel(filter: {}, first: 10) { counts }".to_string(), serde_json::Value::Null, vec!["eventCountsByDetectionModel"]),
         ("eventCountsByNetwork(filter: {}, first: 10) { counts }".to_string(), serde_json::Value::Null, vec!["eventCountsByNetwork"]),
         (r#"eventFrequencySeries(filter: {start: "1970-01-01T00:00:00Z", end: "1970-01-01T05:33:20Z"}, slotSize: 20000)"#.to_string(), serde_json::Value::Null, vec!["eventFrequencySeries"]),
+        // No customer has the channel, so it is looked for through the events.
+        ("eventList(filter: {channels: [1]}) { totalCount }".to_string(), serde_json::Value::Null, vec!["eventList"]),
+        (r#"detectionSessionKeys(start: "1970-01-01T00:00:00Z", end: "1970-01-01T05:33:20Z", sensors: ["sensor1"]) { arrivedUntil }"#.to_string(), serde_json::Value::Null, vec!["detectionSessionKeys"]),
+        // The period holds no damaged record, but the arrivals to leave out do.
+        (r#"detectionSessionKeys(start: "1970-01-01T00:00:00Z", end: "1970-01-01T00:00:01Z", sensors: ["sensor1"], arrivedUntil: "1970-01-01T00:00:00Z") { arrivedUntil }"#.to_string(), serde_json::Value::Null, vec!["detectionSessionKeys"]),
     ];
     for (query, data, path) in cases {
         let response = schema
@@ -5878,6 +5905,9 @@ mod detection_event {
 mod stored_customer;
 mod text_conditions;
 
+mod session;
+mod traffic_conditions;
+
 /// The conditions of `EventListFilterInput`.
 mod filter_conditions {
     use std::collections::BTreeSet;
@@ -7321,24 +7351,7 @@ mod arrival {
 
     #[tokio::test]
     async fn an_undecodable_record_is_not_the_oldest() {
-        const STATES_DIRECTORY: &str = "states.db";
-
-        let db_dir = tempfile::tempdir().unwrap();
-        {
-            // Write an undecodable record, before 1970 so that it comes
-            // first, into the events table, review-database's default column
-            // family. Close the raw database before Store opens it.
-            let mut options = rocksdb::Options::default();
-            options.create_if_missing(true);
-            let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open(
-                &options,
-                db_dir.path().join(STATES_DIRECTORY),
-            )
-            .unwrap();
-            db.put((-5_i128 << 64).to_be_bytes(), [0xff]).unwrap();
-        }
-        let schema =
-            TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), db_dir).await;
+        let schema = undecodable_event_store().await;
         assert_eq!(oldest(&schema).await, Value::Null);
 
         put(&schema, at(1), HOST_A);

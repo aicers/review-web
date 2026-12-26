@@ -8423,6 +8423,59 @@ type DetectionOrigin {
 }
 
 """
+A session that has detections: a combination of sensor, input port,
+`channelVlan` and Community ID.
+"""
+type DetectionSessionKey {
+	"""
+	The sensor name, as in the `sensor` of the detections.
+	"""
+	sensor: String!
+	"""
+	The input port of the sensor, as in the raw events. Empty for records
+	that have no input port.
+	"""
+	inputPort: String!
+	"""
+	The VLAN tag that marks the channel, as in the raw events. Null means
+	no channel tag; it does not mean "any tag".
+	"""
+	channelVlan: Int
+	"""
+	The Community ID of the raw events for the seed that was given.
+	"""
+	communityId: String!
+	"""
+	The time of each detection of the session, in ascending order. Two
+	detections with the same time, such as two about one raw event, give
+	that time twice, so the length is the number of detections.
+	"""
+	times: [DateTime!]!
+}
+
+"""
+The sessions that have detections, and the arrival time up to which
+detections were considered.
+"""
+type DetectionSessionKeys {
+	"""
+	The sessions, each once, in the order of their sensor, input port,
+	`channelVlan` and Community ID.
+	"""
+	keys: [DetectionSessionKey!]!
+	"""
+	The arrival time up to which detections were considered: the
+	`arrivedUntil` that was given, or else the arrival time of the latest
+	event when the query ran.
+	
+	Pass it back unchanged, to the nanosecond, to get the same list again.
+	It is set also when no event has arrived yet; passing that value back
+	gives an empty list, whatever arrived since.
+	"""
+	arrivedUntil: DateTime!
+}
+
+"""
 The status of one source of a detector.
 """
 type DetectorSourceStatus {
@@ -9613,6 +9666,62 @@ input EventListFilterInput {
 	The inclusive upper bound on an event's score.
 	"""
 	scoreMax: Float
+	"""
+	Selects an event about a single raw event when its destination port is
+	in one of the listed ranges: the responder port of a network or
+	Netflow body, or the destination port of a `NetworkConnectBody`. An
+	event without one is never selected: one about ICMP or ARP, about
+	any other host event, or about a subject, such as a port scan, even if
+	its detail holds a port. Null is no condition, and an empty list
+	selects nothing. A range whose start is after its end is refused.
+	"""
+	destinationPorts: [PortRangeInput!]
+	"""
+	Selects an event about a single raw event when its transport protocol
+	number, such as 6 for TCP, is listed: that of a network or Netflow
+	body, or 6 or 17 for a `NetworkConnectBody` whose protocol is `tcp` or
+	`udp`. An event without one is never selected: one about ARP, about any
+	other host event, or about a subject, such as a port scan, even if its
+	detail holds a protocol. Null is no condition, and an empty list
+	selects nothing. The numbers are from 0 to 255.
+	"""
+	protocols: [Int!]
+	"""
+	Selects an event about a single raw event when the VLAN ID of its
+	original network, the `vlan` of a network body, is listed. The VLAN tag
+	that marks a channel, `channelVlan`, is not compared. An event without
+	a VLAN ID is never selected, not even by 0, and neither is one about a
+	Netflow or host event or about a subject, such as a port scan. Null is
+	no condition, and an empty list selects nothing. The numbers are from 0
+	to 65535.
+	"""
+	vlans: [Int!]
+	"""
+	Selects an event when its sensor, input port and `channelVlan` equal
+	those of a member of one of the listed channels, given by their IDs.
+	The input port and `channelVlan` are those of the raw event's body or,
+	for an event about a subject, such as a port scan, those of its own
+	`origin`; one whose `origin` is null is never selected, and neither is
+	an event about a Netflow or host event. A member without a
+	`channelVlan` selects only events without a channel tag.
+	
+	The channels are read when the query runs, so the current members of an
+	edited channel also select events stored before the edit. They are
+	looked for among the channels of each customer in the caller's scope,
+	or of every customer for a System Administrator. An ID that is not
+	found there, or whose channel has no members, adds nothing and is not
+	an error, so a channel of another customer cannot be told from a
+	removed one. A channel never lets a caller see events of customers
+	outside its scope, whichever sensors it names.
+	
+	For a System Administrator, a channel is not found if its customer has
+	no node, no networks, no network lists and no event in the time range
+	of the filter.
+	
+	Null is no condition, and an empty list selects nothing. An ID that is
+	not a number is refused.
+	"""
+	channels: [ID!]
 }
 
 """
@@ -15358,6 +15467,20 @@ type PortAllocationConflict {
 	holder: BindAddrHolder!
 }
 
+"""
+A range of port numbers, both ends included.
+"""
+input PortRangeInput {
+	"""
+	The first port, from 0 to 65535 and not after `end`.
+	"""
+	start: Int!
+	"""
+	The last port, from 0 to 65535.
+	"""
+	end: Int!
+}
+
 type PortScanDetail {
 	respPorts: [Int!]!
 	proto: Int!
@@ -15711,6 +15834,109 @@ type Query {
 	is an error.
 	"""
 	detectionEventsByRawEventKeys(keys: [RawEventKeyInput!]!): [[DetectionEvent!]!]!
+	"""
+	Returns the sessions that have detections with a time on or after
+	`start` and before `end`, on the listed sensors.
+	
+	A session is a combination of sensor, input port, `channelVlan` and
+	Community ID, and has one entry. Only detections about a single raw
+	event whose body has a Community ID are considered. This leaves out
+	detections about a subject, such as a port scan, and those about `Arp`,
+	Netflow and host events. The input port and `channelVlan` are those of
+	the raw event's body.
+	
+	To get the same list again, for example for every page of a list of
+	network records, call without `arrivedUntil` first and pass the
+	`arrivedUntil` of the answer to every later call. The later calls leave
+	out what arrived in between, so the list is the same except for events
+	that have since been removed.
+	
+	The query fails with the `extensions.code` `TOO_MANY_DETECTIONS`, and
+	returns no partial list, if there are more than 10,000 entries or more
+	than 50,000 times over all entries. Events that arrived after
+	`arrivedUntil` do not count. Both limits may change.
+	
+	A caller scoped to customers gets the error `Forbidden` if any listed
+	sensor is outside its scope, also one that no node has any more. Of the
+	sensors in its scope, only the detections whose `customerId` is one of
+	its customers are considered: those from before a sensor came from
+	another customer are left out, and do not count towards the limits. A
+	System Administrator may name any sensor, and gets the detections of
+	every customer.
+	"""
+	detectionSessionKeys(
+		"""
+		The earliest detection time, inclusive.
+		"""
+		start: DateTime!,
+		"""
+		The end of the detection times, exclusive.
+		"""
+		end: DateTime!,
+		"""
+		The names of the sensors, as a detection event's `sensor` holds them. An empty list gives no session.
+		"""
+		sensors: [String!]!,
+		"""
+		The seed of the Community IDs, from 0 to 65535.
+		"""
+		communityIdSeed: Int! = 0,
+		"""
+		The `arrivedUntil` of an earlier answer, to leave out the events that arrived after it. Absent or null means the arrival time of the latest event when the query runs.
+		"""
+		arrivedUntil: DateTime
+	): DetectionSessionKeys!
+	"""
+	The detection events of one session with a time on or after `start`
+	and on or before `end`, in the order and with the paging of
+	`eventList`. `totalCount` counts the events of the session in the time
+	range.
+	
+	Unlike in `eventList` and `detectionSessionKeys`, `end` is inclusive: a
+	connection is recorded under the time it ended, so a detection about
+	that record has exactly the end of the session as its time.
+	
+	Only detections about a single raw event whose body has a Community ID
+	are considered. This leaves out detections about a subject, such as a
+	port scan, and those about `Arp`, Netflow and host events. The input
+	port and `channelVlan` are those of the raw event's body.
+	
+	A caller scoped to customers gets the error `Forbidden` if the sensor
+	is outside its scope, also one that no node has any more. Of a sensor
+	in its scope, it gets only the detections whose `customerId` is one of
+	its customers. A System Administrator may name any sensor, and gets the
+	detections of every customer.
+	"""
+	detectionEventsBySession(
+		"""
+		The name of the sensor, as a detection event's `sensor` holds it.
+		"""
+		sensor: String!,
+		"""
+		The input port of the raw events. Empty selects only raw events without an input port.
+		"""
+		inputPort: String!,
+		"""
+		The VLAN tag that marks the channel of the raw events. Absent or null selects only raw events without a channel tag, not those with any tag.
+		"""
+		channelVlan: Int,
+		"""
+		The Community ID of the raw events for `communityIdSeed`.
+		"""
+		communityId: String!,
+		"""
+		The seed `communityId` was computed with, from 0 to 65535.
+		"""
+		communityIdSeed: Int! = 0,
+		"""
+		The earliest detection time, inclusive.
+		"""
+		start: DateTime!,
+		"""
+		The latest detection time, inclusive.
+		"""
+		end: DateTime!,		after: String,		before: String,		first: Int,		last: Int
+	): DetectionEventConnection!
 	"""
 	The number of events for each category, with timestamp on or after
 	`start` and before `end`. An uncategorized event is counted in a bucket
