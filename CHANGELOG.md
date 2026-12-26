@@ -4,6 +4,23 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.88.0](https://github.com/aicers/review-web/compare/0.87.0...0.88.0) - 2026-12-26
+
+### Added
+
+- [**breaking**] hold packets on sensors, set per channel whether every packet is stored, return each sensor's role, and delete a customer's holds with its data ([#1526](https://github.com/aicers/review-web/pull/1526))
+- [**breaking**] remove triage responses, event tags, and the tag and remark filters of ranked outliers from the GraphQL API ([#1523](https://github.com/aicers/review-web/pull/1523))
+- add a customerNumbers query that returns the highest customer number in use and the customers that hold data ([#1520](https://github.com/aicers/review-web/pull/1520))
+- list, add, change and remove a customer's capture channels, which name the points where its traffic is captured ([#1521](https://github.com/aicers/review-web/pull/1521))
+- *(event)* find events by eight more network fields with keywords, so that existing conditions can select more ([#1513](https://github.com/aicers/review-web/pull/1513))
+
+### Fixed
+
+- delete every detection event of a customer with its data, including those without a sensor ([#1524](https://github.com/aicers/review-web/pull/1524))
+- refuse a training window or detector start that reaches into time when a sensor belonged to another customer ([#1528](https://github.com/aicers/review-web/pull/1528))
+- replace the server certificate without cutting off requests or stopping the server when a reload fails ([#1519](https://github.com/aicers/review-web/pull/1519))
+- limit traffic filter rules to the caller's customers and clear them when a node changes customer or hostname or is removed ([#1510](https://github.com/aicers/review-web/pull/1510))
+
 ## [0.87.0](https://github.com/aicers/review-web/compare/0.86.0...0.87.0) - 2026-12-25
 
 ### Added
