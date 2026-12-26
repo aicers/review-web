@@ -76,11 +76,10 @@ use super::customer_network::{parse_customer_id, stale_revision, stale_version};
 use super::store_failure::store_failure;
 use crate::graphql::timestamp::Timestamp;
 
-/// The `extensions.code` of a time series generation policy refused because
-/// its sensors span two sites.
-pub(super) const SENSORS_SPAN_SITES: &str = "SENSORS_SPAN_SITES";
+/// The refusal code for removing a site a policy uses now or later.
+const SITE_USED_BY_POLICY: &str = "SITE_USED_BY_POLICY";
 /// The `extensions.code` of a site change refused because it would make an
-/// existing time series generation policy span two sites.
+/// existing time series generation policy lose its records.
 const SITE_CHANGE_BREAKS_POLICY: &str = "SITE_CHANGE_BREAKS_POLICY";
 /// The refusal code for overlapping active query ranges.
 const ACTIVE_QUERY_RANGES_OVERLAP: &str = "ACTIVE_QUERY_RANGES_OVERLAP";
@@ -641,7 +640,10 @@ fn config_refusal(refusal: &DaiConfigError) -> async_graphql::Error {
         DaiConfigError::StaleRevision { stored } => stale_revision(*stored),
         DaiConfigError::UnknownEndpoint { .. } => host::unknown_endpoint(),
         DaiConfigError::PoliciesLoseSensors { policies } => {
-            site_change_breaks_policy(refusal.to_string(), policies)
+            site_policy_refusal(refusal.to_string(), SITE_CHANGE_BREAKS_POLICY, policies)
+        }
+        DaiConfigError::SiteHasPolicies { policies, .. } => {
+            site_policy_refusal(refusal.to_string(), SITE_USED_BY_POLICY, policies)
         }
         refusal => refusal.to_string().into(),
     }
@@ -675,51 +677,15 @@ pub(super) fn coded(message: String, code: &'static str) -> async_graphql::Error
     })
 }
 
-/// Returns the `SENSORS_SPAN_SITES` refusal of a time series generation
-/// policy whose sensors fall in each of `sites`, a site token with the
-/// policy's sensors in it.
-///
-/// The `sites` extension lists one `{ site, sensors }` per site, in token
-/// order, its sensors sorted.
-pub(super) fn sensors_span_sites(
-    customer_id: u32,
-    sites: &[(String, Vec<String>)],
-) -> async_graphql::Error {
-    let listed = sites
-        .iter()
-        .map(|(site, sensors)| format!("{site} ({})", sensors.join(", ")))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let message = format!(
-        "the sensors of the policy are in more than one site of customer {customer_id}: {listed}"
-    );
-    let mut sites = sites.to_vec();
-    sites.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-    let sites: Vec<Value> = sites
-        .into_iter()
-        .map(|(site, mut sensors)| {
-            sensors.sort_unstable();
-            object([
-                ("site", Value::from(site)),
-                (
-                    "sensors",
-                    Value::List(sensors.into_iter().map(Value::from).collect()),
-                ),
-            ])
-        })
-        .collect();
-    async_graphql::Error::new(message).extend_with(|_, extensions| {
-        extensions.set("code", SENSORS_SPAN_SITES);
-        extensions.set("sites", Value::List(sites));
-    })
-}
-
-/// Returns the `SITE_CHANGE_BREAKS_POLICY` refusal of a site change that
-/// would make each of `policies`, an id and a name, span two sites.
+/// Returns a site refusal with `code` naming the affected policies.
 ///
 /// The `policies` extension lists one `{ id, name }` per policy, sorted by
 /// id, the id as decimal text.
-fn site_change_breaks_policy(message: String, policies: &[(u32, String)]) -> async_graphql::Error {
+fn site_policy_refusal(
+    message: String,
+    code: &'static str,
+    policies: &[(u32, String)],
+) -> async_graphql::Error {
     let mut policies = policies.to_vec();
     policies.sort_unstable_by_key(|(id, _)| *id);
     let policies: Vec<Value> = policies
@@ -732,7 +698,7 @@ fn site_change_breaks_policy(message: String, policies: &[(u32, String)]) -> asy
         })
         .collect();
     async_graphql::Error::new(message).extend_with(|_, extensions| {
-        extensions.set("code", SITE_CHANGE_BREAKS_POLICY);
+        extensions.set("code", code);
         extensions.set("policies", Value::List(policies));
     })
 }

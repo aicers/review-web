@@ -287,11 +287,13 @@ fn time_series_generation_policies_have_the_spec_fields() {
         "sensors: [String!]!",
         "timeSeriesType: TimeSeriesTypeRef\n",
         "customerId: ID!",
+        "site: String!",
     ] {
         assert!(policy.contains(field), "{field}: {REGENERATE}");
     }
     let input = definition(&sdl, "input TimeSeriesGenerationPolicyInput {");
     assert!(input.contains("sensors: [String!]!"), "{REGENERATE}");
+    assert!(input.contains("site: String\n"), "{REGENERATE}");
     let insert = sdl
         .lines()
         .find(|line| {
@@ -311,18 +313,33 @@ fn time_series_generation_policies_have_the_spec_fields() {
         }
     }
     let from_type = sdl
+        .split_once("insertTimeSeriesGenerationPolicyFromType(")
+        .expect("the schema defines insertTimeSeriesGenerationPolicyFromType")
+        .1
+        .split_once("): ID!")
+        .expect("the insert returns an ID")
+        .0;
+    // Argument descriptions put the signature on several lines. Compare
+    // its arguments after removing those descriptions and whitespace.
+    let mut in_description = false;
+    let from_type: String = from_type
         .lines()
-        .find(|line| {
-            line.trim_start()
-                .starts_with("insertTimeSeriesGenerationPolicyFromType(")
+        .filter(|line| {
+            if line.trim() == "\"\"\"" {
+                in_description = !in_description;
+                false
+            } else {
+                !in_description
+            }
         })
-        .expect("the schema defines insertTimeSeriesGenerationPolicyFromType");
-    assert!(
-        from_type.contains(
-            "(customerId: ID!, name: String!, timeSeriesType: TimeSeriesTypeRefInput!, \
-             sensors: [String!]!, utcOffset: Int!): ID!"
-        ),
-        "{from_type}: {REGENERATE}"
+        .collect::<Vec<_>>()
+        .join(" ");
+    let from_type = from_type.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        from_type,
+        "customerId: ID!, name: String!, timeSeriesType: TimeSeriesTypeRefInput!, \
+         site: String, sensors: [String!]!, utcOffset: Int!",
+        "{REGENERATE}"
     );
 }
 

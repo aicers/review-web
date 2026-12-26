@@ -139,6 +139,26 @@ impl DaiCustomerSettings {
         ID(self.customer_id.to_string())
     }
 
+    /// Whether the customer's sensors and listed capture channels use two
+    /// or more sites, including while device identification is off.
+    async fn multi_site(&self, ctx: &Context<'_>) -> Result<bool> {
+        let store = crate::graphql::get_store(ctx)?;
+        Ok(store
+            .dai_sites_in_use(self.customer_id)
+            .map_err(dai_refusal)?
+            .multi_site)
+    }
+
+    /// The token of the one site in use; null for a multi-site customer or
+    /// one without a stored site, including while DAI is off.
+    async fn site_in_use(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        let store = crate::graphql::get_store(ctx)?;
+        Ok(store
+            .dai_sites_in_use(self.customer_id)
+            .map_err(dai_refusal)?
+            .single_site)
+    }
+
     /// Whether device account identification is enabled. While it is off,
     /// `daiResolve` answers with IP subjects only.
     async fn device_account_identification(&self) -> bool {

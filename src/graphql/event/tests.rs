@@ -2644,6 +2644,79 @@ mod detection_event {
             .collect()
     }
 
+    #[tokio::test]
+    async fn detection_sites_are_returned_as_stored_for_raw_and_subject_targets() {
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        let mut second = 0;
+        for site in [Some("oldtoken"), None] {
+            for subject in [false, true] {
+                let mut event = if subject {
+                    subject_event(
+                        at(second),
+                        Some("sensor1"),
+                        PrimarySubject::Sensor,
+                        Vec::new(),
+                        Detail::TorExitNode,
+                    )
+                } else {
+                    raw_event(
+                        at(second),
+                        "sensor1",
+                        RawEventKind::Conn,
+                        RawEventBody::Conn(conn_body(addr("10.0.0.1"), addr("10.0.0.2"))),
+                        Detail::TorExitNode,
+                    )
+                };
+                event.site = site.map(str::to_owned);
+                schema.store().events().put_event(&event).unwrap();
+                expected.push(json!({"site": site}));
+                second += 1;
+            }
+        }
+        // The token need not name a current site, and every event query
+        // exposes the stored value through the same GraphQL type.
+        let arrival = data(
+            &schema,
+            r#"{ detectionEventsByArrival(customerId: "1") { events { site } } }"#,
+        )
+        .await;
+        assert_eq!(
+            arrival["detectionEventsByArrival"]["events"],
+            json!(expected)
+        );
+        for node in nodes(&schema, "id site").await {
+            let single = data(
+                &schema,
+                &format!("{{ event(id: {}) {{ site }} }}", node["id"]),
+            )
+            .await;
+            assert_eq!(single["event"]["site"], node["site"]);
+        }
+        for (second, site) in [(0, Some("oldtoken")), (2, None)] {
+            let raw = data(&schema, &format!(r#"{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: CONN, sensor: "sensor1", time: "{}" }}]) {{ site }} }}"#, at(second))).await;
+            assert_eq!(
+                raw["detectionEventsByRawEventKeys"],
+                json!([[{"site": site}]])
+            );
+        }
+        let body = conn_body(addr("10.0.0.1"), addr("10.0.0.2"));
+        let community = review_protocol::types::community_id(
+            body.orig_addr,
+            body.orig_port,
+            body.resp_addr,
+            body.resp_port,
+            body.proto,
+            0,
+        );
+        let sessions = data(&schema, &format!(r#"{{ detectionEventsBySession(sensor: "sensor1", inputPort: "", communityId: {community:?}, start: "{}", end: "{}") {{ edges {{ node {{ site }} }} }} }}"#, at(0), at(4))).await;
+        assert_eq!(
+            sessions["detectionEventsBySession"]["edges"],
+            json!([{"node": {"site": "oldtoken"}}, {"node": {"site": null}}])
+        );
+        assert_eq!(nodes(&schema, "site").await, expected);
+    }
+
     /// Returns the possible types of the union `name`, in schema order.
     async fn union_members(schema: &TestSchema, name: &str) -> Vec<String> {
         let data = data(

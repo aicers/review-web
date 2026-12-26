@@ -304,7 +304,7 @@ enum ChannelSegment {
 ///
 /// Two members are the same only if all three fields are equal.
 #[derive(SimpleObject)]
-struct ChannelMember {
+pub(super) struct ChannelMember {
     /// The sensor name that events carry, such as
     /// `piglet.sensor.example.com`. The sensor may since have been removed or
     /// moved to another customer.
@@ -391,7 +391,7 @@ impl ChannelInput {
 ///
 /// Two members are the same only if all three fields are equal.
 #[derive(InputObject)]
-struct ChannelMemberInput {
+pub(super) struct ChannelMemberInput {
     /// The sensor name that events carry, such as
     /// `piglet.sensor.example.com`. In a member being added, it must be a
     /// sensor name of the customer: one that a node whose applied profile
@@ -399,11 +399,13 @@ struct ChannelMemberInput {
     sensor: String,
     /// The input port of the sensor, as events carry it, such as
     /// `0000:3b:00.0`, stored as given. Empty for records that have no input
-    /// port.
+    /// port. Site membership requires a non-empty input port; `daiResolve`
+    /// also accepts an empty one.
     input_port: String,
     /// The VLAN tag that marks the channel on the port, 1 to 4094. Null, or
     /// left out, means traffic without a channel tag; it does not mean
-    /// "any tag".
+    /// "any tag". `daiResolve` accepts 0 to 65535 to resolve unlisted channels
+    /// at their sensor's site.
     channel_vlan: Option<i32>,
 }
 
@@ -415,7 +417,13 @@ impl ChannelMemberInput {
             && self.channel_vlan == stored.channel_vlan.map(i32::from)
     }
 
-    fn into_member(self) -> Result<database::ChannelMember> {
+    /// Converts the input to a capture point the store can represent.
+    ///
+    /// # Errors
+    ///
+    /// Returns `CHANNEL_VLAN_OUT_OF_RANGE` when the VLAN does not fit `u16`.
+    /// The operation that uses the point checks its own narrower limits.
+    pub(super) fn into_member(self) -> Result<database::ChannelMember> {
         let Ok(channel_vlan) = self.channel_vlan.map(u16::try_from).transpose() else {
             return Err(vlan_out_of_range(
                 &self.sensor,
