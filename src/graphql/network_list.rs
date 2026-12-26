@@ -160,7 +160,9 @@ impl NetworkListQuery {
     /// detection results. The two count different things and are never added
     /// together, so an entry and day can have one count of each.
     /// `SEMI_SUPERVISED` counts are only of entries in the customer's stored
-    /// exclusion list. A customer with no counts gets an empty list.
+    /// exclusion list, and belong to the customer stored with the report,
+    /// even if its node has since moved. `UNSUPERVISED` counts follow the
+    /// node's current customer. A customer with no counts gets an empty list.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))")]
     async fn exclusion_counts(
@@ -1758,6 +1760,92 @@ mod tests {
                 reported_at: jiff::Timestamp::UNIX_EPOCH,
             };
             store.set_detector_status(&instance, *id, &status).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn exclusion_counts_follow_the_stored_customer_after_a_move() {
+        let schema = TestSchema::new().await;
+        let instance = {
+            let store = schema.store();
+            for customer in [7, 8] {
+                store
+                    .network_lists_map()
+                    .replace(
+                        customer,
+                        1,
+                        vec![stored_entry_with_id(
+                            5,
+                            "entry",
+                            HostNetworkGroup::new(vec![], vec![], vec![]),
+                        )],
+                        vec![],
+                    )
+                    .unwrap();
+            }
+            let instance = insert_agent_node(
+                &store,
+                7,
+                "moving.example.com",
+                "001.hog",
+                AgentKind::SemiSupervised,
+                Some(1),
+            );
+            store
+                .set_engine_exclusion_report(
+                    &instance,
+                    &EngineExclusionReport {
+                        counts: vec![excluded(5, DAY_1, 11)],
+                    },
+                )
+                .unwrap();
+            let (node, _, _) = store
+                .node_map()
+                .get_by_id(instance.node_id)
+                .unwrap()
+                .unwrap();
+            let old = NodeUpdate::from(node.clone());
+            let mut new = NodeUpdate::from(node);
+            new.profile.as_mut().unwrap().customer_id = 8;
+            store
+                .node_map()
+                .update(instance.node_id, &old, &new)
+                .unwrap();
+            instance
+        };
+        for reported_again in [false, true] {
+            if reported_again {
+                schema
+                    .store()
+                    .set_engine_exclusion_report(
+                        &instance,
+                        &EngineExclusionReport {
+                            counts: vec![excluded(5, DAY_1, 13), excluded(99, DAY_1, 100)],
+                        },
+                    )
+                    .unwrap();
+            }
+            for customer in [7, 8] {
+                let expected = if (customer == 8) == reported_again {
+                    json!([{ "entryId": "5", "day": "2026-11-03", "engine": "SEMI_SUPERVISED", "count": if reported_again { "13" } else { "11" } }])
+                } else {
+                    json!([])
+                };
+                for customers in [None, Some(vec![customer]), Some(vec![7, 8])] {
+                    let res = schema
+                        .execute_as_scoped_user(
+                            &counts(&customer.to_string()),
+                            Role::SecurityAdministrator,
+                            customers,
+                        )
+                        .await;
+                    assert_eq!(data(res)["exclusionCounts"], expected);
+                }
+            }
+            let res = schema
+                .execute_as_scoped_user(&counts("7"), Role::SecurityAdministrator, Some(vec![9]))
+                .await;
+            assert_eq!(res.errors.first().unwrap().message, "Forbidden");
         }
     }
 

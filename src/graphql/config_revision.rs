@@ -13,15 +13,17 @@ impl ConfigRevisionQuery {
     /// A configuration revision of the agent `agentKey` of node `nodeId`: the
     /// completed engine configuration document an apply stored, and when.
     ///
-    /// Node access is checked as `node(id)` checks it, before any history is
-    /// read: an unknown or removed node is refused with `no such node`, and a
-    /// node outside the caller's customers with `Forbidden`. The scope is the
-    /// node's current customer, so after a node moves to another customer,
-    /// that customer's users read the revisions applied before the move.
+    /// Access follows the customer stored with the revision: the node's
+    /// applied profile, or its draft if there was no applied profile, when
+    /// the revision was stored. It survives a move or removal of the node.
+    /// A caller limited to customers gets `Forbidden` for a revision stored
+    /// for another customer or without a customer.
     ///
     /// Returns null if the revision was never issued or its history was
-    /// removed by a customer data deletion. Whether the agent still exists, or
-    /// what kind it is now, is not checked.
+    /// removed by a customer data deletion. A caller limited to customers
+    /// gets null only if they can access the node now, otherwise `Forbidden`.
+    /// A caller without a limit gets null even for an unknown or removed node.
+    /// Whether the agent still exists, or what kind it is now, is not checked.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityMonitor))")]
@@ -32,17 +34,30 @@ impl ConfigRevisionQuery {
         agent_key: String,
         revision: StringNumber<u64>,
     ) -> Result<Option<ConfigRevision>> {
-        let node = customer_access::load_accessible_node(ctx, &node_id)?;
-        let instance = ModelInstance {
-            node_id: node.id,
-            agent_key,
-        };
+        let customers = customer_access::users_customers(ctx)?;
+        let node_id = node_id.as_str().parse::<u32>().map_err(|_| "invalid ID")?;
+        let instance = ModelInstance { node_id, agent_key };
         let store = super::get_store(ctx)?;
         let Some(record) = store.config_revision_record(&instance, revision.0)? else {
+            if let Some(customers) = customers.as_deref() {
+                let node = store.node_map().get_by_id(node_id)?;
+                if !node.is_some_and(|(node, _, _)| {
+                    customer_access::can_access_node(Some(customers), &node)
+                }) {
+                    return Err("Forbidden".into());
+                }
+            }
             return Ok(None);
         };
+        if let Some(customers) = customers.as_deref()
+            && !record
+                .customer_id
+                .is_some_and(|customer_id| customers.contains(&customer_id))
+        {
+            return Err("Forbidden".into());
+        }
         Ok(Some(ConfigRevision {
-            node_id: ID(node.id.to_string()),
+            node_id: ID(node_id.to_string()),
             agent_key: instance.agent_key,
             revision,
             applied_at: record.applied_at.into(),
@@ -116,15 +131,23 @@ mod tests {
     /// Stores a node of `customer_id` whose Semi-supervised Engine agent
     /// applied `FIRST`, recording revision 1, and returns its ID.
     fn put_node(store: &Store, customer_id: u32) -> u32 {
+        put_named_node(store, customer_id, "hog")
+    }
+
+    fn put_named_node(store: &Store, customer_id: u32, name: &str) -> u32 {
+        let profile = NodeProfile {
+            hostname: format!("{name}.example.com"),
+            ..profile(customer_id)
+        };
         store
             .node_map()
             .put(&Node {
                 host_address: None,
                 id: u32::MAX,
-                name: "hog".to_string(),
-                name_draft: Some("hog".to_string()),
-                profile: Some(profile(customer_id)),
-                profile_draft: Some(profile(customer_id)),
+                name: name.to_string(),
+                name_draft: Some(name.to_string()),
+                profile: Some(profile.clone()),
+                profile_draft: Some(profile),
                 agents: vec![agent(AgentKind::SemiSupervised, Some(FIRST))],
                 external_services: vec![],
                 creation_time: jiff::Timestamp::now(),
@@ -293,64 +316,175 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_or_removed_node_is_refused() {
+    async fn stored_revisions_follow_the_customer_at_apply_after_a_move_and_removal() {
         let schema = TestSchema::new().await;
-        let id = put_node(&schema.store(), 1);
-        assert_eq!(
-            refusal_of(&read(&schema, id + 1, "1", None).await),
-            "no such node"
+        let id = put_node(&schema.store(), 7);
+        let event = crate::graphql::event_test_support::dns_event(
+            jiff::Timestamp::UNIX_EPOCH,
+            "192.0.2.1".parse().unwrap(),
+            "192.0.2.2".parse().unwrap(),
+            None,
+            "piglet.hog.example.com",
         );
-        schema.store().node_map().remove(id).expect("remove node");
+        schema
+            .store()
+            .events()
+            .put(
+                &event,
+                &review_database::DetectionEventStamp {
+                    customer_id: 7,
+                    engine_instance: ModelInstance {
+                        node_id: id,
+                        agent_key: KEY.to_string(),
+                    },
+                    config_revision: Some(1),
+                    ..crate::graphql::event_test_support::stamp()
+                },
+            )
+            .unwrap();
+        // Moving alone does not issue a revision or change its owner.
+        update_node(&schema.store(), id, |node| {
+            node.profile = Some(profile(8));
+            node.profile_draft = Some(profile(8));
+        });
         assert_eq!(
-            refusal_of(&read(&schema, id, "1", None).await),
-            "no such node"
+            revision_of(read(&schema, id, "1", Some(vec![7])).await)["document"],
+            completed(FIRST)
         );
         assert_eq!(
-            refusal_of(&read(&schema, id, "1", Some(vec![1])).await),
-            "no such node"
+            refusal_of(&read(&schema, id, "1", Some(vec![8])).await),
+            "Forbidden"
         );
+        update_node(&schema.store(), id, |node| {
+            node.agents.first_mut().unwrap().config = Some(SECOND.to_string().try_into().unwrap());
+        });
+        for removed in [false, true] {
+            if removed {
+                schema.store().node_map().remove(id).unwrap();
+            }
+            let detection = schema.execute_as_scoped_user(
+                "{ eventList(filter: {}) { edges { node { engineInstance { nodeId agentKey } configRevision } } } }",
+                Role::SecurityMonitor,
+                Some(vec![7]),
+            ).await;
+            assert!(detection.errors.is_empty(), "{:?}", detection.errors);
+            assert_eq!(
+                detection.data.into_json().unwrap()["eventList"]["edges"],
+                json!([{
+                    "node": { "engineInstance": { "nodeId": id.to_string(), "agentKey": KEY }, "configRevision": "1" }
+                }])
+            );
+            for customers in [None, Some(vec![7]), Some(vec![8]), Some(vec![7, 8])] {
+                let allowed = customers
+                    .as_ref()
+                    .is_none_or(|ids| !removed && ids.contains(&8));
+                let res = read(&schema, id, "3", customers).await;
+                if allowed {
+                    assert_eq!(revision_of(res), Value::Null);
+                } else {
+                    assert_eq!(refusal_of(&res), "Forbidden");
+                }
+            }
+            for (revision, customer, other, document) in [("1", 7, 8, FIRST), ("2", 8, 7, SECOND)] {
+                for customers in [None, Some(vec![customer]), Some(vec![7, 8])] {
+                    let row = revision_of(read(&schema, id, revision, customers).await);
+                    assert_eq!(row["document"], completed(document));
+                }
+                for customers in [vec![other], vec![9], vec![]] {
+                    assert_eq!(
+                        refusal_of(&read(&schema, id, revision, Some(customers)).await),
+                        "Forbidden"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
-    async fn the_scope_is_the_nodes_current_customer() {
+    async fn missing_revisions_require_current_node_access_only_for_limited_callers() {
         let schema = TestSchema::new().await;
-        let id = put_node(&schema.store(), 1);
-        assert_eq!(
-            refusal_of(&read(&schema, id, "1", Some(vec![2])).await),
-            "Forbidden"
-        );
+        let id = put_node(&schema.store(), 7);
+        schema.store().remove_customer_config_history(7).unwrap();
+        for removed in [false, true] {
+            if removed {
+                schema.store().node_map().remove(id).unwrap();
+            }
+            for node_id in [id, id + 1] {
+                // Deleted, never issued, and a different agent's history.
+                for revision in ["1", "2"] {
+                    assert_eq!(
+                        revision_of(read(&schema, node_id, revision, None).await),
+                        Value::Null
+                    );
+                    for customers in [vec![7], vec![7, 8], vec![8], vec![9], vec![]] {
+                        let allowed = !removed && node_id == id && customers.contains(&7);
+                        let res = read(&schema, node_id, revision, Some(customers)).await;
+                        if allowed {
+                            assert_eq!(revision_of(res), Value::Null);
+                        } else {
+                            assert_eq!(refusal_of(&res), "Forbidden");
+                        }
+                    }
+                }
+                let other_agent = query(node_id, "1").replace(KEY, "002.hog");
+                for customers in [None, Some(vec![7]), Some(vec![8]), Some(vec![7, 8])] {
+                    let allowed = customers.is_none()
+                        || (!removed && node_id == id && customers.as_ref().unwrap().contains(&7));
+                    let res = schema
+                        .execute_as_scoped_user(&other_agent, Role::SecurityMonitor, customers)
+                        .await;
+                    if allowed {
+                        assert_eq!(revision_of(res), Value::Null);
+                    } else {
+                        assert_eq!(refusal_of(&res), "Forbidden");
+                    }
+                }
+            }
+        }
+    }
 
-        // The node moves from customer 1 to 2; the revision stays recorded
-        // under 1.
-        update_node(&schema.store(), id, |node| {
-            node.profile = Some(profile(2));
-            node.profile_draft = Some(profile(2));
-        });
-        let revision = revision_of(read(&schema, id, "1", Some(vec![2])).await);
-        assert_eq!(revision["document"], completed(FIRST));
-        assert_eq!(
-            refusal_of(&read(&schema, id, "1", Some(vec![1])).await),
-            "Forbidden"
-        );
-
-        // Customer 1's data deletion removes the row; the node stays readable
-        // to customer 2.
-        schema
-            .store()
-            .remove_customer_config_history(1)
-            .expect("remove history");
-        assert_eq!(
-            revision_of(read(&schema, id, "1", Some(vec![2])).await),
-            Value::Null
-        );
-        let res = schema
-            .execute_as_scoped_user(
-                &format!("{{ node(id: \"{id}\") {{ id }} }}"),
-                Role::SecurityMonitor,
-                Some(vec![2]),
-            )
-            .await;
-        assert!(res.errors.is_empty(), "{:?}", res.errors);
+    #[tokio::test]
+    async fn revision_customers_use_the_applied_profile_then_the_draft_or_no_customer() {
+        let schema = TestSchema::new().await;
+        for (index, (applied, draft, customer)) in [
+            (Some(7), Some(8), Some(7)),
+            (None, Some(8), Some(8)),
+            (None, None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = put_named_node(&schema.store(), 7, &format!("hog-{index}"));
+            update_node(&schema.store(), id, |node| {
+                node.profile = applied.map(profile);
+                node.profile_draft = draft.map(profile);
+                for profile in [&mut node.profile, &mut node.profile_draft]
+                    .into_iter()
+                    .flatten()
+                {
+                    profile.hostname = format!("profile-{index}.example.com");
+                }
+                node.agents.first_mut().unwrap().config =
+                    Some(SECOND.to_string().try_into().unwrap());
+            });
+            for customers in [
+                None,
+                Some(vec![7]),
+                Some(vec![8]),
+                Some(vec![7, 8]),
+                Some(vec![]),
+            ] {
+                let allowed = customers
+                    .as_ref()
+                    .is_none_or(|ids| customer.is_some_and(|id| ids.contains(&id)));
+                let res = read(&schema, id, "2", customers).await;
+                if allowed {
+                    assert_eq!(revision_of(res)["document"], completed(SECOND));
+                } else {
+                    assert_eq!(refusal_of(&res), "Forbidden");
+                }
+            }
+        }
     }
 
     #[tokio::test]

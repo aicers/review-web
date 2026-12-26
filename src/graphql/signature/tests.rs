@@ -733,8 +733,88 @@ fn indicator_key(indicator_kind: protocol::IndicatorKind) -> protocol::Truncatio
 }
 
 #[tokio::test]
+async fn daily_sums_keep_the_stored_customer_after_the_node_moves_or_is_removed() {
+    let (schema, _) = fixture(false).await;
+    let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let instance = {
+        let store = schema.store();
+        crate::graphql::run_test_support::insert_agent_node(
+            &store,
+            7,
+            "moving.example.com",
+            "001.hog",
+            database::AgentKind::SemiSupervised,
+            None,
+        )
+    };
+    for (customer, count) in [(7, 3), (8, 11)] {
+        let store = schema.store();
+        let (node, _, _) = store
+            .node_map()
+            .get_by_id(instance.node_id)
+            .unwrap()
+            .unwrap();
+        let old = database::NodeUpdate::from(node.clone());
+        let mut new = database::NodeUpdate::from(node);
+        new.profile.as_mut().unwrap().customer_id = customer;
+        store
+            .node_map()
+            .update(instance.node_id, &old, &new)
+            .unwrap();
+        store
+            .set_signature_status_report(
+                &instance,
+                &protocol::SignatureStatusReport {
+                    loaded: vec![],
+                    truncated: vec![protocol::TruncatedCount {
+                        detection_model: Model::ThreatFeedMatch,
+                        key: indicator_key(protocol::IndicatorKind::Domain),
+                        origin: protocol::TruncationOrigin::Addr(
+                            format!("10.0.0.{customer}").parse().unwrap(),
+                        ),
+                        window_start: time.as_nanosecond().try_into().unwrap(),
+                        count,
+                    }],
+                    truncated_overflow: 0,
+                    os_gated_skipped: vec![],
+                    home_net_fallback: false,
+                    indicator_lists: vec![],
+                    applied_revision: None,
+                    first_seen_binary: None,
+                },
+                time,
+            )
+            .unwrap();
+    }
+    for removed in [false, true] {
+        if removed {
+            schema.store().node_map().remove(instance.node_id).unwrap();
+        }
+        for (customers, count) in [
+            (Some(vec![7]), 3),
+            (Some(vec![8]), 11),
+            (Some(vec![7, 8]), 14),
+            (None, 14),
+        ] {
+            let res = schema
+                .execute_as_scoped_user(
+                    "{ signatureStatus { truncationDailySums(date: \"2023-11-14\") { count } } }",
+                    Role::SecurityAdministrator,
+                    customers,
+                )
+                .await;
+            assert!(res.errors.is_empty(), "{:?}", res.errors);
+            assert_eq!(
+                res.data.into_json().unwrap()["signatureStatus"]["truncationDailySums"],
+                json!([{ "count": count.to_string() }])
+            );
+        }
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // One fixture covers mixed rule and indicator status.
-async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_wide() {
+async fn status_reports_and_daily_sums_respect_customer_scope() {
     use protocol::{
         IndicatorKind, LoadedIndicatorList, LoadedSignatureSet as Loaded, SignatureStatusReport,
         TruncatedCount, TruncationOrigin,
@@ -746,7 +826,7 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
     let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     let mut instances = Vec::new();
     let applied_revisions = [None, Some(7)];
-    for ((host, customer), applied_revision) in [("a.example.com", 1), ("b.example.com", 2)]
+    for ((host, customer), applied_revision) in [("a.example.com", 7), ("b.example.com", 8)]
         .into_iter()
         .zip(applied_revisions)
     {
@@ -826,8 +906,10 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
     for (role, customers, expected) in [
         (Role::SystemAdministrator, None, 2),
         (Role::SecurityAdministrator, None, 2),
-        (Role::SecurityAdministrator, Some(vec![1]), 1),
+        (Role::SecurityAdministrator, Some(vec![7]), 1),
+        (Role::SecurityAdministrator, Some(vec![7, 8]), 2),
         (Role::SecurityAdministrator, Some(vec![]), 0),
+        (Role::SecurityAdministrator, Some(vec![9]), 0),
     ] {
         let response = schema.execute_as_scoped_user(query, role, customers).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -853,13 +935,17 @@ async fn status_reports_respect_customer_scope_and_daily_sums_are_installation_w
             .unwrap()
             .clone();
         sums.sort_unstable_by_key(ToString::to_string);
-        let mut expected = vec![
-            json!({"detectionModel":"ET_SIGNATURE","count":"14","key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"one"}}),
-            json!({"detectionModel":"ET_SIGNATURE","count":u64::MAX.to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"big"}}),
-            // The same list and text in two kinds stay two keys.
-            json!({"detectionModel":"THREAT_FEED_MATCH","count":"6","key":{"__typename":"IndicatorTruncationKey","listId":"feed","indicatorKind":"DOMAIN","indicator":"evil.example"}}),
-            json!({"detectionModel":"THREAT_FEED_MATCH","count":"10","key":{"__typename":"IndicatorTruncationKey","listId":"feed","indicatorKind":"USER_AGENT","indicator":"evil.example"}}),
-        ];
+        let mut expected = if expected == 0 {
+            vec![]
+        } else {
+            vec![
+                json!({"detectionModel":"ET_SIGNATURE","count":(7 * expected).to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"one"}}),
+                json!({"detectionModel":"ET_SIGNATURE","count":u64::MAX.to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"big"}}),
+                // The same list and text in two kinds stay two keys.
+                json!({"detectionModel":"THREAT_FEED_MATCH","count":(3 * expected).to_string(),"key":{"__typename":"IndicatorTruncationKey","listId":"feed","indicatorKind":"DOMAIN","indicator":"evil.example"}}),
+                json!({"detectionModel":"THREAT_FEED_MATCH","count":(5 * expected).to_string(),"key":{"__typename":"IndicatorTruncationKey","listId":"feed","indicatorKind":"USER_AGENT","indicator":"evil.example"}}),
+            ]
+        };
         expected.sort_unstable_by_key(ToString::to_string);
         assert_eq!(sums, expected);
     }

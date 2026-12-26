@@ -409,6 +409,10 @@ impl SignatureStatusOverview {
         &self.reports
     }
 
+    /// The counts stored for the caller's customers on this UTC date, added
+    /// up per model and rule or indicator, regardless of the nodes' current
+    /// customers. A caller without a customer limit gets all customers' sums;
+    /// a caller with an empty customer list gets none.
     async fn truncation_daily_sums(
         &self,
         ctx: &Context<'_>,
@@ -427,8 +431,9 @@ impl SignatureStatusOverview {
             return Err("invalid date; expected YYYY-MM-DD".into());
         }
         let date: jiff::civil::Date = date.parse()?;
+        let customers = customer_access::users_customers(ctx)?;
         Ok(get_store(ctx)?
-            .signature_truncation_daily(date, None)?
+            .signature_truncation_daily(date, customers.as_deref())?
             .into_iter()
             .map(|row| SignatureTruncationDailySum {
                 detection_model: row.detection_model.into(),
