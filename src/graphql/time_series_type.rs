@@ -17,16 +17,10 @@ use super::{
     time_series_generation::{CounterpartScope, GroupByUnit, Measure, SlotSize, WindowSize},
 };
 
-/// Returns the catalog types this API offers, in catalog order: those that
-/// split by single IP.
-///
-/// The catalog also has types that split by customer network. This API refuses
-/// a policy with that unit, so it neither lists these types nor makes a policy
-/// from one.
+/// Returns all catalog types this API offers, in catalog order, including
+/// those that split by customer network.
 pub(super) fn offered_types() -> impl Iterator<Item = &'static database::TimeSeriesType> {
-    database::time_series_types()
-        .iter()
-        .filter(|t| t.group_by_unit == protocol::GroupByUnit::Ip)
+    database::time_series_types().iter()
 }
 
 /// A time-series type: a fixed recipe for generating time series from one

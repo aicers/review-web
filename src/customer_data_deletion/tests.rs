@@ -1295,8 +1295,6 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
         late_slots: Vec::new(),
         reextract_mark: None,
         lost_before: None,
-        left_out: 0,
-        left_out_one_device: 0,
         counted_from: slot,
         left_out: 0,
         left_out_one_device: 0,

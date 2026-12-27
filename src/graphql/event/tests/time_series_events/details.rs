@@ -88,7 +88,6 @@ fn deviation(second: i64, day_total: Option<DayTotal>, pcap_truncated: Option<u6
         slot_count: 4,
         day_total,
         co_deviating_hosts: 2,
-        range_changed: None,
         truncated: 0,
         pcap_truncated,
         device_history: None,

@@ -2232,19 +2232,6 @@ mod tests {
             error_message(&res),
             r#"no time-series type "server_daily_tls" at version 2"#
         );
-        // A type that splits by customer network is not offered.
-        let by_network = "network_daily_tls_destination";
-        assert!(review_database::time_series_type(by_network).is_some());
-        let res = schema
-            .execute_as_system_admin(
-                &from_type_mutation(1, "x", 1, &[&sensor]).replace("server_daily_tls", by_network),
-            )
-            .await;
-        assert_eq!(
-            error_message(&res),
-            r#"no time-series type "network_daily_tls_destination" at version 1"#
-        );
-
         let res = schema
             .execute_as_scoped_user(
                 &from_type_mutation(1, "x", 1, &[&sensor]),
