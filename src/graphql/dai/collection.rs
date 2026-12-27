@@ -238,10 +238,12 @@ impl DaiCollection {
     }
 
     /// The slots with observations left out in the last 30 days, joined into
-    /// ranges. `leftOut` counts observations left out because of a limit over
-    /// many devices or the whole slot; `leftOutOneDevice` counts those left out
-    /// because one device had too many. The counts are approximate because an
-    /// observation can be counted more than once.
+    /// ranges. Adjacent slots of the same sensor and kind are joined only when
+    /// all have `leftOut` above zero or all have it zero, so adjacent ranges can
+    /// remain separate. `leftOut` counts observations left out because of a
+    /// limit over many devices or the whole slot; `leftOutOneDevice` counts those
+    /// left out because one device had too many. The counts are approximate
+    /// because an observation can be counted more than once.
     async fn cut_slots(&self) -> DaiCutSlotRanges<'_> {
         DaiCutSlotRanges {
             ranges: &self.inner.cut_slots,
@@ -300,12 +302,12 @@ impl DaiCollection {
     }
 }
 
-/// Ranges of slots with observations left out because of limits.
 struct DaiCutSlotRanges<'a> {
     ranges: &'a [DaiCutSlots],
     more: bool,
 }
 
+/// Ranges of slots with observations left out because of limits.
 #[Object]
 impl DaiCutSlotRanges<'_> {
     /// The ranges with the newest end first, then by sensor and kind.
@@ -322,13 +324,16 @@ impl DaiCutSlotRanges<'_> {
     }
 }
 
-/// Consecutive five-minute slots of a sensor and kind with observations left
-/// out, `[start, end)`. The counts are approximate because an observation can
-/// be counted more than once.
 struct DaiCutSlotRange<'a> {
     inner: &'a DaiCutSlots,
 }
 
+/// Consecutive five-minute slots of a sensor and kind with observations left
+/// out, `[start, end)`. All slots have `leftOut` above zero or all have it zero.
+/// `leftOut` counts observations left out because of a limit over many devices
+/// or the whole slot; `leftOutOneDevice` counts those left out because one device
+/// had too many. The counts are approximate because an observation can be
+/// counted more than once.
 #[Object]
 impl DaiCutSlotRange<'_> {
     async fn sensor(&self) -> &str {

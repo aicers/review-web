@@ -75,6 +75,11 @@ enum DaiFeedChangeKind {
     /// Observations were left out of a slot because of a limit over many devices
     /// or the whole slot. The count is approximate because an observation can be
     /// counted more than once.
+    ///
+    /// At most one change is recorded per customer, sensor and kind in 24 hours,
+    /// however many slots have observations left out. Slots with observations
+    /// left out only because one device had too many produce no change. See
+    /// `daiCollectionStatus.cutSlots` for the ranges of affected slots.
     ObservationsLeftOut,
 }
 
@@ -278,8 +283,11 @@ struct DaiFeedChange {
     /// For `OBSERVATIONS_LEFT_OUT`: the kind of observations left out.
     observation_kind: Option<DaiObservationKind>,
     /// For `OBSERVATIONS_LEFT_OUT`: the approximate number of observations left
-    /// out because of a limit over many devices or the whole slot. An
-    /// observation can be counted more than once.
+    /// out of this slot because of a limit over many devices or the whole slot,
+    /// as of when the change was recorded. An observation can be counted more
+    /// than once. A later send of the slot can lower the stored count without
+    /// updating this change; see `daiCollectionStatus.cutSlots` for the current
+    /// ranges and counts.
     left_out: Option<StringNumber<u64>>,
 }
 

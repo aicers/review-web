@@ -463,8 +463,10 @@ enum DaiSubjectKind {
     Ip,
     /// Two or more devices over the window.
     Ambiguous,
-    /// The evidence for the site does not reach the time yet, or the time
-    /// lies in a range skipped by the catch-up limit.
+    /// The evidence for the site does not reach the time yet, the time lies in
+    /// a range skipped by the catch-up limit, or the requested time or window
+    /// overlaps a slot with observations left out because of a limit over many
+    /// devices or the whole slot.
     EvidenceGap,
 }
 
@@ -1025,7 +1027,7 @@ impl DaiResolveExplanation<'_> {
             .collect()
     }
 
-    /// The causes of an evidence gap; empty if there is none.
+    /// The causes of missing or incomplete evidence; empty if there are none.
     /// `DaiObservationsLeftOut` can also be present for a device answer, whose
     /// certainty is then low, or an ambiguous answer.
     async fn gap_causes(&self) -> Vec<DaiEvidenceGapCause> {
@@ -1113,7 +1115,8 @@ impl DaiResolveEvidence<'_> {
     }
 }
 
-/// A cause of an evidence gap.
+/// A cause of missing or incomplete evidence in a resolve answer, including
+/// evidence gaps, device answers with low certainty and ambiguous answers.
 #[derive(Union)]
 #[graphql(name = "DaiGapCause")]
 enum DaiEvidenceGapCause {
