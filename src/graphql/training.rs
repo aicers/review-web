@@ -1018,7 +1018,7 @@ fn accessible_node(
     let Some((mut node, _, _)) = store
         .node_map()
         .get_by_id(node_id)
-        .map_store_failure("cannot read node")?
+        .map_store_failure("cannot read a node")?
     else {
         return Err(not_eligible(
             node_id,
@@ -1111,7 +1111,7 @@ fn applied_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
     Ok(store
         .node_map()
         .get_by_id(node_id)
-        .map_store_failure("cannot read node")?
+        .map_store_failure("cannot read a node")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.hostname)
         .filter(|hostname| !hostname.is_empty()))

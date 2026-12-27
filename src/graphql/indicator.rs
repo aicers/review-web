@@ -105,17 +105,23 @@ impl IndicatorMutation {
         let indicator = database::ModelIndicator::new(&name, &dbfile)?;
         let _lock = lock_engine_config(ctx).await?;
         let store = super::get_store(ctx)?;
-        let result = if store
+        let (result, operation) = if store
             .model_indicator_map()
             .get(&name)
             .map_store_failure("cannot read indicator")?
             .is_some()
         {
-            store.update_model_indicator(indicator)
+            (
+                store.update_model_indicator(indicator),
+                "cannot update an indicator",
+            )
         } else {
-            store.insert_model_indicator(indicator)
+            (
+                store.insert_model_indicator(indicator),
+                "cannot insert an indicator",
+            )
         };
-        result.map_err(indicator_refusal)?;
+        result.map_err(|error| indicator_refusal(error, operation))?;
         Ok(name)
     }
 
@@ -134,7 +140,7 @@ impl IndicatorMutation {
         let store = super::get_store(ctx)?;
         store
             .remove_model_indicators(&names)
-            .map_err(indicator_refusal)?;
+            .map_err(|error| indicator_refusal(error, "cannot remove the indicators"))?;
         Ok(names)
     }
 
@@ -156,22 +162,22 @@ impl IndicatorMutation {
         let store = super::get_store(ctx)?;
         store
             .update_model_indicator(indicator)
-            .map_err(indicator_refusal)?;
+            .map_err(|error| indicator_refusal(error, "cannot update an indicator"))?;
         Ok(name)
     }
 }
 
 /// Maps the refusals of review-database's guarded indicator writes to their
-/// refusal codes, passing every other error through.
+/// refusal codes, logging and sanitizing every other store error.
 ///
 /// `INDICATOR_IN_USE` names what holds the indicator: a detector with
 /// `detectorId` (an integer), `nodeId` and `agentKey`, or a training
 /// definition with `definition`.
 // Result::map_err adapters take ownership of their errors.
 #[allow(clippy::needless_pass_by_value)]
-fn indicator_refusal(error: anyhow::Error) -> async_graphql::Error {
+fn indicator_refusal(error: anyhow::Error, operation: &'static str) -> async_graphql::Error {
     let Some(training_error) = error.downcast_ref::<TrainingError>() else {
-        return crate::graphql::store_failure::store_failure("cannot write indicator", &error);
+        return crate::graphql::store_failure::store_failure(operation, &error);
     };
     let message = training_error.to_string();
     match training_error {
@@ -203,7 +209,7 @@ fn indicator_refusal(error: anyhow::Error) -> async_graphql::Error {
         TrainingError::IndicatorNotFound { indicator } => {
             refusal(RefusalCode::NotFound, message, "name", indicator.as_str())
         }
-        _ => crate::graphql::store_failure::store_failure("cannot write indicator", &error),
+        _ => crate::graphql::store_failure::store_failure(operation, &error),
     }
 }
 

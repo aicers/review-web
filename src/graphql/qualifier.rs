@@ -60,7 +60,7 @@ impl QualifierMutation {
         let map = db.qualifier_map();
         Ok(ID(map
             .insert(&description)
-            .map_store_write("cannot write qualifier", EntryKind::Qualifier)?
+            .map_store_write("cannot insert a qualifier", EntryKind::Qualifier)?
             .to_string()))
     }
 
@@ -81,7 +81,7 @@ impl QualifierMutation {
             return Err("no such qualifier".into());
         };
         map.update(id, &old.description, &description)
-            .map_store_write("cannot write qualifier", EntryKind::Qualifier)?;
+            .map_store_write("cannot update a qualifier", EntryKind::Qualifier)?;
         Ok(ID(id.to_string()))
     }
 }
@@ -119,7 +119,8 @@ impl QualifierTotalCount {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.qualifier_map();
         Ok(StringNumber(
-            map.count().map_store_failure("cannot read qualifier")?,
+            map.count()
+                .map_store_failure("cannot count the qualifiers")?,
         ))
     }
 }
@@ -133,5 +134,13 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Qualifier, QualifierTotalCount, EmptyFields>> {
     let store = super::get_store(ctx)?;
     let table = store.qualifier_map();
-    super::load_edges(&table, after, before, first, last, QualifierTotalCount)
+    super::load_edges(
+        &table,
+        "cannot read the qualifiers",
+        after,
+        before,
+        first,
+        last,
+        QualifierTotalCount,
+    )
 }

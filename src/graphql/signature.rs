@@ -567,7 +567,7 @@ impl SignatureQuery {
                 let node = store
                     .node_map()
                     .get_by_id(instance.node_id)
-                    .map_store_failure("cannot read node")?;
+                    .map_store_failure("cannot read a node")?;
                 if !node.is_some_and(|(node, _, _)| {
                     customer_access::can_access_node(customers.as_deref(), &node)
                 }) {
@@ -618,7 +618,7 @@ fn version_id(id: &ID) -> Result<u64> {
 
 // Result::map_err adapters take ownership of their errors.
 #[allow(clippy::needless_pass_by_value)]
-fn store_error(error: anyhow::Error) -> async_graphql::Error {
+fn store_error(error: anyhow::Error, operation: &'static str) -> async_graphql::Error {
     if let Some(refused) = error.downcast_ref::<crate::backend::BackendMutationRefusal>() {
         return async_graphql::Error::new(refused.to_string());
     }
@@ -639,7 +639,7 @@ fn store_error(error: anyhow::Error) -> async_graphql::Error {
                 );
             })
         }
-        _ => crate::graphql::store_failure::store_failure("cannot write signature", &error),
+        _ => crate::graphql::store_failure::store_failure(operation, &error),
     }
 }
 
@@ -651,7 +651,7 @@ async fn apply_signature_mutation(
     let changed = manager
         .apply_signature_mutation(mutation)
         .await
-        .map_err(store_error)?;
+        .map_err(|error| store_error(error, "cannot apply a signature mutation"))?;
     if changed && let Err(error) = manager.send_signature_rules(&[]).await {
         warn!("cannot send signature rule sets: {error:#}");
     }
@@ -702,7 +702,7 @@ impl SignatureMutation {
         let version_id = version_id(&id)?;
         get_store(ctx)?
             .discard_signature_version(version_id)
-            .map_err(store_error)?;
+            .map_err(|error| store_error(error, "cannot discard a signature version"))?;
         Ok(ID(version_id.to_string()))
     }
 

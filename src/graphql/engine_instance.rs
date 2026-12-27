@@ -61,7 +61,7 @@ impl EngineInstanceQuery {
         let mut detectors = Vec::new();
         for (detector_id, status) in store
             .detector_statuses(&target.instance)
-            .map_store_failure("cannot read engine instance")?
+            .map_store_failure("cannot read the detector statuses")?
         {
             let applied = state
                 .applied

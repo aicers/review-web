@@ -71,7 +71,7 @@ impl OutlierMutation {
             let key: review_database::OutlierInfoKey = outlier_key.into();
             if !(map
                 .update_is_saved(&key)
-                .map_store_write("cannot write outlier", EntryKind::Outlier)?)
+                .map_store_write("cannot preserve an outlier", EntryKind::Outlier)?)
             {
                 outdated_items.push(PreserveOutliersOutput::from(preserve));
             }

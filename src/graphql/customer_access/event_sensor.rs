@@ -77,7 +77,7 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
     let map = store.node_map();
     let mut names = HashSet::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("failed to iterate nodes")?;
+        let node = entry.map_store_failure("cannot read a node")?;
         if node
             .profile
             .as_ref()
@@ -99,7 +99,7 @@ pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<H
     let map = store.node_map();
     let nodes = map
         .iter(Direction::Forward, None)
-        .map(|entry| entry.map_store_failure("failed to iterate nodes"));
+        .map(|entry| entry.map_store_failure("cannot read a node"));
     sensor_names_of_customer(nodes, customer_id)
 }
 

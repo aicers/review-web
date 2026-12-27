@@ -143,6 +143,7 @@ fn guard_detects_a_new_bare_store_call() {
     for source in [
         "fn example() -> Result<()> { store.network_map().insert(value)?; Ok(()) }",
         "fn example() -> GraphqlResult<()> { store.network_map().get(id).with_context(|| \"read\")?; Ok(()) }",
+        "fn example() -> GraphqlResult<()> { store.network_map().get(id).context(\"read\")?; Ok(()) }",
         "fn example() -> Result<()> { store.training_definition(name)?; Ok(()) }",
         "fn example() -> Result<()> { store.signature_version()?; Ok(()) }",
         "fn example() -> Result<()> { get_store(ctx)?.network_map().insert(value)?; Ok(()) }",

@@ -58,9 +58,12 @@ impl ListedRow {
 /// Returns an error if the node map cannot be read.
 pub(crate) fn listed_rows(store: &database::Store) -> Result<Vec<ListedRow>> {
     // Deletion workers persist this chosen message as a stop reason. Keep
-    // that record unchanged, including in guards shared with request paths.
-    // Direct GraphQL reads use read_listed_rows to retain the cause.
-    read_listed_rows(store).map_err(|_| "invalid value in database".into())
+    // that record unchanged, but log the full cause once before discarding it.
+    // Direct GraphQL reads use read_listed_rows and their own error boundary.
+    read_listed_rows(store).map_err(|error| {
+        tracing::error!("cannot read the nodes to list Data Stores: {error:#}");
+        "invalid value in database".into()
+    })
 }
 
 /// Reads listed Data Store rows while retaining a failed read's cause.
@@ -146,7 +149,7 @@ async fn endpoint(agent_manager: &SharedAgentManager, row: ListedRow) -> DataSto
 
 pub(super) async fn load(ctx: &Context<'_>) -> Result<Vec<DataStoreEndpoint>> {
     let rows = read_listed_rows(&*get_store(ctx)?)
-        .map_store_failure("cannot read data store endpoint row")?;
+        .map_store_failure("cannot read the nodes to list Data Stores")?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }

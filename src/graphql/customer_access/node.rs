@@ -61,7 +61,7 @@ pub(crate) fn load_accessible_node(
     let map = store.node_map();
     let Some((node, _, _)) = map
         .get_by_id(node_id)
-        .map_store_failure("cannot read node")?
+        .map_store_failure("cannot read a node")?
     else {
         return Err("no such node".into());
     };

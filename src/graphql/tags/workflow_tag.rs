@@ -37,7 +37,7 @@ impl WorkflowTagMutation {
             .map_store_failure("cannot read workflow tag")?;
         let id = set
             .insert(&name)
-            .map_store_write("cannot write workflow tag", EntryKind::WorkflowTag)?;
+            .map_store_write("cannot insert a workflow tag", EntryKind::WorkflowTag)?;
         Ok(ID(id.to_string()))
     }
 
@@ -52,7 +52,7 @@ impl WorkflowTagMutation {
             .map_store_failure("cannot read workflow tag")?;
         let name = set
             .remove_workflow_tag(id.0.parse()?)
-            .map_store_write("cannot write workflow tag", EntryKind::WorkflowTag)?;
+            .map_store_write("cannot remove a workflow tag", EntryKind::WorkflowTag)?;
         Ok(Some(name))
     }
 
@@ -72,7 +72,7 @@ impl WorkflowTagMutation {
             .workflow_tag_set()
             .map_store_failure("cannot read workflow tag")?;
         set.update(id.0.parse()?, &old, &new)
-            .map_store_write("cannot write workflow tag", EntryKind::WorkflowTag)
+            .map_store_write("cannot update a workflow tag", EntryKind::WorkflowTag)
     }
 }
 

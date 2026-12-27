@@ -197,7 +197,7 @@ async fn an_unreadable_deletion_job_fails_every_check_of_it() {
         "cannot check for a customer data deletion: reading the deletion job of customer 7",
         |store| check_customers(store, [CUSTOMER]),
     );
-    assert_read_fails(&schema, "reading the customer deletion jobs", |store| {
+    assert_read_fails(&schema, "cannot read the customer deletion jobs", |store| {
         check_hostnames(store, [HOST])
     });
     assert_query_fails(
@@ -437,7 +437,7 @@ fn shared_write_refusals_are_safe_under_context_and_not_logged() {
                 error = error.context("another customer's private row");
             }
             let answer = Err::<(), _>(error)
-                .map_store_write("cannot write network", EntryKind::Network)
+                .map_store_write("cannot update a network", EntryKind::Network)
                 .unwrap_err();
             assert_eq!(answer.message, sentence);
             assert_eq!(
@@ -463,7 +463,7 @@ fn shared_write_refusals_are_safe_under_context_and_not_logged() {
         hostname: "sent.example".into(),
     })
     .context("private owner");
-    let answer = super::store_write("cannot write node", EntryKind::Node, &hostname);
+    let answer = super::store_write("cannot write a node", EntryKind::Node, &hostname);
     assert_eq!(
         answer.message,
         "another node has hostname \"sent.example\"; choose another one"
@@ -536,7 +536,7 @@ async fn unreadable_category_page_returns_one_logged_failure() {
     .await;
     assert_query_fails(
         &schema,
-        "cannot read page row",
+        "cannot read the categories",
         "{ categories { edges { node { name } } } }",
     )
     .await;
@@ -567,7 +567,7 @@ async fn unreadable_network_write_returns_one_logged_failure() {
         },
     )
     .await;
-    assert_query_fails(&schema, "cannot write network", r#"mutation { updateNetwork(id: "0", old: {name: "private", description: "description", networks: {hosts: [], networks: [], ranges: []}}, new: {name: "next", description: "description", networks: {hosts: [], networks: [], ranges: []}}) }"#).await;
+    assert_query_fails(&schema, "cannot update a network", r#"mutation { updateNetwork(id: "0", old: {name: "private", description: "description", networks: {hosts: [], networks: [], ranges: []}}, new: {name: "next", description: "description", networks: {hosts: [], networks: [], ranges: []}}) }"#).await;
 }
 
 #[tokio::test]
@@ -601,10 +601,25 @@ async fn data_store_read_failures_preserve_deletion_stop_text() {
         },
     )
     .await;
+    let cause = crate::graphql::node::read_listed_rows(&schema.store())
+        .err()
+        .expect("the damaged node must fail to decode");
+    let (events, guard) = CapturedEvents::start();
     let Err(error) = crate::graphql::node::listed_rows(&schema.store()) else {
         panic!("the damaged node must refuse the read");
     };
     assert_eq!(error.message, "invalid value in database");
+    assert!(error.extensions.is_none());
+    let logged = events.errors();
+    let [message] = logged.as_slice() else {
+        panic!("one log entry expected: {logged:?}");
+    };
+    assert!(message.starts_with("cannot read the nodes to list Data Stores: "));
+    assert_eq!(
+        message,
+        &format!("cannot read the nodes to list Data Stores: {cause:#}")
+    );
+    drop(guard);
     assert_read_fails(&schema, "cannot list Data Stores", |store| {
         crate::graphql::unsupervised::data_store_retention(store, "001.giganto.sent.example")
     });

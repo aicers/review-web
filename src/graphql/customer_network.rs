@@ -100,7 +100,10 @@ impl CustomerNetworkMutation {
             let outcome = store
                 .customer_networks_map()
                 .replace(customer_id, revision, set.networks)
-                .map_store_write("cannot write customer network", EntryKind::CustomerNetwork)?;
+                .map_store_write(
+                    "cannot replace the customer networks",
+                    EntryKind::CustomerNetwork,
+                )?;
             let previous = match outcome {
                 ReplaceOutcome::Written { previous } => previous,
                 ReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -149,7 +152,10 @@ impl CustomerNetworkMutation {
             if !store
                 .customer_networks_map()
                 .remove(customer_id)
-                .map_store_write("cannot write customer network", EntryKind::CustomerNetwork)?
+                .map_store_write(
+                    "cannot remove the customer networks",
+                    EntryKind::CustomerNetwork,
+                )?
             {
                 return Ok(false);
             }

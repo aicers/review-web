@@ -181,7 +181,7 @@ impl NetworkListQuery {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .engine_exclusion_totals(customer_id)
-            .map_store_failure("cannot read network list")?
+            .map_store_failure("cannot read the exclusion counts")?
             .into_iter()
             .map(ExclusionCount::from)
             .collect())
@@ -253,7 +253,7 @@ impl NetworkListMutation {
                     exclusion_list.clone(),
                     watchlist.clone(),
                 )
-                .map_store_write("cannot write network list", EntryKind::NetworkList)?;
+                .map_store_write("cannot replace a network list", EntryKind::NetworkList)?;
             let previous = match outcome {
                 NetworkListReplaceOutcome::Written { previous } => previous,
                 NetworkListReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -289,7 +289,7 @@ impl NetworkListMutation {
             let Some(removed) = store
                 .network_lists_map()
                 .remove(customer_id)
-                .map_store_write("cannot write network list", EntryKind::NetworkList)?
+                .map_store_write("cannot remove a network list", EntryKind::NetworkList)?
             else {
                 return Ok(false);
             };

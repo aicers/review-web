@@ -865,6 +865,7 @@ async fn load(
     let Some(scope) = users_cids else {
         return super::load_edges(
             &map,
+            "cannot read the time series generation policies",
             after,
             before,
             first,
@@ -969,7 +970,7 @@ pub fn time_series_generation_policies_for_generator(
     let customer_id = db
         .node_map()
         .get_by_id(instance.node_id)
-        .map_store_failure("cannot read node")?
+        .map_store_failure("cannot read a node")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.customer_id);
     let sensors = match customer_id {

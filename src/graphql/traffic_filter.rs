@@ -257,7 +257,10 @@ impl TrafficFilterMutation {
 
         table
             .add_rules(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
+            .map_store_write(
+                "cannot add the traffic filter rules",
+                EntryKind::TrafficFilter,
+            )
     }
 
     /// updates traffic filtering rules
@@ -283,7 +286,10 @@ impl TrafficFilterMutation {
 
         table
             .update(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
+            .map_store_write(
+                "cannot update the traffic filter rules",
+                EntryKind::TrafficFilter,
+            )
     }
 
     /// clears traffic filtering rules
@@ -305,7 +311,10 @@ impl TrafficFilterMutation {
         info_with_caller!(ctx, "All traffic filters have been deleted");
         table
             .remove(&host_fqdn)
-            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
+            .map_store_write(
+                "cannot remove the traffic filter rules",
+                EntryKind::TrafficFilter,
+            )
             .map(|()| 0)
     }
 
@@ -330,9 +339,10 @@ impl TrafficFilterMutation {
         let store = crate::graphql::get_store(ctx)?;
         let table = store.traffic_filter_map();
 
-        table
-            .remove_rules(&host_fqdn, &new_rules)
-            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
+        table.remove_rules(&host_fqdn, &new_rules).map_store_write(
+            "cannot remove the traffic filter rules",
+            EntryKind::TrafficFilter,
+        )
     }
 
     /// applies traffic filtering rules to the agents if it is connected

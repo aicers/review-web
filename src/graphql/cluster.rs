@@ -251,7 +251,7 @@ impl ClusterMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.cluster_map();
         map.update_cluster(model, id.as_str().parse()?, category, qualifier, status)
-            .map_store_write("cannot write cluster", EntryKind::Cluster)?;
+            .map_store_write("cannot update a cluster", EntryKind::Cluster)?;
         Ok(id)
     }
 }

@@ -69,7 +69,7 @@ impl UserAgentMutation {
                     updated_at: jiff::Timestamp::now(),
                 };
                 map.put(&entry).map_store_write(
-                    "cannot write trusted user agent",
+                    "cannot store a trusted user agent",
                     EntryKind::TrustedUserAgent,
                 )?;
             }
@@ -145,7 +145,7 @@ impl UserAgentMutation {
                 updated_at: jiff::Timestamp::now(),
             };
             map.update(&old, &new).map_store_write(
-                "cannot write trusted user agent",
+                "cannot update a trusted user agent",
                 EntryKind::TrustedUserAgent,
             )?;
             get_trusted_user_agent_list(&store)?
@@ -211,5 +211,13 @@ async fn load(
 > {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.trusted_user_agent_map();
-    super::load_edges(&map, after, before, first, last, TrustedUserAgentTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the trusted user agents",
+        after,
+        before,
+        first,
+        last,
+        TrustedUserAgentTotalCount,
+    )
 }

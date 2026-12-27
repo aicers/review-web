@@ -59,7 +59,7 @@ impl CategoryMutation {
         let map = db.category_map();
         let id = map
             .insert(&name)
-            .map_store_write("cannot write category", EntryKind::Category)?;
+            .map_store_write("cannot insert a category", EntryKind::Category)?;
         Ok(ID(id.to_string()))
     }
 
@@ -80,7 +80,7 @@ impl CategoryMutation {
             return Err("no such category".into());
         };
         map.update(id, &old.name, &name)
-            .map_store_write("cannot write category", EntryKind::Category)?;
+            .map_store_write("cannot update a category", EntryKind::Category)?;
         Ok(ID(id.to_string()))
     }
 }
@@ -120,7 +120,8 @@ impl CategoryTotalCount {
         let map = db.category_map();
 
         Ok(StringNumber(
-            map.count().map_store_failure("cannot read category")?,
+            map.count()
+                .map_store_failure("cannot count the categories")?,
         ))
     }
 }
@@ -134,5 +135,13 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Category, CategoryTotalCount, EmptyFields>> {
     let store = super::get_store(ctx)?;
     let table = store.category_map();
-    super::load_edges(&table, after, before, first, last, CategoryTotalCount)
+    super::load_edges(
+        &table,
+        "cannot read the categories",
+        after,
+        before,
+        first,
+        last,
+        CategoryTotalCount,
+    )
 }

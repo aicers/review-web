@@ -378,7 +378,7 @@ impl NodeMutation {
             let mut nodes = Vec::with_capacity(ids.len());
             for id in ids {
                 // Check customer scoping before removing
-                let Some(entry) = map.get_by_id(id).map_store_failure("cannot read node")? else {
+                let Some(entry) = map.get_by_id(id).map_store_failure("cannot read a node")? else {
                     return Err("no such node".into());
                 };
                 if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
@@ -407,7 +407,7 @@ impl NodeMutation {
                 .map(|(node, _, _)| {
                     let (key, _invalid_agents, _invalid_external_services) = map
                         .remove(node.id)
-                        .map_store_write("cannot remove node", EntryKind::Node)?;
+                        .map_store_write("cannot remove a node", EntryKind::Node)?;
                     sensor_hosts.extend(traffic_filter::delete_rules_of_changed_node(
                         ctx,
                         &traffic_filters,
@@ -535,7 +535,7 @@ impl NodeMutation {
         let mut map = store.node_map();
         let (stored, _, _) = map
             .get_by_id(i)
-            .map_store_failure("cannot read node")?
+            .map_store_failure("cannot read a node")?
             .ok_or("no such node")?;
         merge_installation_state(&stored, &mut old);
         merge_installation_state(&stored, &mut new);

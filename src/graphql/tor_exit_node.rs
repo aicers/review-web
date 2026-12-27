@@ -120,7 +120,15 @@ async fn load(
     let store = crate::graphql::get_store(ctx)?;
     let map = store.tor_exit_node_map();
 
-    super::load_edges(&map, after, before, first, last, TorExitNodeTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the Tor exit nodes",
+        after,
+        before,
+        first,
+        last,
+        TorExitNodeTotalCount,
+    )
 }
 
 #[cfg(test)]

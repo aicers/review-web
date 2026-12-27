@@ -141,7 +141,10 @@ async fn default_manager_refuses_listings_and_snapshot_mutations() {
 
 #[test]
 fn unrelated_store_errors_return_fixed_text_without_signature_codes() {
-    let error = store_error(anyhow::anyhow!("disk full").context("writing signature versions"));
+    let error = store_error(
+        anyhow::anyhow!("disk full").context("writing signature versions"),
+        "cannot apply a signature mutation",
+    );
     assert_eq!(error.message, crate::graphql::store_failure::STORE_FAILURE);
     assert!(error.extensions.is_none());
 }

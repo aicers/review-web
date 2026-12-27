@@ -147,7 +147,7 @@ fn stored_delivery(
     let profile = store
         .node_map()
         .get_by_id(assignee.node_id)
-        .map_store_failure("cannot read node")?
+        .map_store_failure("cannot read a node")?
         .and_then(|(node, _, _)| node.profile);
     let customer_id = profile.as_ref().map(|profile| profile.customer_id);
     let none = HashSet::new();

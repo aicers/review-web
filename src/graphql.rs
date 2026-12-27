@@ -626,6 +626,7 @@ where
 
 fn load_edges_interim<'a, T, I, R>(
     table: &'a T,
+    operation: &'static str,
     after: Option<OpaqueCursor<Vec<u8>>>,
     before: Option<OpaqueCursor<Vec<u8>>>,
     first: Option<usize>,
@@ -642,7 +643,7 @@ where
 
     let nodes = nodes
         .into_iter()
-        .map(|res| res.map_store_failure("cannot read page row"))
+        .map(|res| res.map_store_failure(operation))
         .collect::<Result<Vec<_>>>()?;
     Ok((nodes, has_previous, has_next))
 }
@@ -650,6 +651,7 @@ where
 #[allow(clippy::type_complexity)]
 fn load_edges<'a, T, I, R, N, A, NodesField>(
     table: &'a T,
+    operation: &'static str,
     after: Option<OpaqueCursor<Vec<u8>>>,
     before: Option<OpaqueCursor<Vec<u8>>>,
     first: Option<usize>,
@@ -669,7 +671,7 @@ where
 
     for node in &nodes {
         let Err(e) = node else { continue };
-        return Err(store_failure::store_failure("cannot read page row", e));
+        return Err(store_failure::store_failure(operation, e));
     }
 
     let mut connection =
@@ -1684,8 +1686,8 @@ const TEST_PRODUCT_VERSION: &str = "1.2.3-test";
 
 #[cfg(test)]
 struct TestSchema {
-    dir: tempfile::TempDir,         // to delete the data directory when dropped
-    _backup_dir: tempfile::TempDir, // to delete the backup directory when dropped
+    dir: tempfile::TempDir,        // to delete the data directory when dropped
+    backup_dir: tempfile::TempDir, // to delete the backup directory when dropped
     store: Arc<RwLock<Store>>,
     schema: Schema,
     cert_manager: Arc<TestCertManager>,
@@ -1860,7 +1862,7 @@ impl TestSchema {
 
         Self {
             dir: db_dir,
-            _backup_dir: backup_dir,
+            backup_dir,
             store,
             schema,
             cert_manager,
@@ -2517,13 +2519,29 @@ mod tests {
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].as_ref().unwrap_err().to_string(), "invalid row");
 
-        let error =
-            super::load_edges_interim(&table, after(), None, Some(1), None, None).unwrap_err();
+        let error = super::load_edges_interim(
+            &table,
+            "cannot read the test rows",
+            after(),
+            None,
+            Some(1),
+            None,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error.message, super::store_failure::STORE_FAILURE);
 
         let before = Some(OpaqueCursor(4_u32.to_be_bytes().to_vec()));
-        let (rows, has_previous, has_next) =
-            super::load_edges_interim(&table, None, before, Some(2), None, None).unwrap();
+        let (rows, has_previous, has_next) = super::load_edges_interim(
+            &table,
+            "cannot read the test rows",
+            None,
+            before,
+            Some(2),
+            None,
+            None,
+        )
+        .unwrap();
         let values: Vec<_> = rows.into_iter().map(|row| row.value).collect();
         assert_eq!(values, [1]);
         assert!(!has_previous && !has_next);

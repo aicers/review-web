@@ -1018,7 +1018,7 @@ fn convert_sensors(
             .context(format!("invalid ID: {}", id.as_str()))?;
         let Some((node, _invalid_agents, _invalid_external_services)) = map
             .get_by_id(i)
-            .map_store_failure_as_anyhow("cannot read node")?
+            .map_store_failure_as_anyhow("cannot read a node")?
         else {
             bail!("no such sensor")
         };

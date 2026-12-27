@@ -59,7 +59,7 @@ impl StatusMutation {
         let map = db.status_map();
         Ok(ID(map
             .insert(&description)
-            .map_store_write("cannot write status", EntryKind::Status)?
+            .map_store_write("cannot insert the status", EntryKind::Status)?
             .to_string()))
     }
 
@@ -77,7 +77,7 @@ impl StatusMutation {
             return Err("no such status".into());
         };
         map.update(id, &old.description, &description)
-            .map_store_write("cannot write status", EntryKind::Status)?;
+            .map_store_write("cannot update the status", EntryKind::Status)?;
         Ok(ID(id.to_string()))
     }
 }
@@ -115,7 +115,7 @@ impl StatusTotalCount {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
         Ok(StringNumber(
-            map.count().map_store_failure("cannot read status")?,
+            map.count().map_store_failure("cannot count the statuses")?,
         ))
     }
 }
@@ -129,5 +129,13 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Status, StatusTotalCount, EmptyFields>> {
     let store = super::get_store(ctx)?;
     let table = store.status_map();
-    super::load_edges(&table, after, before, first, last, StatusTotalCount)
+    super::load_edges(
+        &table,
+        "cannot read the statuses",
+        after,
+        before,
+        first,
+        last,
+        StatusTotalCount,
+    )
 }

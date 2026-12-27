@@ -166,7 +166,7 @@ fn sensor_names_after(
 ) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
     for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("cannot read node")?;
+        let node = entry.map_store_failure("cannot read a node")?;
         if node.id != stored.id
             && node
                 .profile

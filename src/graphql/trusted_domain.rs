@@ -62,7 +62,7 @@ impl TrustedDomainMutation {
             let map = store.trusted_domain_map();
             let entry = review_database::TrustedDomain { name, remarks };
             map.put(&entry)
-                .map_store_write("cannot write trusted domain", EntryKind::TrustedDomain)?;
+                .map_store_write("cannot store a trusted domain", EntryKind::TrustedDomain)?;
             entry.name
         };
 
@@ -87,7 +87,7 @@ impl TrustedDomainMutation {
             let old = review_database::TrustedDomain::from(old);
             let new = review_database::TrustedDomain::from(new);
             map.update(&old, &new)
-                .map_store_write("cannot write trusted domain", EntryKind::TrustedDomain)?;
+                .map_store_write("cannot update a trusted domain", EntryKind::TrustedDomain)?;
             (old.name, new.name)
         };
 
@@ -201,7 +201,15 @@ async fn load(
 {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.trusted_domain_map();
-    super::load_edges(&map, after, before, first, last, TrustedDomainTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the trusted domains",
+        after,
+        before,
+        first,
+        last,
+        TrustedDomainTotalCount,
+    )
 }
 
 #[cfg(test)]

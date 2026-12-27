@@ -363,7 +363,7 @@ impl OperationAttemptQuery {
             let store = super::get_store(ctx)?;
             let map = store.operation_attempt_map();
             map.get(&id)
-                .map_store_failure("cannot read operation attempt")?
+                .map_store_failure("cannot read the operation attempts")?
         };
         let Some(attempt) = attempt else {
             return Ok(None);
@@ -426,7 +426,7 @@ impl OperationAttemptQuery {
         let keep = in_flight_install_of(&host, &target);
         let mut candidates = Vec::new();
         for row in map.iter(Direction::Forward, None) {
-            let row = row.map_store_failure("cannot read operation attempt")?;
+            let row = row.map_store_failure("cannot read the operation attempts")?;
             if keep(&row) {
                 candidates.push(row);
             }
@@ -490,7 +490,7 @@ impl OperationAttemptQuery {
         let keep = install_of(&host, &target);
         let mut candidates = Vec::new();
         for row in map.iter(Direction::Forward, None) {
-            let row = row.map_store_failure("cannot read operation attempt")?;
+            let row = row.map_store_failure("cannot read the operation attempts")?;
             if keep(&row) {
                 candidates.push(row);
             }
@@ -564,7 +564,7 @@ pub(crate) fn operator_installs(
         }
         if let Some(row) = map
             .get(&candidate.idempotency_key)
-            .map_store_failure("cannot read operation attempt")?
+            .map_store_failure("cannot read the operation attempts")?
             && keep(&row)
         {
             attempts.push(row);
@@ -608,7 +608,7 @@ pub(super) fn latest_attempt(
     Ok(store
         .operation_attempt_map()
         .latest_attempt(host, target, instance)
-        .map_store_failure("cannot read operation attempt")?
+        .map_store_failure("cannot read the operation attempts")?
         .map(Into::into))
 }
 
@@ -646,7 +646,7 @@ pub(super) fn latest_attempt_for_node_entry(
     Ok(store
         .operation_attempt_map()
         .latest_attempt(&host, target, instance)
-        .map_store_failure("cannot read operation attempt")?
+        .map_store_failure("cannot read the operation attempts")?
         .map(Into::into))
 }
 
@@ -656,7 +656,7 @@ fn node_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
     let Some((node, _, _)) = store
         .node_map()
         .get_by_id(node_id)
-        .map_store_failure("cannot read node")?
+        .map_store_failure("cannot read a node")?
     else {
         return Ok(None);
     };

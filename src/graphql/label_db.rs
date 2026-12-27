@@ -87,7 +87,7 @@ impl LabelDbMutation {
         let table = store.label_db_map();
         table
             .insert(label_db)
-            .map_store_write("cannot write label db", EntryKind::LabelDb)?;
+            .map_store_write("cannot insert a label DB", EntryKind::LabelDb)?;
         info_with_caller!(ctx, "Label DB {} has been registered", output.name);
 
         Ok(output)
@@ -139,7 +139,7 @@ impl LabelDbMutation {
 
         table
             .update(&name, label_db)
-            .map_store_write("cannot write label db", EntryKind::LabelDb)?;
+            .map_store_write("cannot update a label DB", EntryKind::LabelDb)?;
         info_with_caller!(ctx, "Label DB {name} has been updated to {}", output.name);
 
         Ok(output)

@@ -657,7 +657,7 @@ fn decode_secrets(target: &str, inputs: Option<SecretFilesInput>) -> Result<Vec<
 fn managed_node(ctx: &Context<'_>, host: &str) -> Result<Option<review_database::Node>> {
     let store = get_store(ctx)?;
     for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("cannot read node")?;
+        let node = entry.map_store_failure("cannot read a node")?;
         if node.profile.as_ref().is_some_and(|p| p.hostname == host) {
             return Ok(Some(node));
         }
@@ -696,7 +696,7 @@ fn check_managed_install(ctx: &Context<'_>, host: &str, kind: ExternalServiceKin
     if kind == ExternalServiceKind::Siro {
         for entry in get_store(ctx)?.node_map().iter(Direction::Forward, None) {
             if entry
-                .map_store_failure("cannot read node")?
+                .map_store_failure("cannot read a node")?
                 .external_services
                 .iter()
                 .any(|r| r.kind == kind && r.instance.is_some())

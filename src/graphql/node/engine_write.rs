@@ -488,7 +488,7 @@ pub(super) fn store_refusal(
         _ => None,
     };
     mapped.unwrap_or_else(|| {
-        crate::graphql::store_failure::store_write("cannot write node", EntryKind::Node, &error)
+        crate::graphql::store_failure::store_write("cannot write a node", EntryKind::Node, &error)
     })
 }
 
@@ -826,7 +826,7 @@ fn check_source_holders(
                     let customer = store
                         .node_map()
                         .get_by_id(instance.node_id)
-                        .map_store_failure("cannot read node")?
+                        .map_store_failure("cannot read a node")?
                         .and_then(|(node, _, _)| node.profile)
                         .map(|profile| profile.customer_id);
                     node_customers.insert(instance.node_id, customer);

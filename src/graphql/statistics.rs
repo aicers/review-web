@@ -45,7 +45,7 @@ impl StatisticsQuery {
         let map = training_result::column_stats_map(&store, previous);
         let result = map
             .get_column_statistics(model, cluster, time)
-            .map_store_failure("cannot read statistics")?;
+            .map_store_failure("cannot read the column statistics")?;
         Ok(serde_json::to_value(result)?)
     }
 
@@ -151,7 +151,7 @@ impl TotalCountByCluster {
         let map = training_result::column_stats_map(&store, self.previous);
         Ok(StringNumber(
             map.count_rounds_by_cluster(self.model, self.cluster)
-                .map_store_failure("cannot read statistics")?,
+                .map_store_failure("cannot count the cluster rounds")?,
         ))
     }
 }
@@ -169,7 +169,7 @@ impl TotalCountByModel {
         let map = training_result::batch_info_map(&store, self.previous);
         Ok(StringNumber(
             map.count(self.model)
-                .map_store_failure("cannot read statistics")?,
+                .map_store_failure("cannot count the model rounds")?,
         ))
     }
 }
@@ -244,7 +244,7 @@ async fn load_rounds_by_cluster(
             is_first,
             limit + 1,
         )
-        .map_store_failure("cannot read statistics")?;
+        .map_store_failure("cannot read the cluster rounds")?;
 
     let (batches, has_previous, has_next) = slicing::page_info(is_first, limit, batches);
     let batch_infos: Vec<_> = {
@@ -296,6 +296,7 @@ async fn load_rounds_by_model(
     // scan stays within the model's rows whatever the cursor.
     let (rows, has_previous, has_next) = super::load_edges_interim(
         &table,
+        "cannot read the training batch information",
         after,
         before,
         first,

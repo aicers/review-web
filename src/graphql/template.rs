@@ -85,7 +85,7 @@ impl TemplateMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
         map.insert(template)
-            .map_store_write("cannot write template", EntryKind::Template)?;
+            .map_store_write("cannot insert a template", EntryKind::Template)?;
         info_with_caller!(ctx, "Template {name} has been registered");
         Ok(name)
     }
@@ -98,7 +98,7 @@ impl TemplateMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
         map.remove(&name)
-            .map_store_write("cannot write template", EntryKind::Template)?;
+            .map_store_write("cannot remove a template", EntryKind::Template)?;
         info_with_caller!(ctx, "Template {name} has been deleted");
         Ok(name)
     }
@@ -153,7 +153,7 @@ impl TemplateMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
         map.update(old, new)
-            .map_store_write("cannot write template", EntryKind::Template)?;
+            .map_store_write("cannot update a template", EntryKind::Template)?;
         info_with_caller!(ctx, "Template {old_name} has been updated to {new_name}");
         Ok(true)
     }
@@ -370,7 +370,15 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Template, TemplateTotalCount, EmptyFields>> {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.template_map();
-    super::load_edges(&map, after, before, first, last, TemplateTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the templates",
+        after,
+        before,
+        first,
+        last,
+        TemplateTotalCount,
+    )
 }
 
 #[cfg(test)]

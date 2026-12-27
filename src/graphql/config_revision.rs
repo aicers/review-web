@@ -47,7 +47,7 @@ impl ConfigRevisionQuery {
                 let node = store
                     .node_map()
                     .get_by_id(node_id)
-                    .map_store_failure("cannot read node")?;
+                    .map_store_failure("cannot read a node")?;
                 if !node.is_some_and(|(node, _, _)| {
                     customer_access::can_access_node(Some(customers), &node)
                 }) {

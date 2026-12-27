@@ -253,7 +253,7 @@ impl ModelQuery {
         let csv_column_extra_map = store.csv_column_extra_map();
         let Some(csv_extra) = csv_column_extra_map
             .get_by_model(model_id)
-            .map_store_failure("failed to get csv column extra")?
+            .map_store_failure("cannot read the CSV column extras")?
         else {
             return Ok(Vec::new());
         };
@@ -352,7 +352,7 @@ impl ModelQuery {
         let csv_column_extra_map = store.csv_column_extra_map();
         let csv_extra = csv_column_extra_map
             .get_by_model(model_id)
-            .map_store_failure("failed to get csv column extra")?;
+            .map_store_failure("cannot read the CSV column extras")?;
         let (column_1, column_n) = if let Some(csv_extra) = csv_extra {
             (csv_extra.column_1, csv_extra.column_n)
         } else {
@@ -416,7 +416,10 @@ impl ModelMutation {
                 column_1.as_deref(),
                 column_n.as_deref(),
             )
-            .map_store_write("cannot write CSV column extra", EntryKind::CsvColumnExtra)?
+            .map_store_write(
+                "cannot insert the CSV column extras",
+                EntryKind::CsvColumnExtra,
+            )?
             .to_string()))
     }
 
@@ -475,7 +478,10 @@ impl ModelMutation {
             column_1.as_deref(),
             column_n.as_deref(),
         )
-        .map_store_write("cannot write CSV column extra", EntryKind::CsvColumnExtra)?;
+        .map_store_write(
+            "cannot update the CSV column extras",
+            EntryKind::CsvColumnExtra,
+        )?;
         Ok(id)
     }
 }

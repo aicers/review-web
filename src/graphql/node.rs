@@ -276,7 +276,7 @@ fn scoped_node_count(ctx: &Context<'_>) -> Result<usize> {
     let map = store.node_map();
 
     match users_customers.as_deref() {
-        None => Ok(map.count().map_store_failure("cannot read node")?),
+        None => Ok(map.count().map_store_failure("cannot count the nodes")?),
         Some(users_customers) => {
             let mut count = 0;
             for entry in map.iter(Direction::Forward, None) {

@@ -333,7 +333,7 @@ impl EndpointRulePackQuery {
         let view = get_store(ctx)?
             .endpoint_view()
             .context("reading the endpoint rules")
-            .map_store_failure("cannot read rule pack")?;
+            .map_store_failure("cannot read the endpoint rules")?;
         Ok(EndpointRules::new(view))
     }
 
@@ -348,7 +348,7 @@ impl EndpointRulePackQuery {
             get_store(ctx)?
                 .endpoint_target_revision()
                 .context("reading the endpoint target revision")
-                .map_store_failure("cannot read rule pack")?,
+                .map_store_failure("cannot read the endpoint target revision")?,
         ))
     }
 
@@ -378,7 +378,7 @@ impl EndpointRulePackQuery {
             let customer_of_node = nodes
                 .get_by_id(instance.node_id)
                 .with_context(|| format!("reading node {}", instance.node_id))
-                .map_store_failure("cannot read node")?
+                .map_store_failure("cannot read a node")?
                 .and_then(|(node, _, _)| node.profile.map(|profile| profile.customer_id));
             if customer_of_node != Some(customer) {
                 continue;

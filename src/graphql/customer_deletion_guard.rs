@@ -164,7 +164,7 @@ pub(super) fn check_hostnames<'a>(
         .customer_data_deletion_map()
         .iter(Direction::Forward, None)
     {
-        let job = job.map_store_failure("reading the customer deletion jobs")?;
+        let job = job.map_store_failure("cannot read the customer deletion jobs")?;
         if !unfinished(&job) {
             continue;
         }
@@ -191,7 +191,7 @@ fn held_hostname(hostname: &str) -> async_graphql::Error {
 }
 
 /// Maps the store's transactional refusal without exposing its customer or job.
-/// Other store errors pass through unchanged.
+/// Shared-entry refusals carry codes; other store errors are logged and sanitized.
 // Result::map_err adapters take ownership of their errors.
 #[allow(clippy::needless_pass_by_value)]
 pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
@@ -203,7 +203,7 @@ pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
                 .unwrap_or(&refused.sensor),
         );
     }
-    crate::graphql::store_failure::store_write("cannot write node", EntryKind::Node, &error)
+    crate::graphql::store_failure::store_write("cannot write a node", EntryKind::Node, &error)
 }
 
 /// Refuses a write of a node of the customers `customer_ids`, or one giving
