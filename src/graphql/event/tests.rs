@@ -126,7 +126,7 @@ async fn corrupted_event_store_returns_field_errors() {
         ("eventCountsByDetectionModel(filter: {}, first: 10) { counts }".to_string(), serde_json::Value::Null, vec!["eventCountsByDetectionModel"]),
         ("eventCountsByNetwork(filter: {}, first: 10) { counts }".to_string(), serde_json::Value::Null, vec!["eventCountsByNetwork"]),
         (r#"eventFrequencySeries(filter: {start: "1970-01-01T00:00:00Z", end: "1970-01-01T05:33:20Z"}, slotSize: 20000)"#.to_string(), serde_json::Value::Null, vec!["eventFrequencySeries"]),
-        // No customer has the channel, so it is looked for through the events.
+        // No customer has the channel, so no event fills the page before the damaged record.
         ("eventList(filter: {channels: [1]}) { totalCount }".to_string(), serde_json::Value::Null, vec!["eventList"]),
         (r#"detectionSessionKeys(start: "1970-01-01T00:00:00Z", end: "1970-01-01T05:33:20Z", sensors: ["sensor1"]) { arrivedUntil }"#.to_string(), serde_json::Value::Null, vec!["detectionSessionKeys"]),
         // The period holds no damaged record, but the arrivals to leave out do.

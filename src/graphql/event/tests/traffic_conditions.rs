@@ -9,11 +9,13 @@ use review_protocol::types::{
 use serde_json::{Value, json};
 
 use super::{
-    text_conditions::{answers, answers_to, at, zero_body},
+    text_conditions::{answers, answers_to, at, queries, zero_body},
     *,
 };
 use crate::graphql::{
     event_test_support::{conn_body, dns_body, raw_event, subject_event},
+    logging_test_support::CapturedEvents,
+    store_failure::test_support::{assert_fixed_answer, assert_store_failure},
     time_series_generation_test_support::{insert_generator_node, sensor_name},
 };
 
@@ -22,6 +24,8 @@ const HOST_B: &str = "b.example.com";
 const PORT: &str = "0000:3b:00.0";
 const CUSTOMER_A: u32 = 1;
 const CUSTOMER_B: u32 = 2;
+/// A customer that nothing but its channels names.
+const CUSTOMER_C: u32 = 3;
 
 fn origin(input_port: &str, channel_vlan: Option<u16>, vlan: Option<u16>) -> CaptureOrigin {
     CaptureOrigin {
@@ -636,8 +640,7 @@ async fn a_limited_caller_filters_by_the_channels_as_they_are_now() {
 }
 
 /// An administrator's channels are found also under a customer without a
-/// node: one that has networks or network lists, or one that events in the
-/// time range are stored for.
+/// node, whatever else names the customer and whatever the time range is.
 #[tokio::test]
 async fn an_administrator_finds_the_channels_of_a_customer_without_a_node() {
     let schema = TestSchema::new().await;
@@ -660,36 +663,31 @@ async fn an_administrator_finds_the_channels_of_a_customer_without_a_node() {
     }
     // No event of customer A is in the range, and nothing else names it.
     let later = format!("start: \"{}\", channels: [{stored}]", at(1));
-    assert_eq!(sensors(&schema, admin, None, &later).await, json!([]));
-    // A time range without any time has no event to find a customer by.
+    assert_eq!(sensors(&schema, admin, None, &later).await, json!([gone]));
+    // A time range without any time has no event to select.
     let empty = format!("start: \"{0}\", end: \"{0}\", channels: [{stored}]", at(0));
     assert_eq!(sensors(&schema, admin, None, &empty).await, json!([]));
-    for (add, remove) in [
-        (
-            r#"replaceCustomerNetworks(customerId: "1", revision: "1", networks: [])"#,
-            r#"removeCustomerNetworks(customerId: "1")"#,
-        ),
-        (
-            r#"replaceNetworkLists(customerId: "1", revision: "1", exclusionList: [], watchlist: [])"#,
-            r#"removeNetworkLists(customerId: "1")"#,
-        ),
+    // Networks and network lists of the customer make no difference.
+    for mutation in [
+        r#"replaceCustomerNetworks(customerId: "1", revision: "1", networks: [])"#,
+        r#"removeCustomerNetworks(customerId: "1")"#,
+        r#"replaceNetworkLists(customerId: "1", revision: "1", exclusionList: [], watchlist: [])"#,
+        r#"removeNetworkLists(customerId: "1")"#,
     ] {
-        for (mutation, expected) in [(add, json!([gone])), (remove, json!([]))] {
-            let res = schema
-                .execute_as_system_admin(&format!("mutation {{ {mutation} }}"))
-                .await;
-            assert!(res.errors.is_empty(), "{mutation}: {:?}", res.errors);
-            assert_eq!(
-                sensors(&schema, admin, None, &later).await,
-                expected,
-                "{mutation}"
-            );
-        }
+        let res = schema
+            .execute_as_system_admin(&format!("mutation {{ {mutation} }}"))
+            .await;
+        assert!(res.errors.is_empty(), "{mutation}: {:?}", res.errors);
+        assert_eq!(
+            sensors(&schema, admin, None, &later).await,
+            json!([gone]),
+            "{mutation}"
+        );
     }
 }
 
-/// A node whose draft profile alone names a customer is a node of that customer
-/// for the search of an administrator's channels.
+/// An administrator's channels are found under a customer that only the draft
+/// profile of a node names, and also before that node exists.
 #[tokio::test]
 async fn an_administrator_finds_the_channels_of_a_customer_with_a_draft_node() {
     let schema = TestSchema::new().await;
@@ -703,7 +701,10 @@ async fn an_administrator_finds_the_channels_of_a_customer_with_a_draft_node() {
     );
     let filter = format!("channels: [{id}]");
     let admin = Role::SystemAdministrator;
-    assert_eq!(sensors(&schema, admin, None, &filter).await, json!([]));
+    assert_eq!(
+        sensors(&schema, admin, None, &filter).await,
+        json!([sensor])
+    );
     let node = review_database::Node {
         id: u32::MAX,
         name: HOST_A.to_string(),
@@ -726,8 +727,8 @@ async fn an_administrator_finds_the_channels_of_a_customer_with_a_draft_node() {
     );
 }
 
-/// A record that cannot be decoded does not end the search for the customer of
-/// a channel among the events.
+/// An event record that cannot be decoded has no effect on which channels are
+/// found.
 #[tokio::test]
 async fn an_undecodable_record_does_not_hide_a_channel() {
     let schema = undecodable_event_store().await;
@@ -739,4 +740,199 @@ async fn an_undecodable_record_does_not_hide_a_channel() {
         sensors(&schema, Role::SystemAdministrator, None, &filter).await,
         json!([gone])
     );
+}
+
+/// In every query, an administrator's channel selects the same events whether
+/// its customer has a node and events or nothing but the channel, and an ID that
+/// no channel has adds nothing.
+#[tokio::test]
+async fn every_query_finds_the_channel_of_a_customer_with_nothing_else() {
+    let schema = schema().await;
+    let res = schema
+        .execute_as_system_admin(
+            r#"mutation { insertNetwork(name: "n", description: "",
+                networks: { hosts: [], networks: ["10.0.0.0/8"], ranges: [] }) }"#,
+        )
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let a = sensor_name(HOST_A);
+    put_tagged(&schema, at(0), &a, CUSTOMER_A);
+    let members = [member(&a, PORT, Some(100))];
+    let of_a = add_channel(&schema, CUSTOMER_A, "x", &members);
+    let of_c = add_channel(&schema, CUSTOMER_C, "x", &members);
+    let removed = add_channel(&schema, CUSTOMER_C, "removed", &members[..0]);
+    schema
+        .store()
+        .channels_map()
+        .remove(CUSTOMER_C, removed)
+        .unwrap();
+
+    let expected = answers(&schema, &format!("channels: [{of_a}]")).await;
+    let nothing = answers(&schema, "channels: []").await;
+    for ((name, some), (_, none)) in expected.iter().zip(&nothing) {
+        assert_ne!(some, none, "{name}");
+    }
+    for (ids, expected) in [
+        (vec![of_c], &expected),
+        (vec![999, of_c, removed], &expected),
+        (vec![999], &nothing),
+        (vec![removed], &nothing),
+    ] {
+        let filter = format!("channels: {ids:?}");
+        assert_eq!(&answers(&schema, &filter).await, expected, "{filter}");
+    }
+}
+
+/// The search for a channel reads no event, even for an ID no channel has: the
+/// one record is read by the listing alone.
+#[tokio::test]
+async fn no_event_is_read_to_find_a_channel() {
+    if CapturedEvents::run_isolated(module_path!(), "no_event_is_read_to_find_a_channel") {
+        return;
+    }
+    let schema = undecodable_event_store().await;
+    let id = add_channel(&schema, CUSTOMER_C, "x", &[]);
+    for filter in [String::new(), format!("channels: [{id}, 999]")] {
+        let (events, _guard) = CapturedEvents::start();
+        let res = schema
+            .execute_as_system_admin(&format!(
+                "{{ eventList(filter: {{ {filter} }}) {{ edges {{ cursor }} }} }}"
+            ))
+            .await;
+        assert!(res.errors.is_empty(), "{filter}: {:?}", res.errors);
+        let reads = events
+            .messages()
+            .iter()
+            .filter(|message| message.starts_with("Invalid event"))
+            .count();
+        assert_eq!(reads, 1, "{filter}");
+    }
+}
+
+/// A schema whose `channels` table has a row for customer B that cannot be
+/// decoded.
+async fn undecodable_channels_store() -> TestSchema {
+    const STATES_DIRECTORY: &str = "states.db";
+    const CHANNELS_COLUMN_FAMILY: &str = "channels";
+
+    let db_dir = tempfile::tempdir().unwrap();
+    {
+        // Match review-database's layout, and close the raw database before
+        // Store opens it and creates the remaining tables.
+        let mut options = rocksdb::Options::default();
+        options.create_if_missing(true);
+        options.create_missing_column_families(true);
+        let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+            &options,
+            db_dir.path().join(STATES_DIRECTORY),
+            [CHANNELS_COLUMN_FAMILY],
+        )
+        .unwrap();
+        let channels = db.cf_handle(CHANNELS_COLUMN_FAMILY).unwrap();
+        db.put_cf(channels, CUSTOMER_B.to_be_bytes(), [0xff])
+            .unwrap();
+    }
+    TestSchema::new_in(Arc::new(crate::graphql::MockAgentManager {}), db_dir).await
+}
+
+/// A row of channels that cannot be read fails an administrator's query only if
+/// a channel is not found in the other rows, and is logged once either way.
+#[tokio::test]
+async fn an_unreadable_row_fails_only_a_search_that_misses_a_channel() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_unreadable_row_fails_only_a_search_that_misses_a_channel",
+    ) {
+        return;
+    }
+    let schema = undecodable_channels_store().await;
+    let a = sensor_name(HOST_A);
+    put_tagged(&schema, at(0), &a, CUSTOMER_A);
+    let members = [member(&a, PORT, Some(100))];
+    // The rows before and after the one that cannot be read.
+    let before = add_channel(&schema, CUSTOMER_A, "x", &members);
+    let after = add_channel(&schema, CUSTOMER_C, "x", &members);
+
+    for ids in [vec![before], vec![after], vec![before, after]] {
+        let filter = format!("channels: {ids:?}");
+        let (events, _guard) = CapturedEvents::start();
+        assert_eq!(
+            sensors(&schema, Role::SystemAdministrator, None, &filter).await,
+            json!([a]),
+            "{filter}"
+        );
+        let logged = events.errors();
+        assert_eq!(logged.len(), 1, "{filter}: {logged:?}");
+        assert!(
+            logged
+                .iter()
+                .all(|message| message.starts_with("cannot read the channels: ")),
+            "{filter}: {logged:?}"
+        );
+    }
+    for ids in [vec![999], vec![before, 999, after]] {
+        let filter = format!("channels: {ids:?}");
+        for (_, query) in queries(&filter) {
+            let (events, _guard) = CapturedEvents::start();
+            let res = schema.execute_as_system_admin(&query).await;
+            assert_store_failure(&res.errors, &events, "cannot read the channels");
+        }
+    }
+    // Without a channel to find, no row is read.
+    let (events, _guard) = CapturedEvents::start();
+    assert_eq!(
+        sensors(&schema, Role::SystemAdministrator, None, "channels: []").await,
+        json!([])
+    );
+    assert_eq!(events.errors(), [""; 0]);
+}
+
+/// A row of channels that cannot be read has no effect on a caller limited to
+/// other customers, and fails the query of one who has its customer.
+#[tokio::test]
+async fn an_unreadable_row_of_another_customer_does_not_affect_a_limited_caller() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_unreadable_row_of_another_customer_does_not_affect_a_limited_caller",
+    ) {
+        return;
+    }
+    let schema = undecodable_channels_store().await;
+    let a = sensor_name(HOST_A);
+    put_tagged(&schema, at(0), &a, CUSTOMER_A);
+    let members = [member(&a, PORT, Some(100))];
+    let of_a = add_channel(&schema, CUSTOMER_A, "x", &members);
+    let of_c = add_channel(&schema, CUSTOMER_C, "x", &members);
+    for role in [
+        Role::SecurityAdministrator,
+        Role::SecurityManager,
+        Role::SecurityMonitor,
+    ] {
+        let (events, guard) = CapturedEvents::start();
+        for (ids, expected) in [
+            (vec![of_a], json!([a])),
+            (vec![of_a, of_c, 999], json!([a])),
+            // Of a customer that the caller does not have.
+            (vec![of_c], json!([])),
+            (vec![999], json!([])),
+        ] {
+            let filter = format!("channels: {ids:?}");
+            assert_eq!(
+                sensors(&schema, role, Some(vec![CUSTOMER_A]), &filter).await,
+                expected,
+                "{role:?} {filter}"
+            );
+        }
+        assert_eq!(events.errors(), [""; 0], "{role:?}");
+        drop(guard);
+
+        let res = schema
+            .execute_as_scoped_user(
+                "{ eventList(filter: { channels: [999] }) { totalCount } }",
+                role,
+                Some(vec![CUSTOMER_A, CUSTOMER_B]),
+            )
+            .await;
+        assert_fixed_answer(&res.errors);
+    }
 }

@@ -10043,10 +10043,6 @@ input EventListFilterInput {
 	removed one. A channel never lets a caller see events of customers
 	outside its scope, whichever sensors it names.
 	
-	For a System Administrator, a channel is not found if its customer has
-	no node, no networks, no network lists and no event in the time range
-	of the filter.
-	
 	Null is no condition, and an empty list selects nothing. An ID that is
 	not a number is refused.
 	"""
