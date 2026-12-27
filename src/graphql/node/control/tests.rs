@@ -6624,10 +6624,31 @@ async fn customer_change_preserves_missing_context_errors() {
         .data(Arc::new(RwLock::new(store)))
         .data(manager)
         .finish();
-    let response = schema.execute("{ change }").await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(
-        response.data.into_json().unwrap()["change"],
-        missing(std::any::type_name::<Arc<NetworkListsLock>>())
-    );
+    // The manager predates scenario support. Its default unsupported reply
+    // must still let the network sends reach their own context check.
+    // This resolver stays on the test's current-thread runtime. A scoped
+    // subscriber captures its failure without changing process-wide logging.
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(Mutex::new(log.reopen().unwrap()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    for field in ["change", "scenarios"] {
+        let request = async_graphql::Request::new(format!("{{ {field} }}"))
+            .data(crate::graphql::RoleGuard::Role(Role::SystemAdministrator))
+            .data(crate::graphql::logging_test_support::identity("001"));
+        let response = schema.execute(request).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()[field],
+            missing(std::any::type_name::<Arc<NetworkListsLock>>())
+        );
+    }
+    let logged = std::fs::read_to_string(log.path()).unwrap();
+    assert!(logged.contains("Failed to broadcast detection scenarios for node 0"));
+    assert!(logged.contains("001.web-app.node-01.customer.internal"));
+    assert!(logged.contains("SystemAdministrator"));
+    assert!(!logged.contains("Not supported"));
 }

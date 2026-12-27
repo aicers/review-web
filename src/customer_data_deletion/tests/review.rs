@@ -1497,3 +1497,50 @@ async fn scenario_deletion_failure_names_customer_and_can_resume() {
         (false, 0)
     );
 }
+
+#[tokio::test]
+async fn an_unreadable_scenario_status_fails_deletion_and_can_resume() {
+    const STATUS_FAMILY: &str = "scenario status";
+    const UNREADABLE: &[u8] = b"undecodable";
+
+    let test_store = TestStore::new();
+    put_scenarios(&test_store, true, true);
+    // An orphaned status survives node removal and fails the real store
+    // operation, rather than the checkpoint before that operation.
+    let test_store = edit_closed_store(test_store, |db| {
+        let family = db.cf_handle(STATUS_FAMILY).unwrap();
+        db.put_cf(family, UNREADABLE, [0xff]).unwrap();
+    });
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    let failed = job(&test_store.store, 7);
+    let result = review_of(&failed);
+    assert_eq!(result.status, CustomerDataDeletionStatus::Failed);
+    let error = result.error.as_deref().unwrap();
+    assert!(
+        error.starts_with("deleting detection scenarios for customer 7:"),
+        "{error}"
+    );
+    assert!(error.contains("cannot decode scenario status"), "{error}");
+    for customer in [7, 8] {
+        assert!(
+            read_store(&test_store.store)
+                .unwrap()
+                .detection_scenarios_map()
+                .get(customer)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    let test_store = edit_closed_store(test_store, |db| {
+        db.delete_cf(db.cf_handle(STATUS_FAMILY).unwrap(), UNREADABLE)
+            .unwrap();
+    });
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    assert!(all_succeeded(&job(&test_store.store, 7)));
+    let store = read_store(&test_store.store).unwrap();
+    assert!(store.detection_scenarios_map().get(7).unwrap().is_none());
+    assert!(store.detection_scenarios_map().get(8).unwrap().is_some());
+    assert_eq!(store.scenario_statuses(7).unwrap(), Vec::new());
+    assert_eq!(store.scenario_statuses(8).unwrap().len(), 1);
+}
