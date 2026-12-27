@@ -4,7 +4,7 @@ use review_database::{
     ChannelMember, DaiImportOutcome, DaiImportRow, DaiSearchTarget, DaiSiteUpdate, Store,
     event::NetworkType,
 };
-use review_protocol::types::DaiObservationKind as Kind;
+use review_protocol::types::{DaiObservationBody, DaiObservationKind as Kind};
 use serde_json::{Value, json};
 
 use super::{
@@ -25,6 +25,7 @@ const ANSWER: &str = "__typename
                 __typename
                 ... on DaiAfterComparedTime { sensor value kind time }
                 ... on DaiSkippedByCatchup { sensor kind start end }
+                ... on DaiObservationsLeftOut { sensor kind start end leftOut }
             }
         }
     }
@@ -1427,4 +1428,76 @@ async fn declared_shared_addresses_resolve_to_ip_subjects_with_only_bound_accoun
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0]["name"], "BOUND@CORP.EXAMPLE");
     assert_eq!(accounts[0]["evidenceSources"], json!(["RADIUS_SESSION"]));
+}
+
+#[tokio::test]
+async fn observations_left_out_explain_devices_ip_gaps_and_ambiguous_answers() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    {
+        let store = schema.store();
+        // Keep the lease valid through the slot cut only for one device.
+        let mut lease = ack(agent.at(1), "10.0.0.1", 1);
+        let DaiObservationBody::DhcpLease { lease_secs, .. } = &mut lease.body else {
+            panic!("ack creates a DHCP lease");
+        };
+        *lease_secs = Some(600);
+        agent.send(&store, vec![lease]);
+        agent.cut_slot(&store, Kind::DhcpLease, (9_007_199_254_740_993, 0));
+        agent.cut_slot(&store, Kind::DhcpLease, (0, 31));
+        agent.send(&store, vec![ack(agent.at(15), "10.0.0.1", 2)]);
+        agent.reach(&store, &[Kind::DhcpLease], agent.at(60));
+        apply_all(&store);
+    }
+    let items = [
+        at("10.0.0.1", agent.at(6)),
+        at("10.0.0.9", agent.at(6)),
+        window("10.0.0.1", agent.at(6), agent.at(16)),
+        at("10.0.0.1", agent.at(10)),
+        at("10.0.0.9", agent.at(10)),
+    ];
+    let query = resolve(CUSTOMER, &items, true).replace(
+        "kind subjectId site deviceIds evidenceSources",
+        "kind subjectId site deviceIds evidenceSources certainty",
+    );
+    let value = data_at(&schema, &query, agent.at(61)).await;
+    let got = answers(&value);
+    let cause = json!({
+        "__typename": "DaiObservationsLeftOut", "sensor": agent.sensor,
+        "kind": "DHCP_LEASE", "start": rfc3339(agent.at(5)), "end": rfc3339(agent.at(10)),
+        "leftOut": "9007199254740993",
+    });
+    for (index, kind) in [(0, "DEVICE"), (1, "EVIDENCE_GAP"), (2, "AMBIGUOUS")] {
+        let row = got.get(index).unwrap();
+        assert_eq!(row["kind"], kind);
+        assert_eq!(row["explanation"]["gapCauses"], json!([cause]));
+    }
+    assert_eq!(got[0]["certainty"], "LOW");
+    assert_eq!(got[1]["subjectId"], "ip:10.0.0.9");
+    // A limit on only one device does not lower certainty or cause a gap.
+    assert_eq!(got[3]["kind"], "DEVICE");
+    assert_eq!(got[3]["certainty"], "HIGH");
+    assert_eq!(got[4]["kind"], "IP_SUBJECT");
+    for row in &got[3..] {
+        assert_eq!(row["explanation"]["gapCauses"], json!([]));
+    }
+
+    // A catch-up gap of another kind retains its cause beside the new one.
+    {
+        let store = schema.store();
+        agent.skip(&store, Kind::Kerberos, agent.at(20));
+        agent.reach(&store, &[Kind::Kerberos], agent.at(60));
+        apply_all(&store);
+    }
+    let value = data_at(&schema, &query, agent.at(61)).await;
+    let got = answers(&value);
+    assert_eq!(got[1]["kind"], "EVIDENCE_GAP");
+    assert_eq!(
+        got[1]["explanation"]["gapCauses"],
+        json!([
+            { "__typename": "DaiSkippedByCatchup", "sensor": agent.sensor,
+              "kind": "KERBEROS", "start": rfc3339(agent.start), "end": rfc3339(agent.at(20)) },
+            cause,
+        ])
+    );
 }

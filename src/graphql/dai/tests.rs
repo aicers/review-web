@@ -367,6 +367,7 @@ impl Agent {
                     slot,
                     slots.remove(&slot).unwrap_or_default(),
                     None,
+                    (0, 0),
                 );
             }
         }
@@ -378,7 +379,7 @@ impl Agent {
         for &kind in kinds {
             while self.next(kind) < until {
                 let slot = self.next(kind);
-                self.send_slot(store, kind, slot, Vec::new(), None);
+                self.send_slot(store, kind, slot, Vec::new(), None, (0, 0));
             }
         }
     }
@@ -388,7 +389,20 @@ impl Agent {
     /// kind before it, the slots not sent yet becoming a catch-up gap.
     pub(super) fn skip(&mut self, store: &Store, kind: Kind, lost_before: i64) {
         assert_eq!(lost_before.rem_euclid(SLOT), 0, "a slot boundary");
-        self.send_slot(store, kind, lost_before, Vec::new(), Some(lost_before));
+        self.send_slot(
+            store,
+            kind,
+            lost_before,
+            Vec::new(),
+            Some(lost_before),
+            (0, 0),
+        );
+    }
+
+    /// Sends the next slot empty with the agent's approximate counts of
+    /// observations left out, over many devices and for one device.
+    pub(super) fn cut_slot(&mut self, store: &Store, kind: Kind, counts: (u64, u64)) {
+        self.send_slot(store, kind, self.next(kind), Vec::new(), None, counts);
     }
 
     fn next(&self, kind: Kind) -> i64 {
@@ -405,6 +419,7 @@ impl Agent {
         slot_start: i64,
         observations: Vec<DaiObservation>,
         lost_before: Option<i64>,
+        (left_out, left_out_one_device): (u64, u64),
     ) {
         let networks = store.customer_networks_map().get(self.customer).unwrap();
         let batch = DaiObservationBatch {
@@ -424,8 +439,8 @@ impl Agent {
             reextract_mark: None,
             lost_before,
             counted_from: slot_start,
-            left_out: 0,
-            left_out_one_device: 0,
+            left_out,
+            left_out_one_device,
         };
         let outcome = store.store_dai_observations(&batch, wall_clock()).unwrap();
         assert!(

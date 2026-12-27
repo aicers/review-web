@@ -42,7 +42,7 @@ const GROUP: &str = "S-1-5-21-1-2-3-512";
 const ALL_FIELDS: &str = "seq recordedAt observedAt kind
     devices { deviceId name currentAddresses { site ip } } account { accountId name }
     before after addedRoles removedRoles port proto product version
-    identifierKind conflictId check site percent threshold groupSid coveredByDetection";
+    identifierKind conflictId check site percent threshold groupSid coveredByDetection sensor observationKind leftOut";
 
 /// A row of the feed as review-database stores it.
 #[derive(Serialize)]
@@ -115,6 +115,12 @@ enum Change {
         check: DaiDeviceCheck,
         group: String,
         account: Option<Uuid>,
+    },
+    ObservationsLeftOut {
+        sensor: String,
+        kind: u8,
+        slot_start: i64,
+        left_out: u64,
     },
 }
 
@@ -242,6 +248,7 @@ fn only(kind: &str, seq: u64, devices: &Value, fields: &Value) -> Value {
         "addedRoles": null, "removedRoles": null, "port": null, "proto": null, "product": null,
         "version": null, "identifierKind": null, "conflictId": null, "check": null, "site": null,
         "percent": null, "threshold": null, "groupSid": null, "coveredByDetection": null,
+        "sensor": null, "observationKind": null, "leftOut": null,
     });
     for (name, value) in fields.as_object().unwrap() {
         assert!(change.get(name).is_some(), "{name}");
@@ -1078,4 +1085,81 @@ async fn a_sequence_number_beyond_a_double_is_exact() {
     let page = &value["daiChanges"];
     assert_eq!(page["lastSeq"], json!(SEQ.to_string()));
     assert_eq!(page["changes"], json!([{ "seq": SEQ.to_string() }]));
+}
+
+#[tokio::test]
+async fn observations_left_out_have_no_devices_and_page_between_other_kinds() {
+    let schema = seeded(
+        TestSchema::new().await,
+        vec![
+            (1, NEW),
+            (
+                2,
+                Change::ObservationsLeftOut {
+                    sensor: "a.example.com".to_string(),
+                    kind: Kind::DhcpLease as u8,
+                    slot_start: second(300),
+                    left_out: 9_007_199_254_740_993,
+                },
+            ),
+            (3, low(10)),
+        ],
+    )
+    .await;
+    for (order, seqs) in [
+        ("OLDEST_FIRST", vec![1, 2, 3]),
+        ("NEWEST_FIRST", vec![3, 2, 1]),
+    ] {
+        assert_eq!(walk(&schema, order, 1, "").await, (seqs, 0));
+        let value = data(
+            &schema,
+            &changes(&format!("order: {order}, limit: 3"), ALL_FIELDS),
+        )
+        .await;
+        let rows = value["daiChanges"]["changes"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[1],
+            only(
+                "OBSERVATIONS_LEFT_OUT",
+                2,
+                &json!([]),
+                &json!({
+                    "sensor": "a.example.com", "observationKind": "DHCP_LEASE",
+                    "leftOut": "9007199254740993", "observedAt": rfc3339(second(300)),
+                })
+            )
+        );
+        for row in [rows.first().unwrap(), rows.last().unwrap()] {
+            for field in ["sensor", "observationKind", "leftOut"] {
+                assert!(row[field].is_null(), "{row}");
+            }
+        }
+        assert_eq!(
+            walk(&schema, order, 1, ", kinds: [OBSERVATIONS_LEFT_OUT]").await,
+            (vec![2], 0)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cut_slot_received_from_an_agent_is_returned_in_the_feed() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    agent.cut_slot(&schema.store(), Kind::DhcpLease, (37, 41));
+    let value = data_at(
+        &schema,
+        &changes("order: OLDEST_FIRST, limit: 1", ALL_FIELDS),
+        agent.at(6),
+    )
+    .await;
+    let rows = value["daiChanges"]["changes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = rows.first().unwrap();
+    assert_eq!(row["kind"], "OBSERVATIONS_LEFT_OUT");
+    assert_eq!(row["sensor"], agent.sensor);
+    assert_eq!(row["observationKind"], "DHCP_LEASE");
+    assert_eq!(row["observedAt"], rfc3339(agent.start));
+    assert_eq!(row["leftOut"], "37");
+    assert_eq!(row["devices"], json!([]));
 }

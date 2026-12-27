@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, Union, types::ID};
+use async_graphql::{Context, Enum, InputObject, Object, Result, StringNumber, Union, types::ID};
 use review_database::{
     self as db, DAI_RESOLVE_MAX_ITEMS, DaiComparedValue, DaiDecidingBinding,
     DaiEndpointResolveItem, DaiEvidenceRef, DaiExplanation, DaiGapCause, DaiResolveAnswer,
@@ -1026,12 +1026,10 @@ impl DaiResolveExplanation<'_> {
     }
 
     /// The causes of an evidence gap; empty if there is none.
+    /// `DaiObservationsLeftOut` can also be present for a device answer, whose
+    /// certainty is then low, or an ambiguous answer.
     async fn gap_causes(&self) -> Vec<DaiEvidenceGapCause> {
-        self.inner
-            .gap_causes
-            .iter()
-            .filter_map(DaiEvidenceGapCause::from_cause)
-            .collect()
+        self.inner.gap_causes.iter().map(Into::into).collect()
     }
 }
 
@@ -1121,14 +1119,12 @@ impl DaiResolveEvidence<'_> {
 enum DaiEvidenceGapCause {
     AfterComparedTime(DaiAfterComparedTime),
     SkippedByCatchup(DaiSkippedByCatchup),
+    ObservationsLeftOut(DaiObservationsLeftOut),
 }
 
-impl DaiEvidenceGapCause {
-    fn from_cause(cause: &DaiGapCause) -> Option<Self> {
-        Some(match cause {
-            // Omit this cause until its GraphQL payload is exposed, so existing
-            // queries keep the other causes and the rest of the explanation.
-            DaiGapCause::ObservationsLeftOut { .. } => return None,
+impl From<&DaiGapCause> for DaiEvidenceGapCause {
+    fn from(cause: &DaiGapCause) -> Self {
+        match cause {
             DaiGapCause::AfterComparedTime {
                 sensor,
                 value,
@@ -1162,8 +1158,38 @@ impl DaiEvidenceGapCause {
                 start: *start,
                 end: *end,
             }),
-        })
+            DaiGapCause::ObservationsLeftOut {
+                sensor,
+                kind,
+                start,
+                end,
+                left_out,
+            } => Self::ObservationsLeftOut(DaiObservationsLeftOut {
+                sensor: sensor.clone(),
+                kind: (*kind).into(),
+                start: timestamp(*start),
+                end: timestamp(*end),
+                left_out: StringNumber(*left_out),
+            }),
+        }
     }
+}
+
+/// The time or window overlaps slots with observations left out because of a
+/// limit over many devices or the whole slot. The count is approximate because
+/// an observation can be counted more than once.
+#[derive(async_graphql::SimpleObject)]
+struct DaiObservationsLeftOut {
+    sensor: String,
+    kind: DaiObservationKind,
+    /// The start of the first overlapping slot.
+    start: Timestamp,
+    /// The end of the last overlapping slot, exclusive.
+    end: Timestamp,
+    /// The approximate number of observations left out because of a limit over
+    /// many devices or the whole slot. An observation can be counted more than
+    /// once.
+    left_out: StringNumber<u64>,
 }
 
 /// The value of a sensor that set its site's compared time.
