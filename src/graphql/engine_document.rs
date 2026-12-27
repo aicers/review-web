@@ -719,7 +719,6 @@ fn section_code(error: &DetectionModelsSectionError) -> RefusalCode {
         | DetectionModelsSectionError::TimeSeriesSourceNotAString { .. }
         | DetectionModelsSectionError::TimeSeriesPoliciesNotATable => RefusalCode::InvalidDocument,
         DetectionModelsSectionError::UnknownModel { .. }
-        | DetectionModelsSectionError::ModelWithoutSection { .. }
         | DetectionModelsSectionError::ModelOfAnotherEngine { .. }
         | DetectionModelsSectionError::UnknownKey { .. } => RefusalCode::UnknownField,
         DetectionModelsSectionError::DisallowedModel { .. }

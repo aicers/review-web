@@ -1109,7 +1109,6 @@ fn indicator_list_parameters(query: Option<&str>) -> Option<IndicatorListUpload>
         IndicatorOrigin::Upload if fetched_url.is_some() || source_modified_at.is_some() => {
             return None;
         }
-        IndicatorOrigin::Manual => return None,
         IndicatorOrigin::Fetch | IndicatorOrigin::Upload => {}
     }
     Some(IndicatorListUpload {

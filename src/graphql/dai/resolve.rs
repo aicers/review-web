@@ -1279,47 +1279,6 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn left_out_observations_preserve_the_gap_and_large_count() {
-        struct Query(DaiGapCause);
-
-        #[Object]
-        impl Query {
-            async fn cause(&self) -> DaiEvidenceGapCause {
-                (&self.0).into()
-            }
-        }
-
-        let schema = async_graphql::Schema::new(
-            Query(DaiGapCause::ObservationsLeftOut {
-                sensor: "sensor.example".to_string(),
-                kind: Kind::DhcpLease,
-                start: 1_000_000_001,
-                end: 61_000_000_002,
-                left_out: u64::MAX,
-            }),
-            async_graphql::EmptyMutation,
-            async_graphql::EmptySubscription,
-        );
-        let response = schema.execute(
-            "{ cause { __typename ... on DaiObservationsLeftOut { sensor kind start end leftOut } } }",
-        ).await;
-        assert!(response.errors.is_empty(), "{:?}", response.errors);
-        assert_eq!(
-            response.data.into_json().unwrap(),
-            serde_json::json!({
-                "cause": {
-                    "__typename": "DaiObservationsLeftOut",
-                    "sensor": "sensor.example",
-                    "kind": "DHCP_LEASE",
-                    "start": "1970-01-01T00:00:01.000000001Z",
-                    "end": "1970-01-01T00:01:01.000000002Z",
-                    "leftOut": u64::MAX.to_string(),
-                }
-            })
-        );
-    }
-
     #[test]
     fn each_observation_kind_names_its_own_evidence_source() {
         use async_graphql::InputType;

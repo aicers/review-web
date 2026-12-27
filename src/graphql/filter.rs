@@ -60,8 +60,6 @@ pub(super) enum DetectionModel {
     ArpDhcpMismatch,
     RogueDhcpServer,
     ThreatFeedMatch,
-    ScenarioMatch,
-    PolicyScenarioMatch,
     AgenticAttackSignature,
     AgenticAttackIndicator,
     HostLogonBruteForce,

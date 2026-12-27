@@ -1,7 +1,5 @@
 //! The GraphQL types of supported detection event details.
 //!
-//! Scenario detail payloads are not exposed by this API yet.
-//!
 //! A variant holding a struct exposes every field of that struct; a variant
 //! holding nothing exposes only its detection model. An integer type wider
 //! than a signed 32-bit integer is a `StringNumber`.
@@ -72,18 +70,12 @@ pub(super) enum Detail<'a> {
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail<'a>),
 }
 
-impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
-    type Error = async_graphql::Error;
+impl<'a> From<&'a protocol::Detail> for Detail<'a> {
     // Keep every protocol detail in one exhaustive match.
     #[allow(clippy::too_many_lines)]
-    fn try_from(detail: &'a protocol::Detail) -> Result<Self, Self::Error> {
+    fn from(detail: &'a protocol::Detail) -> Self {
         // No wildcard arm: a detail added to review-protocol must be mapped.
-        Ok(match detail {
-            protocol::Detail::ScenarioMatch(_) | protocol::Detail::PolicyScenarioMatch(_) => {
-                return Err(async_graphql::Error::new(
-                    "scenario detection details are not supported",
-                ));
-            }
+        match detail {
             protocol::Detail::RepeatedOutlier(detail) => {
                 Self::RepeatedOutlier(RepeatedOutlierDetail(detail))
             }
@@ -208,7 +200,7 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::EndpointTelemetryGap(detail) => {
                 Self::EndpointTelemetryGap(EndpointTelemetryGapDetail(detail))
             }
-        })
+        }
     }
 }
 

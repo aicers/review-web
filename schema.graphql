@@ -424,7 +424,8 @@ type AgenticAttackIndicatorDetail {
 	"""
 	matchedSide: EndpointRole
 	"""
-	The source's reference for the indicator.
+	The source's reference for the indicator. For a threat feed
+	match from `manual_indicators`, the writer's entry `id`.
 	"""
 	reference: String
 	"""
@@ -8451,7 +8452,7 @@ enum DeployDisposition {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail
 
 type DetectionEvent {
 	"""
@@ -8766,6 +8767,14 @@ type DetectionModelProperties {
 	"""
 	requiresDeviceAccountIdentification: Boolean!
 	"""
+	Whether detections of this model are used in triage.
+	"""
+	usedInTriage: Boolean!
+	"""
+	Whether detections of this model are counted per scenario.
+	"""
+	countedPerScenario: Boolean!
+	"""
 	The values an operator may set for the model in its section of an
 	engine configuration document, in the order completion adds them.
 	"""
@@ -8837,6 +8846,190 @@ type DetectionOrigin {
 	tag, else null.
 	"""
 	channelVlan: Int
+}
+
+"""
+What an engine counted for one scenario on one UTC date.
+"""
+type DetectionScenarioDayCount {
+	"""
+	The UTC date as YYYY-MM-DD.
+	"""
+	day: String!
+	"""
+	The number of records that met the condition.
+	"""
+	matched: StringNumber!
+	"""
+	Detections emitted, or in TRIAL those that would have been emitted.
+	"""
+	detections: StringNumber!
+	"""
+	Detections cut by the hourly cap.
+	"""
+	truncated: StringNumber!
+	"""
+	Keys removed because of the memory limit.
+	"""
+	evictedKeys: StringNumber!
+	"""
+	Records not counted because they came too late or lay too far in the future.
+	"""
+	droppedRecords: StringNumber!
+}
+
+"""
+The last report of a customer's Semi-supervised Engine.
+
+An engine reports after applying a list and every 10 minutes. Only reports
+stored for this customer from nodes that still belong to it are returned;
+scenarios absent from the customer's stored list are left out.
+"""
+type DetectionScenarioEngineStatus {
+	nodeId: ID!
+	agentKey: String!
+	"""
+	When `REview` received this report.
+	"""
+	receivedAt: DateTime!
+	"""
+	The revision of the list the engine applied, as reported.
+	"""
+	listRevision: StringNumber!
+	"""
+	The reported entries that are in the customer's stored list.
+	"""
+	scenarios: [DetectionScenarioStatus!]!
+}
+
+"""
+Why an engine cannot run a scenario.
+"""
+type DetectionScenarioError {
+	kind: DetectionScenarioErrorKind!
+	"""
+	The field the engine does not know, or the reason compilation failed.
+	"""
+	message: String!
+}
+
+"""
+The kind of problem that prevents an engine from running a scenario.
+"""
+enum DetectionScenarioErrorKind {
+	"""
+	The scenario uses a field the engine does not know.
+	"""
+	UNKNOWN_FIELD
+	"""
+	The scenario does not compile for another reason.
+	"""
+	COMPILE
+}
+
+"""
+One scenario of the customer's complete list.
+"""
+input DetectionScenarioInput {
+	"""
+	The scenario's UUID.
+	"""
+	id: ID!
+	"""
+	The revision of this scenario's content, not of the list; changing only
+	its state does not change this revision.
+	"""
+	revision: StringNumber!
+	name: String!
+	"""
+	The MITRE tactic of a threat scenario; null for a policy scenario.
+	"""
+	category: ThreatCategory
+	state: DetectionScenarioState!
+	"""
+	The scenario's YAML rule, checked by `REview`.
+	"""
+	rule: String!
+}
+
+"""
+A problem that prevents a scenario rule from being used.
+"""
+type DetectionScenarioProblem {
+	"""
+	The rule location, such as `detection.c2` or `correlation.condition.gte`;
+	null when the problem has no single location.
+	"""
+	location: String
+	message: String!
+}
+
+"""
+A detection a scenario in TRIAL would have emitted.
+"""
+type DetectionScenarioSample {
+	"""
+	The key's source IP; null when grouping by destination.
+	"""
+	source: String
+	"""
+	The key's destination IP; null when grouping by source. Only PAIR has both.
+	"""
+	destination: String
+	"""
+	The time the detection would have had.
+	"""
+	time: DateTime!
+	"""
+	What was counted for the key in the window.
+	"""
+	observed: StringNumber!
+	"""
+	Whether distinct values reached the engine's limit; the real count can be higher.
+	"""
+	observedCapped: Boolean!
+}
+
+"""
+The state of a scenario that an engine runs.
+"""
+enum DetectionScenarioState {
+	"""
+	Counts as usual, but sends no detection.
+	"""
+	TRIAL
+	"""
+	Counts and sends detections.
+	"""
+	ON
+}
+
+"""
+What one engine reports about a scenario.
+"""
+type DetectionScenarioStatus {
+	"""
+	The scenario's UUID.
+	"""
+	id: ID!
+	"""
+	The revision of the scenario's content.
+	"""
+	revision: StringNumber!
+	state: DetectionScenarioState!
+	"""
+	Why this engine cannot run the scenario; null when this revision runs.
+	"""
+	error: DetectionScenarioError
+	"""
+	Counts for at most the last 8 UTC dates.
+	"""
+	days: [DetectionScenarioDayCount!]!
+	"""
+	At most 20 detections with the largest observed values that would have
+	been emitted. Filled only in TRIAL.
+	"""
+	samples: [DetectionScenarioSample!]!
 }
 
 """
@@ -10100,6 +10293,13 @@ input EventListFilterInput {
 	"""
 	detectionModels: [DetectionModel!]
 	"""
+	Selects only `SCENARIO_MATCH` and `POLICY_SCENARIO_MATCH` detections whose
+	scenario UUID is listed, together with every other condition and the
+	caller's customer scope. Empty or unknown IDs select nothing; a scenario
+	of another customer looks unknown. Malformed UUIDs are refused.
+	"""
+	scenarioIds: [ID!]
+	"""
 	Selects an event exactly when its raw event kind is listed, so an
 	empty list selects nothing.
 	"""
@@ -11193,6 +11393,38 @@ type ImageLoadBody {
 }
 
 """
+The result of checking one input, in the input's position.
+"""
+type IndicatorCheck {
+	"""
+	Normalized values, possibly several networks for an IP range; empty on refusal.
+	"""
+	values: [String!]!
+	"""
+	Null when the input is accepted.
+	"""
+	refusal: IndicatorCheckRefusal
+}
+
+"""
+One indicator to normalize and check without storing it.
+"""
+input IndicatorCheckInput {
+	kind: IndicatorKind!
+	value: String!
+}
+
+"""
+Why an indicator input was refused.
+"""
+enum IndicatorCheckRefusal {
+	KIND_MISMATCH
+	TOO_BROAD
+	FORBIDDEN_NETWORK
+	FORBIDDEN_DOMAIN
+}
+
+"""
 A CSV column, by header name or by number from 1, or a JSON-lines field
 by name.
 """
@@ -11349,7 +11581,8 @@ type IndicatorList {
 	"""
 	appliedVersion: IndicatorListVersion
 	"""
-	The version applied before, kept for rollback.
+	The version applied before. Kept for rollback except for the manual
+	list, which refuses rollback.
 	"""
 	previousVersion: IndicatorListVersion
 	"""
@@ -11460,7 +11693,7 @@ input IndicatorListUpsertInput {
 	"""
 	The parsing definition. Required to register a list; omitted on a
 	change, the current one is kept. Refused for a prefilled list and for
-	`agentic_attack_indicators`.
+	`agentic_attack_indicators` or `manual_indicators`.
 	"""
 	definition: IndicatorListDefinitionInput
 }
@@ -11469,7 +11702,8 @@ type IndicatorListVersion {
 	id: ID!
 	listId: ID!
 	"""
-	When `REview` received the file; for `agentic_attack_indicators`, the
+	When `REview` received the file or manual indicators; for
+	`agentic_attack_indicators`, the
 	source release's commit date. Engines report it as the list version
 	time of a detection.
 	"""
@@ -11480,7 +11714,9 @@ type IndicatorListVersion {
 	"""
 	receivedAddress: String
 	"""
-	The SHA-256 digest of the file as received, in lowercase hexadecimal.
+	The SHA-256 digest of the version's original data, in lowercase
+	hexadecimal. For fetched or uploaded versions this is the file as
+	received; manual versions have no source file.
 	"""
 	originalSha256: String!
 	"""
@@ -11488,8 +11724,8 @@ type IndicatorListVersion {
 	"""
 	definitionRevision: StringNumber!
 	"""
-	The version of the parser that parsed the file; null until a parse
-	succeeds.
+	The version of the parser that produced the indicator bundle from
+	the file or manual entries; null until processing succeeds.
 	"""
 	rulecVersion: String
 	state: IndicatorListVersionState!
@@ -11521,7 +11757,8 @@ enum IndicatorListVersionState {
 	"""
 	APPLIED
 	"""
-	The list's previous version, kept for rollback.
+	The list's previous version. Kept for rollback except for the manual
+	list, which refuses rollback.
 	"""
 	PREVIOUS
 	"""
@@ -11561,7 +11798,7 @@ enum IndicatorSafetyCheck {
 	REJECTED
 	"""
 	No check ran: the version comes from the daily re-filtering of an
-	applied version.
+	applied version or from manually entered indicators.
 	"""
 	SKIPPED
 }
@@ -12226,6 +12463,15 @@ type ManifestFormatUnsupported {
 	The highest manifest format version the host last reported reading.
 	"""
 	max: Int!
+}
+
+"""
+One manually entered indicator; its writer ID is returned as the detection reference.
+"""
+input ManualIndicatorInput {
+	id: ID!
+	kind: IndicatorKind!
+	value: String!
 }
 
 """
@@ -12984,6 +13230,21 @@ type Mutation {
 	whether any were stored.
 	"""
 	removeNetworkLists(customerId: ID!): Boolean!
+	"""
+	Replaces the customer's whole scenario list, returning the stored revision.
+	Equal revisions are written again; a lower one returns `STALE_REVISION` with
+	storedRevision. Invalid UUIDs and duplicate IDs are refused before `REview` is
+	asked. Rule refusals return `INVALID_DETECTION_SCENARIOS` with each refused
+	scenario's id and problems in the scenarios extension; nothing is stored.
+	An unavailable `REview` returns `DETECTION_SCENARIO_BACKEND_UNAVAILABLE`.
+	"""
+	replaceDetectionScenarios(customerId: ID!, revision: StringNumber!, scenarios: [DetectionScenarioInput!]!): StringNumber!
+	"""
+	Removes the customer's scenario list and sends an empty list to its engines.
+	Returns whether a list was stored. An unavailable `REview` returns
+	`DETECTION_SCENARIO_BACKEND_UNAVAILABLE`.
+	"""
+	removeDetectionScenarios(customerId: ID!): Boolean!
 	"""
 	Inserts a new Indicator, or updates the Indicator of the same name as
 	`updateIndicator` does. Returns the indicator's name.
@@ -13949,6 +14210,15 @@ type Mutation {
 	setSignatureSourceEnabled(source: SignatureSource!, enabled: Boolean!): Boolean!
 	setSignatureRuleEnabled(source: SignatureSource!, ruleId: String!, enabled: Boolean!, account: String!): Boolean!
 	"""
+	Replaces all manually entered indicators, returning the stored revision.
+	An empty list is valid and equal revisions are accepted. A lower revision
+	returns `STALE_REVISION` with storedRevision. Refused values are discarded
+	and counted in the version summary; they do not refuse the list.
+	`USER_AGENT` is refused. The version needs no approval, regardless of size.
+	An unavailable `REview` returns `INDICATOR_BACKEND_UNAVAILABLE`.
+	"""
+	replaceManualIndicators(revision: StringNumber!, entries: [ManualIndicatorInput!]!): StringNumber!
+	"""
 	Registers a general indicator list or changes a list, returning its
 	id.
 	"""
@@ -13958,7 +14228,8 @@ type Mutation {
 	"""
 	removeIndicatorList(list: ID!): ID!
 	"""
-	Turns a list on for approval, or off, returning its id.
+	Turns a list on for approval, or off, returning its id. The manual list
+	turns on immediately without approval.
 	"""
 	setIndicatorListEnabled(list: ID!, enabled: Boolean!): ID!
 	"""
@@ -13967,6 +14238,7 @@ type Mutation {
 	approveIndicatorListVersion(versionId: ID!): ID!
 	"""
 	Restores a list's previous version, returning the list's id.
+	The manual list refuses rollback with `PROTECTED_INDICATOR_LIST`.
 	"""
 	rollbackIndicatorList(list: ID!): ID!
 	"""
@@ -16064,6 +16336,61 @@ type PipeEventBody {
 	endpoint: SentaEndpointHeader
 }
 
+type PolicyScenarioMatchDetail {
+	"""
+	The scenario's UUID.
+	"""
+	scenarioId: ID!
+	"""
+	The revision of the scenario's content that made this detection.
+	"""
+	scenarioRevision: StringNumber!
+	"""
+	The scenario's name in that revision.
+	"""
+	scenarioName: String!
+	"""
+	What the scenario counts.
+	"""
+	method: ScenarioMethod!
+	"""
+	The counted field; null for `EVENT_COUNT`.
+	"""
+	field: String
+	"""
+	What the scenario counts for separately, always with the site.
+	"""
+	groupBy: ScenarioGroupBy!
+	"""
+	The length of the time window in seconds.
+	"""
+	timespanSecs: StringNumber!
+	"""
+	The scenario's threshold.
+	"""
+	threshold: StringNumber!
+	"""
+	What was counted for the key in the window, at least threshold.
+	"""
+	observed: StringNumber!
+	"""
+	Whether distinct values reached the engine's limit; the real count can be higher.
+	"""
+	observedCapped: Boolean!
+	"""
+	The number of records counted.
+	"""
+	recordCount: StringNumber!
+	"""
+	The number of related IPs left out.
+	"""
+	truncatedRelatedIps: StringNumber!
+	"""
+	Whether the engine remembered an earlier detection of the same key.
+	"""
+	repeated: Boolean!
+}
+
 """
 Another instance already holds the address in the allocation table.
 
@@ -16753,6 +17080,20 @@ type Query {
 	"""
 	exclusionCounts(customerId: ID!): [ExclusionCount!]!
 	"""
+	The stored revision of the customer's scenario list; null without a list.
+	"""
+	detectionScenariosRevision(customerId: ID!): StringNumber
+	"""
+	Checks a YAML rule without storing anything. An empty list means it can be used.
+	An unavailable `REview` returns `DETECTION_SCENARIO_BACKEND_UNAVAILABLE`.
+	"""
+	checkDetectionScenario(rule: String!): [DetectionScenarioProblem!]!
+	"""
+	The last scenario report of each engine whose node still belongs to this customer,
+	in node ID and agent key order, as returned by review-database.
+	"""
+	detectionScenarioStatus(customerId: ID!): [DetectionScenarioEngineStatus!]!
+	"""
 	Look up an Indicator by the given name.
 	
 	Returns null for an indicator whose model belongs to none of the
@@ -17131,6 +17472,17 @@ type Query {
 	signatureSourceVersion(id: ID!): SignatureSourceVersion
 	signatureRules(filter: SignatureRuleFilterInput, offset: Int = 0, limit: Int = 100): SignatureRuleList!
 	signatureStatus: SignatureStatusOverview!
+	"""
+	The last writer revision of `manual_indicators`; null if none is recorded.
+	"""
+	manualIndicatorsRevision: StringNumber
+	"""
+	Checks each input independently without storing anything, in input order.
+	Normalized ranges can have several values. If any is refused, the input
+	has no values. `USER_AGENT` is refused. An unavailable `REview` returns
+	`INDICATOR_BACKEND_UNAVAILABLE`.
+	"""
+	checkIndicators(indicators: [IndicatorCheckInput!]!): [IndicatorCheck!]!
 	"""
 	Every indicator list, ordered by id.
 	"""
@@ -18580,6 +18932,88 @@ type RunningRoxydBuild {
 	The commit that roxyd build was made from.
 	"""
 	commit: String!
+}
+
+"""
+The addresses a scenario counts for separately, together with the site.
+"""
+enum ScenarioGroupBy {
+	SOURCE
+	DESTINATION
+	PAIR
+}
+
+type ScenarioMatchDetail {
+	"""
+	The scenario's UUID.
+	"""
+	scenarioId: ID!
+	"""
+	The revision of the scenario's content that made this detection.
+	"""
+	scenarioRevision: StringNumber!
+	"""
+	The scenario's name in that revision.
+	"""
+	scenarioName: String!
+	"""
+	What the scenario counts.
+	"""
+	method: ScenarioMethod!
+	"""
+	The counted field; null for `EVENT_COUNT`.
+	"""
+	field: String
+	"""
+	What the scenario counts for separately, always with the site.
+	"""
+	groupBy: ScenarioGroupBy!
+	"""
+	The length of the time window in seconds.
+	"""
+	timespanSecs: StringNumber!
+	"""
+	The scenario's threshold.
+	"""
+	threshold: StringNumber!
+	"""
+	What was counted for the key in the window, at least threshold.
+	"""
+	observed: StringNumber!
+	"""
+	Whether distinct values reached the engine's limit; the real count can be higher.
+	"""
+	observedCapped: Boolean!
+	"""
+	The number of records counted.
+	"""
+	recordCount: StringNumber!
+	"""
+	The number of related IPs left out.
+	"""
+	truncatedRelatedIps: StringNumber!
+	"""
+	Whether the engine remembered an earlier detection of the same key.
+	"""
+	repeated: Boolean!
+}
+
+"""
+What a detection scenario counts for a key.
+"""
+enum ScenarioMethod {
+	"""
+	The number of records.
+	"""
+	EVENT_COUNT
+	"""
+	The number of distinct values of a field.
+	"""
+	VALUE_COUNT
+	"""
+	The sum of the values of a field.
+	"""
+	VALUE_SUM
 }
 
 """
@@ -20383,7 +20817,8 @@ type ThreatFeedMatchDetail {
 	"""
 	matchedSide: EndpointRole
 	"""
-	The source's reference for the indicator.
+	The source's reference for the indicator. For a threat feed
+	match from `manual_indicators`, the writer's entry `id`.
 	"""
 	reference: String
 	"""
