@@ -191,6 +191,13 @@ pub(super) fn delete_review_data(
             &invalid_external_services,
         )?;
     }
+    // A node is removed before these rows, so its late reports cannot recreate them.
+    #[cfg(test)]
+    tests::checkpoint(&store, tests::Stage::Scenarios, customer_id)
+        .with_context(|| format!("deleting detection scenarios for customer {customer_id}"))?;
+    store
+        .remove_customer_scenarios(customer_id)
+        .with_context(|| format!("deleting detection scenarios for customer {customer_id}"))?;
     // An engine registered by hand can report until its node is removed.
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::EngineCounts, customer_id).with_context(|| {

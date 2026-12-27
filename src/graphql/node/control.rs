@@ -1245,9 +1245,17 @@ async fn send_customer_change_if_needed(ctx: &Context<'_>, i: u32, node: &NodeIn
             );
             return;
         };
-        if let Err(e) = send_customer_change(ctx, i, customer_id, agent_lookup_keys).await {
+        let engines = node
+            .agents
+            .iter()
+            .filter(|agent| agent.kind == super::AgentKind::SemiSupervised)
+            .map(|agent| gen_agent_lookup_key(&agent.key, hostname))
+            .collect::<Vec<_>>();
+        if let Err(e) = send_customer_change(ctx, i, customer_id, agent_lookup_keys, &engines).await
+        {
             let message = format!(
                 "Failed to broadcast customer change for customer ID {customer_id} on node {i}. The failure did not affect the node application operation. Error: {e:#}"
+
             );
             error_with_caller!(ctx, "{message}");
         }
@@ -1270,7 +1278,22 @@ async fn send_customer_change(
     node_id: u32,
     customer_id: u32,
     agent_lookup_keys: Vec<String>,
+    engines: &[String],
 ) -> anyhow::Result<()> {
+    // The manager resolves current customer ownership and orders these sends
+    // with replacements and removals. A failure must not prevent network sends.
+    if !engines.is_empty() {
+        let manager = ctx.data::<crate::backend::SharedAgentManager>()
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        if manager.send_detection_scenarios(engines).await.is_err() {
+            // Backend errors may carry a customer's rule, so never log them.
+            error_with_caller!(
+                ctx,
+                "Failed to broadcast detection scenarios for node {node_id}"
+            );
+        }
+    }
+
     let network_list = {
         let store = crate::graphql::get_store(ctx).map_err(|e| anyhow::anyhow!(e.message))?;
         NetworksTargetAgentLookupKeysPair::new(

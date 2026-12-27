@@ -50,6 +50,8 @@ pub(super) enum Detail<'a> {
     ArpDhcpMismatch(ArpDhcpMismatchDetail<'a>),
     RogueDhcpServer(RogueDhcpServerDetail<'a>),
     ThreatFeedMatch(ThreatFeedMatchDetail<'a>),
+    ScenarioMatch(ScenarioMatchDetail<'a>),
+    PolicyScenarioMatch(PolicyScenarioMatchDetail<'a>),
     AgenticAttackSignature(AgenticAttackSignatureDetail<'a>),
     AgenticAttackIndicator(AgenticAttackIndicatorDetail<'a>),
     HostLogonBruteForce(HostLogonBruteForceDetail<'a>),
@@ -172,6 +174,12 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             }
             protocol::Detail::TimeSeriesFirstSeen(detail) => {
                 Self::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail(detail))
+            }
+            protocol::Detail::ScenarioMatch(detail) => {
+                Self::ScenarioMatch(ScenarioMatchDetail(detail))
+            }
+            protocol::Detail::PolicyScenarioMatch(detail) => {
+                Self::PolicyScenarioMatch(PolicyScenarioMatchDetail(detail))
             }
             protocol::Detail::ThreatFeedMatch(detail) => {
                 Self::ThreatFeedMatch(ThreatFeedMatchDetail(detail))
@@ -2538,38 +2546,89 @@ impl CustomerFirstSeenBinaryDetail<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scenario_details_are_refused_until_their_payload_is_exposed() {
-        let detail = protocol::ScenarioMatchDetail {
-            scenario_id: uuid::Uuid::nil(),
-            scenario_revision: 1,
-            scenario_name: "example".to_string(),
-            method: protocol::ScenarioMethod::EventCount,
-            field: None,
-            group_by: protocol::ScenarioGroupBy::Source,
-            timespan_secs: 60,
-            threshold: 1,
-            observed: 1,
-            observed_capped: false,
-            record_count: 1,
-            truncated_related_ips: 0,
-            repeated: false,
-        };
-        for detail in [
-            protocol::Detail::ScenarioMatch(detail.clone()),
-            protocol::Detail::PolicyScenarioMatch(detail),
-        ] {
-            let Err(error) = Detail::try_from(&detail) else {
-                panic!("scenario details have no GraphQL payload yet");
-            };
-            assert_eq!(
-                error.message,
-                "scenario detection details are not supported"
-            );
-        }
-    }
+/// What a detection scenario counts for a key.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::ScenarioMethod")]
+enum ScenarioMethod {
+    /// The number of records.
+    EventCount,
+    /// The number of distinct values of a field.
+    ValueCount,
+    /// The sum of the values of a field.
+    ValueSum,
 }
+
+/// The addresses a scenario counts for separately, together with the site.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::ScenarioGroupBy")]
+enum ScenarioGroupBy {
+    Source,
+    Destination,
+    Pair,
+}
+
+// Both models have the same protocol payload, but distinct GraphQL union members.
+macro_rules! scenario_detail {
+    ($name:ident) => {
+        pub(super) struct $name<'a>(&'a protocol::ScenarioMatchDetail);
+
+        #[Object]
+        impl $name<'_> {
+            /// The scenario's UUID.
+            async fn scenario_id(&self) -> async_graphql::ID {
+                async_graphql::ID(self.0.scenario_id.to_string())
+            }
+            /// The revision of the scenario's content that made this detection.
+            async fn scenario_revision(&self) -> StringNumber<u64> {
+                StringNumber(self.0.scenario_revision)
+            }
+            /// The scenario's name in that revision.
+            async fn scenario_name(&self) -> &str {
+                &self.0.scenario_name
+            }
+            /// What the scenario counts.
+            async fn method(&self) -> ScenarioMethod {
+                self.0.method.into()
+            }
+            /// The counted field; null for `EVENT_COUNT`.
+            async fn field(&self) -> Option<&str> {
+                self.0.field.as_deref()
+            }
+            /// What the scenario counts for separately, always with the site.
+            async fn group_by(&self) -> ScenarioGroupBy {
+                self.0.group_by.into()
+            }
+            /// The length of the time window in seconds.
+            async fn timespan_secs(&self) -> StringNumber<u32> {
+                StringNumber(self.0.timespan_secs)
+            }
+            /// The scenario's threshold.
+            async fn threshold(&self) -> StringNumber<u64> {
+                StringNumber(self.0.threshold)
+            }
+            /// What was counted for the key in the window, at least threshold.
+            async fn observed(&self) -> StringNumber<u64> {
+                StringNumber(self.0.observed)
+            }
+            /// Whether distinct values reached the engine's limit; the real count can be higher.
+            async fn observed_capped(&self) -> bool {
+                self.0.observed_capped
+            }
+            /// The number of records counted.
+            async fn record_count(&self) -> StringNumber<u64> {
+                StringNumber(self.0.record_count)
+            }
+            /// The number of related IPs left out.
+            async fn truncated_related_ips(&self) -> StringNumber<u64> {
+                StringNumber(self.0.truncated_related_ips)
+            }
+            /// Whether the engine remembered an earlier detection of the same key.
+            async fn repeated(&self) -> bool {
+                self.0.repeated
+            }
+        }
+    };
+}
+
+scenario_detail!(ScenarioMatchDetail);
+scenario_detail!(PolicyScenarioMatchDetail);

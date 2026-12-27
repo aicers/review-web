@@ -605,6 +605,7 @@ pub(super) fn detection_models_refusal(
             operator_value(document, section, key).unwrap_or_default(),
         ),
         DetectionModelsSectionError::UnknownModel { section }
+        | DetectionModelsSectionError::ModelWithoutSection { section }
         | DetectionModelsSectionError::ModelOfAnotherEngine { section, .. } => (
             RefusalCode::UnknownField,
             format!("{SECTION}.{section}"),

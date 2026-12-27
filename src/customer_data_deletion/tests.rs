@@ -1472,6 +1472,7 @@ pub(crate) enum Stage {
     Channels,
     Nodes,
     EngineCounts,
+    Scenarios,
     /// Before the customer is forgotten in the history of the sensors.
     SensorCustomers,
     ConfigHistory,

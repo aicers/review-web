@@ -3114,103 +3114,126 @@ async fn test_apply_node_draft_missing_name_draft_errors() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // two nodes and the three pushes each receives
 async fn test_apply_node_draft_customer_change() {
-    let (agent_manager, pushes) = PushRecordingAgentManager::boxed();
-    let schema = TestSchema::new_with_params(agent_manager, None).await;
-
-    // Customer 1 has internal networks, an exclusion list and a watchlist;
-    // customer 2 has none.
-    let exclusion_list = vec![
-        review_database::NetworkListEntry {
-            id: (1 << 53) + 1,
-            name: "partner".to_string(),
-            group: group(&["198.51.100.1"], &[], &[]),
-        },
-        review_database::NetworkListEntry {
-            id: 1,
-            name: "office".to_string(),
-            group: group(&[], &["10.0.0.0/8"], &[]),
-        },
-    ];
-    let watchlist = vec![review_database::NetworkListEntry {
-        id: 1,
-        name: "scanner".to_string(),
-        group: group(&["192.0.2.1"], &[], &[]),
-    }];
-    schema
-        .store()
-        .network_lists_map()
-        .replace(1, 1, exclusion_list.clone(), watchlist.clone())
-        .unwrap();
-    schema
-        .store()
-        .customer_networks_map()
-        .replace(
-            1,
-            1,
-            vec![
-                review_database::OwnedNetwork {
-                    name: "lab".to_string(),
-                    network_type: review_database::event::NetworkType::Intranet,
-                    group: group(&["192.168.0.1"], &["172.16.0.0/12"], &[]),
-                },
-                review_database::OwnedNetwork {
-                    name: "dmz".to_string(),
-                    network_type: review_database::event::NetworkType::Gateway,
-                    group: group(&[], &["10.0.0.0/8"], &[("10.1.0.1", "10.1.0.9")]),
-                },
-                review_database::OwnedNetwork {
-                    name: "partner".to_string(),
-                    network_type: review_database::event::NetworkType::Extranet,
-                    group: group(&["198.51.100.1"], &["10.200.0.0/16"], &[]),
-                },
-            ],
-        )
-        .unwrap();
-    let internal = schema
-        .store()
-        .customer_networks_map()
-        .get(1)
-        .unwrap()
-        .unwrap()
-        .internal_group();
-
-    // Seed nodes whose profile (customer 0) differs from their profile_draft (customers 1
-    // and 2) so that applyNodeDraft promotes a customer_id change and broadcasts the new
-    // customer's networks, exclusion list and watchlist.
-    for (name, hostname, customer_id) in [("node-a", "host-a", 1), ("node-b", "host-b", 2)] {
-        let node = review_database::Node {
-            host_address: None,
-            id: u32::MAX,
-            name: name.to_string(),
-            name_draft: Some(name.to_string()),
-            profile: Some(review_database::NodeProfile {
-                customer_id: 0,
-                description: "desc".to_string(),
-                hostname: hostname.to_string(),
-            }),
-            profile_draft: Some(review_database::NodeProfile {
-                customer_id,
-                description: "desc".to_string(),
-                hostname: hostname.to_string(),
-            }),
-            agents: vec![make_agent(
-                "001.hog",
-                review_database::AgentKind::SemiSupervised,
-                Some("test = 'toml'"),
-            )],
-            external_services: vec![],
-            creation_time: jiff::Timestamp::now(),
+    for failing in [false, true] {
+        let (agent_manager, pushes) = if failing {
+            PushRecordingAgentManager::boxed_with(true, None)
+        } else {
+            PushRecordingAgentManager::boxed()
         };
-        schema.store().node_map().put(&node).expect("insert node");
-    }
+        let schema = TestSchema::new_with_params(agent_manager, None).await;
 
-    for (id, name, hostname, customer_id) in [
-        ("0", "node-a", "host-a", "1"),
-        ("1", "node-b", "host-b", "2"),
-    ] {
-        let res = schema
-            .execute_as_system_admin(&format!(
-                r#"mutation {{
+        // Only customer 1 has a scenario list. Delivery is requested for
+        // both nodes; the manager chooses the current customer's list.
+        schema
+            .store()
+            .detection_scenarios_map()
+            .replace(
+                1,
+                1,
+                vec![review_protocol::types::DetectionScenario {
+                    id: uuid::Uuid::from_u128(1),
+                    revision: 1,
+                    name: String::new(),
+                    category: None,
+                    state: review_protocol::types::ScenarioState::Trial,
+                    rule: String::new(),
+                }],
+            )
+            .unwrap();
+        // Customer 1 has internal networks, an exclusion list and a watchlist;
+        // customer 2 has none.
+        let exclusion_list = vec![
+            review_database::NetworkListEntry {
+                id: (1 << 53) + 1,
+                name: "partner".to_string(),
+                group: group(&["198.51.100.1"], &[], &[]),
+            },
+            review_database::NetworkListEntry {
+                id: 1,
+                name: "office".to_string(),
+                group: group(&[], &["10.0.0.0/8"], &[]),
+            },
+        ];
+        let watchlist = vec![review_database::NetworkListEntry {
+            id: 1,
+            name: "scanner".to_string(),
+            group: group(&["192.0.2.1"], &[], &[]),
+        }];
+        schema
+            .store()
+            .network_lists_map()
+            .replace(1, 1, exclusion_list.clone(), watchlist.clone())
+            .unwrap();
+        schema
+            .store()
+            .customer_networks_map()
+            .replace(
+                1,
+                1,
+                vec![
+                    review_database::OwnedNetwork {
+                        name: "lab".to_string(),
+                        network_type: review_database::event::NetworkType::Intranet,
+                        group: group(&["192.168.0.1"], &["172.16.0.0/12"], &[]),
+                    },
+                    review_database::OwnedNetwork {
+                        name: "dmz".to_string(),
+                        network_type: review_database::event::NetworkType::Gateway,
+                        group: group(&[], &["10.0.0.0/8"], &[("10.1.0.1", "10.1.0.9")]),
+                    },
+                    review_database::OwnedNetwork {
+                        name: "partner".to_string(),
+                        network_type: review_database::event::NetworkType::Extranet,
+                        group: group(&["198.51.100.1"], &["10.200.0.0/16"], &[]),
+                    },
+                ],
+            )
+            .unwrap();
+        let internal = schema
+            .store()
+            .customer_networks_map()
+            .get(1)
+            .unwrap()
+            .unwrap()
+            .internal_group();
+
+        // Seed nodes whose profile (customer 0) differs from their profile_draft (customers 1
+        // and 2) so that applyNodeDraft promotes a customer_id change and broadcasts the new
+        // customer's networks, exclusion list and watchlist.
+        for (name, hostname, customer_id) in [("node-a", "host-a", 1), ("node-b", "host-b", 2)] {
+            let node = review_database::Node {
+                host_address: None,
+                id: u32::MAX,
+                name: name.to_string(),
+                name_draft: Some(name.to_string()),
+                profile: Some(review_database::NodeProfile {
+                    customer_id: 0,
+                    description: "desc".to_string(),
+                    hostname: hostname.to_string(),
+                }),
+                profile_draft: Some(review_database::NodeProfile {
+                    customer_id,
+                    description: "desc".to_string(),
+                    hostname: hostname.to_string(),
+                }),
+                agents: vec![make_agent(
+                    "001.hog",
+                    review_database::AgentKind::SemiSupervised,
+                    Some("test = 'toml'"),
+                )],
+                external_services: vec![],
+                creation_time: jiff::Timestamp::now(),
+            };
+            schema.store().node_map().put(&node).expect("insert node");
+        }
+
+        for (id, name, hostname, customer_id) in [
+            ("0", "node-a", "host-a", "1"),
+            ("1", "node-b", "host-b", "2"),
+        ] {
+            let res = schema
+                .execute_as_system_admin(&format!(
+                    r#"mutation {{
                     applyNodeDraft(
                         id: "{id}"
                         node: {{
@@ -3240,60 +3263,62 @@ async fn test_apply_node_draft_customer_change() {
                         profile {{ customerId }}
                     }}
                 }}"#
-            ))
-            .await;
-        assert!(
-            res.errors.is_empty(),
-            "Expected no errors: {:?}",
-            res.errors
+                ))
+                .await;
+            assert!(
+                res.errors.is_empty(),
+                "Expected no errors: {:?}",
+                res.errors
+            );
+            assert_json_eq!(
+                res.data.into_json().unwrap(),
+                json!({
+                    "applyNodeDraft": {
+                        "id": id,
+                        "profile": { "customerId": customer_id }
+                    }
+                })
+            );
+        }
+
+        let host_a = vec!["001.hog.host-a".to_string()];
+        let host_b = vec!["001.hog.host-b".to_string()];
+        assert_eq!(pushes.scenarios(), vec![host_a.clone(), host_b.clone()]);
+        // The internal networks leave out the Extranet network, also where
+        // it is nested inside the Gateway network.
+        assert_eq!(
+            internal,
+            group(
+                &["192.168.0.1"],
+                &["172.16.0.0/12"],
+                &[
+                    ("10.0.0.0", "10.199.255.255"),
+                    ("10.1.0.1", "10.1.0.9"),
+                    ("10.201.0.0", "10.255.255.255"),
+                ]
+            )
         );
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "applyNodeDraft": {
-                    "id": id,
-                    "profile": { "customerId": customer_id }
-                }
-            })
+        assert_eq!(
+            pushes.internal(),
+            vec![
+                vec![(host_a.clone(), internal)],
+                vec![(host_b.clone(), review_database::HostNetworkGroup::default())],
+            ]
+        );
+        // The exclusion list and watchlist are their stored items, in stored
+        // order.
+        assert_eq!(
+            pushes.exclusion_list(),
+            vec![
+                vec![(host_a.clone(), exclusion_list)],
+                vec![(host_b.clone(), Vec::new())],
+            ]
+        );
+        assert_eq!(
+            pushes.watchlist(),
+            vec![vec![(host_a, watchlist)], vec![(host_b, Vec::new())]]
         );
     }
-
-    let host_a = vec!["001.hog.host-a".to_string()];
-    let host_b = vec!["001.hog.host-b".to_string()];
-    // The internal networks leave out the Extranet network, also where
-    // it is nested inside the Gateway network.
-    assert_eq!(
-        internal,
-        group(
-            &["192.168.0.1"],
-            &["172.16.0.0/12"],
-            &[
-                ("10.0.0.0", "10.199.255.255"),
-                ("10.1.0.1", "10.1.0.9"),
-                ("10.201.0.0", "10.255.255.255"),
-            ]
-        )
-    );
-    assert_eq!(
-        pushes.internal(),
-        vec![
-            vec![(host_a.clone(), internal)],
-            vec![(host_b.clone(), review_database::HostNetworkGroup::default())],
-        ]
-    );
-    // The exclusion list and watchlist are their stored items, in stored
-    // order.
-    assert_eq!(
-        pushes.exclusion_list(),
-        vec![
-            vec![(host_a.clone(), exclusion_list)],
-            vec![(host_b.clone(), Vec::new())],
-        ]
-    );
-    assert_eq!(
-        pushes.watchlist(),
-        vec![vec![(host_a, watchlist)], vec![(host_b, Vec::new())]]
-    );
 }
 
 #[tokio::test]

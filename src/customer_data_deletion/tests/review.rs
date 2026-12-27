@@ -1296,3 +1296,188 @@ async fn network_change_deletion_retries_and_resumes_after_its_own_or_a_later_fa
         }
     }
 }
+
+/// A scenario and report of each customer, plus the installation-wide manual list.
+fn put_scenarios(test_store: &TestStore, has_list: bool, has_status: bool) {
+    use review_protocol::types::{DetectionScenario, ScenarioState, ScenarioStatusReport};
+    for (customer, host) in [(7, A), (8, B)] {
+        let node = put_customer_node(
+            test_store,
+            customer,
+            host,
+            vec![Agent {
+                instance: None,
+                ..numbered_agent(AgentKind::SemiSupervised, 1)
+            }],
+        );
+        let store = read_store(&test_store.store).unwrap();
+        let scenario = DetectionScenario {
+            id: Uuid::from_u128(u128::from(customer)),
+            revision: 1,
+            name: String::new(),
+            category: None,
+            state: ScenarioState::Trial,
+            rule: String::new(),
+        };
+        store
+            .detection_scenarios_map()
+            .replace(customer, 1, vec![scenario])
+            .unwrap();
+        if has_status || customer == 8 {
+            let (node, _, _) = store.node_map().get_by_id(node).unwrap().unwrap();
+            let instance = review_database::ModelInstance {
+                node_id: node.id,
+                agent_key: node.agents[0].key.clone(),
+            };
+            store
+                .set_scenario_status_report(
+                    &instance,
+                    &ScenarioStatusReport {
+                        list_revision: 1,
+                        scenarios: Vec::new(),
+                    },
+                    jiff::Timestamp::now(),
+                )
+                .unwrap();
+        }
+        if customer == 7 && !has_list {
+            store.detection_scenarios_map().remove(customer).unwrap();
+        }
+    }
+    if has_status {
+        // Keep a report stored for customer 7 whose node now belongs to 8.
+        // Removing only the customer's current nodes would leave this row.
+        let node_id = put_customer_node(
+            test_store,
+            7,
+            "moved.example",
+            vec![Agent {
+                instance: None,
+                ..numbered_agent(AgentKind::SemiSupervised, 1)
+            }],
+        );
+        let store = read_store(&test_store.store).unwrap();
+        let (node, _, _) = store.node_map().get_by_id(node_id).unwrap().unwrap();
+        store
+            .set_scenario_status_report(
+                &review_database::ModelInstance {
+                    node_id,
+                    agent_key: node.agents[0].key.clone(),
+                },
+                &ScenarioStatusReport {
+                    list_revision: 1,
+                    scenarios: Vec::new(),
+                },
+                jiff::Timestamp::now(),
+            )
+            .unwrap();
+        let old = review_database::NodeUpdate::from(node.clone());
+        let mut new = review_database::NodeUpdate::from(node);
+        new.profile.as_mut().unwrap().customer_id = 8;
+        store.node_map().update(node_id, &old, &new).unwrap();
+    }
+    let store = read_store(&test_store.store).unwrap();
+    store
+        .insert_indicator_list(&review_database::NewIndicatorList {
+            id: crate::backend::MANUAL_INDICATOR_LIST_ID,
+            name: "Manual",
+            model: review_protocol::types::DetectionModel::ThreatFeedMatch,
+            score: 0.5,
+            prefilled: true,
+            state: review_database::IndicatorListState::On,
+            auto_apply_paused: false,
+            definition: b"manual",
+            definition_approved: true,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn customer_deletion_removes_scenario_lists_and_reports_idempotently_only_for_customer() {
+    for (has_list, has_status) in [(false, false), (true, false), (false, true), (true, true)] {
+        let test_store = TestStore::new();
+        put_scenarios(&test_store, has_list, has_status);
+        let other_list = read_store(&test_store.store)
+            .unwrap()
+            .detection_scenarios_map()
+            .get(8)
+            .unwrap();
+        let other_status = read_store(&test_store.store)
+            .unwrap()
+            .scenario_statuses(8)
+            .unwrap();
+        assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+        assert!(all_succeeded(&job(&test_store.store, 7)));
+        for _ in 0..2 {
+            let store = test_store.store.clone();
+            tokio::task::spawn_blocking(move || {
+                let targets = restore_review_targets(&store, 7, &[]).unwrap();
+                delete_review_data(
+                    &store,
+                    &TimeSeriesGenerationPoliciesLock::default(),
+                    &PacketHoldOperations::default(),
+                    7,
+                    &targets,
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let store = read_store(&test_store.store).unwrap();
+            assert!(store.detection_scenarios_map().get(7).unwrap().is_none());
+            assert_eq!(store.remove_customer_scenarios(7).unwrap(), (false, 0));
+            assert_eq!(store.detection_scenarios_map().get(8).unwrap(), other_list);
+            assert_eq!(store.scenario_statuses(8).unwrap(), other_status);
+            assert!(
+                store
+                    .indicator_list(crate::backend::MANUAL_INDICATOR_LIST_ID)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn scenario_deletion_failure_names_customer_and_can_resume() {
+    let test_store = TestStore::new();
+    put_scenarios(&test_store, true, true);
+    let hook = HookGuard::install(
+        &test_store.store,
+        Arc::new(|stage, customer| {
+            if stage == Stage::Scenarios && customer == 7 {
+                bail!("injected scenario failure");
+            }
+            Ok(())
+        }),
+    );
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    let failed = job(&test_store.store, 7);
+    let result = review_of(&failed);
+    assert_eq!(result.status, CustomerDataDeletionStatus::Failed);
+    assert!(
+        result
+            .error
+            .as_ref()
+            .unwrap()
+            .starts_with("deleting detection scenarios for customer 7:")
+    );
+    assert!(
+        read_store(&test_store.store)
+            .unwrap()
+            .detection_scenarios_map()
+            .get(7)
+            .unwrap()
+            .is_some()
+    );
+    drop(hook);
+    assert_eq!(delete_customer_data(&test_store, 7).await, "ACCEPTED");
+    assert!(all_succeeded(&job(&test_store.store, 7)));
+    assert_eq!(
+        read_store(&test_store.store)
+            .unwrap()
+            .remove_customer_scenarios(7)
+            .unwrap(),
+        (false, 0)
+    );
+}

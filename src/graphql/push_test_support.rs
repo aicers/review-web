@@ -34,9 +34,15 @@ pub(super) struct Pushes {
     internal: Arc<Mutex<Vec<Push>>>,
     exclusion_list: Arc<Mutex<Vec<ItemsPush>>>,
     watchlist: Arc<Mutex<Vec<ItemsPush>>>,
+    scenarios: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl Pushes {
+    /// Returns the scenario delivery requests, each naming engines only.
+    pub(super) fn scenarios(&self) -> Vec<Vec<String>> {
+        recorded(&self.scenarios)
+    }
+
     /// Returns the internal network pushes.
     pub(super) fn internal(&self) -> Vec<Push> {
         recorded(&self.internal)
@@ -116,7 +122,7 @@ impl RecordingAgentManager {
         Self::boxed_with(false, None)
     }
 
-    fn boxed_with(
+    pub(super) fn boxed_with(
         failing: bool,
         pause: Option<(PushKind, Arc<Pause>)>,
     ) -> (SharedAgentManager, Pushes) {
@@ -179,6 +185,10 @@ impl RecordingAgentManager {
 }
 
 impl_test_agent_manager! { RecordingAgentManager {
+    async fn send_detection_scenarios(&self, keys: &[String]) -> anyhow::Result<Vec<String>> {
+        self.pushes.scenarios.lock().unwrap().push(keys.to_vec());
+        self.result(keys.to_vec())
+    }
     async fn send_agent_specific_internal_networks(
         &self,
         networks: &[NetworksTargetAgentLookupKeysPair],

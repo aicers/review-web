@@ -308,6 +308,9 @@ async fn invalid_parameters_never_read_or_call() {
         "list=on_list%&origin=upload",
         "list=on_list%C3&origin=upload",
         "list=on_list&origin=upload&%FF=x",
+        "list=on_list&origin=manual",
+        "list=manual_indicators&origin=upload",
+        "list=manual_indicators&origin=fetch&fetched_url=u",
         "list=on_list&origin=upl%6Fad%ZZ",
     ]
     .into_iter()

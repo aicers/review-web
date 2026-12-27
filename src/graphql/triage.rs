@@ -65,6 +65,27 @@ pub enum ThreatCategory {
     ResourceDevelopment, // 2nd
 }
 
+impl From<ThreatCategory> for review_protocol::types::EventCategory {
+    fn from(category: ThreatCategory) -> Self {
+        match category {
+            ThreatCategory::Reconnaissance => Self::Reconnaissance,
+            ThreatCategory::InitialAccess => Self::InitialAccess,
+            ThreatCategory::Execution => Self::Execution,
+            ThreatCategory::CredentialAccess => Self::CredentialAccess,
+            ThreatCategory::Discovery => Self::Discovery,
+            ThreatCategory::LateralMovement => Self::LateralMovement,
+            ThreatCategory::CommandAndControl => Self::CommandAndControl,
+            ThreatCategory::Exfiltration => Self::Exfiltration,
+            ThreatCategory::Impact => Self::Impact,
+            ThreatCategory::Collection => Self::Collection,
+            ThreatCategory::DefenseEvasion => Self::DefenseEvasion,
+            ThreatCategory::Persistence => Self::Persistence,
+            ThreatCategory::PrivilegeEscalation => Self::PrivilegeEscalation,
+            ThreatCategory::ResourceDevelopment => Self::ResourceDevelopment,
+        }
+    }
+}
+
 #[derive(Clone, InputObject)]
 pub(super) struct PacketAttrInput {
     raw_event_kind: RawEventKind,
