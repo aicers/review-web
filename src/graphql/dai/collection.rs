@@ -48,8 +48,10 @@ impl DaiCollectionQuery {
     ///
     /// A sensor and kind without a receipt has no entry. Only receipts for this
     /// customer count, so a sensor that moved from another customer has none
-    /// until it sends again. It answers whether or not device identification is
-    /// on, and does not tell whether a receipt was to be expected.
+    /// until it sends again; one that comes back has its earlier ones, as far
+    /// as no other customer's have replaced them. It answers whether or not
+    /// device identification is on, and does not tell whether a receipt was to
+    /// be expected.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -405,7 +407,8 @@ impl DaiReceiptEntry<'_> {
     /// The latest time a send carrying observations of the kind finished for
     /// one of the site's sensors; null if none ever did. Only receipts for this
     /// customer count, so a sensor that moved from another customer has none
-    /// until it sends again.
+    /// until it sends again; one that comes back has its earlier ones, as far
+    /// as no other customer's have replaced them.
     async fn time(&self) -> Option<Timestamp> {
         self.inner.time.map(timestamp)
     }
