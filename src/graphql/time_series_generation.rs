@@ -24,7 +24,7 @@ use crate::graphql::event::EndpointRole;
 use crate::graphql::filter::RawEventKind;
 use crate::graphql::query_with_constraints;
 use crate::graphql::store_failure::store_failure;
-use crate::graphql::time_series_type::{TimeSeriesTypeRef, TimeSeriesTypeRefInput, offered_types};
+use crate::graphql::time_series_type::{TimeSeriesTypeRef, TimeSeriesTypeRefInput};
 use crate::graphql::timestamp::Timestamp;
 use crate::graphql::training::resolve_generator;
 
@@ -1123,7 +1123,8 @@ impl TimeSeriesGenerationPolicyMutation {
         customer_deletion_guard::check_customers(&store, [customer_id])?;
         check_sensor_names(&store, &sensors, customer_id)?;
         let StringNumber(version) = time_series_type.version;
-        let Some(catalog) = offered_types()
+        let Some(catalog) = review_database::time_series_types()
+            .iter()
             .find(|catalog| catalog.id == time_series_type.id && catalog.version == version)
         else {
             return Err(format!(

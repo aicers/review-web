@@ -618,16 +618,16 @@ impl TrainingDocument {
     /// A timeseries definition's sources must be assigned time series
     /// generation policies of the customer with the IP grouping unit, of
     /// the shape `shape` gives, all kept in the Data Store `[data_store]`
-    /// names, as
-    /// [`check_policy_sources`] checks them. `model_type` is the definition's
-    /// clustering model type: when it is a time-series type, every source
-    /// policy must be of that type and version, and when it is `Custom`, the
-    /// definition's `raw_event_kind`, `group_by` and `slot_size` must equal
-    /// the source policies' values. A host definition's selected groups must
-    /// have current policy rows belonging to the customer; their collection
-    /// modes and endpoint membership do not affect selection. Other
-    /// definitions require source names of the customer. Neither host nor
-    /// source-name validation reads `shape` or `model_type`.
+    /// names, as [`check_policy_sources`] checks them. `model_type` is the
+    /// definition's clustering model type: when it is a time-series type,
+    /// every source policy must be of that type and version, and when it is
+    /// `Custom`, the definition's `raw_event_kind`, `group_by` and
+    /// `slot_size` must equal the source policies' values. A host
+    /// definition's selected groups must have current policy rows belonging
+    /// to the customer; their collection modes and endpoint membership do
+    /// not affect selection. Other definitions require source names of the
+    /// customer. Neither host nor source-name validation reads `shape` or
+    /// `model_type`.
     ///
     /// # Errors
     ///
