@@ -5,7 +5,7 @@ use async_graphql::{
     StringNumber,
 };
 use review_database::{BackupConfig as DbBackupConfig, BackupConfigUpdate, Store, backup};
-use tracing::info;
+use tracing::{error, info};
 
 use super::{Role, RoleGuard};
 use crate::graphql::store_failure::{EntryKind, StoreResultExt};
@@ -172,13 +172,33 @@ pub(super) struct DbManagementMutation;
 
 #[Object]
 impl DbManagementMutation {
+    /// Makes a backup of the database now, which holds every change made before,
+    /// and returns whether it was made.
+    ///
+    /// `numOfBackupsToKeep` is how many backups are kept, with the new one. The
+    /// oldest ones beyond that are deleted.
+    ///
+    /// `false` means that no backup was made. The earlier ones are still there
+    /// then, and the log of the server has the cause.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn backup(&self, ctx: &Context<'_>, num_of_backups_to_keep: u32) -> Result<bool> {
         let store = ctx.data::<Arc<std::sync::RwLock<Store>>>()?;
         info_with_caller!(ctx, "Database backup is being executed");
-        Ok(backup::create(store, false, num_of_backups_to_keep).is_ok())
+        // The tables are written out first, so that the backup holds no copy of
+        // the journals and the store can delete its own.
+        if let Err(e) = backup::create(store, true, num_of_backups_to_keep) {
+            error!("cannot back up the database: {e:#}");
+            return Ok(false);
+        }
+        Ok(true)
     }
 
+    /// Restores the database from the latest backup. Changes made after that
+    /// backup are gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no backup or the restore fails.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn restore_from_latest_backup(&self, ctx: &Context<'_>) -> Result<bool> {
         let store = ctx.data::<Arc<std::sync::RwLock<Store>>>()?;
@@ -197,7 +217,8 @@ impl DbManagementMutation {
         Ok(true)
     }
 
-    /// Restores the database from a specific backup by ID.
+    /// Restores the database from a specific backup by ID. Changes made after that
+    /// backup are gone.
     ///
     /// # Errors
     ///
@@ -792,6 +813,101 @@ mod tests {
                     "numOfBackupsToKeep": 5
                 }
             })
+        );
+    }
+
+    /// Returns the bytes of all journals (WAL) of the database in `states`.
+    fn journals(states: &std::path::Path) -> Vec<u8> {
+        std::fs::read_dir(states)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
+            // The database can delete a journal after it was listed.
+            .filter_map(|path| std::fs::read(path).ok())
+            .flatten()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_backup_holds_the_rows_and_leaves_no_journals_of_them() {
+        const MARK: &str = "row-right-before-the-backup";
+        let has = |bytes: &[u8]| {
+            bytes
+                .windows(MARK.len())
+                .any(|part| part == MARK.as_bytes())
+        };
+
+        let schema = TestSchema::new().await;
+        {
+            let store = schema.store.read().unwrap();
+            store.config_map().init(MARK, "before").unwrap();
+        }
+        let states = schema.dir.path().join("states.db");
+        assert!(has(&journals(&states)));
+
+        let response = schema
+            .execute_as_system_admin("mutation { backup(numOfBackupsToKeep: 2) }")
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_json_eq!(response.data.into_json().unwrap(), json!({"backup": true}));
+        let private = schema.backup_dir.path().join("states.db/private/1");
+        assert!(!has(&journals(&private)));
+        // The database deletes its journal in the background.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while has(&journals(&states)) {
+            assert!(std::time::Instant::now() < deadline, "the journal stays");
+            tokio::task::yield_now().await;
+        }
+
+        {
+            let store = schema.store.read().unwrap();
+            store.config_map().delete(MARK).unwrap();
+        }
+        let response = schema
+            .execute_as_system_admin(r#"mutation { restoreFromBackup(id: "1") }"#)
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let store = schema.store.read().unwrap();
+        assert_eq!(
+            store.config_map().current(MARK).unwrap().as_deref(),
+            Some("before")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_backup_is_logged_and_leaves_the_earlier_ones() {
+        use crate::graphql::logging_test_support::CapturedEvents;
+
+        const BACKUP: &str = "mutation { backup(numOfBackupsToKeep: 1) }";
+
+        if CapturedEvents::run_isolated(
+            module_path!(),
+            "a_failed_backup_is_logged_and_leaves_the_earlier_ones",
+        ) {
+            return;
+        }
+        let schema = TestSchema::new().await;
+        let response = schema.execute_as_system_admin(BACKUP).await;
+        assert_json_eq!(response.data.into_json().unwrap(), json!({"backup": true}));
+
+        // A file stands where the engine makes the directory of the next backup.
+        let private = schema.backup_dir.path().join("states.db/private");
+        std::fs::write(private.join("2"), b"not a directory").unwrap();
+        let (events, _guard) = CapturedEvents::start();
+        let response = schema.execute_as_system_admin(BACKUP).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_json_eq!(response.data.into_json().unwrap(), json!({"backup": false}));
+        let errors = events.errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("cannot back up the database: "),
+            "{errors:?}"
+        );
+
+        let response = schema.execute_as_system_admin("{ backups { id } }").await;
+        assert_json_eq!(
+            response.data.into_json().unwrap(),
+            json!({"backups": [{"id": "1"}]})
         );
     }
 
