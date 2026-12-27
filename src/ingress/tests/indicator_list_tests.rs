@@ -371,6 +371,80 @@ async fn invalid_parameters_never_read_or_call() {
     }
 }
 
+/// `REview` stores the manual list when its entries are first replaced. An
+/// upload for it is refused after that as well, although the route then runs
+/// beside a store that holds the list, as `serve` layers it.
+#[tokio::test]
+async fn a_stored_manual_list_refuses_uploads_without_reading_or_calling() {
+    use std::sync::RwLock;
+
+    use review_database::{IndicatorListState, NewIndicatorList, Store};
+
+    use crate::backend::MANUAL_INDICATOR_LIST_ID;
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(data_dir.path(), backup_dir.path(), None).unwrap();
+    store
+        .insert_indicator_list(&NewIndicatorList {
+            id: MANUAL_INDICATOR_LIST_ID,
+            name: "manual",
+            model: review_protocol::types::DetectionModel::ThreatFeedMatch,
+            score: 0.5,
+            prefilled: true,
+            state: IndicatorListState::On,
+            auto_apply_paused: false,
+            definition: b"definition",
+            definition_approved: true,
+        })
+        .unwrap();
+    let store = Arc::new(RwLock::new(store));
+
+    for origin in ["origin=upload", "origin=fetch&fetched_url=u"] {
+        // The same request for another list is accepted, so only the list
+        // makes it invalid.
+        for (list, accepted) in [("on_list", true), (MANUAL_INDICATOR_LIST_ID, false)] {
+            let manager = Arc::new(Manager::default());
+            let shared: SharedAgentManager = manager.clone();
+            let sent = send_authenticated(
+                &admin(),
+                &format!("{INDICATOR_LIST_UPLOAD_PATH}?list={list}&{origin}"),
+                counted_body(3, CHUNK_LEN, manager.produced.clone()),
+                |router| {
+                    router
+                        .layer(Extension(store.clone()))
+                        .layer(Extension(shared))
+                        .layer(Extension(IndicatorListLimit(CAP)))
+                },
+            )
+            .await;
+            let produced = manager.produced.load(Ordering::SeqCst);
+            let uploads = manager.observed.lock().unwrap().uploads.len();
+            if accepted {
+                assert_eq!(sent.status, StatusCode::ACCEPTED, "{origin}: {}", sent.raw);
+                assert_eq!((produced, uploads), (3, 1), "{origin}");
+            } else {
+                assert_eq!(
+                    sent.status,
+                    StatusCode::BAD_REQUEST,
+                    "{origin}: {}",
+                    sent.raw
+                );
+                assert_eq!(sent.field("code"), "INVALID_PARAMETER", "{origin}");
+                assert_eq!((produced, uploads), (0, 0), "{origin}");
+            }
+            assert!(
+                store
+                    .read()
+                    .unwrap()
+                    .indicator_list(MANUAL_INDICATOR_LIST_ID)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+}
+
 #[test]
 fn query_components_decode_strictly() {
     let pairs = |pairs: &[(&str, &str)]| {
