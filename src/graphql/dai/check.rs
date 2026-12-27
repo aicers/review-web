@@ -845,3 +845,54 @@ pub(super) fn check_refusal(refusal: &db::DaiCheckError) -> async_graphql::Error
             }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_silent_keeps_its_grade_and_distinct_not_judged_counts() {
+        let mut settings = db::DaiChecks::default();
+        settings.device_silent.grade_floor = db::DaiGradeFloor::High;
+        let status = db::DaiCheckStatus {
+            check: db::DaiDeviceCheck::DeviceSilent,
+            enabled: true,
+            has_source: true,
+            last_evaluation: Some(db::DaiCheckEvaluation {
+                evaluated_at: 0,
+                matches: 3,
+                not_judged: [(db::DaiNotJudgedReason::NeverHeard, 2)].into(),
+            }),
+        };
+        let check = DaiCheck::new(&settings, &status);
+        assert_eq!(check.kind, DaiCheckKind::DeviceSilent);
+        assert_eq!(check.grade_floor, Some(DaiCheckGradeFloor::High));
+        assert_eq!(check.days, None);
+        assert!(check.ranges.is_none());
+        let evaluation = check.evaluation.unwrap();
+        assert_eq!(evaluation.matched.0, 3);
+        let counts: Vec<_> = evaluation
+            .not_judged
+            .iter()
+            .map(|entry| (entry.reason, entry.devices.0))
+            .collect();
+        assert_eq!(
+            counts,
+            vec![
+                (DaiCheckNotJudgedReason::NeverHeard, 2),
+                (DaiCheckNotJudgedReason::SensorDataMissing, 0),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_invalid_hour_threshold_keeps_the_settings_error_code() {
+        let refusal = db::DaiCheckError::HoursOutOfRange { hours: 0 };
+        let error = check_refusal(&refusal);
+        assert_eq!(error.message, refusal.to_string());
+        assert_eq!(
+            error.extensions.unwrap().get("code"),
+            Some(&async_graphql::Value::from(INVALID_DAI_CHECK_SETTINGS)),
+        );
+    }
+}

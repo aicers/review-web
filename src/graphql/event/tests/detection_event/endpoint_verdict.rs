@@ -394,8 +394,8 @@ struct BodyQuery(review_protocol::types::RawEventBody);
 
 #[Object]
 impl BodyQuery {
-    async fn body(&self) -> async_graphql::Result<crate::graphql::event::body::RawEventBody<'_>> {
-        (&self.0).try_into()
+    async fn body(&self) -> crate::graphql::event::body::RawEventBody<'_> {
+        (&self.0).into()
     }
 }
 
