@@ -12425,10 +12425,29 @@ type Mutation {
 	Data Stores".
 	"""
 	deleteCustomerData(customerId: ID!, abandonHosts: [String!], abandonDataStores: [String!]): CustomerDataDeletionRequestStatus!
+	"""
+	Makes a backup of the database now, which holds every change made before.
+	
+	`numOfBackupsToKeep` is how many backups are kept, with the new one, and at
+	least 1. The oldest ones beyond that are deleted once the new one is made.
+	
+	`false` means that something failed. The log of the server has the cause,
+	and `backups` shows whether the new one was made. If it was not, the earlier
+	ones are all still there.
+	"""
 	backup(numOfBackupsToKeep: Int!): Boolean!
+	"""
+	Restores the database from the latest backup. Changes made after that
+	backup are gone.
+	
+	# Errors
+	
+	Returns an error if there is no backup or the restore fails.
+	"""
 	restoreFromLatestBackup: Boolean!
 	"""
-	Restores the database from a specific backup by ID.
+	Restores the database from a specific backup by ID. Changes made after that
+	backup are gone.
 	
 	# Errors
 	
