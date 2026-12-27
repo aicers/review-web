@@ -279,6 +279,8 @@ async fn invalid_parameters_never_read_or_call() {
         "list=&origin=upload",
         "list=on_list&origin=",
         "list=on_list&origin=unknown",
+        "list=on_list&origin=manual",
+        "list=on_list&origin=manual&fetched_url=u",
         "list=on_list&origin=Upload",
         "list=on_list&origin=fetch",
         "list=on_list&origin=fetch&source_modified_at=2026-01-02T03:04:05Z",
