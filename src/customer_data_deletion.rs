@@ -16,12 +16,16 @@
 //! 4. The Data Stores on the customer's nodes are uninstalled.
 //! 5. The Review stage deletes what the Central Manager keeps, its device
 //!    identification data, traffic filter rules, customer networks and then
-//!    their recorded change times, network lists, channels, nodes, engine
+//!    their recorded change times, network lists, channels, nodes, detection
+//!    scenario lists and every scenario status stored for the customer, engine
 //!    truncation sums and exclusion reports, detection events, sensor customer
 //!    history, configuration history, Unsupervised Engine records, Clumit
 //!    Endpoint rows, time series generation policies and packet holds. It
 //!    then tells the agent manager which sensors' packet holds changed, and
 //!    `REview` that the customer's endpoint data is deleted.
+//!
+//! Scenario lists and statuses are deleted after nodes, so no late engine
+//! report leaves a row. The installation-wide manual indicator list stays.
 //!
 //! Sensor periods include their start and exclude their end. Time before a
 //! sensor was registered is deleted with its first customer's data. A session

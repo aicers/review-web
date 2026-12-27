@@ -226,6 +226,85 @@ pub struct SignatureRulePage {
 /// `setIndicatorListEnabled`.
 pub const AGENTIC_ATTACK_INDICATOR_LIST_ID: &str = "agentic_attack_indicators";
 
+/// The installation-wide list of manually entered `ThreatFeedMatch` indicators.
+///
+/// `REview` registers this list under this ID. Its name, score and enablement
+/// can change, but its definition, removal, rollback and file ingestion are
+/// protected, even before it is registered.
+pub const MANUAL_INDICATOR_LIST_ID: &str = "manual_indicators";
+
+/// A problem in a detection scenario's rule, returned without storing it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DetectionScenarioProblem {
+    /// The rule location, such as `detection.c2`, or none for a general problem.
+    pub location: Option<String>,
+    /// The reason the rule cannot be used. May contain customer data.
+    pub message: String,
+}
+
+/// A scenario refused before replacing any part of a customer's list.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DetectionScenarioRefusal {
+    /// The writer's scenario ID.
+    pub id: Uuid,
+    /// Every problem found in the rule. Never logged.
+    pub problems: Vec<DetectionScenarioProblem>,
+}
+
+/// The outcome of replacing a customer's complete detection scenario list.
+pub enum DetectionScenariosReplaceOutcome {
+    /// The whole list was stored at this revision.
+    Stored { revision: u64 },
+    /// Nothing changed because the stored revision is higher.
+    Stale { stored: u64 },
+    /// Nothing changed because these scenarios have problems.
+    Refused {
+        scenarios: Vec<DetectionScenarioRefusal>,
+    },
+}
+
+/// An administrator's indicator, whose ID detections return as the reference.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ManualIndicator {
+    pub id: String,
+    pub kind: review_protocol::types::IndicatorKind,
+    pub value: String,
+}
+
+/// One indicator to check without storing it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IndicatorCheckInput {
+    pub kind: review_protocol::types::IndicatorKind,
+    pub value: String,
+}
+
+/// Why an indicator input cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorCheckRefusal {
+    KindMismatch,
+    TooBroad,
+    ForbiddenNetwork,
+    ForbiddenDomain,
+}
+
+/// The result of checking one indicator input.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IndicatorCheck {
+    /// Normalized values; a range can produce several networks. Empty on refusal.
+    pub values: Vec<String>,
+    /// None when accepted. If any normalized value is refused, all are refused.
+    pub refusal: Option<IndicatorCheckRefusal>,
+}
+
+/// The outcome of replacing the installation's manual indicators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualIndicatorsReplaceOutcome {
+    /// The version and writer revision were stored together.
+    Stored { revision: u64 },
+    /// Nothing changed because the stored revision is higher.
+    Stale { stored: u64 },
+}
+
 /// An indicator list file and its provenance supplied by an uploader.
 ///
 /// No field carries a credential. `fetched_url` is the sanitized address the
@@ -473,7 +552,7 @@ pub struct IndicatorListUpsert {
     pub score: f32,
     /// The parsing definition. Required to register a general list; `None`
     /// on a change keeps the current one. It is never accepted for a
-    /// prefilled or source-owned list.
+    /// prefilled, source-owned or manual list, even before registration.
     pub definition: Option<IndicatorListDefinition>,
 }
 
@@ -533,7 +612,8 @@ pub enum IndicatorListCommand {
     /// A new list is a general list for `ThreatFeedMatch`; it starts off,
     /// with the definition as its current, unapproved one, and needs one.
     /// A prefilled or source-owned list takes only name and score changes; a
-    /// definition for one is refused with
+    /// definition for one, or for the manual list even before registration,
+    /// is refused with
     /// [`IndicatorListMutationError::ProtectedList`], and no change turns a
     /// general list into a prefilled or source-owned one.
     ///
@@ -550,8 +630,8 @@ pub enum IndicatorListCommand {
     /// Removes a general list with all its versions, archives, bundles and
     /// definitions, withdrawing it from the engines.
     ///
-    /// A prefilled or source-owned list is refused with
-    /// [`IndicatorListMutationError::ProtectedList`].
+    /// A prefilled, source-owned or manual list (even before registration) is
+    /// refused with [`IndicatorListMutationError::ProtectedList`].
     Remove { list_id: String },
     /// Turns a list on for approval, or off.
     ///
@@ -564,6 +644,8 @@ pub enum IndicatorListCommand {
     ///
     /// The list `agentic_attack_indicators` is refused in both directions;
     /// its state follows the `AgenticAttackDetections` signature source.
+    /// The manual list turns on immediately without approval and can be
+    /// turned off; its applied version is retained.
     SetEnabled { list_id: String, enabled: bool },
     /// Approves a version: a pending first version, a version the safety
     /// check rejected (forcing it), or a pending version while automatic
@@ -577,7 +659,8 @@ pub enum IndicatorListCommand {
     /// rolled back from and clears the previous slot, and pauses automatic
     /// application.
     ///
-    /// Refused when the list has no previous version.
+    /// Refused when the list has no previous version, and always refused for
+    /// the manual list, even before it is registered.
     Rollback { list_id: String },
     /// Resumes automatic application after a pause.
     ///
@@ -604,7 +687,7 @@ pub enum IndicatorListMutationError {
     /// The registration or definition is invalid.
     #[error("the indicator list definition is invalid")]
     InvalidDefinition,
-    /// The list is prefilled or source-owned, and the command would change
+    /// The list is prefilled, source-owned or manual, and the command would change
     /// what only `REview` may.
     #[error("the indicator list is protected")]
     ProtectedList,
@@ -626,7 +709,7 @@ pub enum IndicatorSafetyCheck {
     /// The version was rejected.
     Rejected,
     /// No check ran: the version comes from the daily re-filtering of an
-    /// applied version.
+    /// applied version or is a manually entered version.
     Skipped,
 }
 
@@ -681,6 +764,112 @@ pub struct IndicatorVersionSummary {
 
 #[async_trait]
 pub trait AgentManager: Send + Sync {
+    /// Checks a scenario rule without storing anything, returning every
+    /// problem, or an empty list when the rule can be used.
+    ///
+    /// Rules and problems may hold customer data and must never be logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when checking is unavailable or unsupported.
+    async fn check_detection_scenario(
+        &self,
+        _rule: &str,
+    ) -> anyhow::Result<Vec<DetectionScenarioProblem>> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Checks and replaces a customer's whole scenario list atomically.
+    ///
+    /// Checks every rule before storing anything. A lower revision returns
+    /// `Stale`; an equal one is written again. A refusal returns all problems
+    /// of each refused scenario. Both outcomes leave everything unchanged.
+    /// Rules and problems must never be logged. After storing, sends the list
+    /// to the connected engines of this customer and no other; a failed send
+    /// does not undo the write. Delivery is ordered as in
+    /// [`send_detection_scenarios`](Self::send_detection_scenarios).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the operation is unavailable or unsupported.
+    async fn replace_detection_scenarios(
+        &self,
+        _customer_id: u32,
+        _revision: u64,
+        _scenarios: &[review_protocol::types::DetectionScenario],
+    ) -> anyhow::Result<DetectionScenariosReplaceOutcome> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Removes a customer's scenario list and returns whether one was stored.
+    ///
+    /// Sends an empty list to this customer's connected engines, including
+    /// when no list was stored. A failed send does not undo the removal.
+    /// Delivery is ordered as in
+    /// [`send_detection_scenarios`](Self::send_detection_scenarios).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when removal is unavailable or unsupported.
+    async fn remove_detection_scenarios(&self, _customer_id: u32) -> anyhow::Result<bool> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Sends scenarios to the given engine lookup keys, returning those sent.
+    ///
+    /// Each engine receives the list of the customer its node belongs to at
+    /// send time, or an empty list when none is stored. Orders all delivery
+    /// paths, including replacement, removal and node moves, so that sends of
+    /// older and newer lists to one engine never end with the older one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when delivery fails or is unsupported.
+    async fn send_detection_scenarios(
+        &self,
+        _agent_lookup_keys: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Checks indicators without storing anything, one answer per input in
+    /// input order, independently of the other inputs.
+    ///
+    /// Normalizes each accepted input into one or more values. If any value
+    /// is refused, the entire input is refused with no values. `UserAgent`
+    /// is not supported.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when checking is unavailable or unsupported.
+    async fn check_indicators(
+        &self,
+        _indicators: &[IndicatorCheckInput],
+    ) -> anyhow::Result<Vec<IndicatorCheck>> {
+        Err(anyhow!("Not supported"))
+    }
+
+    /// Replaces all entries of [`MANUAL_INDICATOR_LIST_ID`].
+    ///
+    /// Stores the version and writer revision together or not at all. A lower
+    /// revision returns `Stale`; an equal revision is accepted. An empty list
+    /// is valid. Checks every entry, leaving refused values out and counting
+    /// them in the version summary as discarded file rows. `UserAgent` is not
+    /// supported. The version needs no approval, regardless of size, and is
+    /// used immediately, or when the list is turned on if it is off. The
+    /// caller requests indicator list delivery after success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when replacement is unavailable or unsupported.
+    async fn replace_manual_indicators(
+        &self,
+        _revision: u64,
+        _entries: &[ManualIndicator],
+    ) -> anyhow::Result<ManualIndicatorsReplaceOutcome> {
+        Err(anyhow!("Not supported"))
+    }
+
     /// Validates and commits a signature edit as one operation.
     ///
     /// Use the exclusive store guard shared with reconversion to check the
@@ -844,8 +1033,10 @@ pub trait AgentManager: Send + Sync {
     /// installation-wide indicator push revision. It checks the command
     /// against the current state again when it executes it, and enforces
     /// the protections the caller already applied: no definition for and
-    /// no removal of a prefilled or source-owned list, no `SetEnabled` for
-    /// `agentic_attack_indicators`, and no User-Agent kind, fixed or mapped,
+    /// no removal of a prefilled, source-owned or manual list, no rollback of
+    /// the manual list (its protections also apply before registration), no
+    /// `SetEnabled` for `agentic_attack_indicators`, and no User-Agent kind,
+    /// fixed or mapped,
     /// in a general definition.
     ///
     /// A changed list's state, name, score or published content, or its
@@ -856,7 +1047,8 @@ pub trait AgentManager: Send + Sync {
     /// raises the revision atomically with any published content it later
     /// changes. Each [`IndicatorListCommand`] variant states its own
     /// guarantees, among them that enabling an off list immediately makes
-    /// its retained applied, or else previous, version pending, and that a
+    /// its retained applied, or else previous, version pending, except the
+    /// manual list which turns on without approval, and that a
     /// changed definition is reparsed into a pending version while the
     /// applied version keeps its content and approved definition until
     /// approval.

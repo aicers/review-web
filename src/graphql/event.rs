@@ -544,6 +544,11 @@ struct EventListFilterInput {
     /// Selects an event exactly when its detection model is listed, so an
     /// empty list selects nothing.
     detection_models: Option<Vec<DetectionModel>>,
+    /// Selects only `SCENARIO_MATCH` and `POLICY_SCENARIO_MATCH` detections whose
+    /// scenario UUID is listed, together with every other condition and the
+    /// caller's customer scope. Empty or unknown IDs select nothing; a scenario
+    /// of another customer looks unknown. Malformed UUIDs are refused.
+    scenario_ids: Option<Vec<ID>>,
     /// Selects an event exactly when its raw event kind is listed, so an
     /// empty list selects nothing.
     raw_event_kinds: Option<Vec<RawEventKind>>,
@@ -872,7 +877,17 @@ fn from_filter_input(
         input.protocols.clone(),
         input.vlans.clone(),
         channels,
-        None,
+        input
+            .scenario_ids
+            .as_ref()
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        uuid::Uuid::parse_str(id).map_err(|_| anyhow!("invalid scenario UUID"))
+                    })
+                    .collect()
+            })
+            .transpose()?,
     );
     let text = TextConditions::new(
         input.keywords.as_deref(),

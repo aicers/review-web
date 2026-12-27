@@ -960,3 +960,5 @@ fn the_backend_contract_documents_its_state_and_revision_guarantees() {
         assert!(BACKEND.contains(guarantee), "{guarantee}");
     }
 }
+
+mod manual;

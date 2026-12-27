@@ -2850,6 +2850,8 @@ mod detection_event {
             "ArpDhcpMismatch",
             "RogueDhcpServer",
             "ThreatFeedMatch",
+            "ScenarioMatch",
+            "PolicyScenarioMatch",
             "AgenticAttackSignature",
             "AgenticAttackIndicator",
             "HostLogonBruteForce",
@@ -8859,3 +8861,5 @@ mod host_record_details {
         );
     }
 }
+
+mod scenarios;

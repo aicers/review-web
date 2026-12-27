@@ -1386,6 +1386,8 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "ArpDhcpMismatchDetail",
             "RogueDhcpServerDetail",
             "ThreatFeedMatchDetail",
+            "ScenarioMatchDetail",
+            "PolicyScenarioMatchDetail",
             "AgenticAttackSignatureDetail",
             "AgenticAttackIndicatorDetail",
             "HostLogonBruteForceDetail",

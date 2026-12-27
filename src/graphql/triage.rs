@@ -65,6 +65,27 @@ pub enum ThreatCategory {
     ResourceDevelopment, // 2nd
 }
 
+impl From<ThreatCategory> for review_protocol::types::EventCategory {
+    fn from(category: ThreatCategory) -> Self {
+        match category {
+            ThreatCategory::Reconnaissance => Self::Reconnaissance,
+            ThreatCategory::InitialAccess => Self::InitialAccess,
+            ThreatCategory::Execution => Self::Execution,
+            ThreatCategory::CredentialAccess => Self::CredentialAccess,
+            ThreatCategory::Discovery => Self::Discovery,
+            ThreatCategory::LateralMovement => Self::LateralMovement,
+            ThreatCategory::CommandAndControl => Self::CommandAndControl,
+            ThreatCategory::Exfiltration => Self::Exfiltration,
+            ThreatCategory::Impact => Self::Impact,
+            ThreatCategory::Collection => Self::Collection,
+            ThreatCategory::DefenseEvasion => Self::DefenseEvasion,
+            ThreatCategory::Persistence => Self::Persistence,
+            ThreatCategory::PrivilegeEscalation => Self::PrivilegeEscalation,
+            ThreatCategory::ResourceDevelopment => Self::ResourceDevelopment,
+        }
+    }
+}
+
 #[derive(Clone, InputObject)]
 pub(super) struct PacketAttrInput {
     raw_event_kind: RawEventKind,
@@ -147,6 +168,51 @@ mod tests {
             subject_event,
         },
     };
+
+    #[test]
+    fn scenario_categories_preserve_every_tactic() {
+        use super::ThreatCategory;
+
+        for (input, expected) in [
+            (
+                ThreatCategory::Reconnaissance,
+                EventCategory::Reconnaissance,
+            ),
+            (ThreatCategory::InitialAccess, EventCategory::InitialAccess),
+            (ThreatCategory::Execution, EventCategory::Execution),
+            (
+                ThreatCategory::CredentialAccess,
+                EventCategory::CredentialAccess,
+            ),
+            (ThreatCategory::Discovery, EventCategory::Discovery),
+            (
+                ThreatCategory::LateralMovement,
+                EventCategory::LateralMovement,
+            ),
+            (
+                ThreatCategory::CommandAndControl,
+                EventCategory::CommandAndControl,
+            ),
+            (ThreatCategory::Exfiltration, EventCategory::Exfiltration),
+            (ThreatCategory::Impact, EventCategory::Impact),
+            (ThreatCategory::Collection, EventCategory::Collection),
+            (
+                ThreatCategory::DefenseEvasion,
+                EventCategory::DefenseEvasion,
+            ),
+            (ThreatCategory::Persistence, EventCategory::Persistence),
+            (
+                ThreatCategory::PrivilegeEscalation,
+                EventCategory::PrivilegeEscalation,
+            ),
+            (
+                ThreatCategory::ResourceDevelopment,
+                EventCategory::ResourceDevelopment,
+            ),
+        ] {
+            assert_eq!(EventCategory::from(input), expected);
+        }
+    }
 
     /// A DCE/RPC packet attribute shared by the inline-policy tests, so that
     /// only the score condition differs between them.

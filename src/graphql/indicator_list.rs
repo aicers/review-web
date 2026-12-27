@@ -3,11 +3,13 @@
 //!
 //! The lists belong to the `ThreatFeedMatch` and `AgenticAttackIndicator`
 //! models; they are unrelated to the model indicators of
-//! [`super::indicator`]. Queries read review-database directly. Every
-//! command goes to [`AgentManager::mutate_indicator_list`], which owns every
-//! write; nothing here writes a list, a version or the push revision.
+//! [`super::indicator`]. Queries read review-database directly. Commands go
+//! to [`AgentManager::mutate_indicator_list`], except manual replacements,
+//! which go to [`AgentManager::replace_manual_indicators`]. These methods
+//! own every write; nothing here writes a list, a version or the push revision.
 //!
 //! [`AgentManager::mutate_indicator_list`]: crate::backend::AgentManager::mutate_indicator_list
+//! [`AgentManager::replace_manual_indicators`]: crate::backend::AgentManager::replace_manual_indicators
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -29,7 +31,7 @@ use super::{
 };
 use crate::backend::{
     self, AGENTIC_ATTACK_INDICATOR_LIST_ID, IndicatorListCommand, IndicatorListMutationError,
-    IndicatorListUpsert, InvalidIndicatorDefinition,
+    IndicatorListUpsert, InvalidIndicatorDefinition, MANUAL_INDICATOR_LIST_ID,
 };
 use crate::graphql::store_failure::StoreResultExt;
 
@@ -63,7 +65,8 @@ enum IndicatorListVersionState {
     PendingApproval,
     /// The list's applied version.
     Applied,
-    /// The list's previous version, kept for rollback.
+    /// The list's previous version. Kept for rollback except for the manual
+    /// list, which refuses rollback.
     Previous,
     /// The list's rejected version.
     Rejected,
@@ -94,7 +97,7 @@ enum IndicatorSafetyCheck {
     IncreaseWarning,
     Rejected,
     /// No check ran: the version comes from the daily re-filtering of an
-    /// applied version.
+    /// applied version or from manually entered indicators.
     Skipped,
 }
 
@@ -187,8 +190,8 @@ impl From<backend::IndicatorVersionSummary> for IndicatorVersionSummary {
     }
 }
 
-/// A version of an indicator list: a file received for it, and what parsing
-/// it found.
+/// A version of an indicator list: a received file or manually entered
+/// indicators, and what checking them found.
 struct IndicatorListVersion(Arc<database::IndicatorListVersion>);
 
 #[Object]
@@ -201,7 +204,8 @@ impl IndicatorListVersion {
         ID(self.0.list_id.clone())
     }
 
-    /// When `REview` received the file; for `agentic_attack_indicators`, the
+    /// When `REview` received the file or manual indicators; for
+    /// `agentic_attack_indicators`, the
     /// source release's commit date. Engines report it as the list version
     /// time of a detection.
     async fn version_time(&self) -> Timestamp {
@@ -217,7 +221,9 @@ impl IndicatorListVersion {
         self.0.received_address.as_deref()
     }
 
-    /// The SHA-256 digest of the file as received, in lowercase hexadecimal.
+    /// The SHA-256 digest of the version's original data, in lowercase
+    /// hexadecimal. For fetched or uploaded versions this is the file as
+    /// received; manual versions have no source file.
     async fn original_sha256(&self) -> String {
         hex(&self.0.original_sha256)
     }
@@ -227,8 +233,8 @@ impl IndicatorListVersion {
         StringNumber(self.0.definition_revision)
     }
 
-    /// The version of the parser that parsed the file; null until a parse
-    /// succeeds.
+    /// The version of the parser that produced the indicator bundle from
+    /// the file or manual entries; null until processing succeeds.
     async fn rulec_version(&self) -> Option<&str> {
         self.0.rulec_version.as_deref()
     }
@@ -342,7 +348,8 @@ impl IndicatorList {
         self.named(self.list.fields.applied_version)
     }
 
-    /// The version applied before, kept for rollback.
+    /// The version applied before. Kept for rollback except for the manual
+    /// list, which refuses rollback.
     async fn previous_version(&self) -> Result<Option<IndicatorListVersion>> {
         self.named(self.list.fields.previous_version)
     }
@@ -387,11 +394,109 @@ impl IndicatorList {
     }
 }
 
+/// One manually entered indicator; its writer ID is returned as the detection reference.
+#[derive(InputObject)]
+struct ManualIndicatorInput {
+    id: ID,
+    kind: IndicatorKind,
+    value: String,
+}
+
+/// One indicator to normalize and check without storing it.
+#[derive(InputObject)]
+struct IndicatorCheckInput {
+    kind: IndicatorKind,
+    value: String,
+}
+
+/// The result of checking one input, in the input's position.
+#[derive(SimpleObject)]
+struct IndicatorCheck {
+    /// Normalized values, possibly several networks for an IP range; empty on refusal.
+    values: Vec<String>,
+    /// Null when the input is accepted.
+    refusal: Option<IndicatorCheckRefusal>,
+}
+
+/// Why an indicator input was refused.
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+#[graphql(remote = "backend::IndicatorCheckRefusal")]
+enum IndicatorCheckRefusal {
+    KindMismatch,
+    TooBroad,
+    ForbiddenNetwork,
+    ForbiddenDomain,
+}
+
+fn refuse_user_agent(kind: IndicatorKind) -> Result<()> {
+    if kind == IndicatorKind::UserAgent {
+        return Err(coded_error(
+            "INVALID_PARAMETER",
+            "USER_AGENT indicators are not supported",
+        ));
+    }
+    Ok(())
+}
+
+fn indicator_unavailable(_: anyhow::Error) -> async_graphql::Error {
+    // Backend errors can contain indicator values; log only a fixed message.
+    warn!("the indicator backend is unavailable");
+    coded_error(CODE_UNAVAILABLE, "the indicator backend is unavailable")
+}
+
 #[derive(Default)]
 pub(super) struct IndicatorListQuery;
 
 #[Object]
 impl IndicatorListQuery {
+    /// The last writer revision of `manual_indicators`; null if none is recorded.
+    #[graphql(
+        guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
+    )]
+    async fn manual_indicators_revision(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<StringNumber<u64>>> {
+        Ok(get_store(ctx)?
+            .indicator_list(MANUAL_INDICATOR_LIST_ID)
+            .map_store_failure("cannot read manual indicators revision")?
+            .and_then(|list| list.manual_revision())
+            .map(StringNumber))
+    }
+
+    /// Checks each input independently without storing anything, in input order.
+    /// Normalized ranges can have several values. If any is refused, the input
+    /// has no values. `USER_AGENT` is refused. An unavailable `REview` returns
+    /// `INDICATOR_BACKEND_UNAVAILABLE`.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn check_indicators(
+        &self,
+        ctx: &Context<'_>,
+        indicators: Vec<IndicatorCheckInput>,
+    ) -> Result<Vec<IndicatorCheck>> {
+        let indicators = indicators
+            .into_iter()
+            .map(|input| {
+                refuse_user_agent(input.kind)?;
+                Ok(backend::IndicatorCheckInput {
+                    kind: input.kind.into(),
+                    value: input.value,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ctx
+            .data::<SharedAgentManager>()?
+            .check_indicators(&indicators)
+            .await
+            .map_err(indicator_unavailable)?
+            .into_iter()
+            .map(|result| IndicatorCheck {
+                values: result.values,
+                refusal: result.refusal.map(Into::into),
+            })
+            .collect())
+    }
+
     /// Every indicator list, ordered by id.
     #[graphql(
         guard = "RoleGuard::new(Role::SystemAdministrator).or(RoleGuard::new(Role::SecurityAdministrator))"
@@ -522,7 +627,7 @@ struct IndicatorListUpsertInput {
     score: f64,
     /// The parsing definition. Required to register a list; omitted on a
     /// change, the current one is kept. Refused for a prefilled list and for
-    /// `agentic_attack_indicators`.
+    /// `agentic_attack_indicators` or `manual_indicators`.
     definition: Option<IndicatorListDefinitionInput>,
 }
 
@@ -690,12 +795,14 @@ fn protected_error() -> async_graphql::Error {
     mutation_error(IndicatorListMutationError::ProtectedList)
 }
 
-/// Returns whether a list is prefilled or source-owned.
+/// Returns whether a list is prefilled, source-owned or manual.
 ///
-/// `agentic_attack_indicators` is source-owned by its id, whether or not it
-/// is stored yet.
+/// The source-owned and manual list IDs are protected even before storage.
 fn is_protected(ctx: &Context<'_>, list_id: &str) -> Result<bool> {
-    if list_id == AGENTIC_ATTACK_INDICATOR_LIST_ID {
+    if matches!(
+        list_id,
+        AGENTIC_ATTACK_INDICATOR_LIST_ID | MANUAL_INDICATOR_LIST_ID
+    ) {
         return Ok(true);
     }
     Ok(get_store(ctx)?
@@ -726,6 +833,48 @@ pub(super) struct IndicatorListMutation;
 
 #[Object]
 impl IndicatorListMutation {
+    /// Replaces all manually entered indicators, returning the stored revision.
+    /// An empty list is valid and equal revisions are accepted. A lower revision
+    /// returns `STALE_REVISION` with storedRevision. Refused values are discarded
+    /// and counted in the version summary; they do not refuse the list.
+    /// `USER_AGENT` is refused. The version needs no approval, regardless of size.
+    /// An unavailable `REview` returns `INDICATOR_BACKEND_UNAVAILABLE`.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
+    async fn replace_manual_indicators(
+        &self,
+        ctx: &Context<'_>,
+        revision: StringNumber<u64>,
+        entries: Vec<ManualIndicatorInput>,
+    ) -> Result<StringNumber<u64>> {
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                refuse_user_agent(entry.kind)?;
+                Ok(backend::ManualIndicator {
+                    id: entry.id.0,
+                    kind: entry.kind.into(),
+                    value: entry.value,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let manager = ctx.data::<SharedAgentManager>()?;
+        match manager
+            .replace_manual_indicators(revision.0, &entries)
+            .await
+            .map_err(indicator_unavailable)?
+        {
+            backend::ManualIndicatorsReplaceOutcome::Stale { stored } => {
+                Err(super::customer_network::stale_revision(stored))
+            }
+            backend::ManualIndicatorsReplaceOutcome::Stored { revision } => {
+                if let Err(error) = manager.send_indicator_lists(&[]).await {
+                    warn!("cannot send indicator lists: {error:#}");
+                }
+                Ok(StringNumber(revision))
+            }
+        }
+    }
+
     /// Registers a general indicator list or changes a list, returning its
     /// id.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
@@ -734,6 +883,11 @@ impl IndicatorListMutation {
         ctx: &Context<'_>,
         definition: IndicatorListUpsertInput,
     ) -> Result<ID> {
+        if definition.list_id.as_str() == MANUAL_INDICATOR_LIST_ID
+            && definition.definition.is_some()
+        {
+            return Err(protected_error());
+        }
         let upsert = IndicatorListUpsert::try_from(definition).map_err(definition_error)?;
         if upsert.definition.is_some() && is_protected(ctx, &upsert.list_id)? {
             return Err(protected_error());
@@ -750,7 +904,8 @@ impl IndicatorListMutation {
         execute(ctx, IndicatorListCommand::Remove { list_id: list.0 }).await
     }
 
-    /// Turns a list on for approval, or off, returning its id.
+    /// Turns a list on for approval, or off, returning its id. The manual list
+    /// turns on immediately without approval.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn set_indicator_list_enabled(
         &self,
@@ -786,8 +941,12 @@ impl IndicatorListMutation {
     }
 
     /// Restores a list's previous version, returning the list's id.
+    /// The manual list refuses rollback with `PROTECTED_INDICATOR_LIST`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn rollback_indicator_list(&self, ctx: &Context<'_>, list: ID) -> Result<ID> {
+        if list.as_str() == MANUAL_INDICATOR_LIST_ID {
+            return Err(protected_error());
+        }
         execute(ctx, IndicatorListCommand::Rollback { list_id: list.0 }).await
     }
 

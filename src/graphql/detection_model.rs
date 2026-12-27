@@ -137,6 +137,16 @@ impl DetectionModelProperties {
         self.properties.requires_device_account_identification
     }
 
+    /// Whether detections of this model are used in triage.
+    async fn used_in_triage(&self) -> bool {
+        self.properties.used_in_triage
+    }
+
+    /// Whether detections of this model are counted per scenario.
+    async fn counted_per_scenario(&self) -> bool {
+        self.properties.counted_per_scenario
+    }
+
     /// The values an operator may set for the model in its section of an
     /// engine configuration document, in the order completion adds them.
     async fn operator_values(&self) -> Vec<OperatorValue> {
@@ -915,6 +925,8 @@ mod tests {
             "requiresDeviceAccountIdentification":
                 properties.requires_device_account_identification,
             "operatorValues": operator_values,
+            "usedInTriage": properties.used_in_triage,
+            "countedPerScenario": properties.counted_per_scenario,
         })
     }
 
@@ -928,6 +940,8 @@ mod tests {
             primarySubject { kind roleSource { kind role } }
             scoreMeaning
             requiresDeviceAccountIdentification
+            usedInTriage
+            countedPerScenario
             operatorValues {
                 name valueType defaultValue min max minExclusive
                 cells { name valueType defaultValue min max minExclusive }
@@ -936,7 +950,7 @@ mod tests {
     }";
 
     #[tokio::test]
-    async fn every_entry_equals_the_property_table() {
+    async fn every_entry_equals_the_property_table_with_existing_sigma_raw_kinds() {
         let res = schema()
             .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
             .await;
@@ -986,6 +1000,8 @@ mod tests {
                 "WINDOW_CLUSTER_SHIFT",
                 "TIME_OF_WEEK_DEVIATION",
                 "TIME_SERIES_FIRST_SEEN",
+                "SCENARIO_MATCH",
+                "POLICY_SCENARIO_MATCH",
             ]
             .iter()
             .any(|model| entry["detectionModel"] == *model)

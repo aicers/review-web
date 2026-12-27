@@ -28,6 +28,7 @@ mod dai;
 mod db_management;
 mod detection_arrivals;
 mod detection_model;
+mod detection_scenario;
 mod engine_config;
 mod engine_document;
 mod engine_instance;
@@ -292,6 +293,7 @@ struct SubQueryOneB(
     customer_network::CustomerNetworkQuery,
     channel::ChannelQuery,
     network_list::NetworkListQuery,
+    detection_scenario::DetectionScenarioQuery,
     indicator::IndicatorQuery,
     ip_location::IpLocationQuery,
     model::ModelQuery,
@@ -364,6 +366,7 @@ struct SubMutationOneB(
     customer_network::CustomerNetworkMutation,
     channel::ChannelMutation,
     network_list::NetworkListMutation,
+    detection_scenario::DetectionScenarioMutation,
     indicator::IndicatorMutation,
     model::ModelMutation,
     network::NetworkMutation,

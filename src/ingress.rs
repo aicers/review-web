@@ -1112,7 +1112,13 @@ fn indicator_list_parameters(query: Option<&str>) -> Option<IndicatorListUpload>
         IndicatorOrigin::Fetch | IndicatorOrigin::Upload => {}
     }
     Some(IndicatorListUpload {
-        list_id: list_id?,
+        list_id: {
+            let id = list_id?;
+            if id == crate::backend::MANUAL_INDICATOR_LIST_ID {
+                return None;
+            }
+            id
+        },
         origin,
         source_modified_at,
         fetched_url,
