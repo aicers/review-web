@@ -755,3 +755,76 @@ async fn label_database_writes_preserve_the_encoded_input_contract() {
         assert_eq!(data["labelDbRule"], serde_json::Value::Null);
     }
 }
+
+#[test]
+fn every_entry_kind_has_safe_actionable_refusals() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "every_entry_kind_has_safe_actionable_refusals",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    for (kind, noun) in [
+        (EntryKind::BackupConfiguration, "backup configuration"),
+        (EntryKind::CsvColumnExtra, "CSV column extra"),
+        (EntryKind::Category, "category"),
+        (EntryKind::Cluster, "cluster"),
+        (EntryKind::CustomerNetwork, "customer network"),
+        (EntryKind::LabelDb, "label db"),
+        (EntryKind::Network, "network"),
+        (EntryKind::NetworkList, "network list"),
+        (EntryKind::Node, "node"),
+        (EntryKind::Outlier, "outlier"),
+        (EntryKind::Qualifier, "qualifier"),
+        (EntryKind::Status, "status"),
+        (EntryKind::Template, "template"),
+        (EntryKind::TrafficFilter, "traffic filter"),
+        (EntryKind::TrustedDomain, "trusted domain"),
+        (EntryKind::TrustedUserAgent, "trusted user agent"),
+        (EntryKind::WorkflowTag, "workflow tag"),
+    ] {
+        let taken = match noun {
+            "CSV column extra" => {
+                "the model already has CSV column extras; update them instead".to_owned()
+            }
+            "traffic filter" => {
+                "the network equals or overlaps that of a rule of the host; choose another network"
+                    .to_owned()
+            }
+            _ => format!("the {noun} name is used already; choose another one"),
+        };
+        for (cause, code, sentence) in [
+            (review_database::EntryError::Taken, "NAME_TAKEN", taken),
+            (
+                review_database::EntryError::Empty,
+                "NAME_INVALID",
+                format!("the {noun} name must not be empty"),
+            ),
+            (
+                review_database::EntryError::Changed,
+                "ENTRY_CHANGED",
+                format!("somebody changed the {noun} in the meantime; read it again"),
+            ),
+            (
+                review_database::EntryError::NotFound,
+                "NOT_FOUND",
+                format!("there is no such {noun}"),
+            ),
+        ] {
+            // Context may describe somebody else's entry. Neither the response
+            // nor the logs may expose it for any caller-selected entry kind.
+            let error = anyhow::Error::new(cause).context("private entry of another customer");
+            let answer = Err::<(), _>(error)
+                .map_store_write("write shared entry", kind)
+                .unwrap_err();
+            assert_eq!(answer.message, sentence, "{noun}: {code}");
+            assert_eq!(
+                serde_json::to_value(answer.extensions.unwrap()).unwrap(),
+                serde_json::json!({"code": code}),
+                "{noun}: {code}",
+            );
+        }
+    }
+    assert_eq!(events.messages(), Vec::<String>::new());
+}
