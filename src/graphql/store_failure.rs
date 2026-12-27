@@ -18,11 +18,15 @@ pub(crate) const STORE_FAILURE: &str =
 ///
 /// `operation` says what failed, as in "cannot read label DB", and is only
 /// logged. Call this once for one failure, where the error becomes an answer.
+/// A `LoggedStoreFailure` keeps a worker stop message after its cause was
+/// logged; mapping it to an answer does not log that same failure again.
 pub(crate) fn store_failure(
     operation: impl Display,
     error: &anyhow::Error,
 ) -> async_graphql::Error {
-    error!("{operation}: {error:#}");
+    if error.downcast_ref::<LoggedStoreFailure>().is_none() {
+        error!("{operation}: {error:#}");
+    }
     async_graphql::Error::new(STORE_FAILURE)
 }
 
@@ -212,6 +216,11 @@ impl<T> StoreResultExt<T> for anyhow::Result<T> {
         self.map_err(|error| store_failure_as_anyhow(operation, &error))
     }
 }
+
+/// A chosen worker stop message whose store cause has already been logged.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct LoggedStoreFailure(pub(crate) String);
 
 #[cfg(test)]
 mod tests;

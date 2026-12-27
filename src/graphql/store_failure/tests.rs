@@ -620,6 +620,30 @@ async fn data_store_read_failures_preserve_deletion_stop_text() {
         &format!("cannot read the nodes to list Data Stores: {cause:#}")
     );
     drop(guard);
+    // The request cannot reach this second scan with a damaged node: its
+    // earlier node scan fails first. Exercise the shared listing boundary
+    // directly, including the GraphQL mapping used by deleteCustomerData.
+    let (events, guard) = CapturedEvents::start();
+    let error = crate::graphql::node::deletion_rows(&schema.store())
+        .err()
+        .unwrap();
+    assert_eq!(
+        format!("{error:#}"),
+        "listing the Data Stores: invalid value in database"
+    );
+    let answer = store_failure("cannot start customer data deletion", &error);
+    assert_store_failure(
+        &answered(answer),
+        &events,
+        "cannot read the nodes to list Data Stores",
+    );
+    assert_eq!(
+        events.errors(),
+        [format!(
+            "cannot read the nodes to list Data Stores: {cause:#}"
+        )]
+    );
+    drop(guard);
     assert_read_fails(&schema, "cannot list Data Stores", |store| {
         crate::graphql::unsupervised::data_store_retention(store, "001.giganto.sent.example")
     });
@@ -842,4 +866,208 @@ fn every_entry_kind_has_safe_actionable_refusals() {
         }
     }
     assert_eq!(events.messages(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn unreadable_collector_keeps_install_query_private() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_collector_keeps_install_query_private",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |_| {},
+        |db| {
+            db.put_cf(
+                db.cf_handle("system log collectors").unwrap(),
+                HOST.as_bytes(),
+                UNDECODABLE,
+            )
+            .unwrap();
+        },
+    )
+    .await;
+    assert_query_fails(
+        &schema,
+        "cannot read the operator install attempts",
+        &format!("{{ inFlightInstalls(host: \"{HOST}\", target: \"hog\") {{ id }} }}"),
+    )
+    .await;
+}
+
+fn put_move_node(store: &Store) {
+    store
+        .node_map()
+        .put(&review_database::Node {
+            id: u32::MAX,
+            name: "moving".into(),
+            name_draft: Some("moving".into()),
+            profile: Some(review_database::NodeProfile {
+                customer_id: 6,
+                description: String::new(),
+                hostname: HOST.into(),
+            }),
+            profile_draft: Some(review_database::NodeProfile {
+                customer_id: CUSTOMER,
+                description: String::new(),
+                hostname: HOST.into(),
+            }),
+            agents: vec![],
+            external_services: vec![],
+            creation_time: jiff::Timestamp::now(),
+            host_address: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn apply_logs_each_failed_side_effect_read_once() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "apply_logs_each_failed_side_effect_read_once",
+    ) {
+        return;
+    }
+    for (table, prefix) in [
+        (
+            "time series generation policy",
+            "Failed to find the Time Series Generators of node 0",
+        ),
+        (
+            "customer networks",
+            "Failed to broadcast customer change for customer ID 7 on node 0",
+        ),
+        (
+            "network lists",
+            "Failed to broadcast customer change for customer ID 7 on node 0",
+        ),
+    ] {
+        let schema = schema_with(put_move_node, |db| {
+            db.put_cf(
+                db.cf_handle(table).unwrap(),
+                CUSTOMER.to_be_bytes(),
+                UNDECODABLE,
+            )
+            .unwrap();
+        })
+        .await;
+        let cause = {
+            let store = schema.store();
+            match table {
+                "time series generation policy" => store
+                    .time_series_generation_policy_map()
+                    .iter(Direction::Forward, None)
+                    .next()
+                    .unwrap()
+                    .unwrap_err(),
+                "customer networks" => store.customer_networks_map().get(CUSTOMER).unwrap_err(),
+                "network lists" => store
+                    .network_lists_map()
+                    .exclusion_list_items(CUSTOMER)
+                    .unwrap_err(),
+                _ => unreachable!(),
+            }
+        };
+        let (events, _guard) = CapturedEvents::start();
+        let response = schema.execute_as_system_admin_with_data(&format!(r#"mutation {{ applyNode(id: "0", node: {{ name: "moving", nameDraft: "moving", profile: {{customerId: "6", description: "", hostname: "{HOST}"}}, profileDraft: {{customerId: "7", description: "", hostname: "{HOST}"}}, agents: [], externalServices: [] }}) }}"#), crate::graphql::logging_test_support::identity("operator")).await;
+        assert!(response.errors.is_empty(), "{table}: {:?}", response.errors);
+        assert_eq!(
+            schema
+                .store()
+                .node_map()
+                .get_by_id(0)
+                .unwrap()
+                .unwrap()
+                .0
+                .profile
+                .unwrap()
+                .customer_id,
+            CUSTOMER
+        );
+        let errors = events.errors();
+        assert_eq!(errors.len(), 1, "{table}: {errors:?}");
+        let message = errors.first().unwrap();
+        assert!(message.starts_with(prefix), "{message}");
+        assert!(message.ends_with(&format!(": {cause:#}")), "{message}");
+        assert!(!message.contains(STORE_FAILURE), "{message}");
+        events.assert_fields(
+            prefix,
+            "operator.web-app.node-01.customer.internal",
+            Some("SystemAdministrator"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn network_replacements_log_failed_node_reads_once() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "network_replacements_log_failed_node_reads_once",
+    ) {
+        return;
+    }
+    for query in [
+        r#"mutation { replaceCustomerNetworks(customerId: "7", revision: "1", networks: [{name: "office", networkType: INTRANET, networkGroup: {hosts: ["192.0.2.1"], networks: [], ranges: []}}]) }"#,
+        r#"mutation { replaceNetworkLists(customerId: "7", revision: "1", exclusionList: [{id: "1", name: "office", networkGroup: {hosts: ["192.0.2.1"], networks: [], ranges: []}}], watchlist: []) }"#,
+    ] {
+        let schema = schema_with(
+            |_| {},
+            |db| {
+                db.put_cf(db.cf_handle("nodes").unwrap(), b"broken", UNDECODABLE)
+                    .unwrap();
+            },
+        )
+        .await;
+        let cause = schema
+            .store()
+            .node_map()
+            .iter(Direction::Forward, None)
+            .next()
+            .unwrap()
+            .unwrap_err();
+        let (events, _guard) = CapturedEvents::start();
+        let response = schema
+            .execute_as_system_admin_with_data(
+                query,
+                crate::graphql::logging_test_support::identity("operator"),
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let errors = events.errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let message = errors.first().unwrap();
+        assert!(
+            message.starts_with("Failed to find the agents of customer 7 to send its "),
+            "{message}"
+        );
+        assert!(message.ends_with(&format!(": {cause:#}")), "{message}");
+        assert!(!message.contains(STORE_FAILURE));
+        events.assert_fields(
+            "Failed to find the agents of customer 7",
+            "operator.web-app.node-01.customer.internal",
+            Some("SystemAdministrator"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn deletion_node_read_logs_once() {
+    if CapturedEvents::run_isolated(module_path!(), "deletion_node_read_logs_once") {
+        return;
+    }
+    let schema = schema_with(
+        |_| {},
+        |db| {
+            db.put_cf(db.cf_handle("nodes").unwrap(), b"broken", UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    assert_query_fails(
+        &schema,
+        "cannot start customer data deletion",
+        r#"mutation { deleteCustomerData(customerId: "7") }"#,
+    )
+    .await;
 }

@@ -552,19 +552,24 @@ pub(crate) fn operator_installs(
     candidates: Vec<database::OperationAttempt>,
     keep: impl Fn(&database::OperationAttempt) -> bool,
 ) -> Result<Vec<database::OperationAttempt>> {
-    let system_keys = store
-        .system_log_collector_map()
-        .install_keys()
-        .map_store_failure("cannot read system log collector install keys")?;
+    read_operator_installs(store, candidates, keep)
+        .map_store_failure("cannot read the operator install attempts")
+}
+
+/// Reads operator installs, retaining the store cause for background workers.
+pub(crate) fn read_operator_installs(
+    store: &Store,
+    candidates: Vec<database::OperationAttempt>,
+    keep: impl Fn(&database::OperationAttempt) -> bool,
+) -> anyhow::Result<Vec<database::OperationAttempt>> {
+    let system_keys = store.system_log_collector_map().install_keys()?;
     let map = store.operation_attempt_map();
     let mut attempts = Vec::new();
     for candidate in candidates {
         if system_keys.contains(&candidate.idempotency_key) {
             continue;
         }
-        if let Some(row) = map
-            .get(&candidate.idempotency_key)
-            .map_store_failure("cannot read the operation attempts")?
+        if let Some(row) = map.get(&candidate.idempotency_key)?
             && keep(&row)
         {
             attempts.push(row);

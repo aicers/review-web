@@ -154,8 +154,8 @@ use crate::{
     },
     graphql::{
         PacketHoldOperations, RoleGuard, TimeSeriesGenerationPoliciesLock,
-        data_store_in_use_message, data_stores_in_use, listed_rows, operator_installs,
-        store_failure::store_failure, tell_packet_holds_changed, timestamp::Timestamp,
+        data_store_in_use_message, data_stores_in_use, deletion_rows, store_failure::store_failure,
+        tell_packet_holds_changed, timestamp::Timestamp,
     },
 };
 
@@ -1694,8 +1694,11 @@ fn live_module_attempts(
             candidates.push(attempt);
         }
     }
-    let candidates = operator_installs(&store, candidates, keep)
-        .map_err(|error| anyhow!("reading the operation attempts: {}", error.message))?;
+    let candidates =
+        crate::graphql::read_operator_installs(&store, candidates, keep).map_err(|error| {
+            error!("cannot read the operator install attempts: {error:#}");
+            anyhow!("reading the operation attempts: {error}")
+        })?;
     let collectors = store.system_log_collector_map();
     let mut attempts = Vec::new();
     for attempt in candidates {

@@ -3541,3 +3541,63 @@ fn put_customer_node_with(
         })
         .unwrap()
 }
+
+#[test]
+fn unreadable_collector_preserves_the_persisted_stop_reason() {
+    use crate::graphql::logging_test_support::CapturedEvents;
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_collector_preserves_the_persisted_stop_reason",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    drop(Store::new(dir.path(), backup.path(), None).unwrap());
+    {
+        let path = dir.path().join("states.db");
+        let options = rocksdb::Options::default();
+        let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+        let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+            &options, &path, families,
+        )
+        .unwrap();
+        db.put_cf(
+            db.cf_handle("system log collectors").unwrap(),
+            b"broken.example",
+            [0xff],
+        )
+        .unwrap();
+    }
+    let store = RwLock::new(Store::new(dir.path(), backup.path(), None).unwrap());
+    put_job(
+        &store,
+        7,
+        vec![pending_result(CustomerDataDeletionService::Review, &[])],
+    );
+    let cause = read_store(&store)
+        .unwrap()
+        .system_log_collector_map()
+        .install_keys()
+        .unwrap_err();
+    let (events, _guard) = CapturedEvents::start();
+    let error = live_module_attempts(&store, &["broken.example".into()]).unwrap_err();
+    let expected = "reading the operation attempts: failed to decode system log collector of host \"broken.example\"";
+    assert_eq!(error.to_string(), expected);
+    persist_stop(&store, 7, &Stop::new(error.to_string()), &[]).unwrap();
+    assert_eq!(
+        job(&store, 7)
+            .service_results
+            .first()
+            .unwrap()
+            .error
+            .as_deref(),
+        Some(format!("stopped before this part: {expected}").as_str())
+    );
+    assert_eq!(
+        events.errors(),
+        [format!(
+            "cannot read the operator install attempts: {cause:#}"
+        )]
+    );
+}

@@ -124,11 +124,11 @@ pub use self::customer::{
 };
 pub(crate) use self::customer_deletion_guard::{data_store_in_use_message, data_stores_in_use};
 pub use self::network_list::{get_exclusion_list, get_watchlist};
-pub(crate) use self::node::listed_rows;
+pub(crate) use self::node::deletion_rows;
 pub use self::node::{
     agent_lookup_key_service_token, agent_lookup_keys_by_customer_id, gen_agent_lookup_key,
 };
-pub(crate) use self::operation_attempt::operator_installs;
+pub(crate) use self::operation_attempt::read_operator_installs;
 pub(crate) use self::packet_hold::{PacketHoldOperations, tell_packet_holds_changed};
 pub(crate) use self::time_series_generation::TimeSeriesGenerationPoliciesLock;
 pub use self::time_series_generation::{

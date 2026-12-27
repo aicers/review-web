@@ -21,13 +21,15 @@ use crate::backend::{DeployError, DeployOutcome};
 use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{
     SharedPackageDeployer,
+    customer::read_customer_networks,
     customer::{
         NetworkListItemsTargetAgentLookupKeysPair, NetworksTargetAgentLookupKeysPair,
         send_agent_specific_customer_networks, send_agent_specific_exclusion_list,
         send_agent_specific_watchlist,
     },
-    customer_deletion_guard, get_customer_networks, get_exclusion_list, get_watchlist,
+    customer_deletion_guard,
     network_list::lock_network_lists,
+    network_list::{read_exclusion_list, read_watchlist},
     node::input::NodeInput,
 };
 use crate::{error_with_caller, info_with_caller, warn_with_caller};
@@ -1156,8 +1158,7 @@ fn store_applied_node(
         time_series_generation::generators_of_node(&store, i, &sensor_names).unwrap_or_else(|e| {
             error_with_caller!(
                 ctx,
-                "Failed to find the Time Series Generators of node {i} to tell of its customer or hostname change: {}",
-                e.message
+                "Failed to find the Time Series Generators of node {i} to tell of its customer or hostname change: {e:#}"
             );
             Vec::new()
         })
@@ -1247,7 +1248,7 @@ async fn send_customer_change_if_needed(ctx: &Context<'_>, i: u32, node: &NodeIn
         if let Err(e) = send_customer_change(ctx, i, customer_id, agent_lookup_keys).await {
             error_with_caller!(
                 ctx,
-                "Failed to broadcast customer change for customer ID {customer_id} on node {i}. The failure did not affect the node application operation. Error: {e:?}",
+                "Failed to broadcast customer change for customer ID {customer_id} on node {i}. The failure did not affect the node application operation. Error: {e:#}",
             );
         }
     }
@@ -1269,11 +1270,11 @@ async fn send_customer_change(
     node_id: u32,
     customer_id: u32,
     agent_lookup_keys: Vec<String>,
-) -> Result<()> {
+) -> anyhow::Result<()> {
     let network_list = {
-        let store = crate::graphql::get_store(ctx)?;
+        let store = crate::graphql::get_store(ctx).map_err(|e| anyhow::anyhow!(e.message))?;
         NetworksTargetAgentLookupKeysPair::new(
-            get_customer_networks(&store, customer_id)?,
+            read_customer_networks(&store, customer_id)?,
             agent_lookup_keys.clone(),
             SEMI_SUPERVISED_AGENT,
         )
@@ -1287,9 +1288,11 @@ async fn send_customer_change(
     // ones. They are read and sent under the network lists lock, so that they
     // reach the node after any push read before this move was stored, whichever
     // customer it was read for, and in order with the new customer's replaces.
-    let _lock = lock_network_lists(ctx).await?;
+    let _lock = lock_network_lists(ctx)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
     let lists = {
-        let store = crate::graphql::get_store(ctx)?;
+        let store = crate::graphql::get_store(ctx).map_err(|e| anyhow::anyhow!(e.message))?;
         // A later move of the node away from this customer is stored before
         // it takes the lock and sends its own customer's lists. If it has been
         // stored by now, sending this customer's lists could overtake those
@@ -1297,8 +1300,7 @@ async fn send_customer_change(
         // sent.
         let stored_customer_id = store
             .node_map()
-            .get_by_id(node_id)
-            .map_store_failure("cannot read a node")?
+            .get_by_id(node_id)?
             .and_then(|(node, _, _)| node.profile)
             .map(|profile| profile.customer_id);
         if stored_customer_id == Some(customer_id) {
@@ -1310,8 +1312,8 @@ async fn send_customer_change(
                 )
             };
             Some((
-                pair(get_exclusion_list(&store, customer_id)?),
-                pair(get_watchlist(&store, customer_id)?),
+                pair(read_exclusion_list(&store, customer_id)?),
+                pair(read_watchlist(&store, customer_id)?),
             ))
         } else {
             None

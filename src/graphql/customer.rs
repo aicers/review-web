@@ -230,10 +230,17 @@ struct IpRange {
 ///
 /// Returns an error if the stored row could not be read or decoded.
 pub fn get_customer_networks(db: &Store, customer_id: u32) -> Result<database::HostNetworkGroup> {
+    read_customer_networks(db, customer_id).map_store_failure("cannot read customer networks")
+}
+
+/// Reads customer networks, retaining the store cause for side-effect logging.
+pub(super) fn read_customer_networks(
+    db: &Store,
+    customer_id: u32,
+) -> anyhow::Result<database::HostNetworkGroup> {
     Ok(db
         .customer_networks_map()
-        .get(customer_id)
-        .map_store_failure("cannot read customer networks")?
+        .get(customer_id)?
         .map_or_default(|set| set.internal_group()))
 }
 

@@ -66,6 +66,19 @@ pub(crate) fn listed_rows(store: &database::Store) -> Result<Vec<ListedRow>> {
     })
 }
 
+/// Lists Data Stores for a deletion, preserving its stop text and logged status.
+pub(crate) fn deletion_rows(store: &database::Store) -> anyhow::Result<Vec<ListedRow>> {
+    use anyhow::Context as _;
+
+    listed_rows(store)
+        .map_err(|error| {
+            anyhow::Error::new(crate::graphql::store_failure::LoggedStoreFailure(
+                error.message,
+            ))
+        })
+        .context("listing the Data Stores")
+}
+
 /// Reads listed Data Store rows while retaining a failed read's cause.
 ///
 /// # Errors
