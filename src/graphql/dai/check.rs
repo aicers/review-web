@@ -86,6 +86,7 @@ pub(super) enum DaiCheckKind {
     /// member that is removed and added again is a new match. A member can be a
     /// group itself; the accounts in that group are not listed.
     PrivilegedGroupAdded,
+    DeviceSilent,
 }
 
 /// The lowest grade at which an inferred classification value counts for a
@@ -126,6 +127,8 @@ enum DaiCheckNotJudgedReason {
     /// with another one, or is in an open duplicate candidate with
     /// `SAME_ENDPOINT`, so an endpoint of the other device may be its own.
     EndpointUndecided,
+    NeverHeard,
+    SensorDataMissing,
 }
 
 #[derive(Default)]
@@ -282,7 +285,10 @@ impl DaiCheckMutation {
         // leaves out are given back as they are stored. A save in between, by
         // the embedding application, makes `revision` stale.
         let stored = store.dai_checks(customer_id, now).map_err(dai_refusal)?;
-        let checks = input.parse(stored.settings.checks.privileged_group_added)?;
+        let checks = input.parse(
+            stored.settings.checks.privileged_group_added,
+            stored.settings.checks.device_silent,
+        )?;
         store
             .set_dai_check_settings(customer_id, revision.0, &checks)
             .map_err(dai_refusal)?;
@@ -351,6 +357,8 @@ impl From<db::DaiCustomerChecks> for DaiChecks {
             checks: inner
                 .statuses
                 .iter()
+                // The new check's settings and detail are outside this API's scope.
+                .filter(|status| status.check != db::DaiDeviceCheck::DeviceSilent)
                 .map(|status| DaiCheck::new(settings, status))
                 .collect(),
         }
@@ -400,6 +408,7 @@ impl DaiCheck {
                 None,
             ),
             DaiCheckKind::CriticalWithoutOwner => (None, None, None),
+            DaiCheckKind::DeviceSilent => (Some(settings.device_silent.grade_floor), None, None),
             DaiCheckKind::MobileInServerRange => {
                 let settings = &settings.mobile_in_server_range;
                 let ranges = settings.ranges.iter().map(Into::into).collect();
@@ -488,6 +497,10 @@ fn not_judged_reasons(check: DaiCheckKind) -> &'static [DaiCheckNotJudgedReason]
         DaiCheckKind::EndpointMissing => &[
             DaiCheckNotJudgedReason::SiteAmbiguous,
             DaiCheckNotJudgedReason::EndpointUndecided,
+        ],
+        DaiCheckKind::DeviceSilent => &[
+            DaiCheckNotJudgedReason::NeverHeard,
+            DaiCheckNotJudgedReason::SensorDataMissing,
         ],
         DaiCheckKind::CriticalWithoutOwner
         | DaiCheckKind::MobileInServerRange
@@ -588,7 +601,7 @@ impl DaiCheckMatch {
                 found.checked_from = Some(timestamp(from));
                 found.checked_to = Some(timestamp(to));
             }
-            db::DaiCheckReason::CriticalWithoutOwner => {}
+            db::DaiCheckReason::CriticalWithoutOwner | db::DaiCheckReason::DeviceSilent { .. } => {}
             db::DaiCheckReason::MobileInServerRange { site, ip, network } => {
                 found.address = Some(DaiSiteIp {
                     site,
@@ -739,6 +752,7 @@ impl DaiCheckSettingsInput {
     fn parse(
         self,
         privileged_group_added: db::DaiPrivilegedGroupAddedSettings,
+        device_silent: db::DaiDeviceSilentSettings,
     ) -> Result<db::DaiChecks> {
         let endpoint_missing_days = parse_days(
             self.endpoint_missing.days,
@@ -798,6 +812,7 @@ impl DaiCheckSettingsInput {
                 grade_floor: self.mobile_in_server_range.grade_floor.into(),
             },
             privileged_group_added,
+            device_silent,
         })
     }
 }
@@ -817,9 +832,9 @@ fn invalid_settings(message: String) -> async_graphql::Error {
 pub(super) fn check_refusal(refusal: &db::DaiCheckError) -> async_graphql::Error {
     match refusal {
         db::DaiCheckError::StaleRevision { stored } => stale_revision(*stored),
-        db::DaiCheckError::DaysOutOfRange { .. } | db::DaiCheckError::TooManyRanges { .. } => {
-            invalid_settings(refusal.to_string())
-        }
+        db::DaiCheckError::DaysOutOfRange { .. }
+        | db::DaiCheckError::HoursOutOfRange { .. }
+        | db::DaiCheckError::TooManyRanges { .. } => invalid_settings(refusal.to_string()),
         db::DaiCheckError::UnknownRangeSite { site } => {
             coded(refusal.to_string(), UNKNOWN_DAI_SITE)
                 .extend_with(|_, extensions| extensions.set("site", site.as_str()))

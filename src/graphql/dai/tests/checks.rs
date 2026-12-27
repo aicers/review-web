@@ -268,6 +268,43 @@ async fn a_save_returns_what_is_read_and_its_revision_is_the_next_one() {
     }
 }
 
+/// Saving the existing GraphQL settings leaves a newly stored check untouched.
+#[tokio::test]
+async fn saving_existing_checks_preserves_the_unexposed_device_silent_settings() {
+    let schema = TestSchema::new().await;
+    let now = wall_clock();
+    let silent = review_database::DaiDeviceSilentSettings {
+        enabled: false,
+        hours: 72,
+        include_servers: true,
+        grade_floor: review_database::DaiGradeFloor::High,
+    };
+    {
+        let store = schema.store();
+        let mut checks = store.dai_checks(CUSTOMER, now).unwrap().settings.checks;
+        checks.device_silent = silent;
+        store.set_dai_check_settings(CUSTOMER, 0, &checks).unwrap();
+    }
+    let result = data(&schema, &save(1, DEFAULTS)).await;
+    assert_eq!(
+        result["updateDaiCheckSettings"]["checks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5,
+    );
+    assert_eq!(
+        schema
+            .store()
+            .dai_checks(CUSTOMER, now)
+            .unwrap()
+            .settings
+            .checks
+            .device_silent,
+        silent,
+    );
+}
+
 #[tokio::test]
 async fn ranges_are_networks_each_once_in_order_and_outlive_their_site() {
     let schema = TestSchema::new().await;

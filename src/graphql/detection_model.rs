@@ -1205,6 +1205,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ftp_brute_force_score_counts_refused_logins() {
+        let res = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        let ftp = data["detectionModelProperties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["detectionModel"] == "FTP_BRUTE_FORCE")
+            .unwrap();
+        assert_eq!(
+            ftp["scoreMeaning"],
+            database::properties(protocol::DetectionModel::FtpBruteForce).score_meaning,
+        );
+        assert_eq!(
+            ftp["scoreMeaning"],
+            "0.3, 0.5 or 0.7 as the count of logins the server refused reaches the \
+             threshold, 1.5 times it, or twice it.",
+        );
+    }
+
+    #[tokio::test]
     async fn host_record_models_have_their_property_rows() {
         let res = schema()
             .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
@@ -1257,8 +1281,9 @@ mod tests {
                 vec!["CREDENTIAL_ACCESS"],
                 vec!["WINDOWS_EVENT_LOG"],
                 fixed("HOST", "ACTOR"),
-                "0.3, 0.5 or 0.7 as the distinct services one account requested RC4-encrypted service \
-                 tickets for from one client address reach the threshold, 1.5 times it, or twice it.",
+                "0.3, 0.5 or 0.7 as the distinct services one account requested service tickets for \
+                 from one client address reach the threshold, 1.5 times it, or twice it. \
+                 RC4-encrypted tickets have a lower threshold of their own, and the higher score counts.",
             ),
             (
                 "HOST_STATE_CHANGE",

@@ -133,6 +133,7 @@ fn seed(schema: &TestSchema) {
                     proto: 6,
                     user_list: Vec::new(),
                     is_internal: true,
+                    refused_logins: 300,
                 }),
             );
             event.raw_event_kind = kind;

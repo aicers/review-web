@@ -82,6 +82,7 @@ fn seed(schema: &TestSchema) -> Vec<i128> {
             proto: 6,
             user_list: vec!["alice".to_string(), "portal.example.com".to_string()],
             is_internal: true,
+            refused_logins: 300,
         }),
     ));
     let store = schema.store();

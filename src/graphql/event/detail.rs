@@ -337,12 +337,18 @@ impl FtpBruteForceDetail<'_> {
         self.0.proto
     }
 
+    /// The distinct user names of the refused logins counted, in the order in which they were first seen. It can be shorter than `refusedLogins`: logins can name the same user, and a login without a user name, or beyond the engine's limit of names, is counted but not listed
     async fn user_list(&self) -> &[String] {
         &self.0.user_list
     }
 
     async fn is_internal(&self) -> bool {
         self.0.is_internal
+    }
+
+    /// The number of logins that the server refused and that the detection counted
+    async fn refused_logins(&self) -> StringNumber<u64> {
+        StringNumber(self.0.refused_logins)
     }
 }
 

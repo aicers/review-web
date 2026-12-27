@@ -649,6 +649,7 @@ pub(super) fn detection_models_refusal(
         | DetectionModelsSectionError::Cell(_)
         | DetectionModelsSectionError::DetectorsNotAnArrayOfTables
         | DetectionModelsSectionError::ModelNotAString
+        | DetectionModelsSectionError::ModelWithoutSection { .. }
         | DetectionModelsSectionError::DisallowedModel { .. }
         | DetectionModelsSectionError::Detector(_) => {
             return unsupervised_refusal(refused, agent_key);

@@ -3890,6 +3890,7 @@ mod detection_event {
                     proto: 6,
                     user_list: vec!["admin".to_string(), "root".to_string()],
                     is_internal: true,
+                    refused_logins: 300,
                 }),
                 Detail::RepeatedHttpSessions(RepeatedHttpSessionsDetail {
                     orig_port: 50000,
@@ -3925,7 +3926,7 @@ mod detection_event {
             ... on MultiHostPortScanDetail { respPort proto truncatedRelatedIps }
             ... on ExternalDdosDetail { proto truncatedRelatedIps }
             ... on RdpBruteForceDetail { proto truncatedRelatedIps }
-            ... on FtpBruteForceDetail { respPort proto userList isInternal }
+            ... on FtpBruteForceDetail { respPort proto userList isInternal refusedLogins }
             ... on RepeatedHttpSessionsDetail { origPort respPort proto }
             ... on FtpPlainTextDetail { detectionModel }
             ... on LdapPlainTextDetail { detectionModel }
@@ -3976,6 +3977,7 @@ mod detection_event {
                     "proto": 6,
                     "userList": ["admin", "root"],
                     "isInternal": true,
+                    "refusedLogins": "300",
                 } }),
                 json!({ "detectionModel": "REPEATED_HTTP_SESSIONS", "detail": {
                     "__typename": "RepeatedHttpSessionsDetail",
@@ -3993,6 +3995,57 @@ mod detection_event {
                 ),
                 empty("DNS_COVERT_CHANNEL", "DnsCovertChannelDetail"),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ftp_brute_force_returns_stored_counts_and_user_order() {
+        use review_protocol::types::FtpBruteForceDetail;
+
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        {
+            let store = schema.store();
+            let events = store.events();
+            for (second, (refused_logins, user_list)) in [
+                (300, vec!["root".to_string(), "admin".to_string()]),
+                (u64::MAX, vec!["bob".to_string()]),
+                (12, Vec::new()),
+                (0, Vec::new()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                expected.push(json!({ "detail": {
+                    "respPort": 21,
+                    "proto": 6,
+                    "userList": user_list,
+                    "isInternal": true,
+                    "refusedLogins": refused_logins.to_string(),
+                } }));
+                let event = subject_event(
+                    at(i64::try_from(second).unwrap()),
+                    Some("sensor1"),
+                    PrimarySubject::Sensor,
+                    Vec::new(),
+                    Detail::FtpBruteForce(FtpBruteForceDetail {
+                        resp_port: 21,
+                        proto: 6,
+                        user_list,
+                        is_internal: true,
+                        refused_logins,
+                    }),
+                );
+                events.put_event(&event).unwrap();
+            }
+        }
+        assert_eq!(
+            nodes(
+                &schema,
+                "detail { ... on FtpBruteForceDetail { respPort proto userList isInternal refusedLogins } }",
+            )
+            .await,
+            expected,
         );
     }
 
