@@ -339,10 +339,19 @@ impl DetectionScenarioMutation {
             DetectionScenariosReplaceOutcome::Stored { revision } => Ok(StringNumber(revision)),
             DetectionScenariosReplaceOutcome::Stale { stored } => Err(stale_revision(stored)),
             DetectionScenariosReplaceOutcome::Refused { scenarios } => {
-                let scenarios: Vec<Value> = scenarios.into_iter().map(|scenario| {
-                    let problems: Vec<Value> = scenario.problems.into_iter().map(|problem| value!({ "location": problem.location, "message": problem.message })).collect();
-                    value!({ "id": scenario.id.to_string(), "problems": problems })
-                }).collect();
+                let scenarios: Vec<Value> = scenarios
+                    .into_iter()
+                    .map(|scenario| {
+                        let problems: Vec<Value> = scenario
+                            .problems
+                            .into_iter()
+                            .map(|problem| {
+                                value!({ "location": problem.location, "message": problem.message })
+                            })
+                            .collect();
+                        value!({ "id": scenario.id.to_string(), "problems": problems })
+                    })
+                    .collect();
                 Err(
                     async_graphql::Error::new("the detection scenarios are invalid").extend_with(
                         |_, extensions| {

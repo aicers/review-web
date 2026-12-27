@@ -1,7 +1,8 @@
 //! The static properties of the detection models.
 //!
 //! Every value here comes from the table review-database keeps in code,
-//! [`database::properties`]; nothing is read from the store.
+//! [`database::properties`]; nothing is read from the store. Sigma's raw event
+//! kinds retain their existing API values when the dependency adds macOS kinds.
 
 use async_graphql::{Enum, Object, SimpleObject, resolver_utils::EnumType};
 use review_database::{self as database};
@@ -114,7 +115,17 @@ impl DetectionModelProperties {
         self.properties
             .raw_event_kinds
             .iter()
-            .map(|kind| (*kind).into())
+            .copied()
+            // The scenario dependency update must preserve existing model properties.
+            .filter(|kind| {
+                self.model != protocol::DetectionModel::SigmaSignature
+                    || !matches!(
+                        kind,
+                        protocol::RawEventKind::MacosProcessExec
+                            | protocol::RawEventKind::MacosFile
+                    )
+            })
+            .map(Into::into)
             .collect()
     }
 
@@ -456,6 +467,40 @@ mod tests {
 
     use super::*;
     use crate::graphql::{RoleGuard, TestSchema};
+
+    /// Sigma's raw event kinds before the scenario dependency update.
+    const SIGMA_RAW_EVENT_KINDS: &[&str] = &[
+        "HTTP",
+        "DNS",
+        "TLS",
+        "CONN",
+        "PROCESS_CREATE",
+        "FILE_CREATE_TIME",
+        "NETWORK_CONNECT",
+        "SYSMON_SERVICE_STATE_CHANGE",
+        "PROCESS_TERMINATE",
+        "DRIVER_LOAD",
+        "IMAGE_LOAD",
+        "CREATE_REMOTE_THREAD",
+        "RAW_ACCESS_READ",
+        "PROCESS_ACCESS",
+        "FILE_CREATE",
+        "REGISTRY_OBJECT_ADD_DEL",
+        "REGISTRY_VALUE_SET",
+        "REGISTRY_KEY_RENAME",
+        "FILE_CREATE_STREAM_HASH",
+        "SYSMON_CONFIG_CHANGE",
+        "PIPE_EVENT",
+        "DNS_QUERY",
+        "FILE_DELETE",
+        "PROCESS_TAMPER",
+        "FILE_DELETE_DETECTED",
+        "SYSMON_ERROR",
+        "WINDOWS_EVENT_LOG",
+        "JOURNALD",
+        "AUDITD",
+        "AMSI",
+    ];
 
     fn schema() -> Schema<DetectionModelQuery, EmptyMutation, EmptySubscription> {
         Schema::build(DetectionModelQuery, EmptyMutation, EmptySubscription).finish()
@@ -866,8 +911,8 @@ mod tests {
         );
     }
 
-    /// Returns the expected GraphQL value of the entry of `model`, built from
-    /// `properties` without going through the resolver's conversions.
+    /// Returns the expected GraphQL value from the property table, with the
+    /// existing Sigma raw kinds, without the resolver's conversions.
     fn expected_entry(model: protocol::DetectionModel) -> serde_json::Value {
         let properties = database::properties(model);
         let name = |value: Value| match value {
@@ -906,6 +951,17 @@ mod tests {
                 })
             })
             .collect();
+        let raw_event_kinds = if model == protocol::DetectionModel::SigmaSignature {
+            serde_json::json!(SIGMA_RAW_EVENT_KINDS)
+        } else {
+            serde_json::json!(
+                properties
+                    .raw_event_kinds
+                    .iter()
+                    .map(|kind| enum_name(RawEventKind::from(*kind).to_value()))
+                    .collect::<Vec<_>>()
+            )
+        };
         serde_json::json!({
             "detectionModel": enum_name(DetectionModel::from(model).to_value()),
             "family": enum_name(DetectionFamily::from(properties.family).to_value()),
@@ -915,11 +971,7 @@ mod tests {
                 .map(|c| enum_name(ThreatCategory::from(*c).to_value()))
                 .collect::<Vec<_>>(),
             "learningMethod": enum_name(LearningMethod::from(properties.learning_method).to_value()),
-            "rawEventKinds": properties
-                .raw_event_kinds
-                .iter()
-                .map(|k| enum_name(RawEventKind::from(*k).to_value()))
-                .collect::<Vec<_>>(),
+            "rawEventKinds": raw_event_kinds,
             "primarySubject": expected_subject(properties.primary_subject),
             "scoreMeaning": properties.score_meaning,
             "requiresDeviceAccountIdentification":
@@ -950,7 +1002,7 @@ mod tests {
     }";
 
     #[tokio::test]
-    async fn every_entry_equals_the_property_table() {
+    async fn every_entry_equals_the_property_table_with_existing_sigma_raw_kinds() {
         let res = schema()
             .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
             .await;
@@ -1065,43 +1117,7 @@ mod tests {
                 "ET_POLICY_SIGNATURE",
                 vec!["HTTP", "DNS", "TLS", "SSH", "CONN"],
             ),
-            (
-                "SIGMA_SIGNATURE",
-                vec![
-                    "HTTP",
-                    "DNS",
-                    "TLS",
-                    "CONN",
-                    "PROCESS_CREATE",
-                    "FILE_CREATE_TIME",
-                    "NETWORK_CONNECT",
-                    "SYSMON_SERVICE_STATE_CHANGE",
-                    "PROCESS_TERMINATE",
-                    "DRIVER_LOAD",
-                    "IMAGE_LOAD",
-                    "CREATE_REMOTE_THREAD",
-                    "RAW_ACCESS_READ",
-                    "PROCESS_ACCESS",
-                    "FILE_CREATE",
-                    "REGISTRY_OBJECT_ADD_DEL",
-                    "REGISTRY_VALUE_SET",
-                    "REGISTRY_KEY_RENAME",
-                    "FILE_CREATE_STREAM_HASH",
-                    "SYSMON_CONFIG_CHANGE",
-                    "PIPE_EVENT",
-                    "DNS_QUERY",
-                    "FILE_DELETE",
-                    "PROCESS_TAMPER",
-                    "FILE_DELETE_DETECTED",
-                    "SYSMON_ERROR",
-                    "WINDOWS_EVENT_LOG",
-                    "JOURNALD",
-                    "AUDITD",
-                    "AMSI",
-                    "MACOS_PROCESS_EXEC",
-                    "MACOS_FILE",
-                ],
-            ),
+            ("SIGMA_SIGNATURE", SIGMA_RAW_EVENT_KINDS.to_vec()),
             ("ARP_DHCP_MISMATCH", vec!["ARP"]),
             ("ROGUE_DHCP_SERVER", vec!["DHCP"]),
         ] {

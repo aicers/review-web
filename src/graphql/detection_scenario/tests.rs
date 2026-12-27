@@ -125,8 +125,14 @@ async fn revisions_states_empty_lists_and_removal() {
         assert_eq!(list.scenarios.len(), 2);
         assert_eq!(list.scenarios[0].revision, u64::MAX);
         assert_eq!(list.scenarios[0].state, ScenarioState::Trial);
+        assert_eq!(
+            list.scenarios[0].category,
+            Some(protocol::EventCategory::Exfiltration)
+        );
+        assert_eq!(list.scenarios[1].state, ScenarioState::On);
         assert!(list.scenarios[1].category.is_none());
         assert_eq!(list.scenarios[0].name, "");
+        assert_eq!(list.scenarios[0].rule, "not even yaml");
     }
     let response = schema.execute_as_system_admin(&replace(7, 4, "")).await;
     code(&response, "STALE_REVISION");
@@ -174,6 +180,15 @@ async fn malformed_and_duplicate_ids_never_reach_manager() {
             "{}, {}",
             input(UUID, "ON", "null"),
             input(UUID, "TRIAL", "null")
+        ),
+        format!(
+            "{}, {}",
+            input(UUID, "ON", "null"),
+            input(
+                &Uuid::parse_str(UUID).unwrap().simple().to_string(),
+                "ON",
+                "null"
+            )
         ),
     ] {
         assert_eq!(
@@ -368,6 +383,45 @@ async fn unsupported_and_unavailable_managers_have_fixed_errors_without_logging_
         );
     }
     assert!(!captured.rendered().contains("private rule"));
+}
+
+#[tokio::test]
+async fn checks_and_refusals_never_log_rules_or_problems() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "checks_and_refusals_never_log_rules_or_problems",
+    ) {
+        return;
+    }
+    let (captured, _guard) = CapturedEvents::start();
+    let (schema, manager) = fixture().await;
+    let checked = data(
+        &schema,
+        r#"{ checkDetectionScenario(rule: "private customer rule") { location message } }"#,
+    )
+    .await;
+    assert_eq!(
+        checked["checkDetectionScenario"][0]["message"],
+        "private field problem"
+    );
+    *manager.refused.lock().unwrap() = vec![DetectionScenarioRefusal {
+        id: UUID.parse().unwrap(),
+        problems: problems(),
+    }];
+    let response = schema
+        .execute_as_system_admin(&replace(7, 1, &input(UUID, "ON", "null")))
+        .await;
+    code(&response, "INVALID_DETECTION_SCENARIOS");
+    let logged = captured.rendered();
+    for private in [
+        "private customer rule",
+        "not even yaml",
+        "detection.c2",
+        "private field problem",
+        "general problem",
+    ] {
+        assert!(!logged.contains(private), "customer data was logged");
+    }
 }
 
 fn scenario(id: &str) -> DetectionScenario {

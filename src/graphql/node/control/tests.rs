@@ -3112,13 +3112,20 @@ async fn test_apply_node_draft_missing_name_draft_errors() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // two nodes and the three pushes each receives
+#[allow(clippy::too_many_lines)] // Two nodes and the four pushes each receives.
 async fn test_apply_node_draft_customer_change() {
-    for failing in [false, true] {
-        let (agent_manager, pushes) = if failing {
-            PushRecordingAgentManager::boxed_with(true, None)
-        } else {
-            PushRecordingAgentManager::boxed()
+    use crate::graphql::push_test_support::PushKind;
+
+    for failing_kind in [
+        None,
+        Some(PushKind::Scenarios),
+        Some(PushKind::Internal),
+        Some(PushKind::ExclusionList),
+        Some(PushKind::Watchlist),
+    ] {
+        let (agent_manager, pushes) = match failing_kind {
+            Some(kind) => PushRecordingAgentManager::boxed_failing(kind),
+            None => PushRecordingAgentManager::boxed(),
         };
         let schema = TestSchema::new_with_params(agent_manager, None).await;
 

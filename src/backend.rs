@@ -552,7 +552,7 @@ pub struct IndicatorListUpsert {
     pub score: f32,
     /// The parsing definition. Required to register a general list; `None`
     /// on a change keeps the current one. It is never accepted for a
-    /// prefilled or source-owned list.
+    /// prefilled, source-owned or manual list, even before registration.
     pub definition: Option<IndicatorListDefinition>,
 }
 
@@ -687,7 +687,7 @@ pub enum IndicatorListMutationError {
     /// The registration or definition is invalid.
     #[error("the indicator list definition is invalid")]
     InvalidDefinition,
-    /// The list is prefilled or source-owned, and the command would change
+    /// The list is prefilled, source-owned or manual, and the command would change
     /// what only `REview` may.
     #[error("the indicator list is protected")]
     ProtectedList,

@@ -143,8 +143,20 @@ pub(super) async fn answers_to(
     customers: Option<Vec<u32>>,
     filter: &str,
 ) -> Vec<(&'static str, Value)> {
+    answers_in_range(schema, role, customers, filter, at(0), at(6)).await
+}
+
+/// Returns every filtered read over the given half-open time range.
+pub(super) async fn answers_in_range(
+    schema: &TestSchema,
+    role: Role,
+    customers: Option<Vec<u32>>,
+    filter: &str,
+    start: Timestamp,
+    end: Timestamp,
+) -> Vec<(&'static str, Value)> {
     let mut answers = Vec::new();
-    for (name, query) in queries(&ranged(filter)) {
+    for (name, query) in queries(&format!(r#"start: "{start}", end: "{end}", {filter}"#)) {
         let res = schema
             .execute_as_scoped_user(&query, role, customers.clone())
             .await;

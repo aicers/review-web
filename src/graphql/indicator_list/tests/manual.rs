@@ -41,7 +41,7 @@ impl_test_agent_manager! { ManualManager {
     async fn check_indicators(&self, inputs: &[backend::IndicatorCheckInput]) -> anyhow::Result<Vec<Check>> {
         *self.checks.lock().unwrap() = inputs.to_vec();
         if self.unavailable { anyhow::bail!("private indicator error"); }
-        Ok(answers())
+        Ok(answers().into_iter().take(inputs.len()).collect())
     }
     async fn replace_manual_indicators(&self, revision:u64, entries:&[backend::ManualIndicator]) -> anyhow::Result<Outcome> {
         *self.entries.lock().unwrap() = entries.to_vec();
@@ -190,6 +190,29 @@ async fn checks_return_every_result_in_order_and_user_agent_never_reaches_manage
     }
     assert!(manager.checks.lock().unwrap().is_empty());
     assert!(manager.entries.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn empty_and_single_indicator_checks_store_nothing() {
+    let (schema, manager) = manual_fixture(false).await;
+    for (inputs, expected, count) in [
+        ("", json!([]), 0),
+        (
+            r#"{kind:IP_NETWORK,value:"opaque range"}"#,
+            json!([{"values":["10.0.0.0/24","10.0.1.0/25"],"refusal":null}]),
+            1,
+        ),
+    ] {
+        let query = format!("{{ checkIndicators(indicators:[{inputs}]) {{ values refusal }} }}");
+        assert_eq!(data(&schema, &query).await["checkIndicators"], expected);
+        assert_eq!(manager.checks.lock().unwrap().len(), count);
+        assert_eq!(schema.store().indicator_lists().unwrap().len(), 0);
+        assert_eq!(
+            data(&schema, "{ manualIndicatorsRevision }").await,
+            json!({"manualIndicatorsRevision":null})
+        );
+        assert_eq!(*manager.pushes.lock().unwrap(), 0);
+    }
 }
 
 #[tokio::test]

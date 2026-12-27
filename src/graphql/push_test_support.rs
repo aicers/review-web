@@ -1,4 +1,4 @@
-//! Test support for the network lists pushed to agents: an `AgentManager`
+//! Test support for networks, network lists and scenarios pushed to agents: an `AgentManager`
 //! that records them, and the nodes and groups they are pushed for.
 
 use std::{
@@ -91,11 +91,13 @@ fn record<P, T>(
     sent
 }
 
-/// The kind of push a [`Pause`] holds.
+/// The kind of network or scenario push.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PushKind {
+    Scenarios,
     Internal,
     ExclusionList,
+    Watchlist,
 }
 
 /// A pause of the first push of one kind a [`RecordingAgentManager`] receives.
@@ -107,12 +109,14 @@ pub(super) struct Pause {
     pub(super) release: Notify,
 }
 
-/// An `AgentManager` that records every internal network, exclusion list and
-/// watchlist push, and reaches no agent otherwise.
+/// An `AgentManager` that records every internal network, exclusion list,
+/// watchlist and scenario push, and reaches no agent otherwise.
 pub(super) struct RecordingAgentManager {
     pushes: Pushes,
     /// Whether every push fails after it is recorded.
     failing: bool,
+    /// A single kind that fails while the other sends succeed.
+    failing_kind: Option<PushKind>,
     /// The pause of the first push of its kind, until that push takes it.
     pause: Mutex<Option<(PushKind, Arc<Pause>)>>,
 }
@@ -130,7 +134,20 @@ impl RecordingAgentManager {
         let manager = Self {
             pushes: pushes.clone(),
             failing,
+            failing_kind: None,
             pause: Mutex::new(pause),
+        };
+        (Arc::new(manager), pushes)
+    }
+
+    /// Returns a manager that fails only the given kind of push.
+    pub(super) fn boxed_failing(kind: PushKind) -> (SharedAgentManager, Pushes) {
+        let pushes = Pushes::default();
+        let manager = Self {
+            pushes: pushes.clone(),
+            failing: false,
+            failing_kind: Some(kind),
+            pause: Mutex::new(None),
         };
         (Arc::new(manager), pushes)
     }
@@ -142,23 +159,24 @@ impl RecordingAgentManager {
         let sent = record(&self.pushes.internal, networks, |pair| {
             (pair.target_agent_lookup_keys(), pair.networks().clone())
         });
-        self.result(sent)
+        self.result(sent, PushKind::Internal)
     }
 
     fn record_items(
         &self,
         pushes: &Mutex<Vec<ItemsPush>>,
         items: &[NetworkListItemsTargetAgentLookupKeysPair],
+        kind: PushKind,
     ) -> Result<Vec<String>, anyhow::Error> {
         let sent = record(pushes, items, |pair| {
             (pair.target_agent_lookup_keys(), pair.items().to_vec())
         });
-        self.result(sent)
+        self.result(sent, kind)
     }
 
-    /// Returns `sent`, or an error if every push fails.
-    fn result(&self, sent: Vec<String>) -> Result<Vec<String>, anyhow::Error> {
-        if self.failing {
+    /// Returns `sent`, or an error if this kind or every push fails.
+    fn result(&self, sent: Vec<String>, kind: PushKind) -> Result<Vec<String>, anyhow::Error> {
+        if self.failing || self.failing_kind == Some(kind) {
             anyhow::bail!("{} agents are unreachable", sent.len());
         }
         Ok(sent)
@@ -187,7 +205,7 @@ impl RecordingAgentManager {
 impl_test_agent_manager! { RecordingAgentManager {
     async fn send_detection_scenarios(&self, keys: &[String]) -> anyhow::Result<Vec<String>> {
         self.pushes.scenarios.lock().unwrap().push(keys.to_vec());
-        self.result(keys.to_vec())
+        self.result(keys.to_vec(), PushKind::Scenarios)
     }
     async fn send_agent_specific_internal_networks(
         &self,
@@ -202,7 +220,7 @@ impl_test_agent_manager! { RecordingAgentManager {
         &self,
         items: &[NetworkListItemsTargetAgentLookupKeysPair],
     ) -> Result<Vec<String>, anyhow::Error> {
-        let sent = self.record_items(&self.pushes.exclusion_list, items);
+        let sent = self.record_items(&self.pushes.exclusion_list, items, PushKind::ExclusionList);
         self.hold(PushKind::ExclusionList).await;
         sent
     }
@@ -211,7 +229,7 @@ impl_test_agent_manager! { RecordingAgentManager {
         &self,
         items: &[NetworkListItemsTargetAgentLookupKeysPair],
     ) -> Result<Vec<String>, anyhow::Error> {
-        self.record_items(&self.pushes.watchlist, items)
+        self.record_items(&self.pushes.watchlist, items, PushKind::Watchlist)
     }
 
     async fn online_apps_by_host_id(

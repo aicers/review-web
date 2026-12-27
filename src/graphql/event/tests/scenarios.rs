@@ -207,6 +207,50 @@ async fn scenario_filters_and_other_conditions_agree_in_every_read() {
 }
 
 #[tokio::test]
+async fn scenario_filter_intersects_time_boundaries_customer_sensor_and_model_in_every_read() {
+    let other = r#"customers:["7"], sensors:["0"], detectionModels:[SCENARIO_MATCH]"#;
+    for (start, end, selected) in [
+        (1, 3, vec![2]),
+        (0, 1, vec![0]),
+        (3, 6, vec![]),
+        (1, 1, vec![]),
+    ] {
+        let schema = TestSchema::new().await;
+        let seeded = seed(&schema);
+        let filtered = format!(r#"scenarioIds:["{ONE}","{TWO}"], {other}"#);
+        let actual = text_conditions::answers_in_range(
+            &schema,
+            Role::SecurityMonitor,
+            Some(vec![7]),
+            &filtered,
+            text_conditions::at(start),
+            text_conditions::at(end),
+        )
+        .await;
+        schema.store().events().remove_by_customer(7).unwrap();
+        schema.store().events().remove_by_customer(8).unwrap();
+        for index in selected {
+            let (customer, event, _) = &seeded[index];
+            schema
+                .store()
+                .events()
+                .put_event_of(*customer, event)
+                .unwrap();
+        }
+        let expected = text_conditions::answers_in_range(
+            &schema,
+            Role::SecurityMonitor,
+            Some(vec![7]),
+            other,
+            text_conditions::at(start),
+            text_conditions::at(end),
+        )
+        .await;
+        assert_eq!(actual, expected, "range [{start}, {end})");
+    }
+}
+
+#[tokio::test]
 async fn malformed_scenario_ids_are_refused_by_every_read() {
     let schema = TestSchema::new().await;
     for (_, query) in text_conditions::queries("scenarioIds:[\"not a UUID\"]") {
