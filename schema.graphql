@@ -8552,9 +8552,17 @@ enum DeployDisposition {
 }
 
 """
+A destination and its raw event count.
+"""
+type DestinationEventCount {
+	destination: String!
+	count: StringNumber!
+}
+
+"""
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail
 
 type DetectionEvent {
 	"""
@@ -8820,6 +8828,7 @@ enum DetectionModel {
 	TIME_SERIES_FIRST_SEEN
 	SCENARIO_MATCH
 	POLICY_SCENARIO_MATCH
+	EMERGING_PATTERN
 }
 
 type DetectionModelEventCounter {
@@ -9590,6 +9599,61 @@ type ElementCount {
 	The count of element in string representable by a `i64`.
 	"""
 	count: StringNumber!
+}
+
+type EmergingPatternDetail {
+	"""
+	The records of the pattern in the target's window.
+	"""
+	records: StringNumber!
+	"""
+	The records expected there from the cluster's earlier inflow.
+	"""
+	usualRecords: Float!
+	"""
+	All records that joined the cluster in the same time.
+	"""
+	clusterRecords: StringNumber!
+	"""
+	The earlier records the comparison rests on.
+	"""
+	knownRecords: StringNumber!
+	"""
+	The earliest of the known records.
+	"""
+	knownSince: DateTime!
+	"""
+	Feature columns with weight greater than zero, in format order.
+	"""
+	columns: [PatternColumn!]!
+	"""
+	At most 5 sources with the most records, ties going to the lower in string order.
+	"""
+	topSources: [SourceEventCount!]!
+	"""
+	At most 5 destinations with the most records, ties going to the lower in string order.
+	"""
+	topDestinations: [DestinationEventCount!]!
+	"""
+	The sources left out of the related IPs to stay within `MAX_RELATED_IPS`.
+	"""
+	truncatedSources: StringNumber!
+	"""
+	The destinations left out of the related IPs to stay within `MAX_RELATED_IPS`.
+	"""
+	truncatedDestinations: StringNumber!
+	"""
+	What the cluster is.
+	"""
+	shape: ClusterShape!
+	"""
+	The raw events of the pattern, at most `MAX_REPRESENTATIVES`.
+	"""
+	representatives: [RepresentativeEvent!]!
+	"""
+	The events cut by the engine's cap for a round.
+	"""
+	truncated: StringNumber!
 }
 
 type EndpointCountry {
@@ -16434,6 +16498,39 @@ type PasswordSpraySuccess {
 	"""
 	time: StringNumber!
 }
+
+type PatternColumn {
+	"""
+	The column's name in the clustering format.
+	"""
+	name: String!
+	"""
+	The pattern's value and, for a number, the cluster's usual range.
+	"""
+	value: PatternValue!
+}
+
+"""
+The pattern's numeric range and the middle 90% of the cluster's known records.
+"""
+type PatternRange {
+	low: Float!
+	high: Float!
+	usualLow: Float!
+	usualHigh: Float!
+}
+
+"""
+A category or network shared by all records of the pattern.
+"""
+type PatternSame {
+	value: String!
+}
+
+"""
+A shared category or network, or a numeric range of an emerging pattern.
+"""
+union PatternValue = PatternSame | PatternRange
 
 type PipeEventBody {
 	agentName: String!

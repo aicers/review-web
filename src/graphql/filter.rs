@@ -80,6 +80,7 @@ pub(super) enum DetectionModel {
     TimeSeriesFirstSeen,
     ScenarioMatch,
     PolicyScenarioMatch,
+    EmergingPattern,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two

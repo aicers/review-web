@@ -937,11 +937,7 @@ fn detection_models_cross_as_the_detection_model_enum() {
         assert!(!input.contains(removed), "{header} {removed}: {REGENERATE}");
     }
 
-    let values: Vec<_> = definition(&sdl, "enum DetectionModel {")
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
+    let values = enum_values(&sdl, "DetectionModel");
     assert_eq!(
         values,
         [
@@ -992,6 +988,7 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "TIME_SERIES_FIRST_SEEN",
             "SCENARIO_MATCH",
             "POLICY_SCENARIO_MATCH",
+            "EMERGING_PATTERN",
         ],
         "{REGENERATE}"
     );
@@ -1406,6 +1403,7 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "WindowClusterShiftDetail",
             "TimeOfWeekDeviationDetail",
             "TimeSeriesFirstSeenDetail",
+            "EmergingPatternDetail",
         ]
     );
 }
@@ -2002,6 +2000,42 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
             ],
         ),
         (
+            "EmergingPatternDetail",
+            vec![
+                "records: StringNumber!",
+                "usualRecords: Float!",
+                "clusterRecords: StringNumber!",
+                "knownRecords: StringNumber!",
+                "knownSince: DateTime!",
+                "columns: [PatternColumn!]!",
+                "topSources: [SourceEventCount!]!",
+                "topDestinations: [DestinationEventCount!]!",
+                "truncatedSources: StringNumber!",
+                "truncatedDestinations: StringNumber!",
+                "shape: ClusterShape!",
+                "representatives: [RepresentativeEvent!]!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "PatternColumn",
+            vec!["name: String!", "value: PatternValue!"],
+        ),
+        ("PatternSame", vec!["value: String!"]),
+        (
+            "PatternRange",
+            vec![
+                "low: Float!",
+                "high: Float!",
+                "usualLow: Float!",
+                "usualHigh: Float!",
+            ],
+        ),
+        (
+            "DestinationEventCount",
+            vec!["destination: String!", "count: StringNumber!"],
+        ),
+        (
             "RepresentativeEvent",
             vec!["sensor: String!", "time: DateTime!"],
         ),
@@ -2067,6 +2101,10 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
             .collect();
         assert_eq!(fields, expected, "{name}");
     }
+    assert_eq!(
+        union_members(&sdl, "PatternValue"),
+        ["PatternSame", "PatternRange"]
+    );
     assert_eq!(
         enum_values(&sdl, "ClusteringApproach"),
         ["PREFIX", "CENTROID", "JOINT"]

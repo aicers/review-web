@@ -1200,6 +1200,12 @@ mod tests {
                 serde_json::json!({"kind": "CLUSTER", "roleSource": null}),
                 vec!["HTTP", "TLS", "CONN", "DNS", "PROCESS_CREATE"],
             ),
+            (
+                protocol::DetectionModel::EmergingPattern,
+                "EMERGING_PATTERN",
+                serde_json::json!({"kind": "CLUSTER", "roleSource": null}),
+                vec!["CONN", "HTTP"],
+            ),
         ] {
             let row = rows.iter().find(|r| r["detectionModel"] == name).unwrap();
             assert_eq!(*row, expected_entry(model), "{name}");
