@@ -151,7 +151,7 @@ struct SignatureSourceState {
 fn named_version(store: &Store, id: u64) -> Result<SignatureSourceVersion> {
     Ok(store
         .signature_version(id)
-        .map_store_failure("cannot read signature")?
+        .map_store_failure("cannot read signature version")?
         .ok_or("a signature source names a missing version")?
         .into())
 }
@@ -436,7 +436,7 @@ impl SignatureStatusOverview {
         let customers = customer_access::users_customers(ctx)?;
         Ok(get_store(ctx)?
             .signature_truncation_daily(date, customers.as_deref())
-            .map_store_failure("cannot read signature")?
+            .map_store_failure("cannot read signature truncation daily sums")?
             .into_iter()
             .map(|row| SignatureTruncationDailySum {
                 detection_model: row.detection_model.into(),
@@ -462,7 +462,7 @@ impl SignatureQuery {
             .map(|source| {
                 let row = store
                     .signature_source(source)
-                    .map_store_failure("cannot read signature")?;
+                    .map_store_failure("cannot read signature source")?;
                 Ok(SignatureSourceState {
                     source: source.into(),
                     enabled: row.enabled,
@@ -478,7 +478,7 @@ impl SignatureQuery {
                         .collect::<Result<_>>()?,
                     versions: store
                         .signature_versions_of_source(source)
-                        .map_store_failure("cannot read signature")?
+                        .map_store_failure("cannot read signature source versions")?
                         .into_iter()
                         .rev()
                         .map(Into::into)
@@ -499,7 +499,7 @@ impl SignatureQuery {
     ) -> Result<Option<SignatureSourceVersion>> {
         Ok(get_store(ctx)?
             .signature_version(version_id(&id)?)
-            .map_store_failure("cannot read signature")?
+            .map_store_failure("cannot read signature version")?
             .map(Into::into))
     }
 
@@ -525,7 +525,7 @@ impl SignatureQuery {
             .await?;
         let overrides = get_store(ctx)?
             .signature_disabled_rules()
-            .map_store_failure("cannot read signature")?;
+            .map_store_failure("cannot read disabled signature rules")?;
         let disabled: HashSet<_> = overrides
             .iter()
             .map(|(source, id)| (*source, id.as_str()))
@@ -561,13 +561,13 @@ impl SignatureQuery {
         let mut reports = Vec::new();
         for (instance, status) in store
             .signature_statuses()
-            .map_store_failure("cannot read signature")?
+            .map_store_failure("cannot read signature statuses")?
         {
             if customers.is_some() {
                 let node = store
                     .node_map()
                     .get_by_id(instance.node_id)
-                    .map_store_failure("cannot read signature")?;
+                    .map_store_failure("cannot read node")?;
                 if !node.is_some_and(|(node, _, _)| {
                     customer_access::can_access_node(customers.as_deref(), &node)
                 }) {

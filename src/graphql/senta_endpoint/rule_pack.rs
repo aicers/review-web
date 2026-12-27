@@ -373,12 +373,12 @@ impl EndpointRulePackQuery {
         for (instance, status) in store
             .signature_statuses()
             .context("reading the signature statuses")
-            .map_store_failure("cannot read endpoint store")?
+            .map_store_failure("cannot read signature statuses")?
         {
             let customer_of_node = nodes
                 .get_by_id(instance.node_id)
                 .with_context(|| format!("reading node {}", instance.node_id))
-                .map_store_failure("cannot read endpoint store")?
+                .map_store_failure("cannot read node")?
                 .and_then(|(node, _, _)| node.profile.map(|profile| profile.customer_id));
             if customer_of_node != Some(customer) {
                 continue;
@@ -410,7 +410,7 @@ impl EndpointRulePackQuery {
         let Some(metadata) = store
             .endpoint_pack_metadata(customer_id, pack_sha256)
             .with_context(|| format!("reading an endpoint rule pack of customer {customer_id}"))
-            .map_store_failure("cannot read endpoint store")?
+            .map_store_failure("cannot read endpoint rule pack metadata")?
         else {
             return Ok(None);
         };
@@ -420,7 +420,7 @@ impl EndpointRulePackQuery {
         let Some(bytes) = store
             .endpoint_pack(customer_id, pack_sha256)
             .with_context(|| format!("reading an endpoint rule pack of customer {customer_id}"))
-            .map_store_failure("cannot read endpoint store")?
+            .map_store_failure("cannot read endpoint rule pack")?
         else {
             return Ok(None);
         };

@@ -75,7 +75,7 @@ fn is_visible(
         match store
             .model_map()
             .get_by_id(indicator.model_id)
-            .map_store_failure("cannot read indicator")?
+            .map_store_failure("cannot read model")?
         {
             Some(model) => is_member(users_customers, model.customer_id),
             None => users_customers.is_none(),

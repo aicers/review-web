@@ -1209,6 +1209,18 @@ enum StoreWrite {
 }
 
 impl StoreWrite {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::InsertDefinition => "cannot insert training definition",
+            Self::UpdateDefinition => "cannot update training definition",
+            Self::RemoveDefinition => "cannot remove training definition",
+            Self::StartTraining => "cannot start training",
+            Self::StartClone => "cannot start model clone",
+            Self::DeleteModel => "cannot delete model",
+            Self::AssignModel => "cannot assign model",
+        }
+    }
+
     /// The argument that names the definition or model the write acts on.
     fn name_field(self) -> &'static str {
         match self {
@@ -1234,7 +1246,7 @@ fn store_refusal(
     document: Option<&TrainingDocument>,
 ) -> async_graphql::Error {
     let Some(training_error) = error.downcast_ref::<TrainingError>() else {
-        return crate::graphql::store_failure::store_failure("cannot write training", &error);
+        return crate::graphql::store_failure::store_failure(write.operation(), &error);
     };
     let message = training_error.to_string();
     let name_field = write.name_field();
@@ -1403,7 +1415,7 @@ fn store_refusal(
                 },
             )
         }
-        _ => crate::graphql::store_failure::store_failure("cannot write training", &error),
+        _ => crate::graphql::store_failure::store_failure(write.operation(), &error),
     }
 }
 

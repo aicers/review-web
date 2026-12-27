@@ -555,7 +555,7 @@ pub(crate) fn operator_installs(
     let system_keys = store
         .system_log_collector_map()
         .install_keys()
-        .map_store_failure("cannot read operation attempt")?;
+        .map_store_failure("cannot read system log collector install keys")?;
     let map = store.operation_attempt_map();
     let mut attempts = Vec::new();
     for candidate in candidates {
@@ -656,7 +656,7 @@ fn node_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
     let Some((node, _, _)) = store
         .node_map()
         .get_by_id(node_id)
-        .map_store_failure("cannot read operation attempt")?
+        .map_store_failure("cannot read node")?
     else {
         return Ok(None);
     };

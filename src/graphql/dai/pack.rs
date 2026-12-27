@@ -242,7 +242,7 @@ impl DaiPackQuery {
 
 // Result::map_err adapters take ownership of their errors.
 #[allow(clippy::needless_pass_by_value)]
-fn store_error(error: anyhow::Error) -> async_graphql::Error {
+fn store_error(error: anyhow::Error, operation: &'static str) -> async_graphql::Error {
     if let Some(refused) = error.downcast_ref::<crate::backend::BackendMutationRefusal>() {
         return async_graphql::Error::new(refused.to_string());
     }
@@ -263,7 +263,7 @@ fn store_error(error: anyhow::Error) -> async_graphql::Error {
                 );
             })
         }
-        _ => crate::graphql::store_failure::store_failure("cannot write pack", &error),
+        _ => crate::graphql::store_failure::store_failure(operation, &error),
     }
 }
 
@@ -288,7 +288,7 @@ impl DaiPackMutation {
         ctx.data::<SharedAgentManager>()?
             .apply_dai_classification_pack(version)
             .await
-            .map_err(store_error)?;
+            .map_err(|error| store_error(error, "cannot apply classification pack"))?;
         Ok(version.to_string())
     }
 
@@ -308,7 +308,7 @@ impl DaiPackMutation {
         ctx.data::<SharedAgentManager>()?
             .discard_dai_classification_pack(version)
             .await
-            .map_err(store_error)?;
+            .map_err(|error| store_error(error, "cannot discard classification pack"))?;
         Ok(version.to_string())
     }
 }

@@ -233,7 +233,7 @@ pub fn get_customer_networks(db: &Store, customer_id: u32) -> Result<database::H
     Ok(db
         .customer_networks_map()
         .get(customer_id)
-        .map_store_failure("cannot read customer")?
+        .map_store_failure("cannot read customer networks")?
         .map_or_default(|set| set.internal_group()))
 }
 

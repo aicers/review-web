@@ -58,7 +58,8 @@ impl ListedRow {
 /// Returns an error if the node map cannot be read.
 pub(crate) fn listed_rows(store: &database::Store) -> Result<Vec<ListedRow>> {
     // Deletion workers persist this chosen message as a stop reason. Keep
-    // that record unchanged; request paths use read_listed_rows instead.
+    // that record unchanged, including in guards shared with request paths.
+    // Direct GraphQL reads use read_listed_rows to retain the cause.
     read_listed_rows(store).map_err(|_| "invalid value in database".into())
 }
 

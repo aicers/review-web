@@ -199,7 +199,7 @@ impl SentaEndpoint {
         let status_report = store
             .senta_endpoint_status_report_map()
             .get(endpoint.endpoint_id)
-            .map_store_failure("cannot read endpoint")?
+            .map_store_failure("cannot read endpoint status report")?
             .map(|report| -> Result<_> {
                 Ok(SentaEndpointStatusReport {
                     report: report.report,
@@ -217,7 +217,7 @@ impl SentaEndpoint {
             .senta_endpoint_giganto_last_received_map()
             .iter_endpoint(endpoint.endpoint_id)
             .map(|row| -> Result<_> {
-                let row = row.map_store_failure("cannot read endpoint store")?;
+                let row = row.map_store_failure("cannot read endpoint telemetry last received")?;
                 Ok(SentaEndpointLastReceived {
                     node: row.key.node.into(),
                     last_received_at: timestamp(row.last_received_at)?,
@@ -486,7 +486,7 @@ impl SentaEndpointQuery {
         let table = store.senta_endpoint_enrollment_attempt_map();
         let mut attempts = Vec::new();
         for attempt in table.iter(Direction::Forward, None) {
-            let attempt = attempt.map_store_failure("cannot read endpoint store")?;
+            let attempt = attempt.map_store_failure("cannot read endpoint enrollment attempt")?;
             if scope.includes(attempt.customer_id)
                 && state
                     .is_none_or(|state| state == SentaEndpointEnrollmentState::of(&attempt.result))
@@ -561,14 +561,14 @@ impl SentaEndpointQuery {
             .with_context(|| {
                 format!("looking up endpoints of customer {customer_id} for IP {ip} at {at}")
             })
-            .map_store_failure("cannot read endpoint store")?;
+            .map_store_failure("cannot look up endpoints by IP history")?;
         let table = store.senta_endpoint_map();
         let mut endpoints = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(endpoint) = table
                 .get(id)
                 .with_context(|| format!("reading endpoint {id}"))
-                .map_store_failure("cannot read endpoint store")?
+                .map_store_failure("cannot read endpoint")?
                 && scope.includes(endpoint.customer_id)
             {
                 endpoints.push(SentaEndpoint::load(&store, endpoint)?);
@@ -588,12 +588,12 @@ impl SentaEndpointQuery {
         let list = store
             .senta_endpoint_active_list_map()
             .get()
-            .map_store_failure("cannot read endpoint")?;
+            .map_store_failure("cannot read endpoint active list")?;
         let entries = store
             .senta_endpoint_giganto_entry_map()
             .iter()
             .collect::<anyhow::Result<Vec<_>>>()
-            .map_store_failure("cannot read endpoint")?;
+            .map_store_failure("cannot read endpoint telemetry entries")?;
         let version = list.as_ref().map(|list| list.version);
         let applied_everywhere =
             applied_everywhere(version, entries.iter().map(|entry| entry.applied_version));
@@ -645,7 +645,7 @@ impl SentaEndpointQuery {
             .senta_endpoint_document_result_map()
             .iter_endpoint(endpoint_id)
             .map(|result| -> Result<_> {
-                let result = result.map_store_failure("cannot read endpoint store")?;
+                let result = result.map_store_failure("cannot read endpoint document result")?;
                 Ok(SentaEndpointReportedDocumentResult {
                     typ: result.key.typ,
                     target: result.key.target,
@@ -674,7 +674,7 @@ impl SentaEndpointQuery {
         let mut commands = store
             .senta_endpoint_command_map()
             .of_endpoint(endpoint_id)
-            .map_store_failure("cannot read endpoint")?;
+            .map_store_failure("cannot read endpoint commands")?;
         let mut statements = HashMap::new();
         if let Some(endpoint) = store
             .senta_endpoint_map()
@@ -684,7 +684,7 @@ impl SentaEndpointQuery {
             for row in store
                 .senta_endpoint_shell_close_statement_map()
                 .of_endpoint(endpoint.customer_id, endpoint_id)
-                .map_store_failure("cannot read endpoint")?
+                .map_store_failure("cannot read endpoint shell close statements")?
             {
                 statements.insert(
                     row.command_id,
@@ -733,7 +733,7 @@ impl SentaEndpointQuery {
         check_endpoint_scope(&store, scope.as_deref(), endpoint_id)?;
         let mut duplicate_keys = Vec::new();
         for event in store.senta_endpoint_event_map().iter_endpoint(endpoint_id) {
-            let event = event.map_store_failure("cannot read endpoint store")?;
+            let event = event.map_store_failure("cannot read endpoint event")?;
             if !kept(event.key.at) {
                 continue;
             }
@@ -756,7 +756,7 @@ impl SentaEndpointQuery {
             .senta_endpoint_giganto_loss_map()
             .iter_endpoint(endpoint_id)
         {
-            let loss = loss.map_store_failure("cannot read endpoint store")?;
+            let loss = loss.map_store_failure("cannot read endpoint telemetry loss")?;
             if !kept(loss.key.received_at) {
                 continue;
             }
@@ -788,7 +788,7 @@ impl SentaEndpointQuery {
             .senta_endpoint_giganto_entry_map()
             .iter()
             .map(|entry| -> Result<_> {
-                let entry = entry.map_store_failure("cannot read endpoint store")?;
+                let entry = entry.map_store_failure("cannot read endpoint telemetry entry")?;
                 Ok(SentaEndpointTelemetryEntry {
                     node: entry.node.into(),
                     entry_id: uuid_id(entry.entry_id),
@@ -824,7 +824,7 @@ impl SentaEndpointQuery {
             .senta_endpoint_customer_map()
             .iter(Direction::Forward, None)
         {
-            let customer = customer.map_store_failure("cannot read endpoint store")?;
+            let customer = customer.map_store_failure("cannot read endpoint customer")?;
             if is_member(scope.as_deref(), customer.customer_id) {
                 counts.insert(customer.customer_id, (0_usize, 0_usize));
             }
@@ -832,14 +832,14 @@ impl SentaEndpointQuery {
         let reports = store.senta_endpoint_status_report_map();
         let roots = store.senta_endpoint_address_root_map();
         for endpoint in store.senta_endpoint_map().iter(Direction::Forward, None) {
-            let endpoint = endpoint.map_store_failure("cannot read endpoint store")?;
+            let endpoint = endpoint.map_store_failure("cannot read endpoint")?;
             let Some((adopted, total)) = counts.get_mut(&endpoint.customer_id) else {
                 continue;
             };
             *total += 1;
             let Some((recovery_epoch, version)) = reports
                 .get(endpoint.endpoint_id)
-                .map_store_failure("cannot read endpoint store")?
+                .map_store_failure("cannot read endpoint status report")?
                 .and_then(|report| report.address_document_slot)
             else {
                 continue;
@@ -851,7 +851,7 @@ impl SentaEndpointQuery {
                     version,
                     fingerprint,
                 })
-                .map_store_failure("cannot read endpoint store")?
+                .map_store_failure("cannot check endpoint address root")?
             {
                 *adopted += 1;
             }
@@ -885,10 +885,10 @@ impl SentaEndpointQuery {
         let endpoints = store.senta_endpoint_map();
         let mut requests = Vec::new();
         for request in store.senta_endpoint_unenroll_request_map().iter() {
-            let request = request.map_store_failure("cannot read endpoint store")?;
+            let request = request.map_store_failure("cannot read endpoint unenroll request")?;
             let customer_id = endpoints
                 .get(request.endpoint_id)
-                .map_store_failure("cannot read endpoint store")?
+                .map_store_failure("cannot read endpoint")?
                 .map(|endpoint| endpoint.customer_id);
             let visible = match (scope.as_deref(), customer_id) {
                 (None, _) => true,
@@ -974,7 +974,7 @@ fn load_endpoints(
     let store = get_store(ctx)?;
     let mut selected = Vec::new();
     for endpoint in store.senta_endpoint_map().iter(Direction::Forward, None) {
-        let endpoint = endpoint.map_store_failure("cannot read endpoint store")?;
+        let endpoint = endpoint.map_store_failure("cannot read endpoint")?;
         if filter.matches(&endpoint) {
             selected.push(endpoint);
         }
