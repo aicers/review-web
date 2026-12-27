@@ -172,16 +172,20 @@ pub(super) struct DbManagementMutation;
 
 #[Object]
 impl DbManagementMutation {
-    /// Makes a backup of the database now, which holds every change made before,
-    /// and returns whether it was made.
+    /// Makes a backup of the database now, which holds every change made before.
     ///
-    /// `numOfBackupsToKeep` is how many backups are kept, with the new one. The
-    /// oldest ones beyond that are deleted.
+    /// `numOfBackupsToKeep` is how many backups are kept, with the new one, and at
+    /// least 1. The oldest ones beyond that are deleted once the new one is made.
     ///
-    /// `false` means that no backup was made. The earlier ones are still there
-    /// then, and the log of the server has the cause.
+    /// `false` means that something failed. The log of the server has the cause,
+    /// and `backups` shows whether the new one was made. If it was not, the earlier
+    /// ones are all still there.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
-    async fn backup(&self, ctx: &Context<'_>, num_of_backups_to_keep: u32) -> Result<bool> {
+    async fn backup(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(validator(minimum = 1))] num_of_backups_to_keep: u32,
+    ) -> Result<bool> {
         let store = ctx.data::<Arc<std::sync::RwLock<Store>>>()?;
         info_with_caller!(ctx, "Database backup is being executed");
         // The tables are written out first, so that the backup holds no copy of
@@ -909,6 +913,24 @@ mod tests {
             response.data.into_json().unwrap(),
             json!({"backups": [{"id": "1"}]})
         );
+    }
+
+    #[tokio::test]
+    async fn a_backup_that_would_keep_none_is_refused() {
+        let schema = TestSchema::new().await;
+        for (keep, is_refused) in [(1, false), (0, true)] {
+            let response = schema
+                .execute_as_system_admin(&format!(
+                    "mutation {{ backup(numOfBackupsToKeep: {keep}) }}"
+                ))
+                .await;
+            assert_eq!(response.errors.len(), usize::from(is_refused));
+            let response = schema.execute_as_system_admin("{ backups { id } }").await;
+            assert_json_eq!(
+                response.data.into_json().unwrap(),
+                json!({"backups": [{"id": "1"}]})
+            );
+        }
     }
 
     #[tokio::test]
