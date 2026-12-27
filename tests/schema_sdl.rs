@@ -2551,3 +2551,28 @@ fn macos_body_fields_match_the_contract() {
         assert_eq!(actual, expected, "{header}");
     }
 }
+
+/// Dependency-only checks and reasons stay outside the public API.
+#[test]
+fn dai_checks_keep_their_existing_enum_values() {
+    let sdl = rendered_sdl();
+    assert_eq!(
+        enum_values(&sdl, "DaiCheckKind"),
+        [
+            "EOL_OS",
+            "ENDPOINT_MISSING",
+            "CRITICAL_WITHOUT_OWNER",
+            "MOBILE_IN_SERVER_RANGE",
+            "PRIVILEGED_GROUP_ADDED",
+        ]
+    );
+    assert_eq!(
+        enum_values(&sdl, "DaiCheckNotJudgedReason"),
+        [
+            "OS_UNKNOWN",
+            "VERSION_UNKNOWN",
+            "SITE_AMBIGUOUS",
+            "ENDPOINT_UNDECIDED",
+        ]
+    );
+}

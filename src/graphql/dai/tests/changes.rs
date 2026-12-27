@@ -258,6 +258,54 @@ fn only(kind: &str, seq: u64, devices: &Value, fields: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn device_silent_changes_are_hidden_without_losing_feed_pagination() {
+    let schema = TestSchema::new().await;
+    let schema = seeded(
+        schema,
+        vec![
+            (
+                1,
+                Change::CheckMatched {
+                    check: DaiDeviceCheck::CriticalWithoutOwner,
+                    device: GONE,
+                },
+            ),
+            (
+                2,
+                Change::CheckMatched {
+                    check: DaiDeviceCheck::DeviceSilent,
+                    device: GONE,
+                },
+            ),
+            (
+                3,
+                Change::CheckMatched {
+                    check: DaiDeviceCheck::EolOs,
+                    device: GONE,
+                },
+            ),
+        ],
+    )
+    .await;
+    let query = changes(
+        "order: OLDEST_FIRST, limit: 500, kinds: [CHECK_MATCHED]",
+        "seq check",
+    );
+    assert_eq!(
+        data(&schema, &query).await["daiChanges"],
+        json!({
+            "lastSeq": "3", "nextSeq": null,
+            "changes": [{"seq": "1", "check": "CRITICAL_WITHOUT_OWNER"}, {"seq": "3", "check": "EOL_OS"}],
+        })
+    );
+    for (order, expected) in [("OLDEST_FIRST", vec![1, 3]), ("NEWEST_FIRST", vec![3, 1])] {
+        let (read, empty) = walk(&schema, order, 1, ", kinds: [CHECK_MATCHED]").await;
+        assert_eq!(read, expected);
+        assert_eq!(empty, 1);
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // One row and one expected change for each kind.
 async fn each_kind_has_exactly_its_fields() {
     let schema = TestSchema::new().await;

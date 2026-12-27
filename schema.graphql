@@ -2720,7 +2720,6 @@ enum DaiCheckKind {
 	group itself; the accounts in that group are not listed.
 	"""
 	PRIVILEGED_GROUP_ADDED
-	DEVICE_SILENT
 }
 
 """
@@ -2874,8 +2873,6 @@ enum DaiCheckNotJudgedReason {
 	`SAME_ENDPOINT`, so an endpoint of the other device may be its own.
 	"""
 	ENDPOINT_UNDECIDED
-	NEVER_HEARD
-	SENSOR_DATA_MISSING
 }
 
 """
