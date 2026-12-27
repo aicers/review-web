@@ -801,7 +801,7 @@ fn arrived_event_keys(test_store: &TestStore) -> Vec<i128> {
     let store = read_store(&test_store.store).unwrap();
     let every_event = review_database::event::EventFilter::new(
         None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None,
+        None, None, None, None,
     );
     let mut keys = Vec::new();
     let mut after = None;

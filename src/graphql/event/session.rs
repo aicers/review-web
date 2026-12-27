@@ -300,7 +300,7 @@ impl LateEvents {
     pub(super) fn read(&mut self, events: &EventDb<'_>, latest: i64) -> anyhow::Result<()> {
         let every_event = EventFilter::new(
             None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            None, None, None, None,
+            None, None, None, None, None,
         );
         let (earliest, last_key) = self.range;
         // No two events have the same arrival time, so none is left at
@@ -504,7 +504,12 @@ fn capture_origin(body: &RawEventBody) -> Option<&CaptureOrigin> {
         | RawEventBody::SysmonError(_)
         | RawEventBody::Amsi(_)
         | RawEventBody::Etw(_)
-        | RawEventBody::EndpointVerdict(_) => return None,
+        | RawEventBody::EndpointVerdict(_)
+        | RawEventBody::MacosProcessExec(_)
+        | RawEventBody::MacosProcessExit(_)
+        | RawEventBody::MacosFile(_)
+        | RawEventBody::MacosNetwork(_)
+        | RawEventBody::MacosEvent(_) => return None,
     };
     Some(origin)
 }

@@ -610,6 +610,11 @@ pub(super) fn detection_models_refusal(
             format!("{SECTION}.{section}"),
             String::new(),
         ),
+        DetectionModelsSectionError::ModelWithoutSection { section } => (
+            RefusalCode::FieldNotAllowed,
+            format!("{SECTION}.{section}"),
+            String::new(),
+        ),
         DetectionModelsSectionError::UnknownKey { section, key } => (
             RefusalCode::UnknownField,
             format!("{SECTION}.{section}.{key}"),

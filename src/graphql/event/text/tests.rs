@@ -356,8 +356,13 @@ fn events() -> Vec<(DetectionEvent, Vec<Sample>)> {
         SysmonError,
         Amsi,
         Etw,
+        MacosProcessExec,
+        MacosProcessExit,
+        MacosFile,
+        MacosNetwork,
+        MacosEvent,
     ];
-    assert_eq!(bodies.len(), 50);
+    assert_eq!(bodies.len(), 55);
     for record in 0..RECORDS {
         let (body, samples) = sampled(record);
         bodies.push((
@@ -384,7 +389,10 @@ fn events() -> Vec<(DetectionEvent, Vec<Sample>)> {
 }
 
 /// The fields review-protocol prints as `<redacted>` that hold a string.
-const CREDENTIALS: [&str; 16] = [
+const CREDENTIALS: [&str; 19] = [
+    "MacosProcessExec.command_line",
+    "MacosProcessExec.args",
+    "MacosProcessExec.parent_command_line",
     "Http.uri",
     "Http.referer",
     "Http.password",
@@ -509,6 +517,48 @@ const SYSMON_USERS: [&str; 16] = [
 ];
 
 #[test]
+fn macos_without_a_user_still_matches_its_endpoint_hostname() {
+    let mut checked = 0;
+    for (mut event, samples) in events() {
+        let Target::RawEvent { body, .. } = &mut event.target else {
+            unreachable!("sampled events have raw bodies");
+        };
+        let user = match body {
+            RawEventBody::MacosProcessExec(body) => &mut body.user,
+            RawEventBody::MacosProcessExit(body) => &mut body.user,
+            RawEventBody::MacosFile(body) => &mut body.user,
+            RawEventBody::MacosNetwork(body) => &mut body.user,
+            RawEventBody::MacosEvent(body) => &mut body.user,
+            _ => continue,
+        };
+        let removed_user = [user.take().expect("sampled optional users are present")];
+        let hostname = lower(
+            samples
+                .iter()
+                .find(|sample| sample.field() == "EndpointHeader.hostname")
+                .expect("macOS bodies have an endpoint hostname"),
+        );
+        assert!(
+            TextConditions::new(Some(&hostname), Some(&hostname), None)
+                .unwrap()
+                .matches(&event)
+        );
+        assert!(
+            !TextConditions::new(Some(&removed_user), None, None)
+                .unwrap()
+                .matches(&event)
+        );
+        assert!(
+            !TextConditions::new(None, None, Some(&removed_user))
+                .unwrap()
+                .matches(&event)
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 5);
+}
+
+#[test]
 fn hostnames_and_user_names_look_at_their_fields_and_no_other() {
     let mut hosts = BTreeSet::new();
     let mut users = BTreeSet::new();
@@ -549,6 +599,13 @@ fn hostnames_and_user_names_look_at_their_fields_and_no_other() {
     let mut expected = set(&SYSMON_USERS);
     assert_eq!(evidence_users, expected);
     expected.extend(set(&["Http.username", "Ntlm.username", "Ftp.user"]));
+    expected.extend(set(&[
+        "MacosProcessExec.user",
+        "MacosProcessExit.user",
+        "MacosFile.user",
+        "MacosNetwork.user",
+        "MacosEvent.user",
+    ]));
     assert_eq!(users, expected);
 }
 

@@ -450,10 +450,12 @@ struct EventListFilterInput {
     /// `password` of `FtpBody`; `argument` of `LdapBody`; `commandLine` and
     /// `parentCommandLine` of `ProcessCreateBody`; `details` of
     /// `RegistryValueSetBody`; `contents` of `FileCreateStreamHashBody`;
-    /// `contentName` and `contentText` of `AmsiBody`; `userDataXml` of
-    /// `WindowsEventLogBody` and the `value` of each of its `eventData`; and
-    /// the `value` of each log field, as in `JournaldBody`, `AuditdBody` and
-    /// the `properties` of `EtwBody`.
+    /// `contentName` and `contentText` of `AmsiBody`;
+    /// `commandLine`, `args` and `parentCommandLine` of `MacosProcessExecBody`;
+    /// `userDataXml` of `WindowsEventLogBody` and the `value` of each of its
+    /// `eventData`; and the `value` of each log field, as in `JournaldBody`,
+    /// `AuditdBody` and the `properties` of `EtwBody` and the `fields` of
+    /// `MacosEventBody`.
     ///
     /// A client that hides some values from its users must not offer them this
     /// condition, since the result shows whether a value is present.
@@ -517,7 +519,9 @@ struct EventListFilterInput {
     /// equals a user name of the raw event's body: `username` of `HttpBody` or
     /// `NtlmBody`, `user` of `FtpBody`, or `user` of a Sysmon record, whether
     /// it is the body itself or the evidence record of an
-    /// `EndpointVerdictBody`. A value without a backslash also matches the part
+    /// `EndpointVerdictBody`, or `user` of `MacosProcessExecBody`,
+    /// `MacosProcessExitBody`, `MacosFileBody`, `MacosNetworkBody` or
+    /// `MacosEventBody`. A value without a backslash also matches the part
     /// after the last backslash, so `alice` matches `CORP\alice`. Case is
     /// ignored, and values are compared as given, without trimming. An event
     /// about a subject, such as a port scan, never matches. An empty list
@@ -868,6 +872,7 @@ fn from_filter_input(
         input.protocols.clone(),
         input.vlans.clone(),
         channels,
+        None,
     );
     let text = TextConditions::new(
         input.keywords.as_deref(),

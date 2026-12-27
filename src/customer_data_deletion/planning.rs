@@ -270,7 +270,7 @@ fn has_detection_events(store: &Store, customer_id: u32) -> anyhow::Result<bool>
 fn event_of_unknown_model(events: &EventDb<'_>) -> anyhow::Result<Option<ArrivalKey>> {
     let every_event = EventFilter::new(
         None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None,
+        None, None, None, None,
     );
     let read = |after, rows| events.read_by_arrival(&every_event, after, usize::MAX, rows);
 

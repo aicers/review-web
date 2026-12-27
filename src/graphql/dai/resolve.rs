@@ -1027,7 +1027,11 @@ impl DaiResolveExplanation<'_> {
 
     /// The causes of an evidence gap; empty if there is none.
     async fn gap_causes(&self) -> Vec<DaiEvidenceGapCause> {
-        self.inner.gap_causes.iter().map(Into::into).collect()
+        self.inner
+            .gap_causes
+            .iter()
+            .filter_map(DaiEvidenceGapCause::from_cause)
+            .collect()
     }
 }
 
@@ -1119,9 +1123,12 @@ enum DaiEvidenceGapCause {
     SkippedByCatchup(DaiSkippedByCatchup),
 }
 
-impl From<&DaiGapCause> for DaiEvidenceGapCause {
-    fn from(cause: &DaiGapCause) -> Self {
-        match cause {
+impl DaiEvidenceGapCause {
+    fn from_cause(cause: &DaiGapCause) -> Option<Self> {
+        Some(match cause {
+            // Omit this cause until its GraphQL payload is exposed, so existing
+            // queries keep the other causes and the rest of the explanation.
+            DaiGapCause::ObservationsLeftOut { .. } => return None,
             DaiGapCause::AfterComparedTime {
                 sensor,
                 value,
@@ -1155,7 +1162,7 @@ impl From<&DaiGapCause> for DaiEvidenceGapCause {
                 start: *start,
                 end: *end,
             }),
-        }
+        })
     }
 }
 

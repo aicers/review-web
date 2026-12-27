@@ -72,6 +72,8 @@ enum DaiFeedChangeKind {
     /// The coverage of a site reported low is at least 5 points above the
     /// threshold again, or 100 percent.
     CoverageRecovered,
+    /// Observations were left out because of a collection limit.
+    ObservationsLeftOut,
 }
 
 #[derive(Default)]
@@ -180,7 +182,8 @@ fn devices(change: &db::DaiFeedChange) -> &[DaiFeedDevice] {
         db::DaiFeedChange::ConflictOpened { devices, .. } => devices,
         db::DaiFeedChange::CoverageLow { .. }
         | db::DaiFeedChange::CoverageRecovered { .. }
-        | db::DaiFeedChange::AccountCheckMatched { .. } => &[],
+        | db::DaiFeedChange::AccountCheckMatched { .. }
+        | db::DaiFeedChange::ObservationsLeftOut { .. } => &[],
     }
 }
 
@@ -301,6 +304,9 @@ impl DaiFeedChange {
             covered_by_detection: None,
         };
         match entry.change {
+            db::DaiFeedChange::ObservationsLeftOut { .. } => {
+                change(DaiFeedChangeKind::ObservationsLeftOut, Vec::new())
+            }
             db::DaiFeedChange::NewDevice { device } => {
                 change(DaiFeedChangeKind::NewDevice, vec![device])
             }

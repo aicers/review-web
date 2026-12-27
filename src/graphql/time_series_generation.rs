@@ -2054,16 +2054,27 @@ mod tests {
     async fn a_raw_event_kind_outside_the_network_kinds_is_refused() {
         let schema = TestSchema::new().await;
         insert_generator_node(&schema.store(), HOST_A, 1);
-        let res = schema
-            .execute_as_system_admin(
-                &insert_mutation(1, "process", &[&sensor_name(HOST_A)])
-                    .replace("rawEventKind: CONN", "rawEventKind: PROCESS_CREATE"),
-            )
-            .await;
-        assert_eq!(
-            error_message(&res),
-            "raw event kind ProcessCreate is not a network raw event kind"
-        );
+        for (name, kind) in [
+            ("PROCESS_CREATE", "ProcessCreate"),
+            ("AMSI", "Amsi"),
+            ("MACOS_PROCESS_EXEC", "MacosProcessExec"),
+            ("MACOS_PROCESS_EXIT", "MacosProcessExit"),
+            ("MACOS_FILE", "MacosFile"),
+            ("MACOS_NETWORK", "MacosNetwork"),
+            ("MACOS_EVENT", "MacosEvent"),
+        ] {
+            let res = schema
+                .execute_as_system_admin(
+                    &insert_mutation(1, "process", &[&sensor_name(HOST_A)])
+                        .replace("rawEventKind: CONN", &format!("rawEventKind: {name}")),
+                )
+                .await;
+            assert_eq!(
+                error_message(&res),
+                format!("raw event kind {kind} is not a network raw event kind"),
+                "{name}",
+            );
+        }
         assert_eq!(listed_names_of_store(&schema), Vec::<String>::new());
     }
 

@@ -484,7 +484,16 @@ fn multidimension_takes_the_raw_event_kinds_of_the_catalog() {
 
 #[test]
 fn prefix_reads_a_log_named_by_its_log_kind() {
-    for kind in ["log", "syslog", "apache-access"] {
+    for kind in [
+        "log",
+        "syslog",
+        "apache-access",
+        "macos_process_exec",
+        "macos_process_exit",
+        "macos_file",
+        "macos_network",
+        "macos_event",
+    ] {
         let text = with(&PREFIX, "log_kind", &format!("log_kind = \"{kind}\""));
         let (document, _) = TrainingDocument::check(&text).expect(kind);
         assert_eq!(
@@ -503,9 +512,9 @@ fn prefix_reads_a_log_named_by_its_log_kind() {
     for kind in ["dce rpc", "dns_event", "timeseries", "http"] {
         assert!(NAMED_EVENT_KINDS.contains(&kind));
     }
-    // The endpoint kinds through giganto-client 0.35.0 are raw event kinds,
+    // The named endpoint kinds are raw event kinds,
     // rather than log kinds.
-    assert_eq!(NAMED_EVENT_KINDS.len(), 57);
+    assert_eq!(NAMED_EVENT_KINDS.len(), 62);
     for kind in [
         "driver_load",
         "create_remote_thread",
@@ -520,6 +529,11 @@ fn prefix_reads_a_log_named_by_its_log_kind() {
         "sysmon_error",
         "endpoint_amsi",
         "endpoint_etw",
+        "endpoint_macos_process_exec",
+        "endpoint_macos_process_exit",
+        "endpoint_macos_file",
+        "endpoint_macos_network",
+        "endpoint_macos_event",
     ] {
         assert!(NAMED_EVENT_KINDS.contains(&kind), "{kind}");
         let text = with(&PREFIX, "log_kind", &format!("log_kind = \"{kind}\""));

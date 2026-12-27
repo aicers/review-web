@@ -5136,6 +5136,10 @@ enum DaiFeedChangeKind {
 	threshold again, or 100 percent.
 	"""
 	COVERAGE_RECOVERED
+	"""
+	Observations were left out because of a collection limit.
+	"""
+	OBSERVATIONS_LEFT_OUT
 }
 
 type DaiFieldChange {
@@ -8599,6 +8603,8 @@ enum DetectionModel {
 	WINDOW_CLUSTER_SHIFT
 	TIME_OF_WEEK_DEVIATION
 	TIME_SERIES_FIRST_SEEN
+	SCENARIO_MATCH
+	POLICY_SCENARIO_MATCH
 }
 
 type DetectionModelEventCounter {
@@ -9862,10 +9868,12 @@ input EventListFilterInput {
 	`password` of `FtpBody`; `argument` of `LdapBody`; `commandLine` and
 	`parentCommandLine` of `ProcessCreateBody`; `details` of
 	`RegistryValueSetBody`; `contents` of `FileCreateStreamHashBody`;
-	`contentName` and `contentText` of `AmsiBody`; `userDataXml` of
-	`WindowsEventLogBody` and the `value` of each of its `eventData`; and
-	the `value` of each log field, as in `JournaldBody`, `AuditdBody` and
-	the `properties` of `EtwBody`.
+	`contentName` and `contentText` of `AmsiBody`;
+	`commandLine`, `args` and `parentCommandLine` of `MacosProcessExecBody`;
+	`userDataXml` of `WindowsEventLogBody` and the `value` of each of its
+	`eventData`; and the `value` of each log field, as in `JournaldBody`,
+	`AuditdBody` and the `properties` of `EtwBody` and the `fields` of
+	`MacosEventBody`.
 	
 	A client that hides some values from its users must not offer them this
 	condition, since the result shows whether a value is present.
@@ -9945,7 +9953,9 @@ input EventListFilterInput {
 	equals a user name of the raw event's body: `username` of `HttpBody` or
 	`NtlmBody`, `user` of `FtpBody`, or `user` of a Sysmon record, whether
 	it is the body itself or the evidence record of an
-	`EndpointVerdictBody`. A value without a backslash also matches the part
+	`EndpointVerdictBody`, or `user` of `MacosProcessExecBody`,
+	`MacosProcessExitBody`, `MacosFileBody`, `MacosNetworkBody` or
+	`MacosEventBody`. A value without a backslash also matches the part
 	after the last backslash, so `alice` matches `CORP\alice`. Case is
 	ignored, and values are compared as given, without trimming. An event
 	about a subject, such as a port scan, never matches. An empty list
@@ -11306,6 +11316,10 @@ enum IndicatorListOrigin {
 	Uploaded by an operator.
 	"""
 	UPLOAD
+	"""
+	Created manually.
+	"""
+	MANUAL
 }
 
 """
@@ -11924,6 +11938,104 @@ type LogonStatus {
 	The `SubStatus` code, as sent.
 	"""
 	subStatus: String!
+}
+
+type MacosEventBody {
+	sentaKind: Int!
+	event: String!
+	processId: StringNumber
+	image: String
+	signingId: String
+	teamId: String
+	platformBinary: Boolean
+	userId: StringNumber
+	user: String
+	submitterImage: String
+	fields: [SentaEndpointLogField!]!
+	endpoint: SentaEndpointHeader!
+}
+
+type MacosFileBody {
+	action: String!
+	processId: StringNumber
+	image: String
+	signingId: String
+	teamId: String
+	platformBinary: Boolean
+	userId: StringNumber
+	user: String
+	targetFilename: String
+	previousFilename: String
+	endpoint: SentaEndpointHeader!
+}
+
+type MacosNetworkBody {
+	action: String!
+	flowId: String!
+	processId: StringNumber
+	image: String
+	signingId: String
+	teamId: String
+	platformBinary: Boolean
+	userId: StringNumber
+	user: String
+	viaProcessId: StringNumber
+	viaImage: String
+	protocol: Int
+	initiated: Boolean
+	localIp: String
+	localPort: Int
+	remoteIp: String
+	remotePort: Int
+	remoteHostname: String
+	dnsQuery: String
+	dnsCount: StringNumber
+	endedAt: StringNumber
+	bytesIn: StringNumber
+	bytesOut: StringNumber
+	endpoint: SentaEndpointHeader!
+}
+
+type MacosProcessExecBody {
+	action: String!
+	processId: StringNumber
+	image: String
+	signingId: String
+	teamId: String
+	platformBinary: Boolean
+	userId: StringNumber
+	user: String
+	commandLine: String
+	args: [String!]!
+	argsTruncated: Boolean
+	currentDirectory: String
+	scriptPath: String
+	tty: String
+	cdhash: String
+	sha256: String
+	quarantined: Boolean
+	previousProcessKey: String
+	parentProcessKey: String
+	parentProcessId: StringNumber
+	parentImage: String
+	parentCommandLine: String
+	responsibleProcessKey: String
+	responsibleImage: String
+	endpoint: SentaEndpointHeader!
+}
+
+type MacosProcessExitBody {
+	action: String!
+	processId: StringNumber
+	image: String
+	signingId: String
+	teamId: String
+	platformBinary: Boolean
+	userId: StringNumber
+	user: String
+	exitCode: Int
+	signal: Int
+	endpoint: SentaEndpointHeader!
 }
 
 type MalformedDnsBody {
@@ -17868,7 +17980,7 @@ type RawAccessReadBody {
 """
 The body of the raw event a detection event is about.
 """
-union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | AmsiBody | EtwBody | EndpointVerdictBody
+union RawEventBody = ConnBody | DnsBody | HttpBody | RdpBody | SmtpBody | NtlmBody | KerberosBody | SshBody | DceRpcBody | FtpBody | MqttBody | LdapBody | TlsBody | SmbBody | NfsBody | BootpBody | DhcpBody | RadiusBody | MalformedDnsBody | IcmpBody | ProcessCreateBody | FileCreateTimeBody | NetworkConnectBody | ProcessTerminateBody | ImageLoadBody | FileCreateBody | RegistryValueSetBody | RegistryKeyRenameBody | FileCreateStreamHashBody | PipeEventBody | DnsQueryBody | FileDeleteBody | ProcessTamperBody | FileDeleteDetectedBody | Netflow5Body | Netflow9Body | DriverLoadBody | CreateRemoteThreadBody | RawAccessReadBody | ProcessAccessBody | RegistryObjectAddDelBody | WindowsEventLogBody | JournaldBody | AuditdBody | ArpBody | SysmonServiceStateChangeBody | SysmonConfigChangeBody | SysmonErrorBody | AmsiBody | EtwBody | EndpointVerdictBody | MacosProcessExecBody | MacosProcessExitBody | MacosFileBody | MacosNetworkBody | MacosEventBody
 
 """
 A raw event, named by its kind, the name of its sensor and its time.
@@ -17944,6 +18056,11 @@ enum RawEventKind {
 	ETW
 	HOST_STATE
 	ENDPOINT_VERDICT
+	MACOS_PROCESS_EXEC
+	MACOS_PROCESS_EXIT
+	MACOS_FILE
+	MACOS_NETWORK
+	MACOS_EVENT
 }
 
 type RawEventTarget {

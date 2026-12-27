@@ -772,6 +772,110 @@ pub(super) fn set_enabled(store: &Store, enabled: bool) {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn left_out_observations_keep_the_explanation_and_other_gap_causes() {
+    use review_database::{
+        DaiGapCause, DaiResolveItem, DaiResolveOptions, DaiResolveWhen, DaiStoreOutcome,
+        dai_network_digest,
+    };
+    use review_protocol::types::DaiObservationBatch;
+
+    let schema = TestSchema::new().await;
+    let (mut agent, site) = collecting(&schema);
+    let t = |minutes: i64| agent.start + minutes * MINUTE;
+    let (from, to, now) = (t(32), t(37), t(46));
+    let slot_start = t(30);
+    let skipped_start = t(35);
+    let skipped_end = t(40);
+    let device = {
+        let store = schema.store();
+        agent.send(&store, vec![ack(agent.at(28), "10.0.0.1", 1)]);
+        let networks = store.customer_networks_map().get(CUSTOMER).unwrap();
+        let batch = DaiObservationBatch {
+            restore_generation: store.dai_restore_generation().unwrap(),
+            config_epoch: store.dai_sensor_config_epoch(&agent.sensor).unwrap(),
+            network_digest: dai_network_digest(networks.as_ref()).unwrap().digest,
+            sensor: agent.sensor.clone(),
+            kind: Kind::DhcpLease,
+            slot_start,
+            slot_len_secs: 300,
+            send_id: u64::try_from(slot_start).unwrap(),
+            part: 0,
+            part_count: 1,
+            observations: Vec::new(),
+            last_record_time: Some(skipped_start),
+            late_slots: Vec::new(),
+            reextract_mark: None,
+            lost_before: None,
+            counted_from: slot_start,
+            left_out: 1,
+            left_out_one_device: 0,
+        };
+        assert!(matches!(
+            store.store_dai_observations(&batch, wall_clock()).unwrap(),
+            DaiStoreOutcome::Stored { .. }
+        ));
+        agent.skip(&store, Kind::DhcpLease, skipped_end);
+        apply_all(&store);
+        let stored = store
+            .dai_resolve(
+                CUSTOMER,
+                &[DaiResolveItem {
+                    site: Some(site.clone()),
+                    sensors: Vec::new(),
+                    channels: Vec::new(),
+                    ip: ip("10.0.0.1"),
+                    when: DaiResolveWhen::Window { from, to },
+                }],
+                DaiResolveOptions {
+                    with_explanation: true,
+                    with_accounts: false,
+                    with_past_ips: false,
+                },
+                now,
+            )
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        let causes = stored.explanation.unwrap().gap_causes;
+        assert!(
+            causes
+                .iter()
+                .any(|cause| matches!(cause, DaiGapCause::ObservationsLeftOut { left_out: 1, .. }))
+        );
+        assert!(
+            causes
+                .iter()
+                .any(|cause| matches!(cause, DaiGapCause::SkippedByCatchup { .. }))
+        );
+        device_of_mac(&store, 1)
+    };
+
+    let items = [at("10.0.0.1", from), window("10.0.0.1", from, to)];
+    let query = resolve(CUSTOMER, &items, true);
+    let value = data_at(&schema, &query, now).await;
+    let got = answers(&value);
+    // An unsupported cause alone still returns the deciding binding.
+    assert_eq!(got[0]["kind"], "DEVICE");
+    assert_eq!(got[0]["explanation"]["gapCauses"], json!([]));
+    for answer in got {
+        assert_eq!(answer["explanation"]["bindings"][0]["deviceId"], device);
+    }
+    // Alongside another cause, only the unsupported cause is omitted.
+    assert_eq!(got[1]["kind"], "EVIDENCE_GAP");
+    assert_eq!(
+        got[1]["explanation"]["gapCauses"],
+        json!([{
+            "__typename": "DaiSkippedByCatchup",
+            "sensor": agent.sensor,
+            "kind": "DHCP_LEASE",
+            "start": rfc3339(skipped_start),
+            "end": rfc3339(skipped_end),
+        }])
+    );
+}
+
+#[tokio::test]
 async fn an_evidence_gap_keeps_the_subject_the_evidence_gives_and_names_its_cause() {
     let schema = TestSchema::new().await;
     let (mut agent, site) = collecting(&schema);
