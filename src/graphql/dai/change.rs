@@ -16,7 +16,7 @@ use super::check::DaiCheckKind;
 use super::classification::{DaiDeviceRole, DaiDeviceType, DaiOsFamily};
 use super::device::DaiIdentifierKind;
 use super::name::{DaiAccountRef, DaiDeviceRef, GoneDevices};
-use super::{accessible_customer, dai_refusal, nanos, request_time, timestamp};
+use super::{DaiObservationKind, accessible_customer, dai_refusal, nanos, request_time, timestamp};
 use crate::graphql::{Role, RoleGuard, timestamp::Timestamp};
 
 /// The order a change feed is read in.
@@ -72,7 +72,14 @@ enum DaiFeedChangeKind {
     /// The coverage of a site reported low is at least 5 points above the
     /// threshold again, or 100 percent.
     CoverageRecovered,
-    /// Observations were left out because of a collection limit.
+    /// Observations were left out of a slot because of a limit over many devices
+    /// or the whole slot. The count is approximate because an observation can be
+    /// counted more than once.
+    ///
+    /// At most one change is recorded per customer, sensor and kind in 24 hours,
+    /// however many slots have observations left out. Slots with observations
+    /// left out only because one device had too many produce no change. See
+    /// `daiCollectionStatus.cutSlots` for the ranges of affected slots.
     ObservationsLeftOut,
 }
 
@@ -83,7 +90,8 @@ pub(super) struct DaiChangeQuery;
 impl DaiChangeQuery {
     /// Returns a page of the customer's change feed: what changed on its
     /// devices, which devices its accounts were first used on, the conflicts
-    /// and check matches that arose, and the coverage alerts of its sites.
+    /// and check matches that arose, the coverage alerts of its sites, and slots
+    /// with observations left out.
     ///
     /// To read on, pass `nextSeq` as `fromSeq` until it is null. One call
     /// examines at most 10,000 stored changes, so `changes` may hold fewer
@@ -214,12 +222,13 @@ struct DaiFeedChange {
     /// The time of the observation, or of what an endpoint reported, that made
     /// the change, which is old for a late one. For `CHECK_MATCHED`,
     /// `COVERAGE_LOW` and `COVERAGE_RECOVERED` it is `recordedAt`.
+    /// For `OBSERVATIONS_LEFT_OUT` it is the start of the slot.
     observed_at: Timestamp,
     kind: DaiFeedChangeKind,
     /// The devices of the change, as they are now: several only for
     /// `CONFLICT_OPENED`, which can also have one, and none for
-    /// `COVERAGE_LOW`, `COVERAGE_RECOVERED` and a `CHECK_MATCHED` whose `check`
-    /// is `PRIVILEGED_GROUP_ADDED`.
+    /// `OBSERVATIONS_LEFT_OUT`, `COVERAGE_LOW`, `COVERAGE_RECOVERED` and a
+    /// `CHECK_MATCHED` whose `check` is `PRIVILEGED_GROUP_ADDED`.
     devices: Vec<DaiDeviceRef>,
     /// For `ACCOUNT_FIRST_DEVICE` and `PRIVILEGED_ACCOUNT_FIRST_DEVICE`: the
     /// account, as it is now. For `CHECK_MATCHED` with `PRIVILEGED_GROUP_ADDED`:
@@ -269,6 +278,17 @@ struct DaiFeedChange {
     /// detection often arrives after the change. A client that notifies of new
     /// services should read the change again just before it does.
     covered_by_detection: Option<bool>,
+    /// For `OBSERVATIONS_LEFT_OUT`: the sensor that left observations out.
+    sensor: Option<String>,
+    /// For `OBSERVATIONS_LEFT_OUT`: the kind of observations left out.
+    observation_kind: Option<DaiObservationKind>,
+    /// For `OBSERVATIONS_LEFT_OUT`: the approximate number of observations left
+    /// out of this slot because of a limit over many devices or the whole slot,
+    /// as of when the change was recorded. An observation can be counted more
+    /// than once. A later send of the slot can lower the stored count without
+    /// updating this change; see `daiCollectionStatus.cutSlots` for the current
+    /// ranges and counts.
+    left_out: Option<StringNumber<u64>>,
 }
 
 impl DaiFeedChange {
@@ -302,11 +322,11 @@ impl DaiFeedChange {
             threshold: None,
             group_sid: None,
             covered_by_detection: None,
+            sensor: None,
+            observation_kind: None,
+            left_out: None,
         };
         match entry.change {
-            db::DaiFeedChange::ObservationsLeftOut { .. } => {
-                change(DaiFeedChangeKind::ObservationsLeftOut, Vec::new())
-            }
             db::DaiFeedChange::NewDevice { device } => {
                 change(DaiFeedChangeKind::NewDevice, vec![device])
             }
@@ -400,6 +420,18 @@ impl DaiFeedChange {
                 percent: Some(percent),
                 threshold: Some(threshold),
                 ..change(DaiFeedChangeKind::CoverageRecovered, Vec::new())
+            },
+            db::DaiFeedChange::ObservationsLeftOut {
+                sensor,
+                kind,
+                slot_start,
+                left_out,
+            } => Self {
+                sensor: Some(sensor),
+                observation_kind: Some(kind.into()),
+                observed_at: timestamp(slot_start),
+                left_out: Some(StringNumber(left_out)),
+                ..change(DaiFeedChangeKind::ObservationsLeftOut, Vec::new())
             },
             db::DaiFeedChange::AccountCheckMatched {
                 check,

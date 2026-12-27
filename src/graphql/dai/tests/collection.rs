@@ -57,6 +57,7 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
             sites {{ site receipts {{ kind time sensor }} quietSensors unsentPairs {{ sensor kind }} }}
             sensors {{ sensor site lastRecordTime cursors {{ kind cursor lagSecs }} }}
             catchupGaps {{ sensor kind start end }}
+            cutSlots {{ ranges {{ sensor kind start end leftOut leftOutOneDevice }} more }}
             skippedByCatchup {{ date count }}
             relaySiteUnknown {{ date count }}
             filteredAtReceipt {{ date count }}
@@ -117,6 +118,7 @@ async fn the_collection_status_reports_receipts_cursors_gaps_and_counts() {
         status["filteredAtReceipt"],
         json!([{ "date": today, "count": "1" }])
     );
+    assert_eq!(status["cutSlots"], json!({ "ranges": [], "more": false }));
     assert_eq!(status["relaySiteUnknown"], json!([]));
     assert_eq!(status["notApplied"], json!([]));
     assert_eq!(status["arpDeviceCapExceeded"], json!([]));
@@ -797,4 +799,71 @@ async fn collection_returns_cap_counts_including_repeated_refusals_for_one_name(
     let sdl = schema.schema.sdl();
     assert!(sdl.contains("account creation attempts"));
     assert!(sdl.contains("repeated refusals for the same name count each time"));
+}
+
+#[tokio::test]
+async fn cut_slots_keep_the_stores_ranges_order_counts_and_limit() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    let query = format!(
+        r#"{{ daiCollectionStatus(customerId: "{CUSTOMER}") {{
+        cutSlots {{ ranges {{ sensor kind start end leftOut leftOutOneDevice }} more }}
+    }} }}"#
+    );
+    {
+        let store = schema.store();
+        agent.cut_slot(&store, Kind::DhcpLease, (9_007_199_254_740_993, 2));
+        agent.cut_slot(&store, Kind::DhcpLease, (7, 0));
+        agent.cut_slot(&store, Kind::DhcpLease, (0, 11));
+        agent.cut_slot(&store, Kind::Kerberos, (13, 0));
+    }
+    let range = |kind, from, to, left_out: u64, one: u64| {
+        json!({
+            "sensor": agent.sensor, "kind": kind,
+            "start": rfc3339(agent.at(from)), "end": rfc3339(agent.at(to)),
+            "leftOut": left_out.to_string(), "leftOutOneDevice": one.to_string(),
+        })
+    };
+    assert_eq!(
+        data_at(&schema, &query, agent.at(20)).await,
+        json!({
+            "daiCollectionStatus": { "cutSlots": { "ranges": [
+                range("DHCP_LEASE", 10, 15, 0, 11),
+                range("DHCP_LEASE", 0, 10, 9_007_199_254_741_000, 2),
+                range("KERBEROS", 0, 5, 13, 0),
+            ], "more": false } }
+        })
+    );
+
+    // Alternating reasons keep the remaining slots as separate ranges.
+    let limit = review_database::DAI_CUT_SLOTS_MAX_ENTRIES;
+    {
+        let store = schema.store();
+        for n in 0..limit {
+            let counts = if n % 2 == 0 { (17, 0) } else { (0, 19) };
+            agent.cut_slot(&store, Kind::DhcpLease, counts);
+        }
+    }
+    let now = agent.at(i64::try_from(limit + 4).unwrap() * 5);
+    let status = schema.store().dai_collection_status(CUSTOMER, now).unwrap();
+    assert_eq!(status.cut_slots.len(), limit);
+    assert!(status.has_more_cut_slots);
+    let expected: Vec<_> = (0..limit)
+        .rev()
+        .map(|n| {
+            let start = i64::try_from(n + 3).unwrap() * 5;
+            let (left_out, one): (u64, u64) = if n % 2 == 0 { (17, 0) } else { (0, 19) };
+            json!({
+                "sensor": agent.sensor, "kind": "DHCP_LEASE",
+                "start": rfc3339(agent.at(start)), "end": rfc3339(agent.at(start + 5)),
+                "leftOut": left_out.to_string(), "leftOutOneDevice": one.to_string(),
+            })
+        })
+        .collect();
+    assert_eq!(
+        data_at(&schema, &query, now).await,
+        json!({
+            "daiCollectionStatus": { "cutSlots": { "ranges": expected, "more": true } }
+        })
+    );
 }

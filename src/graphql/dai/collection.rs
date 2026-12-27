@@ -4,7 +4,7 @@
 use async_graphql::{Context, Enum, Object, Result, SimpleObject, StringNumber, types::ID};
 use ipnet::IpNet;
 use review_database::{
-    DaiCatchupGap, DaiCollectionStatus, DaiCursorLag, DaiDailyCount, DaiIgnoredRange,
+    DaiCatchupGap, DaiCollectionStatus, DaiCursorLag, DaiCutSlots, DaiDailyCount, DaiIgnoredRange,
     DaiKindReceipt, DaiRangeCandidate, DaiSensorCollection, DaiSiteCollection,
 };
 
@@ -237,6 +237,20 @@ impl DaiCollection {
             .collect()
     }
 
+    /// The slots with observations left out in the last 30 days, joined into
+    /// ranges. Adjacent slots of the same sensor and kind are joined only when
+    /// all have `leftOut` above zero or all have it zero, so adjacent ranges can
+    /// remain separate. `leftOut` counts observations left out because of a
+    /// limit over many devices or the whole slot; `leftOutOneDevice` counts those
+    /// left out because one device had too many. The counts are approximate
+    /// because an observation can be counted more than once.
+    async fn cut_slots(&self) -> DaiCutSlotRanges<'_> {
+        DaiCutSlotRanges {
+            ranges: &self.inner.cut_slots,
+            more: self.inner.has_more_cut_slots,
+        }
+    }
+
     /// The slots skipped by the catch-up limit, per date.
     async fn skipped_by_catchup(&self) -> Result<Vec<DaiDateCount>> {
         daily(&self.inner.skipped_by_catchup)
@@ -285,6 +299,72 @@ impl DaiCollection {
     /// The number of candidate unregistered ranges.
     async fn candidate_ranges(&self) -> StringNumber<usize> {
         StringNumber(self.inner.candidate_ranges)
+    }
+}
+
+struct DaiCutSlotRanges<'a> {
+    ranges: &'a [DaiCutSlots],
+    more: bool,
+}
+
+/// Ranges of slots with observations left out because of limits.
+#[Object]
+impl DaiCutSlotRanges<'_> {
+    /// The ranges with the newest end first, then by sensor and kind.
+    async fn ranges(&self) -> Vec<DaiCutSlotRange<'_>> {
+        self.ranges
+            .iter()
+            .map(|inner| DaiCutSlotRange { inner })
+            .collect()
+    }
+
+    /// Whether there are more ranges than those returned.
+    async fn more(&self) -> bool {
+        self.more
+    }
+}
+
+struct DaiCutSlotRange<'a> {
+    inner: &'a DaiCutSlots,
+}
+
+/// Consecutive five-minute slots of a sensor and kind with observations left
+/// out, `[start, end)`. All slots have `leftOut` above zero or all have it zero.
+/// `leftOut` counts observations left out because of a limit over many devices
+/// or the whole slot; `leftOutOneDevice` counts those left out because one device
+/// had too many. The counts are approximate because an observation can be
+/// counted more than once.
+#[Object]
+impl DaiCutSlotRange<'_> {
+    async fn sensor(&self) -> &str {
+        &self.inner.sensor
+    }
+
+    async fn kind(&self) -> DaiObservationKind {
+        self.inner.kind.into()
+    }
+
+    /// The start of the first slot.
+    async fn start(&self) -> Timestamp {
+        timestamp(self.inner.start)
+    }
+
+    /// The end of the last slot, exclusive.
+    async fn end(&self) -> Timestamp {
+        timestamp(self.inner.end)
+    }
+
+    /// The approximate number of observations left out because of a limit over
+    /// many devices or the whole slot. An observation can be counted more than
+    /// once.
+    async fn left_out(&self) -> StringNumber<u64> {
+        StringNumber(self.inner.left_out)
+    }
+
+    /// The approximate number of observations left out because one device had
+    /// too many. An observation can be counted more than once.
+    async fn left_out_one_device(&self) -> StringNumber<u64> {
+        StringNumber(self.inner.left_out_one_device)
     }
 }
 

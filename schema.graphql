@@ -3274,6 +3274,16 @@ type DaiCollectionStatus {
 	"""
 	catchupGaps: [DaiCatchupGap!]!
 	"""
+	The slots with observations left out in the last 30 days, joined into
+	ranges. Adjacent slots of the same sensor and kind are joined only when
+	all have `leftOut` above zero or all have it zero, so adjacent ranges can
+	remain separate. `leftOut` counts observations left out because of a
+	limit over many devices or the whole slot; `leftOutOneDevice` counts those
+	left out because one device had too many. The counts are approximate
+	because an observation can be counted more than once.
+	"""
+	cutSlots: DaiCutSlotRanges!
+	"""
 	The slots skipped by the catch-up limit, per date.
 	"""
 	skippedByCatchup: [DaiDateCount!]!
@@ -3724,6 +3734,52 @@ input DaiCustomerSettingsInput {
 	values stay. A kind given twice is refused.
 	"""
 	hostObservationKinds: [DaiHostObservationKind!]
+}
+
+"""
+Consecutive five-minute slots of a sensor and kind with observations left
+out, `[start, end)`. All slots have `leftOut` above zero or all have it zero.
+`leftOut` counts observations left out because of a limit over many devices
+or the whole slot; `leftOutOneDevice` counts those left out because one device
+had too many. The counts are approximate because an observation can be
+counted more than once.
+"""
+type DaiCutSlotRange {
+	sensor: String!
+	kind: DaiObservationKind!
+	"""
+	The start of the first slot.
+	"""
+	start: DateTime!
+	"""
+	The end of the last slot, exclusive.
+	"""
+	end: DateTime!
+	"""
+	The approximate number of observations left out because of a limit over
+	many devices or the whole slot. An observation can be counted more than
+	once.
+	"""
+	leftOut: StringNumber!
+	"""
+	The approximate number of observations left out because one device had
+	too many. An observation can be counted more than once.
+	"""
+	leftOutOneDevice: StringNumber!
+}
+
+"""
+Ranges of slots with observations left out because of limits.
+"""
+type DaiCutSlotRanges {
+	"""
+	The ranges with the newest end first, then by sensor and kind.
+	"""
+	ranges: [DaiCutSlotRange!]!
+	"""
+	Whether there are more ranges than those returned.
+	"""
+	more: Boolean!
 }
 
 """
@@ -4952,7 +5008,9 @@ type DaiExplanation {
 	"""
 	bindings: [DaiDecidingBinding!]!
 	"""
-	The causes of an evidence gap; empty if there is none.
+	The causes of missing or incomplete evidence; empty if there are none.
+	`DaiObservationsLeftOut` can also be present for a device answer, whose
+	certainty is then low, or an ambiguous answer.
 	"""
 	gapCauses: [DaiGapCause!]!
 }
@@ -4975,14 +5033,15 @@ type DaiFeedChange {
 	The time of the observation, or of what an endpoint reported, that made
 	the change, which is old for a late one. For `CHECK_MATCHED`,
 	`COVERAGE_LOW` and `COVERAGE_RECOVERED` it is `recordedAt`.
+	For `OBSERVATIONS_LEFT_OUT` it is the start of the slot.
 	"""
 	observedAt: DateTime!
 	kind: DaiFeedChangeKind!
 	"""
 	The devices of the change, as they are now: several only for
 	`CONFLICT_OPENED`, which can also have one, and none for
-	`COVERAGE_LOW`, `COVERAGE_RECOVERED` and a `CHECK_MATCHED` whose `check`
-	is `PRIVILEGED_GROUP_ADDED`.
+	`OBSERVATIONS_LEFT_OUT`, `COVERAGE_LOW`, `COVERAGE_RECOVERED` and a
+	`CHECK_MATCHED` whose `check` is `PRIVILEGED_GROUP_ADDED`.
 	"""
 	devices: [DaiDeviceRef!]!
 	"""
@@ -5067,6 +5126,23 @@ type DaiFeedChange {
 	services should read the change again just before it does.
 	"""
 	coveredByDetection: Boolean
+	"""
+	For `OBSERVATIONS_LEFT_OUT`: the sensor that left observations out.
+	"""
+	sensor: String
+	"""
+	For `OBSERVATIONS_LEFT_OUT`: the kind of observations left out.
+	"""
+	observationKind: DaiObservationKind
+	"""
+	For `OBSERVATIONS_LEFT_OUT`: the approximate number of observations left
+	out of this slot because of a limit over many devices or the whole slot,
+	as of when the change was recorded. An observation can be counted more
+	than once. A later send of the slot can lower the stored count without
+	updating this change; see `daiCollectionStatus.cutSlots` for the current
+	ranges and counts.
+	"""
+	leftOut: StringNumber
 }
 
 """
@@ -5137,7 +5213,14 @@ enum DaiFeedChangeKind {
 	"""
 	COVERAGE_RECOVERED
 	"""
-	Observations were left out because of a collection limit.
+	Observations were left out of a slot because of a limit over many devices
+	or the whole slot. The count is approximate because an observation can be
+	counted more than once.
+	
+	At most one change is recorded per customer, sensor and kind in 24 hours,
+	however many slots have observations left out. Slots with observations
+	left out only because one device had too many produce no change. See
+	`daiCollectionStatus.cutSlots` for the ranges of affected slots.
 	"""
 	OBSERVATIONS_LEFT_OUT
 }
@@ -5245,9 +5328,10 @@ input DaiFixedIpInput {
 }
 
 """
-A cause of an evidence gap.
+A cause of missing or incomplete evidence in a resolve answer, including
+evidence gaps, device answers with low certainty and ambiguous answers.
 """
-union DaiGapCause = DaiAfterComparedTime | DaiSkippedByCatchup
+union DaiGapCause = DaiAfterComparedTime | DaiSkippedByCatchup | DaiObservationsLeftOut
 
 """
 An account or a group that is an administrator of a host.
@@ -6609,6 +6693,30 @@ type DaiObservationKindSetting {
 	When collection was enabled; null while off or without a stored time.
 	"""
 	enabledAt: DateTime
+}
+
+"""
+The time or window overlaps slots with observations left out because of a
+limit over many devices or the whole slot. The count is approximate because
+an observation can be counted more than once.
+"""
+type DaiObservationsLeftOut {
+	sensor: String!
+	kind: DaiObservationKind!
+	"""
+	The start of the first overlapping slot.
+	"""
+	start: DateTime!
+	"""
+	The end of the last overlapping slot, exclusive.
+	"""
+	end: DateTime!
+	"""
+	The approximate number of observations left out because of a limit over
+	many devices or the whole slot. An observation can be counted more than
+	once.
+	"""
+	leftOut: StringNumber!
 }
 
 """
@@ -7979,8 +8087,12 @@ enum DaiSubjectKind {
 	"""
 	AMBIGUOUS
 	"""
-	The evidence for the site does not reach the time yet, or the time
-	lies in a range skipped by the catch-up limit.
+	The evidence for the site does not reach the time yet, the time lies in
+	a range skipped by the catch-up limit, or the requested time or window
+	overlaps a slot with observations left out because of a limit over many
+	devices or the whole slot. A cut slot alone changes only an answer that
+	would otherwise be `IP_SUBJECT`; device and ambiguous answers keep their
+	kind.
 	"""
 	EVIDENCE_GAP
 }
@@ -17549,7 +17661,8 @@ type Query {
 	"""
 	Returns a page of the customer's change feed: what changed on its
 	devices, which devices its accounts were first used on, the conflicts
-	and check matches that arose, and the coverage alerts of its sites.
+	and check matches that arose, the coverage alerts of its sites, and slots
+	with observations left out.
 	
 	To read on, pass `nextSeq` as `fromSeq` until it is null. One call
 	examines at most 10,000 stored changes, so `changes` may hold fewer
