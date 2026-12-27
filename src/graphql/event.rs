@@ -449,11 +449,12 @@ struct EventListFilterInput {
     /// `password` of `FtpBody`; `argument` of `LdapBody`; `commandLine` and
     /// `parentCommandLine` of `ProcessCreateBody`; `details` of
     /// `RegistryValueSetBody`; `contents` of `FileCreateStreamHashBody`;
-    /// `contentName` and `contentText` of `AmsiBody`; `userDataXml` of
-    /// `WindowsEventLogBody` and the `value` of each of its `eventData`; and
-    /// the `value` of each log field, as in `JournaldBody`, `AuditdBody` and
-    /// the `properties` of `EtwBody` and the `fields` of `MacosEventBody`;
-    /// `commandLine`, `args` and `parentCommandLine` of `MacosProcessExecBody`.
+    /// `contentName` and `contentText` of `AmsiBody`;
+    /// `commandLine`, `args` and `parentCommandLine` of `MacosProcessExecBody`;
+    /// `userDataXml` of `WindowsEventLogBody` and the `value` of each of its
+    /// `eventData`; and the `value` of each log field, as in `JournaldBody`,
+    /// `AuditdBody` and the `properties` of `EtwBody` and the `fields` of
+    /// `MacosEventBody`.
     ///
     /// A client that hides some values from its users must not offer them this
     /// condition, since the result shows whether a value is present.

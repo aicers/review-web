@@ -1026,11 +1026,11 @@ impl DaiResolveExplanation<'_> {
     }
 
     /// The causes of an evidence gap; empty if there is none.
-    async fn gap_causes(&self) -> Result<Vec<DaiEvidenceGapCause>> {
+    async fn gap_causes(&self) -> Vec<DaiEvidenceGapCause> {
         self.inner
             .gap_causes
             .iter()
-            .map(TryInto::try_into)
+            .filter_map(DaiEvidenceGapCause::from_cause)
             .collect()
     }
 }
@@ -1123,16 +1123,12 @@ enum DaiEvidenceGapCause {
     SkippedByCatchup(DaiSkippedByCatchup),
 }
 
-impl TryFrom<&DaiGapCause> for DaiEvidenceGapCause {
-    type Error = async_graphql::Error;
-
-    fn try_from(cause: &DaiGapCause) -> Result<Self> {
-        Ok(match cause {
-            DaiGapCause::ObservationsLeftOut { .. } => {
-                return Err(async_graphql::Error::new(
-                    "observation limit gap causes are not supported",
-                ));
-            }
+impl DaiEvidenceGapCause {
+    fn from_cause(cause: &DaiGapCause) -> Option<Self> {
+        Some(match cause {
+            // Omit this cause until its GraphQL payload is exposed, so existing
+            // queries keep the other causes and the rest of the explanation.
+            DaiGapCause::ObservationsLeftOut { .. } => return None,
             DaiGapCause::AfterComparedTime {
                 sensor,
                 value,
@@ -1251,24 +1247,6 @@ mod tests {
     use review_protocol::types::DaiObservationKind as Kind;
 
     use super::*;
-
-    #[test]
-    fn observation_limit_gaps_are_refused_until_their_payload_is_exposed() {
-        let cause = DaiGapCause::ObservationsLeftOut {
-            sensor: "sensor1".to_string(),
-            kind: Kind::DnsName,
-            start: 0,
-            end: 1,
-            left_out: u64::MAX,
-        };
-        let Err(error) = DaiEvidenceGapCause::try_from(&cause) else {
-            panic!("observation limit gaps have no GraphQL payload yet");
-        };
-        assert_eq!(
-            error.message,
-            "observation limit gap causes are not supported"
-        );
-    }
 
     #[test]
     fn each_observation_kind_names_its_own_evidence_source() {
