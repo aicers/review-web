@@ -365,10 +365,10 @@ pub(super) fn hog_agent_lookup_keys(
     let agent_lookup_keys = match super::node::read_agent_lookup_keys_by_customer_id(store) {
         Ok(mut by_customer) => by_customer.remove(&customer_id)?,
         Err(e) => {
-            error_with_caller!(
-                ctx,
+            let message = format!(
                 "Failed to find the agents of customer {customer_id} to send its {what} to: {e:#}"
             );
+            error_with_caller!(ctx, "{message}");
             return None;
         }
     };

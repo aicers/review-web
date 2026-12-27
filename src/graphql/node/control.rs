@@ -1156,10 +1156,10 @@ fn store_applied_node(
         let mut sensor_names = customer_access::event_sensor_names(&stored);
         sensor_names.extend(customer_access::event_sensor_names(&updated));
         time_series_generation::generators_of_node(&store, i, &sensor_names).unwrap_or_else(|e| {
-            error_with_caller!(
-                ctx,
+            let message = format!(
                 "Failed to find the Time Series Generators of node {i} to tell of its customer or hostname change: {e:#}"
             );
+            error_with_caller!(ctx, "{message}");
             Vec::new()
         })
     };
@@ -1246,10 +1246,10 @@ async fn send_customer_change_if_needed(ctx: &Context<'_>, i: u32, node: &NodeIn
             return;
         };
         if let Err(e) = send_customer_change(ctx, i, customer_id, agent_lookup_keys).await {
-            error_with_caller!(
-                ctx,
-                "Failed to broadcast customer change for customer ID {customer_id} on node {i}. The failure did not affect the node application operation. Error: {e:#}",
+            let message = format!(
+                "Failed to broadcast customer change for customer ID {customer_id} on node {i}. The failure did not affect the node application operation. Error: {e:#}"
             );
+            error_with_caller!(ctx, "{message}");
         }
     }
 }
