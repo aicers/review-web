@@ -825,7 +825,12 @@ async fn account_history_returns_fifty_newest_rows_and_open_nas_sessions() {
         let rows = got["daiAccount"][field].as_array().unwrap();
         assert_eq!(rows.len(), 50, "{field}: {got}");
         for pair in rows.windows(2) {
-            assert!(pair[0]["start"].as_str().unwrap() >= pair[1]["start"].as_str().unwrap());
+            let first = &pair[0]["start"];
+            let second = &pair[1]["start"];
+            assert!(
+                super::timestamp(first) >= super::timestamp(second),
+                "{field} is not newest first: first={first}, second={second}"
+            );
         }
         assert_eq!(rows[0]["end"], Value::Null);
     }

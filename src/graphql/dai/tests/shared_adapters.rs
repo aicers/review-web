@@ -55,7 +55,7 @@ fn docked(detail: &Value) -> Vec<(Value, Value)> {
         .filter(|binding| binding["ip"] == DOCKED)
         .map(|binding| (binding["start"].clone(), binding["sharedAdapter"].clone()))
         .collect();
-    bindings.sort_unstable_by_key(|(start, _)| start.to_string());
+    bindings.sort_unstable_by_key(|(start, _)| super::timestamp(start));
     bindings
 }
 

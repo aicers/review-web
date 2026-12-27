@@ -454,7 +454,13 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| v["timestamp"].as_str().unwrap().to_string())
+            .map(|v| {
+                v["timestamp"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<jiff::Timestamp>()
+                    .unwrap()
+            })
             .collect::<Vec<_>>();
 
         assert!(

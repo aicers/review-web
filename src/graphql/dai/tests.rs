@@ -94,6 +94,23 @@ pub(super) fn rfc3339(nanos: i64) -> String {
         .to_string()
 }
 
+/// Returns the timestamp in a JSON string.
+pub(super) fn timestamp(value: &Value) -> jiff::Timestamp {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+#[test]
+fn timestamp_order_ignores_fractional_precision() {
+    let before = serde_json::json!("2026-12-27T05:00:00.1Z");
+    let after = serde_json::json!("2026-12-27T05:00:00.100000001Z");
+    // Trimming trailing zeros reverses the lexical order of these instants.
+    assert!(after.as_str().unwrap() < before.as_str().unwrap());
+    assert!(
+        timestamp(&after) > timestamp(&before),
+        "{after} <= {before}"
+    );
+}
+
 /// Returns the MAC `n`, a locally administered unicast address, as bytes.
 pub(super) fn mac(n: u8) -> Vec<u8> {
     vec![0x02, 0, 0, 0, 0, n]
