@@ -786,6 +786,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_post_scan_read_retains_its_cause_until_the_answer_boundary() {
+        use crate::graphql::logging_test_support::CapturedEvents;
+        use crate::graphql::store_failure::STORE_FAILURE;
+
+        const KEY: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        if CapturedEvents::run_isolated(
+            module_path!(),
+            "a_failed_post_scan_read_retains_its_cause_until_the_answer_boundary",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let candidate = attempt(KEY, OperationAction::Install, HOST, "hog", Some(1));
+        {
+            let store = Store::new(dir.path(), backup.path(), None).unwrap();
+            seed(&store, &candidate);
+        }
+        {
+            let path = dir.path().join("states.db");
+            let options = rocksdb::Options::default();
+            let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+            let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+                &options, &path, families,
+            )
+            .unwrap();
+            db.put_cf(
+                db.cf_handle("operation attempts").unwrap(),
+                candidate.idempotency_key.as_bytes(),
+                [0xff],
+            )
+            .unwrap();
+        }
+        let store = Store::new(dir.path(), backup.path(), None).unwrap();
+        let cause = store.operation_attempt_map().get(KEY).unwrap_err();
+        let (events, _guard) = CapturedEvents::start();
+        let error =
+            super::read_operator_installs(&store, vec![candidate.clone()], |_| true).unwrap_err();
+        assert_eq!(error.to_string(), cause.to_string());
+        assert_eq!(format!("{error:#}"), format!("{cause:#}"));
+        assert_eq!(events.errors(), Vec::<String>::new());
+        let answer = super::operator_installs(&store, vec![candidate], |_| true).unwrap_err();
+        assert_eq!(answer.message, STORE_FAILURE);
+        assert_eq!(
+            events.errors(),
+            [format!(
+                "cannot read the operator install attempts: {cause:#}"
+            )]
+        );
+    }
+
     fn insert_node(
         store: &Store,
         name: &str,
