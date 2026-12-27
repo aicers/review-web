@@ -4,6 +4,7 @@ use review_database::{self as database, Referrer, Store, TrainingError};
 use super::customer_access::{is_member, users_customers};
 use super::engine_config::lock_engine_config;
 use super::refusal::{RefusalCode, refusal};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::graphql::{Role, RoleGuard};
 
@@ -22,7 +23,11 @@ impl IndicatorQuery {
     async fn indicator(&self, ctx: &Context<'_>, name: String) -> Result<Option<ModelIndicator>> {
         let users_customers = users_customers(ctx)?;
         let store = crate::graphql::get_store(ctx)?;
-        let Some(indicator) = store.model_indicator_map().get(&name)? else {
+        let Some(indicator) = store
+            .model_indicator_map()
+            .get(&name)
+            .map_store_failure("cannot read indicator")?
+        else {
             return Ok(None);
         };
         if is_visible(&store, users_customers.as_deref(), &indicator)? {
@@ -49,7 +54,7 @@ impl IndicatorQuery {
         let map = store.model_indicator_map();
         let mut indicators = Vec::new();
         for res in map.iter(database::event::Direction::Forward, None) {
-            let indicator = res?;
+            let indicator = res.map_store_failure("cannot read indicator")?;
             if is_visible(&store, users_customers.as_deref(), &indicator)? {
                 indicators.push(indicator.into());
             }
@@ -66,10 +71,16 @@ fn is_visible(
     users_customers: Option<&[u32]>,
     indicator: &database::ModelIndicator,
 ) -> Result<bool> {
-    Ok(match store.model_map().get_by_id(indicator.model_id)? {
-        Some(model) => is_member(users_customers, model.customer_id),
-        None => users_customers.is_none(),
-    })
+    Ok(
+        match store
+            .model_map()
+            .get_by_id(indicator.model_id)
+            .map_store_failure("cannot read model")?
+        {
+            Some(model) => is_member(users_customers, model.customer_id),
+            None => users_customers.is_none(),
+        },
+    )
 }
 
 #[derive(Default)]
@@ -94,12 +105,23 @@ impl IndicatorMutation {
         let indicator = database::ModelIndicator::new(&name, &dbfile)?;
         let _lock = lock_engine_config(ctx).await?;
         let store = super::get_store(ctx)?;
-        let result = if store.model_indicator_map().get(&name)?.is_some() {
-            store.update_model_indicator(indicator)
+        let (result, operation) = if store
+            .model_indicator_map()
+            .get(&name)
+            .map_store_failure("cannot read indicator")?
+            .is_some()
+        {
+            (
+                store.update_model_indicator(indicator),
+                "cannot update an indicator",
+            )
         } else {
-            store.insert_model_indicator(indicator)
+            (
+                store.insert_model_indicator(indicator),
+                "cannot insert an indicator",
+            )
         };
-        result.map_err(indicator_refusal)?;
+        result.map_err(|error| indicator_refusal(error, operation))?;
         Ok(name)
     }
 
@@ -118,7 +140,7 @@ impl IndicatorMutation {
         let store = super::get_store(ctx)?;
         store
             .remove_model_indicators(&names)
-            .map_err(indicator_refusal)?;
+            .map_err(|error| indicator_refusal(error, "cannot remove the indicators"))?;
         Ok(names)
     }
 
@@ -140,20 +162,22 @@ impl IndicatorMutation {
         let store = super::get_store(ctx)?;
         store
             .update_model_indicator(indicator)
-            .map_err(indicator_refusal)?;
+            .map_err(|error| indicator_refusal(error, "cannot update an indicator"))?;
         Ok(name)
     }
 }
 
 /// Maps the refusals of review-database's guarded indicator writes to their
-/// refusal codes, passing every other error through.
+/// refusal codes, logging and sanitizing every other store error.
 ///
 /// `INDICATOR_IN_USE` names what holds the indicator: a detector with
 /// `detectorId` (an integer), `nodeId` and `agentKey`, or a training
 /// definition with `definition`.
-fn indicator_refusal(error: anyhow::Error) -> async_graphql::Error {
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
+fn indicator_refusal(error: anyhow::Error, operation: &'static str) -> async_graphql::Error {
     let Some(training_error) = error.downcast_ref::<TrainingError>() else {
-        return error.into();
+        return crate::graphql::store_failure::store_failure(operation, &error);
     };
     let message = training_error.to_string();
     match training_error {
@@ -185,7 +209,7 @@ fn indicator_refusal(error: anyhow::Error) -> async_graphql::Error {
         TrainingError::IndicatorNotFound { indicator } => {
             refusal(RefusalCode::NotFound, message, "name", indicator.as_str())
         }
-        _ => error.into(),
+        _ => crate::graphql::store_failure::store_failure(operation, &error),
     }
 }
 

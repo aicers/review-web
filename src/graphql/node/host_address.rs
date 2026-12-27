@@ -220,7 +220,10 @@ pub(super) async fn update(
                 {
                     refusal(HostAddressRefusal::Conflict, error.to_string())
                 } else {
-                    Error::new(error.to_string())
+                    crate::graphql::store_failure::store_failure(
+                        "cannot update host address",
+                        &error,
+                    )
                 }
             })?;
     }

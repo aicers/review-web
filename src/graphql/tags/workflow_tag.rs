@@ -1,6 +1,7 @@
 use async_graphql::{Context, ID, Object, Result};
 
 use super::Tag;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(in crate::graphql) struct WorkflowTagQuery;
@@ -10,7 +11,9 @@ impl WorkflowTagQuery {
     /// A list of workflow tags.
     async fn workflow_tag_list(&self, ctx: &Context<'_>) -> Result<Vec<Tag>> {
         let store = crate::graphql::get_store(ctx)?;
-        let set = store.workflow_tag_set()?;
+        let set = store
+            .workflow_tag_set()
+            .map_store_failure("cannot read workflow tag")?;
         Ok(set
             .tags()
             .map(|tag| Tag {
@@ -29,8 +32,12 @@ impl WorkflowTagMutation {
     /// Inserts a new workflow tag, returning the ID of the new tag.
     async fn insert_workflow_tag(&self, ctx: &Context<'_>, name: String) -> Result<ID> {
         let store = crate::graphql::get_store(ctx)?;
-        let mut set = store.workflow_tag_set()?;
-        let id = set.insert(&name)?;
+        let mut set = store
+            .workflow_tag_set()
+            .map_store_failure("cannot read workflow tag")?;
+        let id = set
+            .insert(&name)
+            .map_store_write("cannot insert a workflow tag", EntryKind::WorkflowTag)?;
         Ok(ID(id.to_string()))
     }
 
@@ -40,8 +47,12 @@ impl WorkflowTagMutation {
         let store = crate::graphql::get_store(ctx)?;
         // TODO: Delete the tag from workflows when assigning tags to a workflow
         // is implemented.
-        let mut set = store.workflow_tag_set()?;
-        let name = set.remove_workflow_tag(id.0.parse()?)?;
+        let mut set = store
+            .workflow_tag_set()
+            .map_store_failure("cannot read workflow tag")?;
+        let name = set
+            .remove_workflow_tag(id.0.parse()?)
+            .map_store_write("cannot remove a workflow tag", EntryKind::WorkflowTag)?;
         Ok(Some(name))
     }
 
@@ -57,7 +68,27 @@ impl WorkflowTagMutation {
         new: String,
     ) -> Result<bool> {
         let store = crate::graphql::get_store(ctx)?;
-        let mut set = store.workflow_tag_set()?;
-        Ok(set.update(id.0.parse()?, &old, &new)?)
+        let mut set = store
+            .workflow_tag_set()
+            .map_store_failure("cannot read workflow tag")?;
+        set.update(id.0.parse()?, &old, &new)
+            .map_store_write("cannot update a workflow tag", EntryKind::WorkflowTag)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn a_missing_workflow_tag_returns_not_found() {
+        let schema = crate::graphql::TestSchema::new().await;
+        let response = schema
+            .execute_as_system_admin(r#"mutation { removeWorkflowTag(id: "999") }"#)
+            .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(
+            response.errors[0].extensions.as_ref().unwrap().get("code"),
+            Some(&async_graphql::Value::from("NOT_FOUND"))
+        );
+        assert_eq!(response.errors[0].message, "there is no such workflow tag");
     }
 }

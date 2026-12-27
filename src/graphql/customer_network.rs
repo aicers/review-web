@@ -21,6 +21,7 @@ use super::customer_access::check_customer_membership;
 use super::node::{SEMI_SUPERVISED_AGENT, agent_lookup_key_service_token};
 use super::time_series_generation::{generators_of_customer, notify_generators};
 use super::{Role, RoleGuard, agent_lookup_keys_by_customer_id};
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller};
 
@@ -47,7 +48,8 @@ impl CustomerNetworkQuery {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .customer_networks_map()
-            .get(customer_id)?
+            .get(customer_id)
+            .map_store_failure("cannot read customer network")?
             .map(|inner| OwnedNetworkSet { customer_id, inner }))
     }
 }
@@ -95,10 +97,13 @@ impl CustomerNetworkMutation {
                 .write()
                 .await;
             let store = crate::graphql::get_store(ctx)?;
-            let outcome =
-                store
-                    .customer_networks_map()
-                    .replace(customer_id, revision, set.networks)?;
+            let outcome = store
+                .customer_networks_map()
+                .replace(customer_id, revision, set.networks)
+                .map_store_write(
+                    "cannot replace the customer networks",
+                    EntryKind::CustomerNetwork,
+                )?;
             let previous = match outcome {
                 ReplaceOutcome::Written { previous } => previous,
                 ReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -144,7 +149,14 @@ impl CustomerNetworkMutation {
                 .write()
                 .await;
             let store = crate::graphql::get_store(ctx)?;
-            if !store.customer_networks_map().remove(customer_id)? {
+            if !store
+                .customer_networks_map()
+                .remove(customer_id)
+                .map_store_write(
+                    "cannot remove the customer networks",
+                    EntryKind::CustomerNetwork,
+                )?
+            {
                 return Ok(false);
             }
             info_with_caller!(ctx, "Networks of customer {customer_id} have been removed");

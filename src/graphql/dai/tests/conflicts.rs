@@ -271,7 +271,12 @@ async fn any_state_can_be_set_from_any_and_the_same_one_changes_nothing() {
             }
             assert_eq!(after[0]["state"], json!(to));
             assert_ne!(after[0]["version"], before[0]["version"]);
-            assert!(text(&after[0]["stateTime"]) >= text(&before[0]["stateTime"]));
+            let before_time = &before[0]["stateTime"];
+            let after_time = &after[0]["stateTime"];
+            assert!(
+                super::timestamp(after_time) >= super::timestamp(before_time),
+                "stateTime went backwards: after={after_time}, before={before_time}"
+            );
             let mut unchanged = after.clone();
             for field in ["state", "version", "stateTime"] {
                 unchanged[0][field] = before[0][field].clone();

@@ -1,4 +1,13 @@
-use super::{customer_numbers::CustomerNumbers, *};
+use super::{
+    Arc, CUSTOMER_DATA_ALREADY_DELETED, Context, CustomerDataAlreadyDeletedError,
+    CustomerDataDeletionRequestStatus, CustomerDataDeletionTaskManager, DATA_STORE_IN_USE,
+    DataStoreInUseError, DeletionResult, DeletionServiceResult, ENDPOINTS_ACTIVE,
+    EndpointsActiveError, ErrorExtensions, GiveUp, GiveUpError, GraphqlResult, ID, MtlsIdentity,
+    Object, Role, RoleGuard, RwLock, SIRO_OR_FLARED_ON_CUSTOMER_NODES, SharedAgentManager,
+    SharedEndpointManager, SharedPackageDeployer, SiroOrFlaredOnCustomerNodesError, Store,
+    customer_numbers::CustomerNumbers, read_store, request_deletion, store_failure,
+};
+use crate::graphql::store_failure::StoreResultExt;
 
 #[derive(Default)]
 pub(crate) struct CustomerDataDeletionQuery;
@@ -21,7 +30,7 @@ impl CustomerDataDeletionQuery {
         let job = store
             .customer_data_deletion_map()
             .get(customer_id)
-            .with_context(|| format!("retrieving customer data deletion job {customer_id}"))?;
+            .map_store_failure("cannot read customer data deletion job")?;
         job.map(|job| {
             Ok(DeletionResult {
                 customer_id: job.customer_id.into(),

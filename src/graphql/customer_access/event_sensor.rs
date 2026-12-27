@@ -11,6 +11,8 @@ use std::collections::HashSet;
 use async_graphql::Result;
 use review_database::{AgentKind, Node, Store, event::Direction};
 
+use crate::graphql::store_failure::StoreResultExt;
+
 /// Returns the sensor names events emitted by the sensor agents of `node`
 /// carry.
 ///
@@ -75,8 +77,7 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
     let map = store.node_map();
     let mut names = HashSet::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry
-            .map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))?;
+        let node = entry.map_store_failure("cannot read a node")?;
         if node
             .profile
             .as_ref()
@@ -96,9 +97,9 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
 /// Returns an error if a database iteration error occurs.
 pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
     let map = store.node_map();
-    let nodes = map.iter(Direction::Forward, None).map(|entry| {
-        entry.map_err(|e| async_graphql::Error::new(format!("failed to iterate nodes: {e}")))
-    });
+    let nodes = map
+        .iter(Direction::Forward, None)
+        .map(|entry| entry.map_store_failure("cannot read a node"));
     sensor_names_of_customer(nodes, customer_id)
 }
 

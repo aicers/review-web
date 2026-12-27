@@ -12,6 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(super) struct QualifierQuery;
@@ -57,7 +58,10 @@ impl QualifierMutation {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.qualifier_map();
-        Ok(ID(map.insert(&description)?.to_string()))
+        Ok(ID(map
+            .insert(&description)
+            .map_store_write("cannot insert a qualifier", EntryKind::Qualifier)?
+            .to_string()))
     }
 
     /// Updates the given qualifier's description.
@@ -70,10 +74,14 @@ impl QualifierMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.qualifier_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id)? else {
+        let Some(old) = map
+            .get_by_id(id)
+            .map_store_failure("cannot read qualifier")?
+        else {
             return Err("no such qualifier".into());
         };
-        map.update(id, &old.description, &description)?;
+        map.update(id, &old.description, &description)
+            .map_store_write("cannot update a qualifier", EntryKind::Qualifier)?;
         Ok(ID(id.to_string()))
     }
 }
@@ -110,7 +118,10 @@ impl QualifierTotalCount {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.qualifier_map();
-        Ok(StringNumber(map.count()?))
+        Ok(StringNumber(
+            map.count()
+                .map_store_failure("cannot count the qualifiers")?,
+        ))
     }
 }
 
@@ -123,5 +134,13 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Qualifier, QualifierTotalCount, EmptyFields>> {
     let store = super::get_store(ctx)?;
     let table = store.qualifier_map();
-    super::load_edges(&table, after, before, first, last, QualifierTotalCount)
+    super::load_edges(
+        &table,
+        "cannot read the qualifiers",
+        after,
+        before,
+        first,
+        last,
+        QualifierTotalCount,
+    )
 }

@@ -28,6 +28,7 @@ use super::{
     },
     installed_guard,
 };
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::{graphql::query_with_constraints, info_with_caller};
 
 #[Object]
@@ -377,7 +378,7 @@ impl NodeMutation {
             let mut nodes = Vec::with_capacity(ids.len());
             for id in ids {
                 // Check customer scoping before removing
-                let Some(entry) = map.get_by_id(id)? else {
+                let Some(entry) = map.get_by_id(id).map_store_failure("cannot read a node")? else {
                     return Err("no such node".into());
                 };
                 if !customer_access::can_access_node(users_customers.as_deref(), &entry.0) {
@@ -404,7 +405,9 @@ impl NodeMutation {
             let removed = nodes
                 .iter()
                 .map(|(node, _, _)| {
-                    let (key, _invalid_agents, _invalid_external_services) = map.remove(node.id)?;
+                    let (key, _invalid_agents, _invalid_external_services) = map
+                        .remove(node.id)
+                        .map_store_write("cannot remove a node", EntryKind::Node)?;
                     sensor_hosts.extend(traffic_filter::delete_rules_of_changed_node(
                         ctx,
                         &traffic_filters,
@@ -530,7 +533,10 @@ impl NodeMutation {
         let system_admin = customer_access::is_system_admin(ctx);
         let store = crate::graphql::get_store(ctx)?;
         let mut map = store.node_map();
-        let (stored, _, _) = map.get_by_id(i)?.ok_or("no such node")?;
+        let (stored, _, _) = map
+            .get_by_id(i)
+            .map_store_failure("cannot read a node")?
+            .ok_or("no such node")?;
         merge_installation_state(&stored, &mut old);
         merge_installation_state(&stored, &mut new);
         installed_guard::check_update(i, &stored.name, &old, &new)?;
@@ -644,7 +650,7 @@ async fn load(
 
     let nodes = nodes
         .into_iter()
-        .map(|res| res.map_err(|e| format!("{e}").into()))
+        .map(|res| res.map_store_failure("cannot read node row"))
         .collect::<Result<Vec<_>>>()?;
 
     let mut connection = Connection::with_additional_fields(has_previous, has_next, NodeTotalCount);
@@ -667,7 +673,7 @@ pub fn agent_lookup_keys_by_customer_id(db: &Store) -> Result<HashMap<u32, Vec<S
     let mut customer_id_hash = HashMap::new();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|_| "invalid value in database")?;
+        let node = entry.map_store_failure("cannot read node row")?;
 
         if let Some(node_profile) = &node.profile {
             let agent_lookup_keys = node

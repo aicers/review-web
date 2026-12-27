@@ -69,5 +69,149 @@ pub(crate) mod test_support {
     }
 }
 
+/// The caller-selected shared entry whose write may be refused.
+#[derive(Clone, Copy)]
+pub(crate) enum EntryKind {
+    BackupConfiguration,
+    CsvColumnExtra,
+    Category,
+    Cluster,
+    CustomerNetwork,
+    LabelDb,
+    Network,
+    NetworkList,
+    Node,
+    Outlier,
+    Qualifier,
+    Status,
+    Template,
+    TrafficFilter,
+    TrustedDomain,
+    TrustedUserAgent,
+    WorkflowTag,
+}
+
+impl EntryKind {
+    fn taken_message(self) -> String {
+        match self {
+            Self::TrafficFilter => {
+                "the network equals or overlaps that of a rule of the host; choose another network"
+                    .to_owned()
+            }
+            Self::CsvColumnExtra => {
+                "the model already has CSV column extras; update them instead".to_owned()
+            }
+            _ => format!("the {self} name is used already; choose another one"),
+        }
+    }
+}
+
+impl Display for EntryKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::BackupConfiguration => "backup configuration",
+            Self::CsvColumnExtra => "CSV column extra",
+            Self::Category => "category",
+            Self::Cluster => "cluster",
+            Self::CustomerNetwork => "customer network",
+            Self::LabelDb => "label db",
+            Self::Network => "network",
+            Self::NetworkList => "network list",
+            Self::Node => "node",
+            Self::Outlier => "outlier",
+            Self::Qualifier => "qualifier",
+            Self::Status => "status",
+            Self::Template => "template",
+            Self::TrafficFilter => "traffic filter",
+            Self::TrustedDomain => "trusted domain",
+            Self::TrustedUserAgent => "trusted user agent",
+            Self::WorkflowTag => "workflow tag",
+        })
+    }
+}
+
+/// Maps a shared-table write whose entry the caller selected. Only typed
+/// refusals use repository-owned sentences; all other errors are failures.
+#[must_use]
+pub(crate) fn store_write(
+    operation: impl Display,
+    kind: EntryKind,
+    error: &anyhow::Error,
+) -> async_graphql::Error {
+    use async_graphql::ErrorExtensions;
+    use review_database::{EntryError, HostnameInUse};
+
+    use super::refusal::RefusalCode;
+
+    let (code, message) = if let Some(hostname) = error.downcast_ref::<HostnameInUse>() {
+        (
+            RefusalCode::HostnameTaken,
+            format!(
+                "another node has hostname {:?}; choose another one",
+                hostname.hostname
+            ),
+        )
+    } else if let Some(refused) = error.downcast_ref::<EntryError>() {
+        match refused {
+            EntryError::Taken => (RefusalCode::NameTaken, kind.taken_message()),
+            EntryError::Empty => (
+                RefusalCode::NameInvalid,
+                format!("the {kind} name must not be empty"),
+            ),
+            EntryError::Changed => (
+                RefusalCode::EntryChanged,
+                format!("somebody changed the {kind} in the meantime; read it again"),
+            ),
+            EntryError::NotFound => (RefusalCode::NotFound, format!("there is no such {kind}")),
+        }
+    } else {
+        return store_failure(operation, error);
+    };
+    async_graphql::Error::new(message).extend_with(|_, extensions| {
+        extensions.set("code", code.as_str());
+    })
+}
+
+/// Logs a failure at a mixed input/store helper's database boundary.
+/// The helper keeps its input errors while a store error carries only the fixed text.
+pub(crate) fn store_failure_as_anyhow(operation: &str, error: &anyhow::Error) -> anyhow::Error {
+    anyhow::Error::msg(store_failure(operation, error).message)
+}
+
+/// Store results mapped at the resolver or mixed-helper boundary.
+pub(crate) trait StoreResultExt<T> {
+    /// Returns a fixed answer and logs the cause if the store failed.
+    ///
+    /// # Errors
+    /// Returns the fixed GraphQL error on any store error, including bookkeeping refusals.
+    fn map_store_failure(self, operation: &str) -> async_graphql::Result<T>;
+
+    /// Maps caller-selected writes to typed refusals or a logged failure.
+    ///
+    /// # Errors
+    /// Returns a coded refusal for a typed entry error, or the fixed error otherwise.
+    fn map_store_write(self, operation: &str, kind: EntryKind) -> async_graphql::Result<T>;
+
+    /// Keeps a mixed helper's result type while sanitizing store failures.
+    ///
+    /// # Errors
+    /// Returns an anyhow error holding only the fixed text on a store error.
+    fn map_store_failure_as_anyhow(self, operation: &str) -> anyhow::Result<T>;
+}
+
+impl<T> StoreResultExt<T> for anyhow::Result<T> {
+    fn map_store_failure(self, operation: &str) -> async_graphql::Result<T> {
+        self.map_err(|error| store_failure(operation, &error))
+    }
+
+    fn map_store_write(self, operation: &str, kind: EntryKind) -> async_graphql::Result<T> {
+        self.map_err(|error| store_write(operation, kind, &error))
+    }
+
+    fn map_store_failure_as_anyhow(self, operation: &str) -> anyhow::Result<T> {
+        self.map_err(|error| store_failure_as_anyhow(operation, &error))
+    }
+}
+
 #[cfg(test)]
 mod tests;

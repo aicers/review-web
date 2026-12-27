@@ -19,6 +19,7 @@ use super::{
     install_state::{self, Lifecycle},
     operation_attempt::{self, OperationAttempt},
 };
+use crate::graphql::store_failure::StoreResultExt;
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -47,7 +48,7 @@ impl CoreComponentQuery {
             .map(|entry| {
                 entry
                     .map(|row| CoreComponent::from(&row))
-                    .map_err(Into::into)
+                    .map_store_failure("cannot read core component")
             })
             .collect()
     }

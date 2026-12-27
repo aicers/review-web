@@ -12346,6 +12346,10 @@ type MultiHostPortScanDetail {
 
 """
 A set of mutations defined in the schema.
+
+Caller-selected shared entries can be refused with `NAME_TAKEN`,
+`NAME_INVALID`, `ENTRY_CHANGED` or `NOT_FOUND` in `extensions.code`.
+Node hostname conflicts return `HOSTNAME_TAKEN`.
 """
 type Mutation {
 	"""

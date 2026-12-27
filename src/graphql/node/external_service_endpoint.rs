@@ -7,6 +7,7 @@ use super::{
     super::{SharedAgentManager, get_store},
     ExternalServiceKind,
 };
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The endpoint at which one Siro or `flared` instance is reached.
 #[derive(Debug, PartialEq, SimpleObject)]
@@ -56,7 +57,7 @@ fn listed_rows(
     let map = store.node_map();
     let mut rows = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|_| "invalid value in database")?;
+        let node = entry.map_store_failure("cannot read node row")?;
         let Some(profile) = node.profile.as_ref() else {
             continue;
         };

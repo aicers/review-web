@@ -2178,7 +2178,10 @@ fn store_refusals_map_to_their_codes() {
         None,
     );
     assert!(refusal.extensions.is_none());
-    assert_eq!(refusal.message, "disk failure");
+    assert_eq!(
+        refusal.message,
+        crate::graphql::store_failure::STORE_FAILURE
+    );
 }
 
 // ---------------------------------------------------------------------------

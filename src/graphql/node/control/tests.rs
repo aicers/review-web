@@ -4674,7 +4674,10 @@ async fn apply_with_a_stale_switch_is_refused_as_a_store_mismatch() {
                 .execute_as_system_admin(&apply_mutation(mutation, id, &stale))
                 .await;
 
-            assert_eq!(only_error(&res), "old value mismatch", "{mutation}");
+            assert_eq!(
+                res.errors[0].extensions.as_ref().unwrap().get("code"),
+                Some(&async_graphql::Value::from("ENTRY_CHANGED"))
+            );
             assert_eq!(stored_node(&schema.store(), id), stored, "{mutation}");
             assert!(recorded(&calls).is_empty(), "{mutation} notified an agent");
         }
@@ -6468,5 +6471,71 @@ async fn managed_services_are_skipped_for_all_rows_and_named_keys() {
             })
         );
         assert_eq!(recorded(&calls), Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn every_node_write_refuses_another_customers_applied_or_draft_hostname() {
+    use crate::graphql::logging_test_support::CapturedEvents;
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "every_node_write_refuses_another_customers_applied_or_draft_hostname",
+    ) {
+        return;
+    }
+    for draft in [false, true] {
+        let schema = TestSchema::new().await;
+        let holder_id = put_node(&schema.store(), "private-owner", None, vec![], vec![]);
+        let holder = stored_node(&schema.store(), holder_id);
+        let mut changed = holder.clone();
+        let profile = review_database::NodeProfile {
+            customer_id: 999,
+            description: "private description".into(),
+            hostname: "taken.example".into(),
+        };
+        if draft {
+            changed.profile_draft = Some(profile);
+        } else {
+            changed.profile = Some(profile);
+        }
+        schema
+            .store()
+            .node_map()
+            .update(holder_id, &holder.into(), &changed.into())
+            .unwrap();
+        let id = put_node(
+            &schema.store(),
+            "own-node",
+            Some("own.example"),
+            vec![],
+            vec![],
+        );
+        let stored = stored_node(&schema.store(), id);
+        let mut requested = stored.clone();
+        requested.profile_draft.as_mut().unwrap().hostname = "taken.example".into();
+        let requests = [
+            "mutation { insertNode(name: \"new-node\", customerId: \"0\", description: \"\", hostname: \"taken.example\", agents: [], externalServices: []) }".to_owned(),
+            format!("mutation {{ updateNodeDraft(id: \"{id}\", old: {}, new: {}) }}", node_input(&stored), node_draft_input(&requested, true, true)),
+            apply_mutation("applyNode", id, &requested),
+            apply_mutation("applyNodeDraft", id, &requested),
+        ];
+        for request in requests {
+            let (events, _guard) = CapturedEvents::start();
+            let response = schema.execute_as_system_admin(&request).await;
+            assert_eq!(response.errors.len(), 1, "{request}: {response:?}");
+            let error = &response.errors[0];
+            assert_eq!(
+                error.extensions.as_ref().and_then(|e| e.get("code")),
+                Some(&async_graphql::Value::from("HOSTNAME_TAKEN")),
+                "{request}: {error:?}"
+            );
+            assert_eq!(
+                error.message,
+                "another node has hostname \"taken.example\"; choose another one"
+            );
+            assert!(events.errors().is_empty(), "{:?}", events.errors());
+            assert_eq!(stored_node(&schema.store(), id), stored);
+        }
     }
 }

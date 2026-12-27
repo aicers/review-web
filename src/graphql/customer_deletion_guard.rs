@@ -38,10 +38,10 @@ use uuid::Uuid;
 
 use super::{
     customer_access::derive_customer_id_from_hostname, engine_document::EngineDocument,
-    node::listed_rows, store_failure::store_failure, time_series_generation::giganto_name,
-    training::TrainingDocument,
+    node::listed_rows, time_series_generation::giganto_name, training::TrainingDocument,
 };
 use crate::customer_data_deletion::data_store_server_name;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 /// The `extensions.code` of a write refused while a customer's deletion is
 /// unfinished.
@@ -129,7 +129,7 @@ pub(super) fn check_customer_read(store: &Store, customer_id: u32, what: &str) -
 /// deletion.
 fn check_customer(store: &Store, customer_id: u32, consequence: &str) -> Result<()> {
     if customer_deletion_in_progress(store, customer_id)
-        .map_err(|e| store_failure("cannot check for a customer data deletion", &e))?
+        .map_store_failure("cannot check for a customer data deletion")?
     {
         return Err(in_progress(format!(
             "the data of customer {customer_id} is being deleted; {consequence}"
@@ -164,7 +164,7 @@ pub(super) fn check_hostnames<'a>(
         .customer_data_deletion_map()
         .iter(Direction::Forward, None)
     {
-        let job = job.map_err(|e| store_failure("reading the customer deletion jobs", &e))?;
+        let job = job.map_store_failure("cannot read the customer deletion jobs")?;
         if !unfinished(&job) {
             continue;
         }
@@ -191,7 +191,9 @@ fn held_hostname(hostname: &str) -> async_graphql::Error {
 }
 
 /// Maps the store's transactional refusal without exposing its customer or job.
-/// Other store errors pass through unchanged.
+/// Shared-entry refusals carry codes; other store errors are logged and sanitized.
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
 pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
     if let Some(refused) = error.downcast_ref::<CustomerDeletionInProgress>() {
         return held_hostname(
@@ -201,7 +203,7 @@ pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
                 .unwrap_or(&refused.sensor),
         );
     }
-    error.into()
+    crate::graphql::store_failure::store_write("cannot write a node", EntryKind::Node, &error)
 }
 
 /// Refuses a write of a node of the customers `customer_ids`, or one giving
@@ -841,7 +843,7 @@ mod tests {
         assert!(!refusal.message.contains("123456"));
         assert_eq!(
             node_write_error(anyhow!("unrelated failure")).message,
-            "unrelated failure"
+            crate::graphql::store_failure::STORE_FAILURE
         );
     }
 

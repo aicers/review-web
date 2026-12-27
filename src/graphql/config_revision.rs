@@ -4,6 +4,7 @@ use async_graphql::{Context, ID, Object, Result, SimpleObject, StringNumber};
 use review_database::ModelInstance;
 
 use super::{Role, RoleGuard, customer_access, timestamp::Timestamp};
+use crate::graphql::store_failure::StoreResultExt;
 
 #[derive(Default)]
 pub(super) struct ConfigRevisionQuery;
@@ -38,9 +39,15 @@ impl ConfigRevisionQuery {
         let node_id = node_id.as_str().parse::<u32>().map_err(|_| "invalid ID")?;
         let instance = ModelInstance { node_id, agent_key };
         let store = super::get_store(ctx)?;
-        let Some(record) = store.config_revision_record(&instance, revision.0)? else {
+        let Some(record) = store
+            .config_revision_record(&instance, revision.0)
+            .map_store_failure("cannot read config revision")?
+        else {
             if let Some(customers) = customers.as_deref() {
-                let node = store.node_map().get_by_id(node_id)?;
+                let node = store
+                    .node_map()
+                    .get_by_id(node_id)
+                    .map_store_failure("cannot read a node")?;
                 if !node.is_some_and(|(node, _, _)| {
                     customer_access::can_access_node(Some(customers), &node)
                 }) {

@@ -308,7 +308,7 @@ async fn unreadable_history_refuses_the_query_and_sensor_name_filters() {
         assert_eq!(res.errors.len(), 1, "{query}: {:?}", res.errors);
         assert_eq!(
             res.errors[0].message,
-            "reading sensor history for customer 1"
+            crate::graphql::store_failure::STORE_FAILURE
         );
         assert_eq!(res.data, async_graphql::Value::Null);
     }

@@ -8,6 +8,7 @@ use review_database::{BackupConfig as DbBackupConfig, BackupConfigUpdate, Store,
 use tracing::info;
 
 use super::{Role, RoleGuard};
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::info_with_caller;
 
@@ -133,7 +134,7 @@ impl DbManagementQuery {
     async fn backups(&self, ctx: &Context<'_>) -> Result<Vec<BackupInfo>> {
         let store = ctx.data::<Arc<std::sync::RwLock<Store>>>()?;
         info_with_caller!(ctx, "Database backup list is being fetched");
-        let backup_infos = backup::list(store)?;
+        let backup_infos = backup::list(store).map_store_failure("cannot list database backups")?;
 
         // Convert from review_database::backup::BackupInfo to our GraphQL BackupInfo
         // Sort by timestamp in descending order (latest first)
@@ -159,7 +160,10 @@ impl DbManagementQuery {
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn backup_config(&self, ctx: &Context<'_>) -> Result<Option<BackupConfig>> {
         let store = crate::graphql::get_store(ctx)?;
-        Ok(store.backup_config()?.map(BackupConfig::from))
+        Ok(store
+            .backup_config()
+            .map_store_failure("cannot read the backup configuration")?
+            .map(BackupConfig::from))
     }
 }
 
@@ -183,7 +187,13 @@ impl DbManagementMutation {
             .data::<crate::active_query::ActiveQuerySendGate>()?
             .write()
             .await;
-        backup::restore(store, None)?;
+        if backup::list(store)
+            .map_store_failure("cannot restore a backup")?
+            .is_empty()
+        {
+            return Err("there is no backup; nothing was restored".into());
+        }
+        backup::restore(store, None).map_store_failure("cannot restore a backup")?;
         Ok(true)
     }
 
@@ -204,7 +214,14 @@ impl DbManagementMutation {
             .data::<crate::active_query::ActiveQuerySendGate>()?
             .write()
             .await;
-        backup::restore(store, Some(id))?;
+        if !backup::list(store)
+            .map_store_failure("cannot restore a backup")?
+            .iter()
+            .any(|backup| backup.id == id)
+        {
+            return Err("there is no backup with this ID; nothing was restored".into());
+        }
+        backup::restore(store, Some(id)).map_store_failure("cannot restore a backup")?;
         info_with_caller!(ctx, "Database successfully restored from backup {}", id);
         Ok(true)
     }
@@ -236,17 +253,25 @@ impl DbManagementMutation {
     ) -> Result<BackupConfig> {
         let store = crate::graphql::get_store(ctx)?;
         let config: DbBackupConfig = input.into();
-        match store.backup_config()? {
+        match store
+            .backup_config()
+            .map_store_failure("cannot read the backup configuration")?
+        {
             Some(old) => {
                 let update = BackupConfigUpdate {
                     backup_duration: Some(config.backup_duration),
                     backup_time: Some(config.backup_time.clone()),
                     num_of_backups_to_keep: Some(config.num_of_backups_to_keep),
                 };
-                store.update_backup_config(&old, &update)?;
+                store.update_backup_config(&old, &update).map_store_write(
+                    "cannot write the backup configuration",
+                    EntryKind::BackupConfiguration,
+                )?;
             }
             None => {
-                store.init_backup_config(&config)?;
+                store
+                    .init_backup_config(&config)
+                    .map_store_failure("cannot initialize the backup configuration")?;
             }
         }
         info_with_caller!(ctx, "Backup configuration has been set");
@@ -286,7 +311,12 @@ impl DbManagementMutation {
             backup_time: Some(new.backup_time.clone()),
             num_of_backups_to_keep: Some(new.num_of_backups_to_keep),
         };
-        store.update_backup_config(&old_config, &update)?;
+        store
+            .update_backup_config(&old_config, &update)
+            .map_store_write(
+                "cannot write the backup configuration",
+                EntryKind::BackupConfiguration,
+            )?;
         info_with_caller!(ctx, "Backup configuration has been updated");
         Ok(BackupConfig {
             backup_duration: new.backup_duration,
@@ -424,7 +454,13 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| v["timestamp"].as_str().unwrap().to_string())
+            .map(|v| {
+                v["timestamp"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<jiff::Timestamp>()
+                    .unwrap()
+            })
             .collect::<Vec<_>>();
 
         assert!(
@@ -673,10 +709,9 @@ mod tests {
             !res.errors.is_empty(),
             "Expected updateBackupConfig to fail when old config mismatches"
         );
-        assert!(
-            res.errors[0].message.contains("old value mismatch"),
-            "Expected old value mismatch error, got: {}",
-            res.errors[0].message
+        assert_eq!(
+            res.errors[0].extensions.as_ref().unwrap().get("code"),
+            Some(&async_graphql::Value::from("ENTRY_CHANGED"))
         );
     }
 
@@ -712,17 +747,27 @@ mod tests {
 
     #[tokio::test]
     async fn test_refused_restore_keeps_database_open() {
+        use crate::graphql::logging_test_support::CapturedEvents;
+
+        if CapturedEvents::run_isolated(module_path!(), "test_refused_restore_keeps_database_open")
+        {
+            return;
+        }
         let schema = TestSchema::new().await;
         set_initial_config(&schema).await;
 
+        let (events, _guard) = CapturedEvents::start();
         let res = schema
             .execute_as_system_admin(r#"mutation { restoreFromBackup(id: "1") }"#)
             .await;
         assert_eq!(res.errors.len(), 1, "{:?}", res.errors);
         assert_eq!(
             res.errors[0].message,
-            "no backup with id 1; nothing was restored"
+            "there is no backup with this ID; nothing was restored"
         );
+
+        assert!(res.errors[0].extensions.is_none());
+        assert_eq!(events.errors(), Vec::<String>::new());
 
         let res = schema
             .execute_as_system_admin(r"mutation { restoreFromLatestBackup }")
@@ -730,8 +775,11 @@ mod tests {
         assert_eq!(res.errors.len(), 1, "{:?}", res.errors);
         assert_eq!(
             res.errors[0].message,
-            "no backup to restore; nothing was restored"
+            "there is no backup; nothing was restored"
         );
+
+        assert!(res.errors[0].extensions.is_none());
+        assert_eq!(events.errors(), Vec::<String>::new());
 
         let res = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
         assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
@@ -745,6 +793,75 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[tokio::test]
+    async fn restore_listing_failures_are_logged_once() {
+        use crate::graphql::{
+            logging_test_support::CapturedEvents, store_failure::test_support::assert_store_failure,
+        };
+
+        if CapturedEvents::run_isolated(module_path!(), "restore_listing_failures_are_logged_once")
+        {
+            return;
+        }
+        let schema = TestSchema::new().await;
+        let path = schema.backup_dir.path().join("states.db");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        std::fs::write(&path, b"not a directory").unwrap();
+        // RocksDB's filesystem error wording differs between platforms.
+        let cause = review_database::backup::list(&schema.store)
+            .err()
+            .expect("the backup path is a file, so listing must fail");
+        for query in [
+            r#"mutation { restoreFromBackup(id: "1") }"#,
+            "mutation { restoreFromLatestBackup }",
+        ] {
+            let (events, _guard) = CapturedEvents::start();
+            let response = schema.execute_as_system_admin(query).await;
+            assert_store_failure(&response.errors, &events, "cannot restore a backup");
+            assert_eq!(
+                events.errors(),
+                [format!("cannot restore a backup: {cause:#}")]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_format_refusals_are_logged_once_and_keep_database_open() {
+        use crate::graphql::{
+            logging_test_support::CapturedEvents, store_failure::test_support::assert_store_failure,
+        };
+
+        if CapturedEvents::run_isolated(
+            module_path!(),
+            "restore_format_refusals_are_logged_once_and_keep_database_open",
+        ) {
+            return;
+        }
+        let schema = TestSchema::new().await;
+        set_initial_config(&schema).await;
+        // A database with only the default column family is a different format.
+        let source = tempfile::tempdir().unwrap();
+        let db = rocksdb::DB::open_default(source.path()).unwrap();
+        let path = schema.backup_dir.path().join("states.db");
+        let options = rocksdb::backup::BackupEngineOptions::new(&path).unwrap();
+        let mut engine =
+            rocksdb::backup::BackupEngine::open(&options, &rocksdb::Env::new().unwrap()).unwrap();
+        engine.create_new_backup(&db).unwrap();
+        drop(engine);
+        for query in [
+            r#"mutation { restoreFromBackup(id: "1") }"#,
+            "mutation { restoreFromLatestBackup }",
+        ] {
+            let (events, _guard) = CapturedEvents::start();
+            let response = schema.execute_as_system_admin(query).await;
+            assert_store_failure(&response.errors, &events, "cannot restore a backup");
+            assert!(events.errors()[0].contains("is not in database format"));
+            let response = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+        }
     }
 
     #[tokio::test]

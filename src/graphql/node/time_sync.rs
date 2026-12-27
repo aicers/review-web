@@ -10,6 +10,7 @@ use super::{
     ManagerNodeHostname, TimeSyncMutation, TimeSyncQuery, matches_manager_hostname,
 };
 use crate::backend::TimeSyncStatus;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::info_with_caller;
 
 /// How long the Central Manager host's Host Agent is given to answer a Get or
@@ -132,7 +133,7 @@ fn manager_node(ctx: &Context<'_>) -> Result<(u32, String)> {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.node_map();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry?;
+        let node = entry.map_store_failure("cannot read node row")?;
         if let Some(profile) = node.profile
             && matches_manager_hostname(manager_node_hostname, &profile.hostname)
         {

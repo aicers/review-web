@@ -34,6 +34,7 @@ use crate::backend::{
 };
 use crate::graphql::customer_access::check_customer_membership;
 use crate::graphql::customer_deletion_guard::unfinished;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::store_failure::store_failure;
 use crate::graphql::{
     Role, RoleGuard, get_store, hex, signature::SignatureSource, timestamp::Timestamp,
@@ -331,7 +332,8 @@ impl EndpointRulePackQuery {
     async fn endpoint_rules(&self, ctx: &Context<'_>) -> Result<EndpointRules> {
         let view = get_store(ctx)?
             .endpoint_view()
-            .context("reading the endpoint rules")?;
+            .context("reading the endpoint rules")
+            .map_store_failure("cannot read the endpoint rules")?;
         Ok(EndpointRules::new(view))
     }
 
@@ -345,7 +347,8 @@ impl EndpointRulePackQuery {
         Ok(StringNumber(
             get_store(ctx)?
                 .endpoint_target_revision()
-                .context("reading the endpoint target revision")?,
+                .context("reading the endpoint target revision")
+                .map_store_failure("cannot read the endpoint target revision")?,
         ))
     }
 
@@ -369,11 +372,13 @@ impl EndpointRulePackQuery {
         let mut revisions = Vec::new();
         for (instance, status) in store
             .signature_statuses()
-            .context("reading the signature statuses")?
+            .context("reading the signature statuses")
+            .map_store_failure("cannot read signature statuses")?
         {
             let customer_of_node = nodes
                 .get_by_id(instance.node_id)
-                .with_context(|| format!("reading node {}", instance.node_id))?
+                .with_context(|| format!("reading node {}", instance.node_id))
+                .map_store_failure("cannot read a node")?
                 .and_then(|(node, _, _)| node.profile.map(|profile| profile.customer_id));
             if customer_of_node != Some(customer) {
                 continue;
@@ -404,7 +409,8 @@ impl EndpointRulePackQuery {
         let store = get_store(ctx)?;
         let Some(metadata) = store
             .endpoint_pack_metadata(customer_id, pack_sha256)
-            .with_context(|| format!("reading an endpoint rule pack of customer {customer_id}"))?
+            .with_context(|| format!("reading an endpoint rule pack of customer {customer_id}"))
+            .map_store_failure("cannot read endpoint rule pack metadata")?
         else {
             return Ok(None);
         };
@@ -413,7 +419,8 @@ impl EndpointRulePackQuery {
         }
         let Some(bytes) = store
             .endpoint_pack(customer_id, pack_sha256)
-            .with_context(|| format!("reading an endpoint rule pack of customer {customer_id}"))?
+            .with_context(|| format!("reading an endpoint rule pack of customer {customer_id}"))
+            .map_store_failure("cannot read endpoint rule pack")?
         else {
             return Ok(None);
         };

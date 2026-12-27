@@ -8,6 +8,7 @@ use review_database::{self as database, Store};
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 
 #[derive(Default)]
@@ -67,7 +68,10 @@ impl UserAgentMutation {
                     user_agent,
                     updated_at: jiff::Timestamp::now(),
                 };
-                map.put(&entry)?;
+                map.put(&entry).map_store_write(
+                    "cannot store a trusted user agent",
+                    EntryKind::TrustedUserAgent,
+                )?;
             }
             get_trusted_user_agent_list(&store)?
         };
@@ -140,7 +144,10 @@ impl UserAgentMutation {
                 user_agent: new,
                 updated_at: jiff::Timestamp::now(),
             };
-            map.update(&old, &new)?;
+            map.update(&old, &new).map_store_write(
+                "cannot update a trusted user agent",
+                EntryKind::TrustedUserAgent,
+            )?;
             get_trusted_user_agent_list(&store)?
         };
 
@@ -187,10 +194,10 @@ impl TrustedUserAgentTotalCount {
 /// Returns an error if the user agent list database could not be retrieved.
 fn get_trusted_user_agent_list(db: &Store) -> Result<Vec<String>> {
     let map = db.trusted_user_agent_map();
-    Ok(map
-        .iter(Direction::Forward, None)
+    map.iter(Direction::Forward, None)
         .map(|res| res.map(|entry| entry.user_agent))
-        .collect::<Result<Vec<_>, anyhow::Error>>()?)
+        .collect::<Result<Vec<_>, anyhow::Error>>()
+        .map_store_failure("cannot read trusted user agent")
 }
 
 async fn load(
@@ -204,5 +211,13 @@ async fn load(
 > {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.trusted_user_agent_map();
-    super::load_edges(&map, after, before, first, last, TrustedUserAgentTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the trusted user agents",
+        after,
+        before,
+        first,
+        last,
+        TrustedUserAgentTotalCount,
+    )
 }

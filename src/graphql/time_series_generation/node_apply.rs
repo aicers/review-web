@@ -9,6 +9,7 @@ use tracing::error;
 
 use super::list_uses;
 use crate::graphql::customer_access::event_sensor_names;
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The key of the Data Store name in a Time Series Generator's configuration.
 const GIGANTO_NAME: &str = "giganto_name";
@@ -45,6 +46,7 @@ pub(in crate::graphql) fn giganto_name(config: &review_database::AgentConfig) ->
 /// rather than leaving the policy's Data Store behind. The caller holds the
 /// engine configuration lock from before this check until
 /// [`refresh_data_stores`] returns, as every writer that checks uses does.
+#[allow(clippy::too_many_lines)]
 pub(in crate::graphql) fn check_data_store_changes(
     store: &Store,
     node_id: u32,
@@ -73,8 +75,13 @@ pub(in crate::graphql) fn check_data_store_changes(
             node_id,
             agent_key: agent.key.clone(),
         };
-        for policy in store.time_series_generation_policies_assigned_to(&instance)? {
-            let uses = store.time_series_generation_policy_uses(policy.id)?;
+        for policy in store
+            .time_series_generation_policies_assigned_to(&instance)
+            .map_store_failure("cannot read assigned time series generation policies")?
+        {
+            let uses = store
+                .time_series_generation_policy_uses(policy.id)
+                .map_store_failure("cannot read time series generation policy uses")?;
             if uses.is_empty() {
                 unused.push((&agent.key, policy));
             } else {
@@ -159,7 +166,7 @@ fn sensor_names_after(
 ) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
     for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry?;
+        let node = entry.map_store_failure("cannot read a node")?;
         if node.id != stored.id
             && node
                 .profile
@@ -235,7 +242,7 @@ pub(in crate::graphql) fn generators_of_node(
         .time_series_generation_policy_map()
         .iter(Direction::Forward, None)
     {
-        let policy = entry?;
+        let policy = entry.map_store_failure("cannot read time series generation policy")?;
         let Some(assignee) = policy.assignee else {
             continue;
         };

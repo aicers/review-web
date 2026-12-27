@@ -12,6 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(super) struct CategoryQuery;
@@ -56,7 +57,9 @@ impl CategoryMutation {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
-        let id = map.insert(&name)?;
+        let id = map
+            .insert(&name)
+            .map_store_write("cannot insert a category", EntryKind::Category)?;
         Ok(ID(id.to_string()))
     }
 
@@ -70,10 +73,14 @@ impl CategoryMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.category_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id)? else {
+        let Some(old) = map
+            .get_by_id(id)
+            .map_store_failure("cannot read category")?
+        else {
             return Err("no such category".into());
         };
-        map.update(id, &old.name, &name)?;
+        map.update(id, &old.name, &name)
+            .map_store_write("cannot update a category", EntryKind::Category)?;
         Ok(ID(id.to_string()))
     }
 }
@@ -112,7 +119,10 @@ impl CategoryTotalCount {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.category_map();
 
-        Ok(StringNumber(map.count()?))
+        Ok(StringNumber(
+            map.count()
+                .map_store_failure("cannot count the categories")?,
+        ))
     }
 }
 
@@ -125,5 +135,13 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Category, CategoryTotalCount, EmptyFields>> {
     let store = super::get_store(ctx)?;
     let table = store.category_map();
-    super::load_edges(&table, after, before, first, last, CategoryTotalCount)
+    super::load_edges(
+        &table,
+        "cannot read the categories",
+        after,
+        before,
+        first,
+        last,
+        CategoryTotalCount,
+    )
 }

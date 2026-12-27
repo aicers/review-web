@@ -16,9 +16,9 @@ use review_database::{
 };
 
 use super::{Slot, TIME_SERIES_POLICIES, TIME_SERIES_SOURCES, detection_models_refusal};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{
     refusal::{RefusalCode, refusal},
-    store_failure::store_failure,
     time_series_generation::check_hog_sources,
 };
 
@@ -144,7 +144,7 @@ fn check_hog_document(
         .and_then(toml::Value::as_str)
         .unwrap_or_default();
     let policies = match check_hog_sources(store, customer_id, &sources, giganto_name)
-        .map_err(|e| store_failure("cannot read time series generation policies", &e))?
+        .map_store_failure("cannot read time series generation policies")?
     {
         Ok(policies) => policies,
         Err(refused) => return Err(with_agent(refused.into_hog_error())),
@@ -237,7 +237,11 @@ pub(in crate::graphql::node) fn check_hog_selections(
                 let Ok(id) = entry.parse::<u32>() else {
                     continue;
                 };
-                if map.get_by_id(id)?.is_some() {
+                if map
+                    .get_by_id(id)
+                    .map_store_failure("cannot read time series generation policy")?
+                    .is_some()
+                {
                     return Err(refusal(
                         RefusalCode::CustomerChangeRefused,
                         format!(

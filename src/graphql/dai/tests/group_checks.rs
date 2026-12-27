@@ -75,8 +75,8 @@ fn group(sid: &str, is_named: bool) -> Value {
 }
 
 /// Returns the time a match says its member was added at.
-fn added_at(row: &Value) -> String {
-    row["addedAt"].as_str().unwrap().to_string()
+fn added_at(row: &Value) -> jiff::Timestamp {
+    super::timestamp(&row["addedAt"])
 }
 
 /// Returns the settings of the check as the store has them.

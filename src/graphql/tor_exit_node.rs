@@ -8,6 +8,7 @@ use tracing::warn;
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 #[derive(Default)]
@@ -66,7 +67,8 @@ impl TorExitNodeMutation {
                         ip_address: ip_address.to_owned(),
                         updated_at,
                     }),
-            )?;
+            )
+            .map_store_failure("cannot replace Tor exit nodes")?;
         }
 
         // The table is already written, and a Hog that misses this push pulls
@@ -118,7 +120,15 @@ async fn load(
     let store = crate::graphql::get_store(ctx)?;
     let map = store.tor_exit_node_map();
 
-    super::load_edges(&map, after, before, first, last, TorExitNodeTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the Tor exit nodes",
+        after,
+        before,
+        first,
+        last,
+        TorExitNodeTotalCount,
+    )
 }
 
 #[cfg(test)]

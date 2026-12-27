@@ -39,6 +39,7 @@ use super::{
     unsupervised::{DataStore, data_store_addrs},
 };
 use crate::backend::EngineRefused;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 /// The reason a run fails when its request or cancel did not reach the
@@ -61,7 +62,8 @@ impl TrainingQuery {
         let users_customers = users_customers(ctx)?;
         let store = super::get_store(ctx)?;
         Ok(store
-            .training_definitions()?
+            .training_definitions()
+            .map_store_failure("cannot read training definitions")?
             .into_iter()
             .filter(|definition| is_member(users_customers.as_deref(), definition.customer_id))
             .map(Into::into)
@@ -84,7 +86,10 @@ impl TrainingQuery {
     ) -> Result<Option<TrainingDefinition>> {
         let users_customers = users_customers(ctx)?;
         let store = super::get_store(ctx)?;
-        let Some(definition) = store.training_definition(&name)? else {
+        let Some(definition) = store
+            .training_definition(&name)
+            .map_store_failure("cannot read training definition")?
+        else {
             return Ok(None);
         };
         if !is_member(users_customers.as_deref(), definition.customer_id) {
@@ -143,7 +148,8 @@ impl TrainingQuery {
             return Err("Forbidden".into());
         }
         Ok(store
-            .model_runs(&model)?
+            .model_runs(&model)
+            .map_store_failure("cannot read model runs")?
             .into_iter()
             .filter_map(|run| visible_run(run, &model, system_admin))
             .collect())
@@ -153,7 +159,10 @@ impl TrainingQuery {
 /// Returns the customer of the training definition `name`, or of the model
 /// record when no definition has the name, or `None` when neither exists.
 fn name_customer(store: &Store, name: &str) -> Result<Option<u32>> {
-    if let Some(definition) = store.training_definition(name)? {
+    if let Some(definition) = store
+        .training_definition(name)
+        .map_store_failure("cannot read training definition")?
+    {
         return Ok(Some(definition.customer_id));
     }
     Ok(model_by_name(store, name)?.map(|model| model.customer_id))
@@ -511,7 +520,10 @@ impl TrainingMutation {
         let agent_lookup_key = {
             let users_customers = users_customers(ctx)?;
             let store = super::get_store(ctx)?;
-            let Some(run) = store.model_run(id)? else {
+            let Some(run) = store
+                .model_run(id)
+                .map_store_failure("cannot read model run")?
+            else {
                 return Err(not_found());
             };
             let Some(customer_id) = name_customer(&store, &run.model)? else {
@@ -693,7 +705,8 @@ impl TrainingMutation {
                 target.customer_id,
                 &addrs,
                 &trained_pair,
-                trained_shape(&store, &source, &model.trained_sources)?,
+                trained_shape(&store, &source, &model.trained_sources)
+                    .map_store_failure("cannot read time series generation policies")?,
                 &model.clustering_model_type,
                 system_admin,
             )?;
@@ -832,7 +845,10 @@ fn accessible_definition(
     users_customers: Option<&[u32]>,
     name: &str,
 ) -> Result<database::TrainingDefinition> {
-    let Some(definition) = store.training_definition(name)? else {
+    let Some(definition) = store
+        .training_definition(name)
+        .map_store_failure("cannot read training definition")?
+    else {
         return Err(refusal(
             RefusalCode::NotFound,
             format!("training definition {name:?} not found"),
@@ -872,10 +888,14 @@ fn retrain_shape<'a>(store: &Store, name: &'a str) -> Result<ShapeReference<'a>>
     if model.kind != TIMESERIES_KIND {
         return Ok(ShapeReference::FirstSource);
     }
-    Ok(match trained_shape(store, name, &model.trained_sources)? {
-        ShapeReference::Model { shape: None, .. } => ShapeReference::FirstSource,
-        shape => shape,
-    })
+    Ok(
+        match trained_shape(store, name, &model.trained_sources)
+            .map_store_failure("cannot read time series generation policies")?
+        {
+            ShapeReference::Model { shape: None, .. } => ShapeReference::FirstSource,
+            shape => shape,
+        },
+    )
 }
 
 /// Returns the target definition of a clone: the source's trained definition
@@ -995,7 +1015,11 @@ fn accessible_node(
     node_id: u32,
     agent_key: &str,
 ) -> Result<(database::Node, database::NodeProfile)> {
-    let Some((mut node, _, _)) = store.node_map().get_by_id(node_id)? else {
+    let Some((mut node, _, _)) = store
+        .node_map()
+        .get_by_id(node_id)
+        .map_store_failure("cannot read a node")?
+    else {
         return Err(not_eligible(
             node_id,
             agent_key,
@@ -1086,7 +1110,8 @@ fn resolve_agent(
 fn applied_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
     Ok(store
         .node_map()
-        .get_by_id(node_id)?
+        .get_by_id(node_id)
+        .map_store_failure("cannot read a node")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.hostname)
         .filter(|hostname| !hostname.is_empty()))
@@ -1184,6 +1209,18 @@ enum StoreWrite {
 }
 
 impl StoreWrite {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::InsertDefinition => "cannot insert training definition",
+            Self::UpdateDefinition => "cannot update training definition",
+            Self::RemoveDefinition => "cannot remove training definition",
+            Self::StartTraining => "cannot start training",
+            Self::StartClone => "cannot start model clone",
+            Self::DeleteModel => "cannot delete model",
+            Self::AssignModel => "cannot assign model",
+        }
+    }
+
     /// The argument that names the definition or model the write acts on.
     fn name_field(self) -> &'static str {
         match self {
@@ -1201,13 +1238,15 @@ impl StoreWrite {
 /// `FIELD_FIXED` and of a clone's `INVALID_DOCUMENT`.
 // One arm per refusal, each building its own extensions.
 #[allow(clippy::too_many_lines)]
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
 fn store_refusal(
     error: anyhow::Error,
     write: StoreWrite,
     document: Option<&TrainingDocument>,
 ) -> async_graphql::Error {
     let Some(training_error) = error.downcast_ref::<TrainingError>() else {
-        return error.into();
+        return crate::graphql::store_failure::store_failure(write.operation(), &error);
     };
     let message = training_error.to_string();
     let name_field = write.name_field();
@@ -1376,7 +1415,7 @@ fn store_refusal(
                 },
             )
         }
-        _ => error.into(),
+        _ => crate::graphql::store_failure::store_failure(write.operation(), &error),
     }
 }
 
@@ -1428,7 +1467,8 @@ pub(super) fn visible_active_run(
 ) -> Result<Option<ModelRun>> {
     let system_admin = is_system_admin(ctx);
     Ok(store
-        .active_run(name)?
+        .active_run(name)
+        .map_store_failure("cannot read active model run")?
         .and_then(|run| visible_run(run, name, system_admin)))
 }
 
@@ -1517,7 +1557,8 @@ impl TrainingDefinition {
     async fn state(&self, ctx: &Context<'_>) -> Result<TrainingDefinitionState> {
         let store = super::get_store(ctx)?;
         store
-            .training_definition_state(&self.inner.name)?
+            .training_definition_state(&self.inner.name)
+            .map_store_failure("cannot read training definition state")?
             .map(Into::into)
             .ok_or_else(|| format!("training definition {:?} not found", self.inner.name).into())
     }
@@ -1542,7 +1583,8 @@ impl TrainingDefinition {
         let store = super::get_store(ctx)?;
         let system_admin = is_system_admin(ctx);
         Ok(store
-            .model_run(run_id)?
+            .model_run(run_id)
+            .map_store_failure("cannot read model run")?
             .and_then(|run| visible_run(run, &self.inner.name, system_admin)))
     }
 

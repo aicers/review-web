@@ -11,7 +11,7 @@ use review_database::{
 use review_protocol::types::EndpointScope;
 
 use super::{
-    STORE_FAILURE, store_failure,
+    EntryKind, STORE_FAILURE, StoreResultExt, store_failure,
     test_support::{answered, assert_store_failure},
 };
 use crate::graphql::{
@@ -38,6 +38,40 @@ const ENROLLMENT_ATTEMPTS: &str = "senta endpoint enrollment attempts";
 const TRAINING_FILTER_REPORTS: &str = "training filter reports";
 /// A value no table decodes.
 const UNDECODABLE: [u8; 1] = [0xff];
+
+#[test]
+fn result_boundaries_preserve_success_without_logging() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "result_boundaries_preserve_success_without_logging",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    assert_eq!(Ok(7).map_store_failure("read").unwrap(), 7);
+    assert_eq!(
+        Ok(8).map_store_write("write", EntryKind::Network).unwrap(),
+        8
+    );
+    assert_eq!(Ok(9).map_store_failure_as_anyhow("read").unwrap(), 9);
+    assert_eq!(events.messages(), Vec::<String>::new());
+}
+
+#[test]
+fn mixed_helper_failure_is_sanitized_and_logged_once() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "mixed_helper_failure_is_sanitized_and_logged_once",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    let result: anyhow::Result<()> = Err(anyhow!("private row").context("private table"));
+    let error = result.map_store_failure_as_anyhow("read").unwrap_err();
+    assert_eq!(error.to_string(), STORE_FAILURE);
+    assert_eq!(events.errors(), ["read: private table: private row"]);
+    assert_eq!(events.messages(), events.errors());
+}
 
 /// Returns a schema on a store that `fill` populates and whose rows `edit`
 /// then changes in the closed database.
@@ -152,12 +186,18 @@ async fn an_unreadable_deletion_job_fails_every_check_of_it() {
         |db| break_rows(db, DELETION_JOBS),
     )
     .await;
+    assert_query_fails(
+        &schema,
+        "cannot read customer data deletion job",
+        r#"{ customerDataDeletionResult(customerId: "7") { customerId } }"#,
+    )
+    .await;
     assert_read_fails(
         &schema,
         "cannot check for a customer data deletion: reading the deletion job of customer 7",
         |store| check_customers(store, [CUSTOMER]),
     );
-    assert_read_fails(&schema, "reading the customer deletion jobs", |store| {
+    assert_read_fails(&schema, "cannot read the customer deletion jobs", |store| {
         check_hostnames(store, [HOST])
     });
     assert_query_fails(
@@ -358,4 +398,448 @@ async fn an_unreadable_engine_instance_fails_the_round_filter_report() {
          model \"model\"",
         |store| round_filter_report(store, &instance, 1, "model"),
     );
+}
+
+#[test]
+fn shared_write_refusals_are_safe_under_context_and_not_logged() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "shared_write_refusals_are_safe_under_context_and_not_logged",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    for (cause, code, sentence) in [
+        (
+            review_database::EntryError::Taken,
+            "NAME_TAKEN",
+            "the network name is used already; choose another one",
+        ),
+        (
+            review_database::EntryError::Empty,
+            "NAME_INVALID",
+            "the network name must not be empty",
+        ),
+        (
+            review_database::EntryError::Changed,
+            "ENTRY_CHANGED",
+            "somebody changed the network in the meantime; read it again",
+        ),
+        (
+            review_database::EntryError::NotFound,
+            "NOT_FOUND",
+            "there is no such network",
+        ),
+    ] {
+        for contextual in [false, true] {
+            let mut error = anyhow::Error::new(cause);
+            if contextual {
+                error = error.context("another customer's private row");
+            }
+            let answer = Err::<(), _>(error)
+                .map_store_write("cannot update a network", EntryKind::Network)
+                .unwrap_err();
+            assert_eq!(answer.message, sentence);
+            assert_eq!(
+                answer.extensions.unwrap().get("code"),
+                Some(&async_graphql::Value::from(code))
+            );
+        }
+    }
+    let csv = super::store_write(
+        "cannot insert CSV column extras",
+        EntryKind::CsvColumnExtra,
+        &anyhow::Error::new(review_database::EntryError::Taken).context("private model"),
+    );
+    assert_eq!(
+        csv.message,
+        "the model already has CSV column extras; update them instead"
+    );
+    assert_eq!(
+        csv.extensions.unwrap().get("code"),
+        Some(&async_graphql::Value::from("NAME_TAKEN"))
+    );
+    let hostname = anyhow::Error::new(review_database::HostnameInUse {
+        hostname: "sent.example".into(),
+    })
+    .context("private owner");
+    let answer = super::store_write("cannot write a node", EntryKind::Node, &hostname);
+    assert_eq!(
+        answer.message,
+        "another node has hostname \"sent.example\"; choose another one"
+    );
+    assert_eq!(
+        answer.extensions.unwrap().get("code"),
+        Some(&async_graphql::Value::from("HOSTNAME_TAKEN"))
+    );
+    let overlap = super::store_write(
+        "cannot write traffic filter",
+        EntryKind::TrafficFilter,
+        &anyhow::Error::new(review_database::EntryError::Taken).context("private stored network"),
+    );
+    assert!(!overlap.message.contains("private"));
+    assert!(overlap.message.contains("overlaps"));
+    assert_eq!(events.messages(), Vec::<String>::new());
+}
+
+#[test]
+fn untyped_writes_and_bookkeeping_refusals_are_logged_failures() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "untyped_writes_and_bookkeeping_refusals_are_logged_failures",
+    ) {
+        return;
+    }
+    for bookkeeping in [false, true] {
+        let (events, _guard) = CapturedEvents::start();
+        let error = if bookkeeping {
+            anyhow::Error::new(review_database::EntryError::Changed).context("private bookkeeping")
+        } else {
+            anyhow!("private disk failure").context("private table")
+        };
+        let expected = format!("cannot update bookkeeping: {error:#}");
+        let answer = if bookkeeping {
+            Err::<(), _>(error)
+                .map_store_failure("cannot update bookkeeping")
+                .unwrap_err()
+        } else {
+            Err::<(), _>(error)
+                .map_store_write("cannot update bookkeeping", EntryKind::Network)
+                .unwrap_err()
+        };
+        assert_store_failure(&answered(answer), &events, "cannot update bookkeeping");
+        assert_eq!(events.errors(), [expected]);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_category_page_returns_one_logged_failure() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_category_page_returns_one_logged_failure",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |store| {
+            store.category_map().insert("private category").unwrap();
+        },
+        |db| {
+            db.put_cf(
+                db.cf_handle("category").unwrap(),
+                b"private category",
+                UNDECODABLE,
+            )
+            .unwrap();
+        },
+    )
+    .await;
+    assert_query_fails(
+        &schema,
+        "cannot read the categories",
+        "{ categories { edges { node { name } } } }",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unreadable_network_write_returns_one_logged_failure() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "unreadable_network_write_returns_one_logged_failure",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |store| {
+            store
+                .network_map()
+                .insert(review_database::Network::new(
+                    "private".into(),
+                    "description".into(),
+                    review_database::HostNetworkGroup::default(),
+                ))
+                .unwrap();
+        },
+        |db| {
+            db.put_cf(db.cf_handle("networks").unwrap(), b"private", UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    assert_query_fails(&schema, "cannot update a network", r#"mutation { updateNetwork(id: "0", old: {name: "private", description: "description", networks: {hosts: [], networks: [], ranges: []}}, new: {name: "next", description: "description", networks: {hosts: [], networks: [], ranges: []}}) }"#).await;
+}
+
+#[tokio::test]
+async fn data_store_read_failures_preserve_deletion_stop_text() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "data_store_read_failures_preserve_deletion_stop_text",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |store| {
+            store
+                .node_map()
+                .put(&review_database::Node {
+                    id: u32::MAX,
+                    name: "private-node".into(),
+                    name_draft: None,
+                    profile: None,
+                    profile_draft: None,
+                    agents: vec![],
+                    external_services: vec![],
+                    creation_time: jiff::Timestamp::now(),
+                    host_address: None,
+                })
+                .unwrap();
+        },
+        |db| {
+            db.put_cf(db.cf_handle("nodes").unwrap(), b"private-node", UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    let cause = crate::graphql::node::read_listed_rows(&schema.store())
+        .err()
+        .expect("the damaged node must fail to decode");
+    let (events, guard) = CapturedEvents::start();
+    let Err(error) = crate::graphql::node::listed_rows(&schema.store()) else {
+        panic!("the damaged node must refuse the read");
+    };
+    assert_eq!(error.message, "invalid value in database");
+    assert!(error.extensions.is_none());
+    let logged = events.errors();
+    let [message] = logged.as_slice() else {
+        panic!("one log entry expected: {logged:?}");
+    };
+    assert!(message.starts_with("cannot read the nodes to list Data Stores: "));
+    assert_eq!(
+        message,
+        &format!("cannot read the nodes to list Data Stores: {cause:#}")
+    );
+    drop(guard);
+    assert_read_fails(&schema, "cannot list Data Stores", |store| {
+        crate::graphql::unsupervised::data_store_retention(store, "001.giganto.sent.example")
+    });
+}
+
+async fn successful_data(schema: &TestSchema, query: &str) -> serde_json::Value {
+    let response = schema.execute_as_system_admin(query).await;
+    assert!(response.errors.is_empty(), "{query}: {:?}", response.errors);
+    response.data.into_json().unwrap()
+}
+
+#[tokio::test]
+async fn shared_metadata_writes_remain_readable_after_renaming() {
+    let schema = TestSchema::new().await;
+    for (kind, list, field) in [
+        ("Category", "categories", "name"),
+        ("Qualifier", "qualifiers", "description"),
+        ("Status", "statuses", "description"),
+    ] {
+        let add = format!("add{kind}");
+        let data = successful_data(
+            &schema,
+            &format!(r#"mutation {{ {add}({field}: "original") }}"#),
+        )
+        .await;
+        let id = data.get(&add).unwrap().as_str().unwrap();
+        let updated = successful_data(
+            &schema,
+            &format!(r#"mutation {{ update{kind}(id: "{id}", {field}: "renamed") }}"#),
+        )
+        .await;
+        assert_eq!(updated.get(format!("update{kind}")).unwrap(), id);
+        let data = successful_data(
+            &schema,
+            &format!("{{ {list} {{ totalCount nodes {{ id {field} }} }} }}"),
+        )
+        .await;
+        let connection = data.get(list).unwrap();
+        assert!(
+            connection["totalCount"]
+                .as_str()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            connection["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| { node["id"] == id && node.get(field).unwrap() == "renamed" })
+        );
+    }
+}
+
+#[tokio::test]
+async fn workflow_tag_writes_round_trip_through_the_list() {
+    let schema = TestSchema::new().await;
+    let added = successful_data(
+        &schema,
+        r#"mutation { insertWorkflowTag(name: "original") }"#,
+    )
+    .await;
+    let id = added["insertWorkflowTag"].as_str().unwrap();
+    let updated = successful_data(
+        &schema,
+        &format!(
+            r#"mutation {{ updateWorkflowTag(id: "{id}", old: "original", new: "renamed") }}"#
+        ),
+    )
+    .await;
+    assert_eq!(updated["updateWorkflowTag"], true);
+    let listed = successful_data(&schema, "{ workflowTagList { id name } }").await;
+    assert_eq!(
+        listed["workflowTagList"],
+        serde_json::json!([{"id": id, "name": "renamed"}])
+    );
+    let removed = successful_data(
+        &schema,
+        &format!(r#"mutation {{ removeWorkflowTag(id: "{id}") }}"#),
+    )
+    .await;
+    assert_eq!(removed["removeWorkflowTag"], "renamed");
+}
+
+#[tokio::test]
+async fn trusted_user_agent_writes_preserve_the_agent_refusal_after_persisting() {
+    let schema = TestSchema::new().await;
+    for query in [
+        r#"mutation { insertTrustedUserAgents(userAgents: ["original"]) }"#,
+        r#"mutation { updateTrustedUserAgent(old: "original", new: "renamed") }"#,
+    ] {
+        let response = schema.execute_as_system_admin(query).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "Not supported");
+        assert!(response.errors[0].extensions.is_none());
+    }
+    let data = successful_data(&schema, "{ trustedUserAgentList { nodes { userAgent } } }").await;
+    assert_eq!(
+        data["trustedUserAgentList"]["nodes"],
+        serde_json::json!([{"userAgent": "renamed"}])
+    );
+}
+
+#[tokio::test]
+async fn label_database_writes_preserve_the_encoded_input_contract() {
+    use std::io::Write;
+
+    use base64::Engine;
+    use bincode::Options;
+    use flate2::{Compression, write::GzEncoder};
+
+    let schema = TestSchema::new().await;
+    for version in ["1", "2"] {
+        let entry = review_database::LabelDb {
+            id: 1,
+            name: "labels".into(),
+            description: None,
+            kind: review_database::LabelDbKind::Regex,
+            category: review_database::EventCategory::Reconnaissance,
+            version: version.into(),
+            patterns: vec![],
+        };
+        let mut compressor = GzEncoder::new(Vec::new(), Compression::default());
+        compressor
+            .write_all(&bincode::DefaultOptions::new().serialize(&entry).unwrap())
+            .unwrap();
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(compressor.finish().unwrap());
+        let mutation = if version == "1" {
+            format!(r#"mutation {{ insertLabelDb(dbfile: "{encoded}") {{ name version }} }}"#)
+        } else {
+            format!(
+                r#"mutation {{ updateLabelDb(name: "labels", new: "{encoded}") {{ name version }} }}"#
+            )
+        };
+        let written = successful_data(&schema, &mutation).await;
+        assert_eq!(
+            written.as_object().unwrap().values().next().unwrap(),
+            &serde_json::json!({"name": "labels", "version": version})
+        );
+        let data = successful_data(&schema, r#"{ labelDb(name: "labels") { name version } labelDbRule(name: "labels", ruleId: "1") { name } }"#).await;
+        assert_eq!(
+            data["labelDb"],
+            serde_json::json!({"name": "labels", "version": version})
+        );
+        assert_eq!(data["labelDbRule"], serde_json::Value::Null);
+    }
+}
+
+#[test]
+fn every_entry_kind_has_safe_actionable_refusals() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "every_entry_kind_has_safe_actionable_refusals",
+    ) {
+        return;
+    }
+    let (events, _guard) = CapturedEvents::start();
+    for (kind, noun) in [
+        (EntryKind::BackupConfiguration, "backup configuration"),
+        (EntryKind::CsvColumnExtra, "CSV column extra"),
+        (EntryKind::Category, "category"),
+        (EntryKind::Cluster, "cluster"),
+        (EntryKind::CustomerNetwork, "customer network"),
+        (EntryKind::LabelDb, "label db"),
+        (EntryKind::Network, "network"),
+        (EntryKind::NetworkList, "network list"),
+        (EntryKind::Node, "node"),
+        (EntryKind::Outlier, "outlier"),
+        (EntryKind::Qualifier, "qualifier"),
+        (EntryKind::Status, "status"),
+        (EntryKind::Template, "template"),
+        (EntryKind::TrafficFilter, "traffic filter"),
+        (EntryKind::TrustedDomain, "trusted domain"),
+        (EntryKind::TrustedUserAgent, "trusted user agent"),
+        (EntryKind::WorkflowTag, "workflow tag"),
+    ] {
+        let taken = match noun {
+            "CSV column extra" => {
+                "the model already has CSV column extras; update them instead".to_owned()
+            }
+            "traffic filter" => {
+                "the network equals or overlaps that of a rule of the host; choose another network"
+                    .to_owned()
+            }
+            _ => format!("the {noun} name is used already; choose another one"),
+        };
+        for (cause, code, sentence) in [
+            (review_database::EntryError::Taken, "NAME_TAKEN", taken),
+            (
+                review_database::EntryError::Empty,
+                "NAME_INVALID",
+                format!("the {noun} name must not be empty"),
+            ),
+            (
+                review_database::EntryError::Changed,
+                "ENTRY_CHANGED",
+                format!("somebody changed the {noun} in the meantime; read it again"),
+            ),
+            (
+                review_database::EntryError::NotFound,
+                "NOT_FOUND",
+                format!("there is no such {noun}"),
+            ),
+        ] {
+            // Context may describe somebody else's entry. Neither the response
+            // nor the logs may expose it for any caller-selected entry kind.
+            let error = anyhow::Error::new(cause).context("private entry of another customer");
+            let answer = Err::<(), _>(error)
+                .map_store_write("write shared entry", kind)
+                .unwrap_err();
+            assert_eq!(answer.message, sentence, "{noun}: {code}");
+            assert_eq!(
+                serde_json::to_value(answer.extensions.unwrap()).unwrap(),
+                serde_json::json!({"code": code}),
+                "{noun}: {code}",
+            );
+        }
+    }
+    assert_eq!(events.messages(), Vec::<String>::new());
 }

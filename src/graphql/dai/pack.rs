@@ -6,6 +6,7 @@ use async_graphql::{
 use review_database::{self as database, ClassificationPackError, PackVersion};
 
 use crate::backend::SharedAgentManager;
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{Role, RoleGuard, customer_access, get_store, timestamp::Timestamp};
 
 /// The lifecycle state of a classification pack version.
@@ -148,13 +149,15 @@ impl DaiClassificationPack {
     /// Returns the declared rule and source changes, or null for DISCARDED.
     async fn changes(&self, ctx: &Context<'_>) -> Result<Option<DaiClassificationPackChanges>> {
         Ok(get_store(ctx)?
-            .classification_pack_notes(self.0.version())?
+            .classification_pack_notes(self.0.version())
+            .map_store_failure("cannot read classification pack notes")?
             .map(|n| n.changes.into()))
     }
     /// Returns the pack notice, or null for DISCARDED.
     async fn notice(&self, ctx: &Context<'_>) -> Result<Option<String>> {
         Ok(get_store(ctx)?
-            .classification_pack_notes(self.0.version())?
+            .classification_pack_notes(self.0.version())
+            .map_store_failure("cannot read classification pack notes")?
             .map(|n| n.notice))
     }
     /// Returns device-change counts in customer ID order, limited to the caller's customers.
@@ -207,7 +210,9 @@ impl DaiPackQuery {
         &self,
         ctx: &Context<'_>,
     ) -> Result<Vec<DaiClassificationPack>> {
-        let mut records = get_store(ctx)?.classification_packs()?;
+        let mut records = get_store(ctx)?
+            .classification_packs()
+            .map_store_failure("cannot read classification packs")?;
         records.sort_unstable_by_key(|r| std::cmp::Reverse(r.version()));
         Ok(records.into_iter().map(DaiClassificationPack).collect())
     }
@@ -224,7 +229,8 @@ impl DaiPackQuery {
         ctx: &Context<'_>,
     ) -> Result<Option<DaiClassificationRecompute>> {
         Ok(get_store(ctx)?
-            .dai_recompute_state()?
+            .dai_recompute_state()
+            .map_store_failure("cannot read classification recompute state")?
             .map(|s| DaiClassificationRecompute {
                 target_version: s.target.to_string(),
                 started_at: s.started_at.into(),
@@ -234,7 +240,12 @@ impl DaiPackQuery {
     }
 }
 
-fn store_error(error: anyhow::Error) -> async_graphql::Error {
+// Result::map_err adapters take ownership of their errors.
+#[allow(clippy::needless_pass_by_value)]
+fn store_error(error: anyhow::Error, operation: &'static str) -> async_graphql::Error {
+    if let Some(refused) = error.downcast_ref::<crate::backend::BackendMutationRefusal>() {
+        return async_graphql::Error::new(refused.to_string());
+    }
     match error.downcast_ref::<ClassificationPackError>() {
         Some(ClassificationPackError::UnknownVersion { version }) => {
             async_graphql::Error::new(error.to_string()).extend_with(|_, e| {
@@ -252,7 +263,7 @@ fn store_error(error: anyhow::Error) -> async_graphql::Error {
                 );
             })
         }
-        _ => error.into(),
+        _ => crate::graphql::store_failure::store_failure(operation, &error),
     }
 }
 
@@ -277,7 +288,7 @@ impl DaiPackMutation {
         ctx.data::<SharedAgentManager>()?
             .apply_dai_classification_pack(version)
             .await
-            .map_err(store_error)?;
+            .map_err(|error| store_error(error, "cannot apply classification pack"))?;
         Ok(version.to_string())
     }
 
@@ -297,7 +308,7 @@ impl DaiPackMutation {
         ctx.data::<SharedAgentManager>()?
             .discard_dai_classification_pack(version)
             .await
-            .map_err(store_error)?;
+            .map_err(|error| store_error(error, "cannot discard classification pack"))?;
         Ok(version.to_string())
     }
 }

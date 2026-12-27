@@ -143,10 +143,7 @@ async fn result_propagates_persisted_job_decoding_failure() {
     let response = schema.execute(admin_request(RESULT_QUERY)).await;
     assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     let error = response.errors.first().unwrap();
-    assert_eq!(
-        error.message,
-        format!("retrieving customer data deletion job {CUSTOMER_ID}")
-    );
+    crate::graphql::store_failure::test_support::assert_fixed_answer(&response.errors);
     assert_eq!(
         error.path,
         vec![async_graphql::PathSegment::Field(

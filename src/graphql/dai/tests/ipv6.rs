@@ -76,7 +76,7 @@ async fn history(schema: &TestSchema, device: &str, addr: &str, now: i64) -> Vec
         .filter(|binding| binding["ip"] == addr)
         .cloned()
         .collect();
-    bindings.sort_unstable_by_key(|binding| binding["start"].to_string());
+    bindings.sort_unstable_by_key(|binding| super::timestamp(&binding["start"]));
     bindings
         .into_iter()
         .map(|binding| json!([binding["evidenceKind"], binding["deviceByNdp"]]))

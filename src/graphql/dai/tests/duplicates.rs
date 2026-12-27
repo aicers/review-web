@@ -96,6 +96,14 @@ type Stored<'a> = (&'a str, &'a str, i64, Option<i64>);
 /// Stores `pairs` as searches and dismissals leave them, whatever their
 /// devices have in common.
 async fn store_pairs(schema: TestSchema, pairs: &[Stored<'_>]) -> TestSchema {
+    store_pairs_with_evidence(schema, pairs, &[Evidence::SameName]).await
+}
+
+async fn store_pairs_with_evidence(
+    schema: TestSchema,
+    pairs: &[Stored<'_>],
+    evidence: &[Evidence],
+) -> TestSchema {
     edited(schema, |db| {
         let family = db.cf_handle("dai duplicate candidates").unwrap();
         for (a, b, first_raised, dismissed_at) in pairs {
@@ -109,7 +117,7 @@ async fn store_pairs(schema: TestSchema, pairs: &[Stored<'_>]) -> TestSchema {
                 State::Open
             };
             let row = (
-                BTreeSet::from([Evidence::SameName]),
+                evidence.iter().copied().collect::<BTreeSet<_>>(),
                 *first_raised,
                 state,
                 *dismissed_at,
@@ -586,4 +594,59 @@ async fn a_caller_of_another_customer_is_refused_before_anything_is_read() {
         assert_eq!(res.errors.len(), 1, "{query}: {:?}", res.errors);
         assert_eq!(res.errors[0].message, "Forbidden", "{query}");
     }
+}
+
+#[tokio::test]
+async fn dhcpv6_duplicate_evidence_keeps_pairs_readable_using_the_existing_schema() {
+    use crate::graphql::logging_test_support::CapturedEvents;
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "dhcpv6_duplicate_evidence_keeps_pairs_readable_using_the_existing_schema",
+    ) {
+        return;
+    }
+    let schema = TestSchema::new().await;
+    let [first, second, third] = ["private-first", "private-second", "private-third"]
+        .map(|asset| import(&schema.store(), CUSTOMER, asset));
+    let schema = store_pairs_with_evidence(
+        schema,
+        &[(&first, &second, wall_clock(), None)],
+        &[Evidence::SameName, Evidence::SameDhcpv6Lease],
+    )
+    .await;
+    let schema = store_pairs_with_evidence(
+        schema,
+        &[(&first, &third, wall_clock() - 1, None)],
+        &[Evidence::SameDhcpv6Lease],
+    )
+    .await;
+    let values = data(
+        &schema,
+        r#"{ __type(name: "DaiDuplicateEvidence") { enumValues { name } } }"#,
+    )
+    .await;
+    assert_eq!(
+        values["__type"]["enumValues"],
+        json!([{"name": "SAME_NAME"}, {"name": "SAME_FINGERPRINT"}, {"name": "SAME_ENDPOINT"}, {"name": "SAME_DHCPV6_LEASE"}])
+    );
+    let (events, _guard) = CapturedEvents::start();
+    let response = schema.execute_as_system_admin(&candidates("")).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let value = response.data.into_json().unwrap();
+    let edges = value["daiDuplicateCandidates"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2);
+    let evidence: Vec<_> = edges
+        .iter()
+        .map(|edge| edge["node"]["evidence"].clone())
+        .collect();
+    assert!(
+        evidence.contains(&json!(["SAME_NAME", "SAME_DHCPV6_LEASE"])),
+        "{evidence:?}"
+    );
+    assert!(
+        evidence.contains(&json!(["SAME_DHCPV6_LEASE"])),
+        "{evidence:?}"
+    );
+    assert_eq!(events.errors(), Vec::<String>::new());
 }

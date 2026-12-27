@@ -9,6 +9,7 @@ use tracing::info;
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -60,7 +61,8 @@ impl TrustedDomainMutation {
             let store = crate::graphql::get_store(ctx)?;
             let map = store.trusted_domain_map();
             let entry = review_database::TrustedDomain { name, remarks };
-            map.put(&entry)?;
+            map.put(&entry)
+                .map_store_write("cannot store a trusted domain", EntryKind::TrustedDomain)?;
             entry.name
         };
 
@@ -84,7 +86,8 @@ impl TrustedDomainMutation {
             let map = store.trusted_domain_map();
             let old = review_database::TrustedDomain::from(old);
             let new = review_database::TrustedDomain::from(new);
-            map.update(&old, &new)?;
+            map.update(&old, &new)
+                .map_store_write("cannot update a trusted domain", EntryKind::TrustedDomain)?;
             (old.name, new.name)
         };
 
@@ -198,7 +201,15 @@ async fn load(
 {
     let store = crate::graphql::get_store(ctx)?;
     let map = store.trusted_domain_map();
-    super::load_edges(&map, after, before, first, last, TrustedDomainTotalCount)
+    super::load_edges(
+        &map,
+        "cannot read the trusted domains",
+        after,
+        before,
+        first,
+        last,
+        TrustedDomainTotalCount,
+    )
 }
 
 #[cfg(test)]
@@ -304,8 +315,14 @@ mod tests {
 
         let res = schema.execute_as_system_admin(update_query).await;
         assert_eq!(
-            res.errors.first().unwrap().message,
-            "no such entry".to_string()
+            res.errors
+                .first()
+                .unwrap()
+                .extensions
+                .as_ref()
+                .unwrap()
+                .get("code"),
+            Some(&async_graphql::Value::from("NOT_FOUND"))
         );
 
         let res = schema.execute_as_system_admin(insert_query).await;

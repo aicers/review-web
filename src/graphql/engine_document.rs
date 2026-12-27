@@ -40,6 +40,7 @@ use super::{
     training::is_customer_indicator,
     unsupervised::{DataStore, check_data_store},
 };
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The most CPUs a document may give the engine.
 const MAX_CPUS: usize = 64;
@@ -395,7 +396,7 @@ impl EngineDocument {
                     None,
                     &detector.data_store.server_name,
                 )
-                .map_err(|e| store_failure("cannot read time series generation policies", &e))?;
+                .map_store_failure("cannot read time series generation policies")?;
                 if let Some(refused) = refused {
                     let id = detector.id;
                     return Err(refused
@@ -495,7 +496,8 @@ impl EngineDocument {
             }
         }
         let model_type = |name: &str| types.get(name).cloned();
-        let policies = stored_policies(store)?;
+        let policies = stored_policies(store)
+            .map_store_failure("cannot read time series generation policies")?;
         let policy = |id: u32| policies.get(&id).cloned();
         Ok(complete_engine_document(
             AgentKind::Unsupervised,

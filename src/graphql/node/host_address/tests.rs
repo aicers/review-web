@@ -425,7 +425,10 @@ async fn update_storage_failure_has_no_refusal_code_or_distribution() {
         .execute_as_system_admin(&mutation(id, None, Some("192.0.2.1")))
         .await;
     assert_eq!(response.errors.len(), 1, "{response:?}");
-    assert_eq!(response.errors[0].message, format!("no node with id {id}"));
+    assert_eq!(
+        response.errors[0].message,
+        crate::graphql::store_failure::STORE_FAILURE
+    );
     assert!(response.errors[0].extensions.is_none());
     assert!(schema.store().node_map().get_by_id(id).unwrap().is_none());
     assert_eq!(manager.distributions(), 0);

@@ -7,6 +7,7 @@ use super::super::{
     SharedAgentManager, get_store,
     install_state::{self, Lifecycle},
 };
+use crate::graphql::store_failure::StoreResultExt;
 
 /// The endpoint at which `REview` reaches one installed Data Store (Giganto)
 /// instance.
@@ -56,10 +57,24 @@ impl ListedRow {
 ///
 /// Returns an error if the node map cannot be read.
 pub(crate) fn listed_rows(store: &database::Store) -> Result<Vec<ListedRow>> {
+    // Deletion workers persist this chosen message as a stop reason. Keep
+    // that record unchanged, but log the full cause once before discarding it.
+    // Direct GraphQL reads use read_listed_rows and their own error boundary.
+    read_listed_rows(store).map_err(|error| {
+        tracing::error!("cannot read the nodes to list Data Stores: {error:#}");
+        "invalid value in database".into()
+    })
+}
+
+/// Reads listed Data Store rows while retaining a failed read's cause.
+///
+/// # Errors
+/// Returns an error if the node map cannot be read.
+pub(crate) fn read_listed_rows(store: &database::Store) -> anyhow::Result<Vec<ListedRow>> {
     let map = store.node_map();
     let mut rows = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_err(|_| "invalid value in database")?;
+        let node = entry?;
         let Some(profile) = node.profile.as_ref() else {
             continue;
         };
@@ -133,7 +148,8 @@ async fn endpoint(agent_manager: &SharedAgentManager, row: ListedRow) -> DataSto
 }
 
 pub(super) async fn load(ctx: &Context<'_>) -> Result<Vec<DataStoreEndpoint>> {
-    let rows = listed_rows(&*get_store(ctx)?)?;
+    let rows = read_listed_rows(&*get_store(ctx)?)
+        .map_store_failure("cannot read the nodes to list Data Stores")?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }

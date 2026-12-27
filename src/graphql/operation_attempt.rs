@@ -15,6 +15,7 @@ use review_database::{self as database, Store, event::Direction};
 
 use super::{Role, RoleGuard, customer_access, install_state, node::deploy::bind_package_class};
 use crate::backend::{CORE_PACKAGE_IDS, MODULE_PACKAGE_IDS};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 
 /// The refusal message every role and customer-scope rejection in this crate
@@ -361,7 +362,8 @@ impl OperationAttemptQuery {
         let attempt = {
             let store = super::get_store(ctx)?;
             let map = store.operation_attempt_map();
-            map.get(&id)?
+            map.get(&id)
+                .map_store_failure("cannot read the operation attempts")?
         };
         let Some(attempt) = attempt else {
             return Ok(None);
@@ -424,7 +426,7 @@ impl OperationAttemptQuery {
         let keep = in_flight_install_of(&host, &target);
         let mut candidates = Vec::new();
         for row in map.iter(Direction::Forward, None) {
-            let row = row?;
+            let row = row.map_store_failure("cannot read the operation attempts")?;
             if keep(&row) {
                 candidates.push(row);
             }
@@ -488,7 +490,7 @@ impl OperationAttemptQuery {
         let keep = install_of(&host, &target);
         let mut candidates = Vec::new();
         for row in map.iter(Direction::Forward, None) {
-            let row = row?;
+            let row = row.map_store_failure("cannot read the operation attempts")?;
             if keep(&row) {
                 candidates.push(row);
             }
@@ -550,14 +552,19 @@ pub(crate) fn operator_installs(
     candidates: Vec<database::OperationAttempt>,
     keep: impl Fn(&database::OperationAttempt) -> bool,
 ) -> Result<Vec<database::OperationAttempt>> {
-    let system_keys = store.system_log_collector_map().install_keys()?;
+    let system_keys = store
+        .system_log_collector_map()
+        .install_keys()
+        .map_store_failure("cannot read system log collector install keys")?;
     let map = store.operation_attempt_map();
     let mut attempts = Vec::new();
     for candidate in candidates {
         if system_keys.contains(&candidate.idempotency_key) {
             continue;
         }
-        if let Some(row) = map.get(&candidate.idempotency_key)?
+        if let Some(row) = map
+            .get(&candidate.idempotency_key)
+            .map_store_failure("cannot read the operation attempts")?
             && keep(&row)
         {
             attempts.push(row);
@@ -600,7 +607,8 @@ pub(super) fn latest_attempt(
     let store = super::get_store(ctx)?;
     Ok(store
         .operation_attempt_map()
-        .latest_attempt(host, target, instance)?
+        .latest_attempt(host, target, instance)
+        .map_store_failure("cannot read the operation attempts")?
         .map(Into::into))
 }
 
@@ -637,14 +645,19 @@ pub(super) fn latest_attempt_for_node_entry(
     };
     Ok(store
         .operation_attempt_map()
-        .latest_attempt(&host, target, instance)?
+        .latest_attempt(&host, target, instance)
+        .map_store_failure("cannot read the operation attempts")?
         .map(Into::into))
 }
 
 /// Returns the hostname of the node `node_id` names, or `None` if there is no
 /// such node or it carries no applied profile.
 fn node_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
-    let Some((node, _, _)) = store.node_map().get_by_id(node_id)? else {
+    let Some((node, _, _)) = store
+        .node_map()
+        .get_by_id(node_id)
+        .map_store_failure("cannot read a node")?
+    else {
         return Ok(None);
     };
     Ok(node.profile.map(|profile| profile.hostname))

@@ -24,6 +24,7 @@ use super::customer_access::{
 };
 use super::node::applied_customer_and_hostname;
 use super::{Role, RoleGuard, SharedAgentManager};
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller, warn_with_caller};
 
@@ -220,7 +221,10 @@ impl TrafficFilterQuery {
             (host_fqdns, _) => host_fqdns,
         };
 
-        let res = store.traffic_filter_map().get_list(&host_fqdns)?;
+        let res = store
+            .traffic_filter_map()
+            .get_list(&host_fqdns)
+            .map_store_failure("cannot read traffic filter")?;
         Ok(res.map(|r| r.into_iter().map(Into::into).collect()))
     }
 }
@@ -253,7 +257,10 @@ impl TrafficFilterMutation {
 
         table
             .add_rules(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_err(Into::into)
+            .map_store_write(
+                "cannot add the traffic filter rules",
+                EntryKind::TrafficFilter,
+            )
     }
 
     /// updates traffic filtering rules
@@ -279,7 +286,10 @@ impl TrafficFilterMutation {
 
         table
             .update(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_err(Into::into)
+            .map_store_write(
+                "cannot update the traffic filter rules",
+                EntryKind::TrafficFilter,
+            )
     }
 
     /// clears traffic filtering rules
@@ -299,7 +309,13 @@ impl TrafficFilterMutation {
         let table = store.traffic_filter_map();
 
         info_with_caller!(ctx, "All traffic filters have been deleted");
-        table.remove(&host_fqdn).map_err(Into::into).map(|()| 0)
+        table
+            .remove(&host_fqdn)
+            .map_store_write(
+                "cannot remove the traffic filter rules",
+                EntryKind::TrafficFilter,
+            )
+            .map(|()| 0)
     }
 
     /// removes traffic filtering rules from the agent
@@ -323,9 +339,10 @@ impl TrafficFilterMutation {
         let store = crate::graphql::get_store(ctx)?;
         let table = store.traffic_filter_map();
 
-        table
-            .remove_rules(&host_fqdn, &new_rules)
-            .map_err(Into::into)
+        table.remove_rules(&host_fqdn, &new_rules).map_store_write(
+            "cannot remove the traffic filter rules",
+            EntryKind::TrafficFilter,
+        )
     }
 
     /// applies traffic filtering rules to the agents if it is connected
@@ -348,7 +365,10 @@ impl TrafficFilterMutation {
             let rules = {
                 let store = crate::graphql::get_store(ctx)?;
                 let table = store.traffic_filter_map();
-                table.get(host_fqdn)?.map_or(vec![], |tf| tf.rules())
+                table
+                    .get(host_fqdn)
+                    .map_store_failure("cannot read traffic filter")?
+                    .map_or(vec![], |tf| tf.rules())
             };
             if let Err(e) = agent_manager
                 .update_traffic_filter_rules(host_fqdn, &rules)
@@ -358,7 +378,9 @@ impl TrafficFilterMutation {
             } else {
                 let store = crate::graphql::get_store(ctx)?;
                 let table = store.traffic_filter_map();
-                table.update_time(host_fqdn)?;
+                table
+                    .update_time(host_fqdn)
+                    .map_store_failure("cannot update traffic filter timestamp")?;
                 res.push(format!("{host_fqdn}: {} rules are updated.", rules.len()));
             }
         }

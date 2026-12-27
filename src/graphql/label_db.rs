@@ -3,6 +3,7 @@ use review_database::{self as database, LabelDbRuleKind as DbLabelDbRuleKind};
 use tracing::info;
 
 use super::{Role, RoleGuard, store_failure::store_failure, triage::ThreatCategory};
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -16,7 +17,7 @@ impl LabelDbQuery {
     async fn label_db(&self, ctx: &Context<'_>, name: String) -> Result<LabelDb> {
         let store = super::get_store(ctx)?;
         let table = store.label_db_map();
-        let Some(label_db) = table.get(&name)? else {
+        let Some(label_db) = table.get(&name).map_store_failure("cannot read label db")? else {
             return Err("no such label database".into());
         };
         Ok(label_db.into())
@@ -30,7 +31,12 @@ impl LabelDbQuery {
         let table = store.label_db_map();
 
         info_with_caller!(ctx, "Label DB list requested");
-        Ok(table.get_list()?.into_iter().map(Into::into).collect())
+        Ok(table
+            .get_list()
+            .map_store_failure("cannot read label db")?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     /// Detail information of a rule in a label database.
@@ -48,7 +54,7 @@ impl LabelDbQuery {
             .map_err(|_| "invalid rule ID")?;
         let store = super::get_store(ctx)?;
         let table = store.label_db_map();
-        let Some(label_db) = table.get(&name)? else {
+        let Some(label_db) = table.get(&name).map_store_failure("cannot read label db")? else {
             return Err("no such label database".into());
         };
         label_db
@@ -79,7 +85,9 @@ impl LabelDbMutation {
 
         let store = super::get_store(ctx)?;
         let table = store.label_db_map();
-        table.insert(label_db)?;
+        table
+            .insert(label_db)
+            .map_store_write("cannot insert a label DB", EntryKind::LabelDb)?;
         info_with_caller!(ctx, "Label DB {} has been registered", output.name);
 
         Ok(output)
@@ -129,7 +137,9 @@ impl LabelDbMutation {
         let store = super::get_store(ctx)?;
         let table = store.label_db_map();
 
-        table.update(&name, label_db)?;
+        table
+            .update(&name, label_db)
+            .map_store_write("cannot update a label DB", EntryKind::LabelDb)?;
         info_with_caller!(ctx, "Label DB {name} has been updated to {}", output.name);
 
         Ok(output)

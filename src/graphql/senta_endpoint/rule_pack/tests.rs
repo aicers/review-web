@@ -417,9 +417,10 @@ fn messages(response: &async_graphql::Response) -> Vec<&str> {
 async fn applied_revisions_fail_naming_a_node_that_cannot_be_read() {
     const HOST: &str = "a.example.com";
 
-    let mut broken = None;
     let schema = schema_with_raw_edits(
-        |store| broken = Some(engine(store, HOST, 1, true, Some(3))),
+        |store| {
+            engine(store, HOST, 1, true, Some(3));
+        },
         |db| {
             db.put_cf(db.cf_handle(NODES_TABLE).unwrap(), HOST, [0xff])
                 .unwrap();
@@ -433,7 +434,7 @@ async fn applied_revisions_fail_naming_a_node_that_cannot_be_read() {
         .await;
     assert_eq!(
         messages(&response),
-        [format!("reading node {}", broken.unwrap().node_id)]
+        [crate::graphql::store_failure::STORE_FAILURE]
     );
     assert_eq!(response.data, Value::Null);
 }
@@ -561,7 +562,7 @@ async fn a_pack_whose_stored_records_disagree_is_not_served() {
         .await;
     assert_eq!(
         messages(&response),
-        ["reading an endpoint rule pack of customer 1"]
+        [crate::graphql::store_failure::STORE_FAILURE]
     );
     assert_eq!(code(&response), None);
 }

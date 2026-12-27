@@ -12,6 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(super) struct StatusQuery;
@@ -56,7 +57,10 @@ impl StatusMutation {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
-        Ok(ID(map.insert(&description)?.to_string()))
+        Ok(ID(map
+            .insert(&description)
+            .map_store_write("cannot insert the status", EntryKind::Status)?
+            .to_string()))
     }
 
     /// Updates the given status's description.
@@ -69,10 +73,11 @@ impl StatusMutation {
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let mut map = db.status_map();
         let id: u32 = id.as_str().parse()?;
-        let Some(old) = map.get_by_id(id)? else {
+        let Some(old) = map.get_by_id(id).map_store_failure("cannot read status")? else {
             return Err("no such status".into());
         };
-        map.update(id, &old.description, &description)?;
+        map.update(id, &old.description, &description)
+            .map_store_write("cannot update the status", EntryKind::Status)?;
         Ok(ID(id.to_string()))
     }
 }
@@ -109,7 +114,9 @@ impl StatusTotalCount {
             .read()
             .unwrap_or_else(|e| panic!("RwLock poisoned: {e}"));
         let map = db.status_map();
-        Ok(StringNumber(map.count()?))
+        Ok(StringNumber(
+            map.count().map_store_failure("cannot count the statuses")?,
+        ))
     }
 }
 
@@ -122,5 +129,13 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<Vec<u8>>, Status, StatusTotalCount, EmptyFields>> {
     let store = super::get_store(ctx)?;
     let table = store.status_map();
-    super::load_edges(&table, after, before, first, last, StatusTotalCount)
+    super::load_edges(
+        &table,
+        "cannot read the statuses",
+        after,
+        before,
+        first,
+        last,
+        StatusTotalCount,
+    )
 }

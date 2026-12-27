@@ -6,6 +6,7 @@ use anyhow::Context as _;
 use async_graphql::{Context, ID, Result, SimpleObject};
 use review_database::CustomerSensor;
 
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{
     customer_access::{is_member, users_customers},
     timestamp::Timestamp,
@@ -98,7 +99,8 @@ pub(super) fn load(ctx: &Context<'_>, customer_ids: &[ID]) -> Result<Vec<Custome
     for customer_id in customers {
         let sensors = store
             .sensors_of_customer(customer_id)
-            .with_context(|| format!("reading sensor history for customer {customer_id}"))?;
+            .with_context(|| format!("reading sensor history for customer {customer_id}"))
+            .map_store_failure("cannot read sensor history")?;
         for sensor in sensors {
             result.push(CustomerSensorTimes::new(customer_id, sensor)?);
         }

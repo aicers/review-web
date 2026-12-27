@@ -9,6 +9,7 @@ use super::{
     EventListFilterInput, earliest, empty_time_range, from_filter_input, latest, readable_event,
     timestamp_nanos,
 };
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::{Role, RoleGuard, filter::DetectionModel};
 
 const MAX_EVENT_FREQUENCY_SERIES_BUCKETS: usize = 10_000;
@@ -427,7 +428,7 @@ fn load_networks(
 ) -> anyhow::Result<Vec<review_database::Network>> {
     let mut networks = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let network = entry?;
+        let network = entry.map_store_failure_as_anyhow("cannot read network")?;
         networks.push(network);
     }
     Ok(networks)
