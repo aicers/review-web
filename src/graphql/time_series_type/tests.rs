@@ -72,13 +72,8 @@ fn parse(text: &str) -> toml::Value {
 async fn every_time_series_type_equals_the_catalog() {
     let data = query(TYPES).await;
     let types = data["timeSeriesTypes"].as_array().unwrap();
-    // The types that split by customer network are not offered.
-    let (catalog, by_network): (Vec<&database::TimeSeriesType>, Vec<_>) =
-        database::time_series_types()
-            .iter()
-            .partition(|t| t.group_by_unit == protocol::GroupByUnit::Ip);
-    assert_eq!(by_network.len(), 10);
-    assert_eq!(types.len(), 12);
+    let catalog = database::time_series_types();
+    assert_eq!(types.len(), 22);
     assert_eq!(types.len(), catalog.len());
     for (entry, t) in types.iter().zip(catalog) {
         assert_eq!(entry["id"], t.id);
@@ -210,4 +205,35 @@ async fn time_series_types_take_the_catalog_roles() {
     }
     let res = schema.schema.execute(Request::new(QUERY)).await;
     assert_eq!(res.errors.first().unwrap().message, "Forbidden");
+}
+
+#[tokio::test]
+async fn network_types_follow_the_twelve_ip_types_and_have_only_time_of_week_deviation() {
+    let data = query(TYPES).await;
+    let types = data["timeSeriesTypes"].as_array().unwrap();
+    let network_ids = [
+        "network_daily_activity_source",
+        "network_daily_activity_destination",
+        "network_daily_sent_bytes",
+        "network_daily_response_bytes",
+        "network_daily_dns",
+        "network_daily_rdp_destination",
+        "network_daily_rdp_source",
+        "network_daily_http",
+        "network_daily_tls_source",
+        "network_daily_tls_destination",
+    ];
+    for (index, t) in types.iter().enumerate() {
+        if index < 12 {
+            assert_eq!(t["groupByUnit"], "IP");
+        } else {
+            assert_eq!(t["id"], network_ids[index - 12]);
+            assert_eq!(t["groupByUnit"], "OWNED_NETWORK");
+            assert_eq!(t["version"], "1");
+            assert_eq!(t["fixedValues"], json!([]));
+            assert_eq!(t["operatorValues"], json!([]));
+            assert_eq!(t["detectionModels"], json!(["TIME_OF_WEEK_DEVIATION"]));
+        }
+        assert_eq!(t["order"], index.to_string());
+    }
 }

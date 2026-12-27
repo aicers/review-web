@@ -118,7 +118,10 @@ impl DetectionModelProperties {
             .collect()
     }
 
-    /// What the model's detection events are about.
+    /// What the model's detection events are about. For
+    /// `TIME_OF_WEEK_DEVIATION` this stays `HOST`, but a detection on a type
+    /// that splits by customer network is about a network, with the threat
+    /// role of the type.
     async fn primary_subject(&self) -> DetectionModelSubject {
         self.properties.primary_subject.into()
     }

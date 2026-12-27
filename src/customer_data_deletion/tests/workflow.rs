@@ -512,10 +512,11 @@ async fn deletion_fails_while_another_customer_names_its_indicator() {
 async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
     const DAI_SENSOR: &str = "piglet.one.example";
     const DAI_IP: Ipv4Addr = Ipv4Addr::new(10, 1, 0, 1);
-    const STAGES: [Stage; 12] = [
+    const STAGES: [Stage; 13] = [
         Stage::Dai,
         Stage::TrafficFilters,
         Stage::CustomerNetworks,
+        Stage::NetworkChanges,
         Stage::NetworkLists,
         Stage::Channels,
         Stage::Nodes,
@@ -621,6 +622,7 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
         let error_context = match fail_stage {
             Stage::Dai => Some("deleting device identification data for customer 1"),
             Stage::CustomerNetworks => Some("deleting customer networks for customer 1"),
+            Stage::NetworkChanges => Some("deleting customer network changes for customer 1"),
             Stage::NetworkLists => Some("deleting network lists for customer 1"),
             Stage::Channels => Some("deleting channels for customer 1"),
             Stage::Events => Some("deleting detection events for customer 1"),
@@ -689,6 +691,7 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
                     Stage::Dai
                         | Stage::TrafficFilters
                         | Stage::CustomerNetworks
+                        | Stage::NetworkChanges
                         | Stage::NetworkLists
                 )
             );
@@ -697,6 +700,7 @@ async fn deletion_stops_at_each_failed_boundary_and_retry_finishes() {
                 Stage::Dai
                     | Stage::TrafficFilters
                     | Stage::CustomerNetworks
+                    | Stage::NetworkChanges
                     | Stage::NetworkLists
                     | Stage::Channels
             );

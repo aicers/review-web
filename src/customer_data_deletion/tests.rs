@@ -1467,6 +1467,7 @@ pub(crate) enum Stage {
     Dai,
     TrafficFilters,
     CustomerNetworks,
+    NetworkChanges,
     NetworkLists,
     Channels,
     Nodes,

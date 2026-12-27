@@ -8631,7 +8631,10 @@ type DetectionModelProperties {
 	"""
 	rawEventKinds: [RawEventKind!]!
 	"""
-	What the model's detection events are about.
+	What the model's detection events are about. For
+	`TIME_OF_WEEK_DEVIATION` this stays `HOST`, but a detection on a type
+	that splits by customer network is about a network, with the threat
+	role of the type.
 	"""
 	primarySubject: DetectionModelSubject!
 	"""
@@ -10715,7 +10718,11 @@ enum GroupByUnit {
 	"""
 	IP
 	"""
-	Reserved for a later per-network unit; a policy with it is refused.
+	One series per Intranet or Gateway network of the customer. An
+	address in several overlapping networks counts in each, and an
+	address whose narrowest network is an Extranet network counts in
+	none. Only a policy made from a time-series type can have this unit,
+	so `insertTimeSeriesGenerationPolicy` refuses it.
 	"""
 	OWNED_NETWORK
 }
@@ -12850,16 +12857,20 @@ type Mutation {
 	3339 to the nanosecond, or null if there is none. The latest `earliestStart` is accepted for
 	all of them.
 	
-	A detector of a timeseries model reads time series generation policies of the customer of
-	the shape of those its model was trained on. One whose model was trained as a time-series
-	type, such as `server_daily_tls`, reads only policies made from that type at that version,
-	and takes only the sections of the type's detection models; another policy, a custom one of
-	the same shape included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a
-	detector alone may have `source_sensors`, a table from source policy ids to sensor lists,
-	which Apply fills in from the stored policies; on any other detector it is refused with
-	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and list
-	that policy's sensors in their order, or it is refused with `SOURCES_INCOMPATIBLE` at
-	`source_sensors`; a source with no entry gets one on Apply.
+	A detector of a timeseries model reads assigned time series generation policies of the
+	customer. After ownership and assignment are checked, a policy that splits its series
+	by customer network, on which no model is trained, is refused with
+	`SOURCES_INCOMPATIBLE` at the first such source, with `detectorId`, whatever the
+	clustering model type. Every source must have the shape of those its model was trained
+	on. One whose model was trained as a time-series type, such as `server_daily_tls`,
+	reads only policies made from that type at that version, and takes only the sections
+	of the type's detection models; another policy, a custom one of the same shape
+	included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a detector alone
+	may have `source_sensors`, a table from source policy ids to sensor lists, which Apply
+	fills in from the stored policies; on any other detector it is refused with
+	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and
+	list that policy's sensors in their order, or it is refused with
+	`SOURCES_INCOMPATIBLE` at `source_sensors`; a source with no entry gets one on Apply.
 	
 	Each Semi-supervised Engine agent's document being applied that differs from its stored
 	config is completed with the defaults of the detection model properties
@@ -12963,16 +12974,20 @@ type Mutation {
 	3339 to the nanosecond, or null if there is none. The latest `earliestStart` is accepted for
 	all of them.
 	
-	A detector of a timeseries model reads time series generation policies of the customer of
-	the shape of those its model was trained on. One whose model was trained as a time-series
-	type, such as `server_daily_tls`, reads only policies made from that type at that version,
-	and takes only the sections of the type's detection models; another policy, a custom one of
-	the same shape included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a
-	detector alone may have `source_sensors`, a table from source policy ids to sensor lists,
-	which Apply fills in from the stored policies; on any other detector it is refused with
-	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and list
-	that policy's sensors in their order, or it is refused with `SOURCES_INCOMPATIBLE` at
-	`source_sensors`; a source with no entry gets one on Apply.
+	A detector of a timeseries model reads assigned time series generation policies of the
+	customer. After ownership and assignment are checked, a policy that splits its series
+	by customer network, on which no model is trained, is refused with
+	`SOURCES_INCOMPATIBLE` at the first such source, with `detectorId`, whatever the
+	clustering model type. Every source must have the shape of those its model was trained
+	on. One whose model was trained as a time-series type, such as `server_daily_tls`,
+	reads only policies made from that type at that version, and takes only the sections
+	of the type's detection models; another policy, a custom one of the same shape
+	included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a detector alone
+	may have `source_sensors`, a table from source policy ids to sensor lists, which Apply
+	fills in from the stored policies; on any other detector it is refused with
+	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and
+	list that policy's sensors in their order, or it is refused with
+	`SOURCES_INCOMPATIBLE` at `source_sensors`; a source with no entry gets one on Apply.
 	
 	Each Semi-supervised Engine agent's document being applied that differs from its stored
 	config is completed with the defaults of the detection model properties
@@ -13139,16 +13154,20 @@ type Mutation {
 	3339 to the nanosecond, or null if there is none. The latest `earliestStart` is accepted for
 	all of them.
 	
-	A detector of a timeseries model reads time series generation policies of the customer of
-	the shape of those its model was trained on. One whose model was trained as a time-series
-	type, such as `server_daily_tls`, reads only policies made from that type at that version,
-	and takes only the sections of the type's detection models; another policy, a custom one of
-	the same shape included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a
-	detector alone may have `source_sensors`, a table from source policy ids to sensor lists,
-	which Apply fills in from the stored policies; on any other detector it is refused with
-	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and list
-	that policy's sensors in their order, or it is refused with `SOURCES_INCOMPATIBLE` at
-	`source_sensors`; a source with no entry gets one on Apply.
+	A detector of a timeseries model reads assigned time series generation policies of the
+	customer. After ownership and assignment are checked, a policy that splits its series
+	by customer network, on which no model is trained, is refused with
+	`SOURCES_INCOMPATIBLE` at the first such source, with `detectorId`, whatever the
+	clustering model type. Every source must have the shape of those its model was trained
+	on. One whose model was trained as a time-series type, such as `server_daily_tls`,
+	reads only policies made from that type at that version, and takes only the sections
+	of the type's detection models; another policy, a custom one of the same shape
+	included, is refused with `SOURCES_INCOMPATIBLE` at the source. Such a detector alone
+	may have `source_sensors`, a table from source policy ids to sensor lists, which Apply
+	fills in from the stored policies; on any other detector it is refused with
+	`FIELD_NOT_ALLOWED`. Each of its entries must name one of the detector's sources and
+	list that policy's sensors in their order, or it is refused with
+	`SOURCES_INCOMPATIBLE` at `source_sensors`; a source with no entry gets one on Apply.
 	
 	The time series generation policies a Semi-supervised Engine agent's draft selects in its
 	`time_series_sources` are checked when the draft differs from its stored draft, for the
@@ -13497,7 +13516,11 @@ type Mutation {
 	be its sources' values; the first that is not is refused with
 	`SOURCES_INCOMPATIBLE` at that key, with the definition's value. The
 	sources are checked in this order: the customer's assigned policies,
-	the shape, the type, a custom definition's keys, then the Data Store.
+	the grouping unit, the shape, the type, a custom definition's keys,
+	then the Data Store. A policy that splits its series by customer
+	network, on which no model is trained, is refused with
+	`SOURCES_INCOMPATIBLE` at the first such source, whatever the
+	clustering model type.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the instance's customer is unfinished, also while it is stopped.
@@ -13520,12 +13543,14 @@ type Mutation {
 	submitted value, when the method, the raw event kind or a `prefix`
 	definition's `log_kind` would change after the model exists.
 	
-	Once its timeseries model exists, a timeseries definition's sources
-	must have the shape of the policies the model was trained on, which
-	the model's detectors read; otherwise they are refused with
-	`SOURCES_INCOMPATIBLE`. They must also be of the definition's
-	time-series type, and a custom definition's keys their values, as
-	`insertTrainingDefinition` checks them.
+	A timeseries definition's sources must use the IP grouping unit,
+	even before its model exists; a policy that splits by customer
+	network is refused with `SOURCES_INCOMPATIBLE`. Once its timeseries
+	model exists, the sources must have the shape of the policies the
+	model was trained on, which its detectors read; otherwise they are
+	refused with `SOURCES_INCOMPATIBLE`. They must also be of the
+	definition's time-series type, and a custom definition's keys their
+	values, as `insertTrainingDefinition` checks them.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the definition's customer is unfinished, also while it is stopped.
@@ -13605,17 +13630,17 @@ type Mutation {
 	kind and log kind are those its text gives, as
 	`insertTrainingDefinition` stores them.
 	
-	Left out, `suspiciousTokens` keeps the trained definition's indicator
-	for a clone within a customer and clears it for a clone to another
-	customer; null clears it. The target keeps the source's classifier,
-	so a timeseries target's sources must have the shape of the policies
-	the source was trained on, and while none of those is stored, the
-	shape is unknown and any source is refused with
-	`SOURCES_INCOMPATIBLE`. A source model trained as a time-series type,
-	such as `server_daily_tls`, gives its target that type, so the
-	target's sources must be policies made from it at that version, and
-	a custom target's keys must be its sources' values, as
-	`insertTrainingDefinition` checks them; otherwise
+	Left out, `suspiciousTokens` keeps the trained definition's
+	indicator for a clone within a customer and clears it for a clone to
+	another customer; null clears it. The target keeps the source's
+	classifier, so a timeseries target's sources must use the IP
+	grouping unit and have the shape of the policies the source was
+	trained on. While none of those is stored, the shape is unknown and
+	any source is refused with `SOURCES_INCOMPATIBLE`. A source model
+	trained as a time-series type, such as `server_daily_tls`, gives its
+	target that type, so the target's sources must be policies made from
+	it at that version, and a custom target's keys must be its sources'
+	values, as `insertTrainingDefinition` checks them; otherwise
 	`SOURCES_INCOMPATIBLE`.
 	
 	The caller must belong to the source's customer and the target
@@ -20161,24 +20186,34 @@ type TimeCount {
 }
 
 """
-The detail of a `TimeOfWeekDeviation` detection event: a host whose
+The detail of a `TimeOfWeekDeviation` detection event: a host or network whose
 values deviate from its usual values for the time of the week.
 
 When `deviceHistory` is set, a host is a device, or an IP without a known
 device, also in `coDeviatingHosts`. Values, slots, totals and usual values
 are those of the device, summed over its IPs. The sum can leave out some
-of the device's IPs.
+of the device's IPs. For a network detection, values are counted over the
+network's addresses.
 """
 type TimeOfWeekDeviationDetail {
 	"""
-	The representative IP's time series, `<policy id>/<IP>`, also when
-	`deviceHistory` is set.
+	The time series, `<policy id>/net:<name>` for a network, with the
+	network's name percent-encoded. For a host, the representative IP's
+	time series, `<policy id>/<IP>`, also when `deviceHistory` is set.
 	"""
 	timeSeriesId: String!
 	"""
 	The start of the window that deviates.
 	"""
 	windowStart: DateTime!
+	"""
+	The last time, in the 35 days before `windowStart`, at which the set
+	of addresses counted for this network changed. Usual values from
+	before that time were counted over other addresses, so the deviation
+	can come from the change. Null when there was no such change, and
+	always for a host.
+	"""
+	rangeChanged: DateTime
 	"""
 	Which judgement decided the score; `value` and the `usual*` fields
 	are that judgement's.
@@ -20217,14 +20252,14 @@ type TimeOfWeekDeviationDetail {
 	"""
 	slotCount: StringNumber!
 	"""
-	The window's day total; present only for `sum_orig_bytes` and
-	`sum_resp_bytes` series.
+	The window's day total; present for every type for a network, and
+	only for `sum_orig_bytes` and `sum_resp_bytes` series for a host.
 	"""
 	dayTotal: DayTotal
 	"""
 	The number of other hosts that qualified in the same slot (basis
 	`SLOT`) or on the same day total (basis `DAY_TOTAL`), counted before
-	the output cap.
+	the output cap. For a network detection, counts other networks.
 	"""
 	coDeviatingHosts: StringNumber!
 	"""
@@ -20239,12 +20274,14 @@ type TimeOfWeekDeviationDetail {
 	window. When `deviceHistory` is set, they are those of only the
 	device's IPs whose values are in the sum, each while the device used
 	the IP. They are taken over the time window before it was cut to the
-	device's use of the representative IP.
+	device's use of the representative IP. Always null for a network,
+	because no packets are requested.
 	"""
 	pcapTruncated: StringNumber
 	"""
 	Set when the engine judged by the device that used the IP. Null when
-	it judged by IP, as always for a customer with DAI off.
+	it judged by IP, as always for a customer with DAI off, and always
+	null for a network.
 	"""
 	deviceHistory: DeviceHistory
 }
@@ -20343,8 +20380,8 @@ type TimeSeriesGenerationPolicy {
 	"""
 	measure: Measure!
 	"""
-	The endpoint whose IP splits the policy into one series per internal
-	IP; null if the policy is not split and produces one series.
+	The endpoint whose address splits the policy into series, by
+	`groupByUnit`; null if the policy is not split and produces one series.
 	"""
 	groupBy: EndpointRole
 	"""
@@ -20628,7 +20665,7 @@ type TimeSeriesResult {
 
 """
 A time-series type: a fixed recipe for generating time series from one
-network raw event kind and training a timeseries model on them.
+network raw event kind and detecting deviations in them.
 
 The values a policy's operator sets whatever the type, its name, its
 sensors, its generator and its `utcOffset`, are not part of a type.
@@ -20653,7 +20690,8 @@ type TimeSeriesType {
 	"""
 	rawEventKind: RawEventKind!
 	"""
-	The clustering method of the model trained on the series.
+	The type's method. Network types use `TIMESERIES`, but no model is
+	trained on them.
 	"""
 	method: ModelMethod!
 	"""
@@ -20661,7 +20699,8 @@ type TimeSeriesType {
 	"""
 	measure: Measure!
 	"""
-	The endpoint whose IP splits the series. Every type splits by one.
+	The endpoint whose address splits the series, by `groupByUnit`.
+	Every type splits by one endpoint.
 	"""
 	groupBy: EndpointRole!
 	"""
@@ -20700,8 +20739,8 @@ type TimeSeriesType {
 	"""
 	minWindowSeconds: Int
 	"""
-	The detection models allowed to run on the model, in detection model
-	number order.
+	The detection models allowed for the type, in detection model number
+	order.
 	"""
 	detectionModels: [DetectionModel!]!
 	"""

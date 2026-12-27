@@ -154,6 +154,14 @@ impl PolicyShape {
         }
     }
 
+    /// The shape of the network daily TLS types.
+    pub(super) fn network_daily_tls(group_by: EndpointRole) -> Self {
+        Self {
+            group_by_unit: GroupByUnit::OwnedNetwork,
+            ..Self::daily_tls(group_by)
+        }
+    }
+
     /// The shape of the daily TLS time-series types, `server_daily_tls` with
     /// [`EndpointRole::Destination`] and `host_daily_tls` with
     /// [`EndpointRole::Source`]: a 5-minute count of TLS events grouped by

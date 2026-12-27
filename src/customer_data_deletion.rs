@@ -15,11 +15,13 @@
 //!    receives every sensor period, including those of nodes already removed.
 //! 4. The Data Stores on the customer's nodes are uninstalled.
 //! 5. The Review stage deletes what the Central Manager keeps, its device
-//!    identification data, its channels, its packet holds, its nodes and its
-//!    Clumit Endpoint rows among it, takes the customer out of the history of
-//!    the sensors' customers, and then tells the agent manager which sensors'
-//!    packet holds changed, and `REview` that the customer's endpoint data is
-//!    deleted.
+//!    identification data, traffic filter rules, customer networks and then
+//!    their recorded change times, network lists, channels, nodes, engine
+//!    truncation sums and exclusion reports, detection events, sensor customer
+//!    history, configuration history, Unsupervised Engine records, Clumit
+//!    Endpoint rows, time series generation policies and packet holds. It
+//!    then tells the agent manager which sensors' packet holds changed, and
+//!    `REview` that the customer's endpoint data is deleted.
 //!
 //! Sensor periods include their start and exclude their end. Time before a
 //! sensor was registered is deleted with its first customer's data. A session

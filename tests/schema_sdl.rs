@@ -1429,6 +1429,7 @@ fn hog_uses_and_time_series_details_have_their_shapes() {
             vec![
                 "timeSeriesId: String!",
                 "windowStart: DateTime!",
+                "rangeChanged: DateTime",
                 "basis: DeviationBasis!",
                 "history: DeviationHistory!",
                 "historyWindows: StringNumber!",

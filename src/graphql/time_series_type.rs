@@ -3,7 +3,7 @@
 //!
 //! Every value here comes from [`database::time_series_types`], the catalog
 //! review-database keeps in code; nothing is read from the store.
-//! [`offered_types`] says which of its types this API offers.
+//! This API offers every type in catalog order.
 
 use async_graphql::{InputObject, Object, Result, SimpleObject, StringNumber};
 use review_database::{self as database};
@@ -17,20 +17,8 @@ use super::{
     time_series_generation::{CounterpartScope, GroupByUnit, Measure, SlotSize, WindowSize},
 };
 
-/// Returns the catalog types this API offers, in catalog order: those that
-/// split by single IP.
-///
-/// The catalog also has types that split by customer network. This API refuses
-/// a policy with that unit, so it neither lists these types nor makes a policy
-/// from one.
-pub(super) fn offered_types() -> impl Iterator<Item = &'static database::TimeSeriesType> {
-    database::time_series_types()
-        .iter()
-        .filter(|t| t.group_by_unit == protocol::GroupByUnit::Ip)
-}
-
 /// A time-series type: a fixed recipe for generating time series from one
-/// network raw event kind and training a timeseries model on them.
+/// network raw event kind and detecting deviations in them.
 pub(super) struct TimeSeriesType(&'static database::TimeSeriesType);
 
 impl From<&'static database::TimeSeriesType> for TimeSeriesType {
@@ -40,7 +28,7 @@ impl From<&'static database::TimeSeriesType> for TimeSeriesType {
 }
 
 /// A time-series type: a fixed recipe for generating time series from one
-/// network raw event kind and training a timeseries model on them.
+/// network raw event kind and detecting deviations in them.
 ///
 /// The values a policy's operator sets whatever the type, its name, its
 /// sensors, its generator and its `utcOffset`, are not part of a type.
@@ -68,7 +56,8 @@ impl TimeSeriesType {
         self.0.raw_event_kind.into()
     }
 
-    /// The clustering method of the model trained on the series.
+    /// The type's method. Network types use `TIMESERIES`, but no model is
+    /// trained on them.
     async fn method(&self) -> ModelMethod {
         self.0.method.into()
     }
@@ -78,7 +67,8 @@ impl TimeSeriesType {
         self.0.measure.into()
     }
 
-    /// The endpoint whose IP splits the series. Every type splits by one.
+    /// The endpoint whose address splits the series, by `groupByUnit`.
+    /// Every type splits by one endpoint.
     async fn group_by(&self) -> EndpointRole {
         self.0.group_by.into()
     }
@@ -130,8 +120,8 @@ impl TimeSeriesType {
         min_window_seconds(self.0.id, self.0.operator_values)
     }
 
-    /// The detection models allowed to run on the model, in detection model
-    /// number order.
+    /// The detection models allowed for the type, in detection model number
+    /// order.
     async fn detection_models(&self) -> Vec<DetectionModel> {
         self.0
             .detection_models

@@ -269,6 +269,7 @@ async fn each_time_series_model_returns_its_detail_and_is_selected_by_its_model(
             "slotCount": "4",
             "dayTotal": day_total,
             "coDeviatingHosts": "2",
+            "rangeChanged": null,
             "truncated": "0",
             "pcapTruncated": pcap_truncated,
         })
@@ -280,7 +281,7 @@ async fn each_time_series_model_returns_its_detail_and_is_selected_by_its_model(
             "TimeOfWeekDeviationDetail",
             "timeSeriesId windowStart basis history historyWindows value usualMax usualMean \
              usualStdDev slots { slotStart value usualMax score } slotCount \
-             dayTotal { value usualMax usualMean score } coDeviatingHosts truncated \
+             dayTotal { value usualMax usualMean score } coDeviatingHosts rangeChanged truncated \
              pcapTruncated",
         )
         .await,
@@ -503,5 +504,76 @@ async fn device_history_addresses_do_not_match_event_address_filters() {
                 "{filter}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn network_deviations_return_the_subject_series_id_day_total_and_stored_range_change() {
+    let schema = TestSchema::new().await;
+    let changed: Timestamp = "2026-12-01T12:34:56.123456789Z".parse().unwrap();
+    let window: Timestamp = "2026-12-02T00:00:00Z".parse().unwrap();
+    let name = "office / 서울";
+    let series = "42/net:office%20%2F%20%EC%84%9C%EC%9A%B8";
+    for (second, range_changed) in [(0, Some(changed)), (1, None)] {
+        let Detail::TimeOfWeekDeviation(mut detail) = deviation(
+            0,
+            Some(DayTotal {
+                value: 1000.0,
+                usual_max: 400.0,
+                usual_mean: 250.5,
+                score: Some(12.5),
+            }),
+            None,
+        ) else {
+            unreachable!()
+        };
+        detail.time_series_id = series.to_string();
+        detail.window_start = window;
+        detail.range_changed = range_changed;
+        let event = subject_event(
+            at(second),
+            None,
+            PrimarySubject::Network {
+                customer: 1,
+                name: name.to_string(),
+                role: ThreatRole::Target,
+            },
+            Vec::new(),
+            Detail::TimeOfWeekDeviation(detail),
+        );
+        schema.store().events().put_event(&event).unwrap();
+    }
+    let res = schema
+        .execute_as_system_admin(
+            "{
+        eventList(filter: { detectionModels: [TIME_OF_WEEK_DEVIATION] }) {
+            edges { node { ... on DetectionEvent {
+                rawEventKind
+                target { ... on SubjectTarget {
+                    primary { __typename ... on NetworkSubject { customer name role } }
+                } }
+                detail { ... on TimeOfWeekDeviationDetail {
+                    timeSeriesId windowStart rangeChanged dayTotal { value }
+                    coDeviatingHosts pcapTruncated deviceHistory { otherIpCount }
+                } }
+            } } }
+        }
+    }",
+        )
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let data = res.data.into_json().unwrap();
+    let nodes = data["eventList"]["edges"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for (edge, range_changed) in nodes.iter().zip([json!(changed.to_string()), Value::Null]) {
+        assert_eq!(
+            edge["node"],
+            json!({
+                "rawEventKind": "CONN",
+                "target": { "primary": { "__typename": "NetworkSubject", "customer": "1", "name": name, "role": "TARGET" } },
+                "detail": { "timeSeriesId": series, "windowStart": window.to_string(), "rangeChanged": range_changed,
+                    "dayTotal": { "value": 1000.0 }, "coDeviatingHosts": "2", "pcapTruncated": null, "deviceHistory": null },
+            })
+        );
     }
 }
