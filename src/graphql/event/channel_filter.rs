@@ -1,23 +1,28 @@
 //! The members of the channels an event filter lists.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use anyhow::{Context as _, anyhow};
 use async_graphql::{Context, ID};
-use review_database::{ChannelMember, Store, event::Direction};
+use review_database::{Channel, ChannelMember, Store};
 
-use super::{exclusive_range, readable_event};
-use crate::graphql::{customer_access::users_customers, store_failure::store_failure};
+use crate::graphql::{
+    customer_access::users_customers,
+    store_failure::{StoreResultExt, store_failure_as_anyhow},
+};
+
+/// What failed when channels cannot be read, for the server's log.
+const READ_CHANNELS: &str = "cannot read the channels";
 
 /// Returns the members, as they are now, of the channels `ids` among those of
 /// the caller's customers, or of all customers for a caller without a customer
 /// scope. An ID that is not found there adds nothing.
 ///
-/// The store has no list of the customers that have channels. For a caller
-/// without a scope, the channels are therefore looked for under the customers
-/// that have a node, networks or network lists, and, if one is not found
-/// there, under those that the events from `start` to `end` are stored for. A
-/// customer without any of these is missed.
+/// For a caller with a scope, only the channels of each customer in it are
+/// read. For one without, a single pass reads the channels of all customers. A
+/// row the pass cannot read is logged, and the pass goes on after it. The row
+/// fails the request only if an ID is still not found at the end, because that
+/// channel can be in the row.
 ///
 /// # Errors
 ///
@@ -26,72 +31,59 @@ pub(super) fn channel_members(
     ctx: &Context<'_>,
     store: &Store,
     ids: &[ID],
-    start: Option<jiff::Timestamp>,
-    end: Option<jiff::Timestamp>,
 ) -> anyhow::Result<Vec<ChannelMember>> {
     let mut search = Search {
-        store,
         missing: parse_ids(ids)?,
         members: Vec::new(),
     };
-    if let Some(customers) = users_customers(ctx).map_err(|e| anyhow!("{}", e.message))? {
-        for customer_id in customers {
-            search.look_under(customer_id)?;
-        }
-        return Ok(search.members);
-    }
-
-    let mut customers = customers_with_records(store)?;
-    for &customer_id in &customers {
-        search.look_under(customer_id)?;
-    }
+    let customers = users_customers(ctx).map_err(|e| anyhow!("{}", e.message))?;
     if search.missing.is_empty() {
         return Ok(search.members);
     }
-    let Some((earliest, latest)) =
-        exclusive_range(start, end).map_err(|e| anyhow!("{}", e.message))?
-    else {
-        return Ok(search.members);
-    };
-    for item in store.events().iter_from(earliest, Direction::Forward) {
-        let Some((key, event)) = readable_event(ctx, item)? else {
-            continue;
-        };
-        if key > latest || search.missing.is_empty() {
-            break;
+    let table = store.channels_map();
+    if let Some(customers) = customers {
+        for customer_id in customers {
+            search.take(
+                table
+                    .list(customer_id)
+                    .map_store_failure_as_anyhow(READ_CHANNELS)?,
+            );
+            if search.missing.is_empty() {
+                break;
+            }
         }
-        let customer_id = event.stamp().customer_id;
-        if customers.insert(customer_id) {
-            search.look_under(customer_id)?;
+        return Ok(search.members);
+    }
+
+    // The pass does not end when every ID is found, so a row that cannot be
+    // read is logged wherever it is.
+    let mut failure = None;
+    for row in table.iter() {
+        match row {
+            Ok((_, channels)) => search.take(channels),
+            Err(e) => failure = Some(store_failure_as_anyhow(READ_CHANNELS, &e)),
         }
     }
-    Ok(search.members)
+    match failure {
+        Some(failure) if !search.missing.is_empty() => Err(failure),
+        _ => Ok(search.members),
+    }
 }
 
 /// The channels still to be found, and the members of those found.
-struct Search<'s> {
-    store: &'s Store,
+struct Search {
     missing: HashSet<u32>,
     members: Vec<ChannelMember>,
 }
 
-impl Search<'_> {
-    /// Takes the members of the missing channels that `customer_id` has.
-    fn look_under(&mut self, customer_id: u32) -> anyhow::Result<()> {
-        if self.missing.is_empty() {
-            return Ok(());
-        }
-        let channels = self
-            .store
-            .channels_map()
-            .list(customer_id)
-            .map_err(|e| read_failure("channels", &e))?;
+impl Search {
+    /// Takes the members of the missing channels that are among `channels`.
+    fn take(&mut self, channels: Vec<Channel>) {
         for channel in channels {
             if self.missing.remove(&channel.id) {
                 self.members.extend(channel.members);
             }
         }
-        Ok(())
     }
 }
 
@@ -111,34 +103,4 @@ fn parse_ids(ids: &[ID]) -> anyhow::Result<HashSet<u32>> {
         }
     }
     Ok(parsed)
-}
-
-/// Returns the customers that have a node, by its applied or its draft profile,
-/// networks or network lists.
-fn customers_with_records(store: &Store) -> anyhow::Result<BTreeSet<u32>> {
-    let mut customers = BTreeSet::new();
-    for node in store.node_map().iter(Direction::Forward, None) {
-        let node = node.map_err(|e| read_failure("nodes", &e))?;
-        customers.extend(
-            [node.profile, node.profile_draft]
-                .into_iter()
-                .flatten()
-                .map(|profile| profile.customer_id),
-        );
-    }
-    for entry in store.customer_networks_map().iter() {
-        let (customer_id, _) = entry.map_err(|e| read_failure("customer networks", &e))?;
-        customers.insert(customer_id);
-    }
-    for entry in store.network_lists_map().iter() {
-        let (customer_id, _) = entry.map_err(|e| read_failure("network lists", &e))?;
-        customers.insert(customer_id);
-    }
-    Ok(customers)
-}
-
-/// Logs `error` of a read of `what`, and returns the error a caller gets for
-/// it, which does not hold the cause.
-fn read_failure(what: &str, error: &anyhow::Error) -> anyhow::Error {
-    anyhow!(store_failure(format_args!("cannot read the {what}"), error).message)
 }

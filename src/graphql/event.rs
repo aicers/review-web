@@ -591,10 +591,6 @@ struct EventListFilterInput {
     /// removed one. A channel never lets a caller see events of customers
     /// outside its scope, whichever sensors it names.
     ///
-    /// For a System Administrator, a channel is not found if its customer has
-    /// no node, no networks, no network lists and no event in the time range
-    /// of the filter.
-    ///
     /// Null is no condition, and an empty list selects nothing. An ID that is
     /// not a number is refused.
     channels: Option<Vec<ID>>,
@@ -846,15 +842,7 @@ fn from_filter_input(
     let channels = input
         .channels
         .as_ref()
-        .map(|ids| {
-            channel_members(
-                ctx,
-                store,
-                ids,
-                input.start.map(Into::into),
-                input.end.map(Into::into),
-            )
-        })
+        .map(|ids| channel_members(ctx, store, ids))
         .transpose()?;
 
     let stored = EventFilter::new(
