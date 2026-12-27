@@ -27,6 +27,11 @@ pub(crate) fn is_host_kind(kind: &str) -> bool {
         "endpoint_auditd" => "auditd",
         "endpoint_amsi" => "amsi",
         "endpoint_etw" => "etw",
+        "endpoint_macos_process_exec" => "macos_process_exec",
+        "endpoint_macos_process_exit" => "macos_process_exit",
+        "endpoint_macos_file" => "macos_file",
+        "endpoint_macos_network" => "macos_network",
+        "endpoint_macos_event" => "macos_event",
         _ => kind,
     };
     filter::RawEventKind::items().iter().any(|item| {
@@ -214,6 +219,11 @@ mod tests {
             "sysmon_error",
             "endpoint_amsi",
             "endpoint_etw",
+            "endpoint_macos_process_exec",
+            "endpoint_macos_process_exit",
+            "endpoint_macos_file",
+            "endpoint_macos_network",
+            "endpoint_macos_event",
         ] {
             assert!(is_host_kind(name));
         }

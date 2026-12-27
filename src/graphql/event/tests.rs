@@ -2808,6 +2808,11 @@ mod detection_event {
             "Amsi",
             "Etw",
             "EndpointVerdict",
+            "MacosProcessExec",
+            "MacosProcessExit",
+            "MacosFile",
+            "MacosNetwork",
+            "MacosEvent",
         ]
         .iter()
         .map(|kind| format!("{kind}Body"))
@@ -4627,6 +4632,36 @@ mod detection_event {
         let mut bodies = bodies;
         bodies.extend([
             (
+                RawEventKind::MacosProcessExec,
+                "MACOS_PROCESS_EXEC",
+                "MacosProcessExecBody",
+                RawEventBody::MacosProcessExec(macos::macos_process_exec()),
+            ),
+            (
+                RawEventKind::MacosProcessExit,
+                "MACOS_PROCESS_EXIT",
+                "MacosProcessExitBody",
+                RawEventBody::MacosProcessExit(macos::macos_process_exit()),
+            ),
+            (
+                RawEventKind::MacosFile,
+                "MACOS_FILE",
+                "MacosFileBody",
+                RawEventBody::MacosFile(macos::macos_file()),
+            ),
+            (
+                RawEventKind::MacosNetwork,
+                "MACOS_NETWORK",
+                "MacosNetworkBody",
+                RawEventBody::MacosNetwork(macos::macos_network()),
+            ),
+            (
+                RawEventKind::MacosEvent,
+                "MACOS_EVENT",
+                "MacosEventBody",
+                RawEventBody::MacosEvent(macos::macos_event()),
+            ),
+            (
                 RawEventKind::Amsi,
                 "AMSI",
                 "AmsiBody",
@@ -4693,7 +4728,7 @@ mod detection_event {
                 })
                 .collect()
         };
-        assert_eq!(expected.len(), 51);
+        assert_eq!(expected.len(), 56);
 
         // The union has one member per raw event kind, and each body is
         // returned as the member of its own kind.
@@ -4706,6 +4741,11 @@ mod detection_event {
             "SYSMON_ERROR",
             "AMSI",
             "ETW",
+            "MACOS_PROCESS_EXEC",
+            "MACOS_PROCESS_EXIT",
+            "MACOS_FILE",
+            "MACOS_NETWORK",
+            "MACOS_EVENT",
         ] {
             let filtered = data(
                 &schema,
@@ -5972,6 +6012,7 @@ mod detection_event {
     }
 
     mod endpoint_verdict;
+    mod macos;
     mod network_fields;
 }
 

@@ -78,6 +78,8 @@ enum IndicatorListOrigin {
     Fetch,
     /// Uploaded by an operator.
     Upload,
+    /// Created manually.
+    Manual,
 }
 
 /// How a version's safety check ended.

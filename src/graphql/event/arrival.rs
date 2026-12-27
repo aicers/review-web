@@ -109,6 +109,7 @@ fn events_of_customer(customer_id: u32) -> EventFilter {
         None,
         None,
         None,
+        None,
     )
 }
 

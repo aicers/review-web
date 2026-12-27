@@ -267,6 +267,11 @@ impl Texts for RawEventBody {
             Self::Amsi(body) => body.visit(visit),
             Self::Etw(body) => body.visit(visit),
             Self::EndpointVerdict(body) => body.visit(visit),
+            Self::MacosProcessExec(body) => body.visit(visit),
+            Self::MacosProcessExit(body) => body.visit(visit),
+            Self::MacosFile(body) => body.visit(visit),
+            Self::MacosNetwork(body) => body.visit(visit),
+            Self::MacosEvent(body) => body.visit(visit),
         }
     }
 }
@@ -1986,6 +1991,178 @@ impl Texts for raw_event::LogField {
             value: _, // credential
         } = self;
         name.visit(visit);
+    }
+}
+
+impl Texts for raw_event::MacosProcessExec {
+    fn visit(&self, visit: Visitor<'_>) {
+        let Self {
+            action,
+            process_id: _,
+            image,
+            signing_id,
+            team_id,
+            platform_binary: _,
+            user_id: _,
+            user,
+            command_line: _, // credential
+            args: _,         // credential
+            args_truncated: _,
+            current_directory,
+            script_path,
+            tty,
+            cdhash,
+            sha256,
+            quarantined: _,
+            previous_process_key: _,
+            parent_process_key: _,
+            parent_process_id: _,
+            parent_image,
+            parent_command_line: _, // credential
+            responsible_process_key: _,
+            responsible_image,
+            endpoint,
+        } = self;
+        action.visit(visit);
+        image.visit(visit);
+        signing_id.visit(visit);
+        team_id.visit(visit);
+        if let Some(user) = user {
+            visit(Text::UserName(user));
+        }
+        current_directory.visit(visit);
+        script_path.visit(visit);
+        tty.visit(visit);
+        cdhash.visit(visit);
+        sha256.visit(visit);
+        parent_image.visit(visit);
+        responsible_image.visit(visit);
+        endpoint.visit(visit);
+    }
+}
+
+impl Texts for raw_event::MacosProcessExit {
+    fn visit(&self, visit: Visitor<'_>) {
+        let Self {
+            action,
+            process_id: _,
+            image,
+            signing_id,
+            team_id,
+            platform_binary: _,
+            user_id: _,
+            user,
+            exit_code: _,
+            signal: _,
+            endpoint,
+        } = self;
+        action.visit(visit);
+        image.visit(visit);
+        signing_id.visit(visit);
+        team_id.visit(visit);
+        if let Some(user) = user {
+            visit(Text::UserName(user));
+        }
+        endpoint.visit(visit);
+    }
+}
+
+impl Texts for raw_event::MacosFile {
+    fn visit(&self, visit: Visitor<'_>) {
+        let Self {
+            action,
+            process_id: _,
+            image,
+            signing_id,
+            team_id,
+            platform_binary: _,
+            user_id: _,
+            user,
+            target_filename,
+            previous_filename,
+            endpoint,
+        } = self;
+        action.visit(visit);
+        image.visit(visit);
+        signing_id.visit(visit);
+        team_id.visit(visit);
+        if let Some(user) = user {
+            visit(Text::UserName(user));
+        }
+        target_filename.visit(visit);
+        previous_filename.visit(visit);
+        endpoint.visit(visit);
+    }
+}
+
+impl Texts for raw_event::MacosNetwork {
+    fn visit(&self, visit: Visitor<'_>) {
+        let Self {
+            action,
+            flow_id: _,
+            process_id: _,
+            image,
+            signing_id,
+            team_id,
+            platform_binary: _,
+            user_id: _,
+            user,
+            via_process_id: _,
+            via_image,
+            protocol: _,
+            initiated: _,
+            local_ip: _,
+            local_port: _,
+            remote_ip: _,
+            remote_port: _,
+            remote_hostname,
+            dns_query,
+            dns_count: _,
+            ended_at: _,
+            bytes_in: _,
+            bytes_out: _,
+            endpoint,
+        } = self;
+        action.visit(visit);
+        image.visit(visit);
+        signing_id.visit(visit);
+        team_id.visit(visit);
+        if let Some(user) = user {
+            visit(Text::UserName(user));
+        }
+        via_image.visit(visit);
+        remote_hostname.visit(visit);
+        dns_query.visit(visit);
+        endpoint.visit(visit);
+    }
+}
+
+impl Texts for raw_event::MacosEvent {
+    fn visit(&self, visit: Visitor<'_>) {
+        let Self {
+            senta_kind: _,
+            event,
+            process_id: _,
+            image,
+            signing_id,
+            team_id,
+            platform_binary: _,
+            user_id: _,
+            user,
+            submitter_image,
+            fields,
+            endpoint,
+        } = self;
+        event.visit(visit);
+        image.visit(visit);
+        signing_id.visit(visit);
+        team_id.visit(visit);
+        if let Some(user) = user {
+            visit(Text::UserName(user));
+        }
+        submitter_image.visit(visit);
+        fields.visit(visit);
+        endpoint.visit(visit);
     }
 }
 

@@ -1104,6 +1104,7 @@ fn indicator_list_parameters(query: Option<&str>) -> Option<IndicatorListUpload>
     }
     let origin = origin?;
     match origin {
+        IndicatorOrigin::Manual => return None,
         IndicatorOrigin::Fetch if fetched_url.is_none() => return None,
         IndicatorOrigin::Upload if fetched_url.is_some() || source_modified_at.is_some() => {
             return None;

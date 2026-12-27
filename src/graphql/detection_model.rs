@@ -970,6 +970,13 @@ mod tests {
             "cells": null,
         });
         for entry in entries {
+            if ["SCENARIO_MATCH", "POLICY_SCENARIO_MATCH"]
+                .iter()
+                .any(|model| entry["detectionModel"] == *model)
+            {
+                assert_eq!(entry["operatorValues"], serde_json::json!([]), "{entry}");
+                continue;
+            }
             if [
                 "LABEL_DB_MATCH",
                 "ARP_DHCP_MISMATCH",
@@ -1075,6 +1082,8 @@ mod tests {
                     "JOURNALD",
                     "AUDITD",
                     "AMSI",
+                    "MACOS_PROCESS_EXEC",
+                    "MACOS_FILE",
                 ],
             ),
             ("ARP_DHCP_MISMATCH", vec!["ARP"]),

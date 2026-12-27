@@ -735,6 +735,11 @@ mod tests {
             RawEventKind::SysmonError,
             RawEventKind::Amsi,
             RawEventKind::Etw,
+            RawEventKind::MacosProcessExec,
+            RawEventKind::MacosProcessExit,
+            RawEventKind::MacosFile,
+            RawEventKind::MacosNetwork,
+            RawEventKind::MacosEvent,
         ] {
             assert_eq!(raw_event_kind_name(kind), None, "{kind:?}");
         }

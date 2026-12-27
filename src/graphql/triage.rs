@@ -203,6 +203,11 @@ mod tests {
             ("SYSMON_ERROR", "id"),
             ("AMSI", "app_name"),
             ("ETW", "provider"),
+            ("MACOS_PROCESS_EXEC", "action"),
+            ("MACOS_PROCESS_EXIT", "action"),
+            ("MACOS_FILE", "action"),
+            ("MACOS_NETWORK", "action"),
+            ("MACOS_EVENT", "event"),
         ] {
             let packet_attr = format!(
                 r#"[{{

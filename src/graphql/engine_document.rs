@@ -719,7 +719,8 @@ fn section_code(error: &DetectionModelsSectionError) -> RefusalCode {
         DetectionModelsSectionError::UnknownModel { .. }
         | DetectionModelsSectionError::ModelOfAnotherEngine { .. }
         | DetectionModelsSectionError::UnknownKey { .. } => RefusalCode::UnknownField,
-        DetectionModelsSectionError::DisallowedModel { .. } => RefusalCode::FieldNotAllowed,
+        DetectionModelsSectionError::DisallowedModel { .. }
+        | DetectionModelsSectionError::ModelWithoutSection { .. } => RefusalCode::FieldNotAllowed,
         DetectionModelsSectionError::OutOfRange { .. } => RefusalCode::BoundViolated,
         DetectionModelsSectionError::Cell(cell) => match cell.kind {
             CellErrorKind::TypeMismatch { .. } => RefusalCode::InvalidDocument,

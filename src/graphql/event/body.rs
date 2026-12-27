@@ -69,6 +69,11 @@ pub(super) enum RawEventBody<'a> {
     Amsi(AmsiBody<'a>),
     Etw(EtwBody<'a>),
     EndpointVerdict(EndpointVerdictBody<'a>),
+    MacosProcessExec(MacosProcessExecBody<'a>),
+    MacosProcessExit(MacosProcessExitBody<'a>),
+    MacosFile(MacosFileBody<'a>),
+    MacosNetwork(MacosNetworkBody<'a>),
+    MacosEvent(MacosEventBody<'a>),
 }
 
 impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
@@ -159,6 +164,17 @@ impl<'a> From<&'a protocol::RawEventBody> for RawEventBody<'a> {
             protocol::RawEventBody::SysmonError(body) => Self::SysmonError(SysmonErrorBody(body)),
             protocol::RawEventBody::Amsi(body) => Self::Amsi(AmsiBody(body)),
             protocol::RawEventBody::Etw(body) => Self::Etw(EtwBody(body)),
+            protocol::RawEventBody::MacosProcessExec(body) => {
+                Self::MacosProcessExec(MacosProcessExecBody(body))
+            }
+            protocol::RawEventBody::MacosProcessExit(body) => {
+                Self::MacosProcessExit(MacosProcessExitBody(body))
+            }
+            protocol::RawEventBody::MacosFile(body) => Self::MacosFile(MacosFileBody(body)),
+            protocol::RawEventBody::MacosNetwork(body) => {
+                Self::MacosNetwork(MacosNetworkBody(body))
+            }
+            protocol::RawEventBody::MacosEvent(body) => Self::MacosEvent(MacosEventBody(body)),
             protocol::RawEventBody::EndpointVerdict(body) => {
                 Self::EndpointVerdict(EndpointVerdictBody(body))
             }
@@ -4442,5 +4458,367 @@ pub(super) fn os_family_name(family: &raw_event::OsFamily) -> &str {
         raw_event::OsFamily::Linux => "linux",
         raw_event::OsFamily::Macos => "macos",
         raw_event::OsFamily::Other(family) => family,
+    }
+}
+
+/// The `MacosProcessExec` raw event body.
+pub(super) struct MacosProcessExecBody<'a>(&'a raw_event::MacosProcessExec);
+
+#[Object]
+impl MacosProcessExecBody<'_> {
+    async fn action(&self) -> &str {
+        &self.0.action
+    }
+
+    async fn process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.process_id.map(StringNumber)
+    }
+
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    async fn signing_id(&self) -> Option<&str> {
+        self.0.signing_id.as_deref()
+    }
+
+    async fn team_id(&self) -> Option<&str> {
+        self.0.team_id.as_deref()
+    }
+
+    async fn platform_binary(&self) -> Option<bool> {
+        self.0.platform_binary
+    }
+
+    async fn user_id(&self) -> Option<StringNumber<u32>> {
+        self.0.user_id.map(StringNumber)
+    }
+
+    async fn user(&self) -> Option<&str> {
+        self.0.user.as_deref()
+    }
+
+    async fn command_line(&self) -> Option<&str> {
+        self.0.command_line.as_deref()
+    }
+
+    async fn args(&self) -> &[String] {
+        &self.0.args
+    }
+
+    async fn args_truncated(&self) -> Option<bool> {
+        self.0.args_truncated
+    }
+
+    async fn current_directory(&self) -> Option<&str> {
+        self.0.current_directory.as_deref()
+    }
+
+    async fn script_path(&self) -> Option<&str> {
+        self.0.script_path.as_deref()
+    }
+
+    async fn tty(&self) -> Option<&str> {
+        self.0.tty.as_deref()
+    }
+
+    async fn cdhash(&self) -> Option<&str> {
+        self.0.cdhash.as_deref()
+    }
+
+    async fn sha256(&self) -> Option<&str> {
+        self.0.sha256.as_deref()
+    }
+
+    async fn quarantined(&self) -> Option<bool> {
+        self.0.quarantined
+    }
+
+    async fn previous_process_key(&self) -> Option<String> {
+        self.0.previous_process_key.as_deref().map(hex)
+    }
+
+    async fn parent_process_key(&self) -> Option<String> {
+        self.0.parent_process_key.as_deref().map(hex)
+    }
+
+    async fn parent_process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.parent_process_id.map(StringNumber)
+    }
+
+    async fn parent_image(&self) -> Option<&str> {
+        self.0.parent_image.as_deref()
+    }
+
+    async fn parent_command_line(&self) -> Option<&str> {
+        self.0.parent_command_line.as_deref()
+    }
+
+    async fn responsible_process_key(&self) -> Option<String> {
+        self.0.responsible_process_key.as_deref().map(hex)
+    }
+
+    async fn responsible_image(&self) -> Option<&str> {
+        self.0.responsible_image.as_deref()
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// The `MacosProcessExit` raw event body.
+pub(super) struct MacosProcessExitBody<'a>(&'a raw_event::MacosProcessExit);
+
+#[Object]
+impl MacosProcessExitBody<'_> {
+    async fn action(&self) -> &str {
+        &self.0.action
+    }
+
+    async fn process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.process_id.map(StringNumber)
+    }
+
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    async fn signing_id(&self) -> Option<&str> {
+        self.0.signing_id.as_deref()
+    }
+
+    async fn team_id(&self) -> Option<&str> {
+        self.0.team_id.as_deref()
+    }
+
+    async fn platform_binary(&self) -> Option<bool> {
+        self.0.platform_binary
+    }
+
+    async fn user_id(&self) -> Option<StringNumber<u32>> {
+        self.0.user_id.map(StringNumber)
+    }
+
+    async fn user(&self) -> Option<&str> {
+        self.0.user.as_deref()
+    }
+
+    async fn exit_code(&self) -> Option<i32> {
+        self.0.exit_code
+    }
+
+    async fn signal(&self) -> Option<i32> {
+        self.0.signal
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// The `MacosFile` raw event body.
+pub(super) struct MacosFileBody<'a>(&'a raw_event::MacosFile);
+
+#[Object]
+impl MacosFileBody<'_> {
+    async fn action(&self) -> &str {
+        &self.0.action
+    }
+
+    async fn process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.process_id.map(StringNumber)
+    }
+
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    async fn signing_id(&self) -> Option<&str> {
+        self.0.signing_id.as_deref()
+    }
+
+    async fn team_id(&self) -> Option<&str> {
+        self.0.team_id.as_deref()
+    }
+
+    async fn platform_binary(&self) -> Option<bool> {
+        self.0.platform_binary
+    }
+
+    async fn user_id(&self) -> Option<StringNumber<u32>> {
+        self.0.user_id.map(StringNumber)
+    }
+
+    async fn user(&self) -> Option<&str> {
+        self.0.user.as_deref()
+    }
+
+    async fn target_filename(&self) -> Option<&str> {
+        self.0.target_filename.as_deref()
+    }
+
+    async fn previous_filename(&self) -> Option<&str> {
+        self.0.previous_filename.as_deref()
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// The `MacosNetwork` raw event body.
+pub(super) struct MacosNetworkBody<'a>(&'a raw_event::MacosNetwork);
+
+#[Object]
+impl MacosNetworkBody<'_> {
+    async fn action(&self) -> &str {
+        &self.0.action
+    }
+
+    async fn flow_id(&self) -> String {
+        self.0.flow_id.hyphenated().to_string()
+    }
+
+    async fn process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.process_id.map(StringNumber)
+    }
+
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    async fn signing_id(&self) -> Option<&str> {
+        self.0.signing_id.as_deref()
+    }
+
+    async fn team_id(&self) -> Option<&str> {
+        self.0.team_id.as_deref()
+    }
+
+    async fn platform_binary(&self) -> Option<bool> {
+        self.0.platform_binary
+    }
+
+    async fn user_id(&self) -> Option<StringNumber<u32>> {
+        self.0.user_id.map(StringNumber)
+    }
+
+    async fn user(&self) -> Option<&str> {
+        self.0.user.as_deref()
+    }
+
+    async fn via_process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.via_process_id.map(StringNumber)
+    }
+
+    async fn via_image(&self) -> Option<&str> {
+        self.0.via_image.as_deref()
+    }
+
+    async fn protocol(&self) -> Option<u8> {
+        self.0.protocol
+    }
+
+    async fn initiated(&self) -> Option<bool> {
+        self.0.initiated
+    }
+
+    async fn local_ip(&self) -> Option<String> {
+        self.0.local_ip.map(|ip| ip.to_string())
+    }
+
+    async fn local_port(&self) -> Option<u16> {
+        self.0.local_port
+    }
+
+    async fn remote_ip(&self) -> Option<String> {
+        self.0.remote_ip.map(|ip| ip.to_string())
+    }
+
+    async fn remote_port(&self) -> Option<u16> {
+        self.0.remote_port
+    }
+
+    async fn remote_hostname(&self) -> Option<&str> {
+        self.0.remote_hostname.as_deref()
+    }
+
+    async fn dns_query(&self) -> Option<&str> {
+        self.0.dns_query.as_deref()
+    }
+
+    async fn dns_count(&self) -> Option<StringNumber<u32>> {
+        self.0.dns_count.map(StringNumber)
+    }
+
+    async fn ended_at(&self) -> Option<StringNumber<i64>> {
+        self.0.ended_at.map(StringNumber)
+    }
+
+    async fn bytes_in(&self) -> Option<StringNumber<u64>> {
+        self.0.bytes_in.map(StringNumber)
+    }
+
+    async fn bytes_out(&self) -> Option<StringNumber<u64>> {
+        self.0.bytes_out.map(StringNumber)
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
+    }
+}
+
+/// The `MacosEvent` raw event body.
+pub(super) struct MacosEventBody<'a>(&'a raw_event::MacosEvent);
+
+#[Object]
+impl MacosEventBody<'_> {
+    async fn senta_kind(&self) -> u16 {
+        self.0.senta_kind
+    }
+
+    async fn event(&self) -> &str {
+        &self.0.event
+    }
+
+    async fn process_id(&self) -> Option<StringNumber<u32>> {
+        self.0.process_id.map(StringNumber)
+    }
+
+    async fn image(&self) -> Option<&str> {
+        self.0.image.as_deref()
+    }
+
+    async fn signing_id(&self) -> Option<&str> {
+        self.0.signing_id.as_deref()
+    }
+
+    async fn team_id(&self) -> Option<&str> {
+        self.0.team_id.as_deref()
+    }
+
+    async fn platform_binary(&self) -> Option<bool> {
+        self.0.platform_binary
+    }
+
+    async fn user_id(&self) -> Option<StringNumber<u32>> {
+        self.0.user_id.map(StringNumber)
+    }
+
+    async fn user(&self) -> Option<&str> {
+        self.0.user.as_deref()
+    }
+
+    async fn submitter_image(&self) -> Option<&str> {
+        self.0.submitter_image.as_deref()
+    }
+
+    async fn fields(&self) -> Vec<SentaEndpointLogField<'_>> {
+        self.0.fields.iter().map(SentaEndpointLogField).collect()
+    }
+
+    async fn endpoint(&self) -> SentaEndpointHeader<'_> {
+        SentaEndpointHeader(&self.0.endpoint)
     }
 }

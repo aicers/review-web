@@ -1,5 +1,6 @@
-//! The GraphQL types of detection event details, one per review-protocol
-//! `Detail` variant.
+//! The GraphQL types of supported detection event details.
+//!
+//! Scenario detail payloads are not exposed by this API yet.
 //!
 //! A variant holding a struct exposes every field of that struct; a variant
 //! holding nothing exposes only its detection model. An integer type wider
@@ -69,12 +70,18 @@ pub(super) enum Detail<'a> {
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail<'a>),
 }
 
-impl<'a> From<&'a protocol::Detail> for Detail<'a> {
+impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
+    type Error = async_graphql::Error;
     // Keep every protocol detail in one exhaustive match.
     #[allow(clippy::too_many_lines)]
-    fn from(detail: &'a protocol::Detail) -> Self {
+    fn try_from(detail: &'a protocol::Detail) -> Result<Self, Self::Error> {
         // No wildcard arm: a detail added to review-protocol must be mapped.
-        match detail {
+        Ok(match detail {
+            protocol::Detail::ScenarioMatch(_) | protocol::Detail::PolicyScenarioMatch(_) => {
+                return Err(async_graphql::Error::new(
+                    "scenario detection details are not supported",
+                ));
+            }
             protocol::Detail::RepeatedOutlier(detail) => {
                 Self::RepeatedOutlier(RepeatedOutlierDetail(detail))
             }
@@ -193,7 +200,7 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::EndpointTelemetryGap(detail) => {
                 Self::EndpointTelemetryGap(EndpointTelemetryGapDetail(detail))
             }
-        }
+        })
     }
 }
 
@@ -2528,5 +2535,41 @@ impl CustomerFirstSeenBinaryDetail<'_> {
     /// previous detection.
     async fn truncated(&self) -> StringNumber<u64> {
         StringNumber(self.0.truncated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scenario_details_are_refused_until_their_payload_is_exposed() {
+        let detail = protocol::ScenarioMatchDetail {
+            scenario_id: uuid::Uuid::nil(),
+            scenario_revision: 1,
+            scenario_name: "example".to_string(),
+            method: protocol::ScenarioMethod::EventCount,
+            field: None,
+            group_by: protocol::ScenarioGroupBy::Source,
+            timespan_secs: 60,
+            threshold: 1,
+            observed: 1,
+            observed_capped: false,
+            record_count: 1,
+            truncated_related_ips: 0,
+            repeated: false,
+        };
+        for detail in [
+            protocol::Detail::ScenarioMatch(detail.clone()),
+            protocol::Detail::PolicyScenarioMatch(detail),
+        ] {
+            let Err(error) = Detail::try_from(&detail) else {
+                panic!("scenario details have no GraphQL payload yet");
+            };
+            assert_eq!(
+                error.message,
+                "scenario detection details are not supported"
+            );
+        }
     }
 }

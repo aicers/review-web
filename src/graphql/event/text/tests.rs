@@ -356,8 +356,13 @@ fn events() -> Vec<(DetectionEvent, Vec<Sample>)> {
         SysmonError,
         Amsi,
         Etw,
+        MacosProcessExec,
+        MacosProcessExit,
+        MacosFile,
+        MacosNetwork,
+        MacosEvent,
     ];
-    assert_eq!(bodies.len(), 50);
+    assert_eq!(bodies.len(), 55);
     for record in 0..RECORDS {
         let (body, samples) = sampled(record);
         bodies.push((
@@ -384,7 +389,10 @@ fn events() -> Vec<(DetectionEvent, Vec<Sample>)> {
 }
 
 /// The fields review-protocol prints as `<redacted>` that hold a string.
-const CREDENTIALS: [&str; 16] = [
+const CREDENTIALS: [&str; 19] = [
+    "MacosProcessExec.command_line",
+    "MacosProcessExec.args",
+    "MacosProcessExec.parent_command_line",
     "Http.uri",
     "Http.referer",
     "Http.password",
@@ -549,6 +557,13 @@ fn hostnames_and_user_names_look_at_their_fields_and_no_other() {
     let mut expected = set(&SYSMON_USERS);
     assert_eq!(evidence_users, expected);
     expected.extend(set(&["Http.username", "Ntlm.username", "Ftp.user"]));
+    expected.extend(set(&[
+        "MacosProcessExec.user",
+        "MacosProcessExit.user",
+        "MacosFile.user",
+        "MacosNetwork.user",
+        "MacosEvent.user",
+    ]));
     assert_eq!(users, expected);
 }
 

@@ -78,6 +78,8 @@ pub(super) enum DetectionModel {
     WindowClusterShift,
     TimeOfWeekDeviation,
     TimeSeriesFirstSeen,
+    ScenarioMatch,
+    PolicyScenarioMatch,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
@@ -158,6 +160,11 @@ pub(super) enum RawEventKind {
     Etw,
     HostState,
     EndpointVerdict,
+    MacosProcessExec,
+    MacosProcessExit,
+    MacosFile,
+    MacosNetwork,
+    MacosEvent,
 }
 
 #[cfg(test)]
@@ -341,6 +348,19 @@ mod tests {
             (protocol::RawEventKind::SysmonError, 285, "SYSMON_ERROR"),
             (protocol::RawEventKind::Amsi, 84, "AMSI"),
             (protocol::RawEventKind::Etw, 85, "ETW"),
+            (
+                protocol::RawEventKind::MacosProcessExec,
+                87,
+                "MACOS_PROCESS_EXEC",
+            ),
+            (
+                protocol::RawEventKind::MacosProcessExit,
+                88,
+                "MACOS_PROCESS_EXIT",
+            ),
+            (protocol::RawEventKind::MacosFile, 89, "MACOS_FILE"),
+            (protocol::RawEventKind::MacosNetwork, 90, "MACOS_NETWORK"),
+            (protocol::RawEventKind::MacosEvent, 91, "MACOS_EVENT"),
         ] {
             assert_eq!(u32::from(kind), number);
             let graphql = RawEventKind::from(kind);

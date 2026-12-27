@@ -965,6 +965,8 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "WINDOW_CLUSTER_SHIFT",
             "TIME_OF_WEEK_DEVIATION",
             "TIME_SERIES_FIRST_SEEN",
+            "SCENARIO_MATCH",
+            "POLICY_SCENARIO_MATCH",
         ],
         "{REGENERATE}"
     );
@@ -1043,10 +1045,21 @@ fn event_filter_describes_its_text_and_unsupported_conditions() {
         "`userDataXml` of `WindowsEventLogBody` and the `value` of each of its `eventData`",
         "the `value` of each log field",
         "Nor is `inputPort`",
+        "`commandLine`, `args` and `parentCommandLine` of `MacosProcessExecBody`",
+        "the `fields` of `MacosEventBody`",
     ] {
         assert!(keywords.contains(excluded), "{excluded}: {keywords}");
     }
     assert!(description("userNames").contains("`alice` matches `CORP\\alice`"));
+    for body in [
+        "MacosProcessExecBody",
+        "MacosProcessExitBody",
+        "MacosFileBody",
+        "MacosNetworkBody",
+        "MacosEventBody",
+    ] {
+        assert!(description("userNames").contains(body), "{body}");
+    }
     for field in ["userIds", "userDepartments", "os", "devices"] {
         let text = description(field);
         assert!(text.starts_with("Not supported"), "{field}: {text}");
@@ -1180,7 +1193,7 @@ fn endpoint_members_keep_their_positions_around_arp() {
     );
 
     let members = union_members(&sdl, "RawEventBody");
-    assert_eq!(members.len(), 51);
+    assert_eq!(members.len(), 56);
     assert_eq!(members[..2], ["ConnBody", "DnsBody"]);
     assert_eq!(
         members[34..],
@@ -1202,6 +1215,11 @@ fn endpoint_members_keep_their_positions_around_arp() {
             "AmsiBody",
             "EtwBody",
             "EndpointVerdictBody",
+            "MacosProcessExecBody",
+            "MacosProcessExitBody",
+            "MacosFileBody",
+            "MacosNetworkBody",
+            "MacosEventBody",
         ]
     );
 
@@ -1225,6 +1243,11 @@ fn endpoint_members_keep_their_positions_around_arp() {
             "ETW",
             "HOST_STATE",
             "ENDPOINT_VERDICT",
+            "MACOS_PROCESS_EXEC",
+            "MACOS_PROCESS_EXIT",
+            "MACOS_FILE",
+            "MACOS_NETWORK",
+            "MACOS_EVENT",
         ]
     );
 
@@ -2377,5 +2400,129 @@ fn triage_responses_and_event_tags_are_removed() {
         "\ninput EventTriagePolicyInput {\n",
     ] {
         assert!(sdl.contains(kept), "{kept} is missing from the schema");
+    }
+}
+
+/// The macOS raw body fields keep their contractual order, types and nullability.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn macos_body_fields_match_the_contract() {
+    let sdl = rendered_sdl();
+    for (header, expected) in [
+        (
+            "type MacosProcessExecBody {",
+            vec![
+                "action: String!",
+                "processId: StringNumber",
+                "image: String",
+                "signingId: String",
+                "teamId: String",
+                "platformBinary: Boolean",
+                "userId: StringNumber",
+                "user: String",
+                "commandLine: String",
+                "args: [String!]!",
+                "argsTruncated: Boolean",
+                "currentDirectory: String",
+                "scriptPath: String",
+                "tty: String",
+                "cdhash: String",
+                "sha256: String",
+                "quarantined: Boolean",
+                "previousProcessKey: String",
+                "parentProcessKey: String",
+                "parentProcessId: StringNumber",
+                "parentImage: String",
+                "parentCommandLine: String",
+                "responsibleProcessKey: String",
+                "responsibleImage: String",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+        (
+            "type MacosProcessExitBody {",
+            vec![
+                "action: String!",
+                "processId: StringNumber",
+                "image: String",
+                "signingId: String",
+                "teamId: String",
+                "platformBinary: Boolean",
+                "userId: StringNumber",
+                "user: String",
+                "exitCode: Int",
+                "signal: Int",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+        (
+            "type MacosFileBody {",
+            vec![
+                "action: String!",
+                "processId: StringNumber",
+                "image: String",
+                "signingId: String",
+                "teamId: String",
+                "platformBinary: Boolean",
+                "userId: StringNumber",
+                "user: String",
+                "targetFilename: String",
+                "previousFilename: String",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+        (
+            "type MacosNetworkBody {",
+            vec![
+                "action: String!",
+                "flowId: String!",
+                "processId: StringNumber",
+                "image: String",
+                "signingId: String",
+                "teamId: String",
+                "platformBinary: Boolean",
+                "userId: StringNumber",
+                "user: String",
+                "viaProcessId: StringNumber",
+                "viaImage: String",
+                "protocol: Int",
+                "initiated: Boolean",
+                "localIp: String",
+                "localPort: Int",
+                "remoteIp: String",
+                "remotePort: Int",
+                "remoteHostname: String",
+                "dnsQuery: String",
+                "dnsCount: StringNumber",
+                "endedAt: StringNumber",
+                "bytesIn: StringNumber",
+                "bytesOut: StringNumber",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+        (
+            "type MacosEventBody {",
+            vec![
+                "sentaKind: Int!",
+                "event: String!",
+                "processId: StringNumber",
+                "image: String",
+                "signingId: String",
+                "teamId: String",
+                "platformBinary: Boolean",
+                "userId: StringNumber",
+                "user: String",
+                "submitterImage: String",
+                "fields: [SentaEndpointLogField!]!",
+                "endpoint: SentaEndpointHeader!",
+            ],
+        ),
+    ] {
+        let actual: Vec<_> = definition(&sdl, header)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(actual, expected, "{header}");
     }
 }
