@@ -33,6 +33,31 @@ fn committed_sdl_matches_rendered_schema() {
     assert!(rendered_sdl() == COMMITTED_SDL, "{REGENERATE}");
 }
 
+/// FTP brute-force details expose the stored refused-login count as a string
+/// number, independently of the distinct user names and their first-seen order.
+#[test]
+fn ftp_brute_force_detail_has_its_pinned_shape_and_descriptions() {
+    let sdl = rendered_sdl();
+    assert_eq!(
+        definition(&sdl, "type FtpBruteForceDetail {"),
+        concat!(
+            "\n",
+            "\trespPort: Int!\n",
+            "\tproto: Int!\n",
+            "\t\"\"\"\n",
+            "\tThe distinct user names of the refused logins counted, in the order in which they were first seen. It can be shorter than `refusedLogins`: logins can name the same user, and a login without a user name, or beyond the engine's limit of names, is counted but not listed\n",
+            "\t\"\"\"\n",
+            "\tuserList: [String!]!\n",
+            "\tisInternal: Boolean!\n",
+            "\t\"\"\"\n",
+            "\tThe number of logins that the server refused and that the detection counted\n",
+            "\t\"\"\"\n",
+            "\trefusedLogins: StringNumber!\n",
+        ),
+        "{REGENERATE}",
+    );
+}
+
 /// DNS sections replace the flat answer and TTL fields without changing the other fields.
 #[test]
 fn dns_body_exposes_structured_sections_and_edns() {
@@ -2525,4 +2550,29 @@ fn macos_body_fields_match_the_contract() {
             .collect();
         assert_eq!(actual, expected, "{header}");
     }
+}
+
+/// Dependency-only checks and reasons stay outside the public API.
+#[test]
+fn dai_checks_keep_their_existing_enum_values() {
+    let sdl = rendered_sdl();
+    assert_eq!(
+        enum_values(&sdl, "DaiCheckKind"),
+        [
+            "EOL_OS",
+            "ENDPOINT_MISSING",
+            "CRITICAL_WITHOUT_OWNER",
+            "MOBILE_IN_SERVER_RANGE",
+            "PRIVILEGED_GROUP_ADDED",
+        ]
+    );
+    assert_eq!(
+        enum_values(&sdl, "DaiCheckNotJudgedReason"),
+        [
+            "OS_UNKNOWN",
+            "VERSION_UNKNOWN",
+            "SITE_AMBIGUOUS",
+            "ENDPOINT_UNDECIDED",
+        ]
+    );
 }

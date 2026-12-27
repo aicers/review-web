@@ -10791,8 +10791,15 @@ type FtpBody {
 type FtpBruteForceDetail {
 	respPort: Int!
 	proto: Int!
+	"""
+	The distinct user names of the refused logins counted, in the order in which they were first seen. It can be shorter than `refusedLogins`: logins can name the same user, and a login without a user name, or beyond the engine's limit of names, is counted but not listed
+	"""
 	userList: [String!]!
 	isInternal: Boolean!
+	"""
+	The number of logins that the server refused and that the detection counted
+	"""
+	refusedLogins: StringNumber!
 }
 
 type FtpCommand {

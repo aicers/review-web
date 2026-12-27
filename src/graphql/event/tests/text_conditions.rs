@@ -82,6 +82,7 @@ fn seed(schema: &TestSchema) -> Vec<i128> {
             proto: 6,
             user_list: vec!["alice".to_string(), "portal.example.com".to_string()],
             is_internal: true,
+            refused_logins: 300,
         }),
     ));
     let store = schema.store();
@@ -284,6 +285,75 @@ async fn a_null_condition_changes_nothing() {
         .await,
         unfiltered
     );
+}
+
+/// Refused-login counts and detail user names do not change how raw FTP
+/// events meet the existing text and traffic conditions.
+#[tokio::test]
+async fn ftp_refused_login_counts_do_not_change_filter_matches() {
+    let schema = TestSchema::new().await;
+    let mut keys = Vec::new();
+    {
+        let store = schema.store();
+        let events = store.events();
+        for refused_logins in [0, 300, u64::MAX] {
+            for (user, port, user_list) in [
+                ("alice", 21, vec!["carol".to_string()]),
+                ("bob", 22, Vec::new()),
+            ] {
+                let mut body: raw_event::Ftp = zero_body();
+                body.user = user.to_string();
+                body.resp_port = port;
+                body.proto = 6;
+                let event = raw_event(
+                    at(i64::try_from(keys.len()).unwrap()),
+                    SENSOR1_EVENT_SENSOR,
+                    RawEventKind::Ftp,
+                    RawEventBody::Ftp(body),
+                    Detail::FtpBruteForce(FtpBruteForceDetail {
+                        resp_port: port,
+                        proto: 6,
+                        user_list,
+                        is_internal: true,
+                        refused_logins,
+                    }),
+                );
+                keys.push(events.put_event(&event).unwrap());
+            }
+        }
+    }
+    for (filter, positions) in [
+        ("detectionModels: [FTP_BRUTE_FORCE]", vec![0, 1, 2, 3, 4, 5]),
+        (r#"userNames: ["alice"]"#, vec![0, 2, 4]),
+        (r#"userNames: ["bob"]"#, vec![1, 3, 5]),
+        (r#"userNames: ["carol"]"#, vec![]),
+        (r#"keywords: ["300", "18446744073709551615"]"#, vec![]),
+        (
+            r#"userNames: ["alice"], destinationPorts: [{ start: 21, end: 21 }], protocols: [6]"#,
+            vec![0, 2, 4],
+        ),
+        (
+            r#"userNames: ["bob"], destinationPorts: [{ start: 21, end: 21 }]"#,
+            vec![],
+        ),
+        ("protocols: [17]", vec![]),
+    ] {
+        let result = schema
+            .execute_as_system_admin(&format!(
+                "{{ eventList(filter: {{ {filter} }}) {{ edges {{ cursor }} totalCount }} }}"
+            ))
+            .await;
+        assert!(result.errors.is_empty(), "{filter}: {:?}", result.errors);
+        let expected: Vec<_> = positions
+            .iter()
+            .map(|position| json!({ "cursor": keys.get(*position).unwrap().to_string() }))
+            .collect();
+        assert_eq!(
+            result.data.into_json().unwrap()["eventList"],
+            json!({ "edges": expected, "totalCount": positions.len().to_string() }),
+            "{filter}",
+        );
+    }
 }
 
 /// Reads all pages of `filter`, two events at a time, and returns the cursors

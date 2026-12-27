@@ -33,7 +33,6 @@ const INVALID_DAI_CHECK_SETTINGS: &str = "INVALID_DAI_CHECK_SETTINGS";
 /// A check of a customer. All but `PRIVILEGED_GROUP_ADDED` judge its devices,
 /// and only the active ones that are not ignored.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiDeviceCheck")]
 pub(super) enum DaiCheckKind {
     /// Matches a device when the end-of-support date of its operating system
     /// is today (UTC) or earlier. On by default; its threshold is
@@ -88,6 +87,32 @@ pub(super) enum DaiCheckKind {
     PrivilegedGroupAdded,
 }
 
+impl DaiCheckKind {
+    /// Returns the kind of `check`, or `None` for a check outside this API.
+    pub(super) fn of(check: db::DaiDeviceCheck) -> Option<Self> {
+        match check {
+            db::DaiDeviceCheck::EolOs => Some(Self::EolOs),
+            db::DaiDeviceCheck::EndpointMissing => Some(Self::EndpointMissing),
+            db::DaiDeviceCheck::CriticalWithoutOwner => Some(Self::CriticalWithoutOwner),
+            db::DaiDeviceCheck::MobileInServerRange => Some(Self::MobileInServerRange),
+            db::DaiDeviceCheck::PrivilegedGroupAdded => Some(Self::PrivilegedGroupAdded),
+            db::DaiDeviceCheck::DeviceSilent => None,
+        }
+    }
+}
+
+impl From<DaiCheckKind> for db::DaiDeviceCheck {
+    fn from(kind: DaiCheckKind) -> Self {
+        match kind {
+            DaiCheckKind::EolOs => Self::EolOs,
+            DaiCheckKind::EndpointMissing => Self::EndpointMissing,
+            DaiCheckKind::CriticalWithoutOwner => Self::CriticalWithoutOwner,
+            DaiCheckKind::MobileInServerRange => Self::MobileInServerRange,
+            DaiCheckKind::PrivilegedGroupAdded => Self::PrivilegedGroupAdded,
+        }
+    }
+}
+
 /// The lowest grade at which an inferred classification value counts for a
 /// check. A value an operator set always counts.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
@@ -99,7 +124,6 @@ enum DaiCheckGradeFloor {
 
 /// Why a check cannot judge a device.
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
-#[graphql(remote = "review_database::DaiNotJudgedReason")]
 enum DaiCheckNotJudgedReason {
     /// For `EOL_OS`: the device has no operating system family or name that
     /// counts. It has none at all, only one in conflict, or only one below
@@ -126,6 +150,17 @@ enum DaiCheckNotJudgedReason {
     /// with another one, or is in an open duplicate candidate with
     /// `SAME_ENDPOINT`, so an endpoint of the other device may be its own.
     EndpointUndecided,
+}
+
+impl From<DaiCheckNotJudgedReason> for db::DaiNotJudgedReason {
+    fn from(reason: DaiCheckNotJudgedReason) -> Self {
+        match reason {
+            DaiCheckNotJudgedReason::OsUnknown => Self::OsUnknown,
+            DaiCheckNotJudgedReason::VersionUnknown => Self::VersionUnknown,
+            DaiCheckNotJudgedReason::SiteAmbiguous => Self::SiteAmbiguous,
+            DaiCheckNotJudgedReason::EndpointUndecided => Self::EndpointUndecided,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -282,7 +317,10 @@ impl DaiCheckMutation {
         // leaves out are given back as they are stored. A save in between, by
         // the embedding application, makes `revision` stale.
         let stored = store.dai_checks(customer_id, now).map_err(dai_refusal)?;
-        let checks = input.parse(stored.settings.checks.privileged_group_added)?;
+        let checks = input.parse(
+            stored.settings.checks.privileged_group_added,
+            stored.settings.checks.device_silent,
+        )?;
         store
             .set_dai_check_settings(customer_id, revision.0, &checks)
             .map_err(dai_refusal)?;
@@ -351,7 +389,7 @@ impl From<db::DaiCustomerChecks> for DaiChecks {
             checks: inner
                 .statuses
                 .iter()
-                .map(|status| DaiCheck::new(settings, status))
+                .filter_map(|status| DaiCheck::new(settings, status))
                 .collect(),
         }
     }
@@ -390,8 +428,8 @@ struct DaiCheck {
 }
 
 impl DaiCheck {
-    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Self {
-        let kind = status.check.into();
+    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Option<Self> {
+        let kind = DaiCheckKind::of(status.check)?;
         let (grade_floor, days, ranges) = match kind {
             DaiCheckKind::EolOs => (Some(settings.eol_os.grade_floor), None, None),
             DaiCheckKind::EndpointMissing => (
@@ -409,7 +447,7 @@ impl DaiCheck {
                 (None, Some(settings.privileged_group_added.days), None)
             }
         };
-        Self {
+        Some(Self {
             kind,
             enabled: status.enabled,
             has_source: status.has_source,
@@ -420,7 +458,7 @@ impl DaiCheck {
                 .last_evaluation
                 .as_ref()
                 .map(|evaluation| DaiCheckEvaluation::new(kind, evaluation)),
-        }
+        })
     }
 }
 
@@ -588,7 +626,7 @@ impl DaiCheckMatch {
                 found.checked_from = Some(timestamp(from));
                 found.checked_to = Some(timestamp(to));
             }
-            db::DaiCheckReason::CriticalWithoutOwner => {}
+            db::DaiCheckReason::CriticalWithoutOwner | db::DaiCheckReason::DeviceSilent { .. } => {}
             db::DaiCheckReason::MobileInServerRange { site, ip, network } => {
                 found.address = Some(DaiSiteIp {
                     site,
@@ -739,6 +777,7 @@ impl DaiCheckSettingsInput {
     fn parse(
         self,
         privileged_group_added: db::DaiPrivilegedGroupAddedSettings,
+        device_silent: db::DaiDeviceSilentSettings,
     ) -> Result<db::DaiChecks> {
         let endpoint_missing_days = parse_days(
             self.endpoint_missing.days,
@@ -798,6 +837,7 @@ impl DaiCheckSettingsInput {
                 grade_floor: self.mobile_in_server_range.grade_floor.into(),
             },
             privileged_group_added,
+            device_silent,
         })
     }
 }
@@ -817,16 +857,34 @@ fn invalid_settings(message: String) -> async_graphql::Error {
 pub(super) fn check_refusal(refusal: &db::DaiCheckError) -> async_graphql::Error {
     match refusal {
         db::DaiCheckError::StaleRevision { stored } => stale_revision(*stored),
-        db::DaiCheckError::DaysOutOfRange { .. } | db::DaiCheckError::TooManyRanges { .. } => {
-            invalid_settings(refusal.to_string())
-        }
+        db::DaiCheckError::DaysOutOfRange { .. }
+        | db::DaiCheckError::HoursOutOfRange { .. }
+        | db::DaiCheckError::TooManyRanges { .. } => invalid_settings(refusal.to_string()),
         db::DaiCheckError::UnknownRangeSite { site } => {
             coded(refusal.to_string(), UNKNOWN_DAI_SITE)
                 .extend_with(|_, extensions| extensions.set("site", site.as_str()))
         }
         db::DaiCheckError::NoSource { check } => coded(refusal.to_string(), CHECK_SOURCE_MISSING)
             .extend_with(|_, extensions| {
-                extensions.set("check", DaiCheckKind::from(*check).to_value());
+                if let Some(kind) = DaiCheckKind::of(*check) {
+                    extensions.set("check", kind.to_value());
+                }
             }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_hour_threshold_keeps_the_settings_error_code() {
+        let refusal = db::DaiCheckError::HoursOutOfRange { hours: 0 };
+        let error = check_refusal(&refusal);
+        assert_eq!(error.message, refusal.to_string());
+        assert_eq!(
+            error.extensions.unwrap().get("code"),
+            Some(&async_graphql::Value::from(INVALID_DAI_CHECK_SETTINGS)),
+        );
     }
 }

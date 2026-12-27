@@ -2,6 +2,9 @@
 //! match them, and the checks of the device reads. The check of the members of
 //! privileged groups is in `group_checks`.
 
+use std::collections::BTreeSet;
+
+use bincode::Options;
 use review_database::{
     DaiCriticality, DaiDeviceContextEdit, DaiImportOutcome, DaiImportRow, DaiValueChange, Store,
 };
@@ -10,6 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::classification::{apply_pack_with_eol, set};
+use super::device_endpoints::join;
 use super::devices::{collecting, device_of_mac};
 use super::endpoints::{id, interfaces, office, process, status};
 use super::{
@@ -266,6 +270,141 @@ async fn a_save_returns_what_is_read_and_its_revision_is_the_next_one() {
             );
         }
     }
+}
+
+/// Saving the existing GraphQL settings leaves a newly stored check untouched.
+#[tokio::test]
+async fn saving_existing_checks_preserves_the_unexposed_device_silent_settings() {
+    let schema = TestSchema::new().await;
+    let now = wall_clock();
+    let silent = review_database::DaiDeviceSilentSettings {
+        enabled: false,
+        hours: 72,
+        include_servers: true,
+        grade_floor: review_database::DaiGradeFloor::High,
+    };
+    {
+        let store = schema.store();
+        let mut checks = store.dai_checks(CUSTOMER, now).unwrap().settings.checks;
+        checks.device_silent = silent;
+        store.set_dai_check_settings(CUSTOMER, 0, &checks).unwrap();
+    }
+    let result = data(&schema, &save(1, DEFAULTS)).await;
+    assert_eq!(
+        result["updateDaiCheckSettings"]["checks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5,
+    );
+    assert_eq!(
+        schema
+            .store()
+            .dai_checks(CUSTOMER, now)
+            .unwrap()
+            .settings
+            .checks
+            .device_silent,
+        silent,
+    );
+}
+
+/// A match stored by the embedding application stays outside the existing API.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One stored match, checked through every device read.
+async fn stored_device_silent_matches_are_hidden_from_device_and_resolve_reads() {
+    // The check byte in review-database's (customer, check, device) key.
+    const DEVICE_SILENT_CHECK_ID: u8 = 6;
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = office(&schema);
+    let seen = agent.at(1);
+    let now = agent.at(30);
+    let device = {
+        let store = schema.store();
+        let device = join(&store, 1, 1, seen);
+        agent.send(&store, vec![ack(seen, "10.0.0.1", 1)]);
+        apply_all(&store);
+        assert_eq!(device_of_mac(&store, 1), device);
+        device
+    };
+    data(
+        &schema,
+        &format!(
+            r#"mutation {{ updateDaiDeviceContexts(customerId: "{CUSTOMER}", deviceIds: ["{device}"], input: {{ criticality: CRITICAL }}) }}"#
+        ),
+    )
+    .await;
+    evaluate(&schema.store(), now);
+    let device_id: Uuid = device.parse().unwrap();
+    let schema = edited(schema, |db| {
+        let matches = db.cf_handle("dai check matches").unwrap();
+        let mut key = CUSTOMER.to_be_bytes().to_vec();
+        key.push(DEVICE_SILENT_CHECK_ID);
+        key.extend_from_slice(device_id.as_bytes());
+        // MatchRow is stored as (first_matched_at, reason).
+        let row = (
+            now,
+            review_database::DaiCheckReason::DeviceSilent { last_heard: seen },
+        );
+        db.put_cf(
+            matches,
+            key,
+            bincode::DefaultOptions::new().serialize(&row).unwrap(),
+        )
+        .unwrap();
+    })
+    .await;
+    assert_eq!(
+        schema
+            .store()
+            .dai_device(CUSTOMER, device_id, now)
+            .unwrap()
+            .unwrap()
+            .checks,
+        BTreeSet::from([
+            review_database::DaiDeviceCheck::CriticalWithoutOwner,
+            review_database::DaiDeviceCheck::DeviceSilent,
+        ]),
+    );
+    let endpoint = id(1);
+    let at = rfc3339(seen);
+    let query = format!(
+        r#"{{
+            daiDevice(customerId: "{CUSTOMER}", deviceId: "{device}") {{ checks }}
+            daiDevicesById(customerId: "{CUSTOMER}", deviceIds: ["{device}"]) {{ device {{ checks }} }}
+            daiDevices(customerId: "{CUSTOMER}") {{ nodes {{ deviceId checks }} }}
+            daiResolve(customerId: "{CUSTOMER}", items: [{{ip: "10.0.0.1", at: "{at}"}}]) {{
+                ... on DaiResolveAnswer {{ subjectId checks }}
+            }}
+            daiResolveHost(customerId: "{CUSTOMER}", requests: [{{endpointId: "{endpoint}", at: "{at}"}}]) {{
+                ... on DaiResolveHostAnswer {{ deviceId checks }}
+            }}
+        }}"#,
+    );
+    let value = data_at(&schema, &query, now).await;
+    let expected = json!(["CRITICAL_WITHOUT_OWNER"]);
+    assert_eq!(value["daiDevice"]["checks"], expected);
+    assert_eq!(value["daiDevicesById"][0]["device"]["checks"], expected);
+    assert_eq!(
+        value["daiDevices"]["nodes"],
+        json!([{ "deviceId": device, "checks": expected }])
+    );
+    assert_eq!(
+        value["daiResolve"][0],
+        json!({ "subjectId": format!("dev:{device}"), "checks": expected })
+    );
+    assert_eq!(
+        value["daiResolveHost"][0],
+        json!({ "deviceId": device, "checks": expected })
+    );
+    assert_eq!(
+        listed(&schema, "checks: [CRITICAL_WITHOUT_OWNER]", now).await,
+        vec![device]
+    );
+    assert_eq!(
+        listed(&schema, "checks: [EOL_OS]", now).await,
+        Vec::<String>::new(),
+    );
 }
 
 #[tokio::test]
