@@ -4,6 +4,24 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.92.0](https://github.com/aicers/review-web/compare/0.91.0...0.92.0) - 2026-12-27
+
+### Added
+
+- [**breaking**] support customer network time-series policies ([#1557](https://github.com/aicers/review-web/pull/1557))
+- [**breaking**] expose IPv6 neighbor discovery, networks without evidence, sensor receipts and advertised ranges in DAI ([#1556](https://github.com/aicers/review-web/pull/1556))
+
+### Fixed
+
+- restore customer data deletion stop reasons and log store read failures once ([#1567](https://github.com/aicers/review-web/pull/1567))
+- find event filter channels of every customer for a System Administrator ([#1570](https://github.com/aicers/review-web/pull/1570))
+- write the store out before a backup and log why one failed ([#1565](https://github.com/aicers/review-web/pull/1565))
+- [**breaking**] return fixed text for store failures and codes for taken, empty, changed and missing entries ([#1555](https://github.com/aicers/review-web/pull/1555))
+
+### Other
+
+- tell of the receipts of a sensor that comes back ([#1559](https://github.com/aicers/review-web/pull/1559))
+
 ## [0.91.0](https://github.com/aicers/review-web/compare/0.90.0...0.91.0) - 2026-12-26
 
 ### Added
