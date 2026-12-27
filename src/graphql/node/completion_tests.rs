@@ -462,6 +462,18 @@ fn every_completion_error_maps_to_its_code_and_extensions() {
             ),
         ),
         (
+            DetectionModelsSectionError::ModelWithoutSection {
+                section: "scenario_match".to_string(),
+            },
+            refusal(
+                "`detection_models.scenario_match` names a model that has no settings in an engine document",
+                "FIELD_NOT_ALLOWED",
+                "detection_models.scenario_match",
+                "",
+                FIRST,
+            ),
+        ),
+        (
             DetectionModelsSectionError::UnknownKey {
                 section: section(),
                 key: "threshold".to_string(),
