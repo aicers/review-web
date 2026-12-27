@@ -669,11 +669,18 @@ async fn load(
 ///
 /// Returns an error if the node profile could not be retrieved.
 pub fn agent_lookup_keys_by_customer_id(db: &Store) -> Result<HashMap<u32, Vec<String>>> {
+    read_agent_lookup_keys_by_customer_id(db).map_store_failure("cannot read node row")
+}
+
+/// Reads agent keys, retaining the store cause for side-effect logging.
+pub(in crate::graphql) fn read_agent_lookup_keys_by_customer_id(
+    db: &Store,
+) -> anyhow::Result<HashMap<u32, Vec<String>>> {
     let map = db.node_map();
     let mut customer_id_hash = HashMap::new();
 
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("cannot read node row")?;
+        let node = entry?;
 
         if let Some(node_profile) = &node.profile {
             let agent_lookup_keys = node

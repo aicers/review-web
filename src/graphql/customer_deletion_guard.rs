@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::{Context as _, anyhow};
+use anyhow::Context as _;
 use async_graphql::{ErrorExtensions, Result};
 use review_database::{
     AgentKind, CustomerDataDeletionJob, CustomerDataDeletionService, CustomerDataDeletionStatus,
@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use super::{
     customer_access::derive_customer_id_from_hostname, engine_document::EngineDocument,
-    node::listed_rows, time_series_generation::giganto_name, training::TrainingDocument,
+    node::deletion_rows, time_series_generation::giganto_name, training::TrainingDocument,
 };
 use crate::customer_data_deletion::data_store_server_name;
 use crate::graphql::store_failure::{EntryKind, StoreResultExt};
@@ -361,10 +361,7 @@ pub(crate) fn data_stores_in_use(
     // The advice holds only when the one listed is one of these: were it
     // another customer's, the system log collectors would be using that one.
     let only_data_store = !data_stores.is_empty()
-        && match listed_rows(store)
-            .map_err(|e| anyhow!("listing the Data Stores: {}", e.message))?
-            .as_slice()
-        {
+        && match deletion_rows(store)?.as_slice() {
             [only] => {
                 let name = only.server_name();
                 data_stores
@@ -647,6 +644,7 @@ pub(crate) mod test_support {
 mod tests {
     use std::sync::Arc;
 
+    use anyhow::anyhow;
     use review_database::{
         Agent, AgentStatus, CustomerDataDeletionServiceResult, ExternalService,
         ExternalServiceStatus, Lifecycle, NewTrainingDefinition, Node, NodeProfile,

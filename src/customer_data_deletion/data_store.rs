@@ -163,8 +163,7 @@ pub(super) fn data_store_starts(
     {
         return Ok(Some(Vec::new()));
     }
-    let mut rows = listed_rows(&*read_store(store)?)
-        .map_err(|error| anyhow!("listing the Data Stores: {}", error.message))?;
+    let mut rows = deletion_rows(&*read_store(store)?)?;
     rows.sort_unstable_by(|a, b| (&a.hostname, a.instance).cmp(&(&b.hostname, b.instance)));
     rows.dedup_by(|a, b| a.hostname == b.hostname && a.instance == b.instance);
 

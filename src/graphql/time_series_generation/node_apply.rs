@@ -236,13 +236,13 @@ pub(in crate::graphql) fn generators_of_node(
     store: &Store,
     node_id: u32,
     sensor_names: &[String],
-) -> Result<Vec<ModelInstance>> {
+) -> anyhow::Result<Vec<ModelInstance>> {
     let mut generators = Vec::new();
     for entry in store
         .time_series_generation_policy_map()
         .iter(Direction::Forward, None)
     {
-        let policy = entry.map_store_failure("cannot read time series generation policy")?;
+        let policy = entry?;
         let Some(assignee) = policy.assignee else {
             continue;
         };

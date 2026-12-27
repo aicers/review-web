@@ -115,9 +115,15 @@ pub(super) async fn lock_network_lists<'a>(ctx: &Context<'a>) -> Result<NetworkL
 ///
 /// Returns an error if the stored row could not be read or decoded.
 pub fn get_exclusion_list(db: &Store, customer_id: u32) -> Result<Vec<database::NetworkListEntry>> {
-    db.network_lists_map()
-        .exclusion_list_items(customer_id)
-        .map_store_failure("cannot read network list")
+    read_exclusion_list(db, customer_id).map_store_failure("cannot read network list")
+}
+
+/// Reads network list items, retaining the store cause for side-effect logging.
+pub(super) fn read_exclusion_list(
+    db: &Store,
+    customer_id: u32,
+) -> anyhow::Result<Vec<database::NetworkListEntry>> {
+    db.network_lists_map().exclusion_list_items(customer_id)
 }
 
 /// Returns the watchlist items of a customer, with their IDs, names and
@@ -127,9 +133,15 @@ pub fn get_exclusion_list(db: &Store, customer_id: u32) -> Result<Vec<database::
 ///
 /// Returns an error if the stored row could not be read or decoded.
 pub fn get_watchlist(db: &Store, customer_id: u32) -> Result<Vec<database::NetworkListEntry>> {
-    db.network_lists_map()
-        .watchlist_items(customer_id)
-        .map_store_failure("cannot read network list")
+    read_watchlist(db, customer_id).map_store_failure("cannot read network list")
+}
+
+/// Reads network list items, retaining the store cause for side-effect logging.
+pub(super) fn read_watchlist(
+    db: &Store,
+    customer_id: u32,
+) -> anyhow::Result<Vec<database::NetworkListEntry>> {
+    db.network_lists_map().watchlist_items(customer_id)
 }
 
 #[derive(Default)]

@@ -6539,3 +6539,50 @@ async fn every_node_write_refuses_another_customers_applied_or_draft_hostname() 
         }
     }
 }
+
+/// Missing schema dependencies remain context errors rather than store errors.
+#[tokio::test]
+async fn customer_change_preserves_missing_context_errors() {
+    use std::sync::RwLock;
+
+    use async_graphql::{Context, EmptyMutation, EmptySubscription, Object, Schema};
+    use review_database::Store;
+
+    use crate::graphql::{MockAgentManager, network_list::NetworkListsLock};
+
+    struct CustomerChangeQuery;
+
+    #[Object]
+    impl CustomerChangeQuery {
+        async fn change(&self, ctx: &Context<'_>) -> String {
+            super::send_customer_change(ctx, 0, 7, vec![])
+                .await
+                .unwrap_err()
+                .to_string()
+        }
+    }
+
+    let missing = |name: &str| format!("Data `{name}` does not exist.");
+    let schema = Schema::new(CustomerChangeQuery, EmptyMutation, EmptySubscription);
+    let response = schema.execute("{ change }").await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap()["change"],
+        missing(std::any::type_name::<Arc<RwLock<Store>>>())
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), backup.path(), None).unwrap();
+    let manager: SharedAgentManager = Arc::new(MockAgentManager {});
+    let schema = Schema::build(CustomerChangeQuery, EmptyMutation, EmptySubscription)
+        .data(Arc::new(RwLock::new(store)))
+        .data(manager)
+        .finish();
+    let response = schema.execute("{ change }").await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap()["change"],
+        missing(std::any::type_name::<Arc<NetworkListsLock>>())
+    );
+}

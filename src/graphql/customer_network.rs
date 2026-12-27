@@ -20,7 +20,7 @@ use super::customer::{
 use super::customer_access::check_customer_membership;
 use super::node::{SEMI_SUPERVISED_AGENT, agent_lookup_key_service_token};
 use super::time_series_generation::{generators_of_customer, notify_generators};
-use super::{Role, RoleGuard, agent_lookup_keys_by_customer_id};
+use super::{Role, RoleGuard};
 use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller};
@@ -362,13 +362,13 @@ pub(super) fn hog_agent_lookup_keys(
     customer_id: u32,
     what: &str,
 ) -> Option<Vec<String>> {
-    let agent_lookup_keys = match agent_lookup_keys_by_customer_id(store) {
+    let agent_lookup_keys = match super::node::read_agent_lookup_keys_by_customer_id(store) {
         Ok(mut by_customer) => by_customer.remove(&customer_id)?,
         Err(e) => {
-            error_with_caller!(
-                ctx,
-                "Failed to find the agents of customer {customer_id} to send its {what} to: {e:?}"
+            let message = format!(
+                "Failed to find the agents of customer {customer_id} to send its {what} to: {e:#}"
             );
+            error_with_caller!(ctx, "{message}");
             return None;
         }
     };

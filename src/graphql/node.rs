@@ -40,7 +40,10 @@ use bincode::Options;
 pub(super) use control::applied_customer_and_hostname;
 #[allow(clippy::module_name_repetitions)]
 pub use crud::agent_lookup_keys_by_customer_id;
-pub(crate) use data_store_endpoint::{listed_rows, read_listed_rows};
+pub(super) use crud::read_agent_lookup_keys_by_customer_id;
+#[cfg(test)]
+pub(crate) use data_store_endpoint::listed_rows;
+pub(crate) use data_store_endpoint::{deletion_rows, read_listed_rows};
 use database::{Indexable, event::Direction};
 #[cfg(test)]
 use external_service::managed_config_digest;
