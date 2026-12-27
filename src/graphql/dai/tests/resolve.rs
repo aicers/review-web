@@ -853,16 +853,28 @@ async fn left_out_observations_keep_the_explanation_and_other_gap_causes() {
     };
 
     let items = [at("10.0.0.1", from), window("10.0.0.1", from, to)];
-    let query = resolve(CUSTOMER, &items, true);
+    let query = resolve(CUSTOMER, &items, true).replace(
+        "kind subjectId site deviceIds evidenceSources",
+        "kind subjectId site deviceIds evidenceSources certainty",
+    );
     let value = data_at(&schema, &query, now).await;
     let got = answers(&value);
-    // An unsupported cause alone still returns the deciding binding.
+    let left_out = json!({
+        "__typename": "DaiObservationsLeftOut",
+        "sensor": agent.sensor,
+        "kind": "DHCP_LEASE",
+        "start": rfc3339(slot_start),
+        "end": rfc3339(skipped_start),
+        "leftOut": "1",
+    });
+    // A cut slot keeps the device and its deciding binding.
     assert_eq!(got[0]["kind"], "DEVICE");
-    assert_eq!(got[0]["explanation"]["gapCauses"], json!([]));
+    assert_eq!(got[0]["certainty"], "LOW");
+    assert_eq!(got[0]["explanation"]["gapCauses"], json!([left_out]));
     for answer in got {
         assert_eq!(answer["explanation"]["bindings"][0]["deviceId"], device);
     }
-    // Alongside another cause, only the unsupported cause is omitted.
+    // A device window overlapping a catch-up gap keeps both causes.
     assert_eq!(got[1]["kind"], "EVIDENCE_GAP");
     assert_eq!(
         got[1]["explanation"]["gapCauses"],
@@ -872,7 +884,7 @@ async fn left_out_observations_keep_the_explanation_and_other_gap_causes() {
             "kind": "DHCP_LEASE",
             "start": rfc3339(skipped_start),
             "end": rfc3339(skipped_end),
-        }])
+        }, left_out])
     );
 }
 

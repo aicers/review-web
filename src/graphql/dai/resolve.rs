@@ -466,7 +466,9 @@ enum DaiSubjectKind {
     /// The evidence for the site does not reach the time yet, the time lies in
     /// a range skipped by the catch-up limit, or the requested time or window
     /// overlaps a slot with observations left out because of a limit over many
-    /// devices or the whole slot.
+    /// devices or the whole slot. A cut slot alone changes only an answer that
+    /// would otherwise be `IP_SUBJECT`; device and ambiguous answers keep their
+    /// kind.
     EvidenceGap,
 }
 

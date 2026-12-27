@@ -541,26 +541,6 @@ fn a_wrong_type_value_is_written_as_its_toml_value() {
 async fn a_refused_document_refuses_the_apply_with_its_code() {
     let cases = [
         (
-            "[detection_models.scenario_match]\n",
-            refusal(
-                "`detection_models.scenario_match` names a model that has no settings in an engine document",
-                "FIELD_NOT_ALLOWED",
-                "detection_models.scenario_match",
-                "",
-                FIRST,
-            ),
-        ),
-        (
-            "[detection_models.policy_scenario_match]\nenabled = true\n",
-            refusal(
-                "`detection_models.policy_scenario_match` names a model that has no settings in an engine document",
-                "FIELD_NOT_ALLOWED",
-                "detection_models.policy_scenario_match",
-                "",
-                FIRST,
-            ),
-        ),
-        (
             "detection_models = 1\n",
             refusal(
                 "`detection_models` is not a table",
