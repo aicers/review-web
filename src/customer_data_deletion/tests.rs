@@ -1258,8 +1258,6 @@ fn seed_dai(store: &Store, customer_id: u32, sensors: &[&str], ip: Ipv4Addr) -> 
     let seen = slot + 1_000_000_000;
     let networks = store.customer_networks_map().get(customer_id).unwrap();
     let batch = DaiObservationBatch {
-        left_out: 0,
-        left_out_one_device: 0,
         restore_generation: store.dai_restore_generation().unwrap(),
         config_epoch: store.dai_sensor_config_epoch(sensor).unwrap(),
         network_digest: review_database::dai_network_digest(networks.as_ref())

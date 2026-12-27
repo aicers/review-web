@@ -8,7 +8,7 @@ use review_database::{self as database, Store};
 
 use super::{Role, RoleGuard, SharedAgentManager};
 use crate::graphql::query_with_constraints;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 
 #[derive(Default)]
@@ -68,8 +68,10 @@ impl UserAgentMutation {
                     user_agent,
                     updated_at: jiff::Timestamp::now(),
                 };
-                map.put(&entry)
-                    .map_store_write("cannot write trusted user agent", "trusted user agent")?;
+                map.put(&entry).map_store_write(
+                    "cannot write trusted user agent",
+                    EntryKind::TrustedUserAgent,
+                )?;
             }
             get_trusted_user_agent_list(&store)?
         };
@@ -142,8 +144,10 @@ impl UserAgentMutation {
                 user_agent: new,
                 updated_at: jiff::Timestamp::now(),
             };
-            map.update(&old, &new)
-                .map_store_write("cannot write trusted user agent", "trusted user agent")?;
+            map.update(&old, &new).map_store_write(
+                "cannot write trusted user agent",
+                EntryKind::TrustedUserAgent,
+            )?;
             get_trusted_user_agent_list(&store)?
         };
 

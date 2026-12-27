@@ -12,7 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(super) struct StatusQuery;
@@ -59,7 +59,7 @@ impl StatusMutation {
         let map = db.status_map();
         Ok(ID(map
             .insert(&description)
-            .map_store_write("cannot write status", "status")?
+            .map_store_write("cannot write status", EntryKind::Status)?
             .to_string()))
     }
 
@@ -77,7 +77,7 @@ impl StatusMutation {
             return Err("no such status".into());
         };
         map.update(id, &old.description, &description)
-            .map_store_write("cannot write status", "status")?;
+            .map_store_write("cannot write status", EntryKind::Status)?;
         Ok(ID(id.to_string()))
     }
 }

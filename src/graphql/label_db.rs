@@ -3,7 +3,7 @@ use review_database::{self as database, LabelDbRuleKind as DbLabelDbRuleKind};
 use tracing::info;
 
 use super::{Role, RoleGuard, store_failure::store_failure, triage::ThreatCategory};
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -87,7 +87,7 @@ impl LabelDbMutation {
         let table = store.label_db_map();
         table
             .insert(label_db)
-            .map_store_write("cannot write label db", "label db")?;
+            .map_store_write("cannot write label db", EntryKind::LabelDb)?;
         info_with_caller!(ctx, "Label DB {} has been registered", output.name);
 
         Ok(output)
@@ -139,7 +139,7 @@ impl LabelDbMutation {
 
         table
             .update(&name, label_db)
-            .map_store_write("cannot write label db", "label db")?;
+            .map_store_write("cannot write label db", EntryKind::LabelDb)?;
         info_with_caller!(ctx, "Label DB {name} has been updated to {}", output.name);
 
         Ok(output)

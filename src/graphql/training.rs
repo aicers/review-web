@@ -63,7 +63,7 @@ impl TrainingQuery {
         let store = super::get_store(ctx)?;
         Ok(store
             .training_definitions()
-            .map_store_failure("cannot read training")?
+            .map_store_failure("cannot read training definitions")?
             .into_iter()
             .filter(|definition| is_member(users_customers.as_deref(), definition.customer_id))
             .map(Into::into)
@@ -88,7 +88,7 @@ impl TrainingQuery {
         let store = super::get_store(ctx)?;
         let Some(definition) = store
             .training_definition(&name)
-            .map_store_failure("cannot read training")?
+            .map_store_failure("cannot read training definition")?
         else {
             return Ok(None);
         };
@@ -149,7 +149,7 @@ impl TrainingQuery {
         }
         Ok(store
             .model_runs(&model)
-            .map_store_failure("cannot read training")?
+            .map_store_failure("cannot read model runs")?
             .into_iter()
             .filter_map(|run| visible_run(run, &model, system_admin))
             .collect())
@@ -161,7 +161,7 @@ impl TrainingQuery {
 fn name_customer(store: &Store, name: &str) -> Result<Option<u32>> {
     if let Some(definition) = store
         .training_definition(name)
-        .map_store_failure("cannot read training")?
+        .map_store_failure("cannot read training definition")?
     {
         return Ok(Some(definition.customer_id));
     }
@@ -522,7 +522,7 @@ impl TrainingMutation {
             let store = super::get_store(ctx)?;
             let Some(run) = store
                 .model_run(id)
-                .map_store_failure("cannot read training")?
+                .map_store_failure("cannot read model run")?
             else {
                 return Err(not_found());
             };
@@ -847,7 +847,7 @@ fn accessible_definition(
 ) -> Result<database::TrainingDefinition> {
     let Some(definition) = store
         .training_definition(name)
-        .map_store_failure("cannot read training")?
+        .map_store_failure("cannot read training definition")?
     else {
         return Err(refusal(
             RefusalCode::NotFound,
@@ -1018,7 +1018,7 @@ fn accessible_node(
     let Some((mut node, _, _)) = store
         .node_map()
         .get_by_id(node_id)
-        .map_store_failure("cannot read training")?
+        .map_store_failure("cannot read node")?
     else {
         return Err(not_eligible(
             node_id,
@@ -1111,7 +1111,7 @@ fn applied_hostname(store: &Store, node_id: u32) -> Result<Option<String>> {
     Ok(store
         .node_map()
         .get_by_id(node_id)
-        .map_store_failure("cannot read training")?
+        .map_store_failure("cannot read node")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.hostname)
         .filter(|hostname| !hostname.is_empty()))
@@ -1456,7 +1456,7 @@ pub(super) fn visible_active_run(
     let system_admin = is_system_admin(ctx);
     Ok(store
         .active_run(name)
-        .map_store_failure("cannot read training")?
+        .map_store_failure("cannot read active model run")?
         .and_then(|run| visible_run(run, name, system_admin)))
 }
 
@@ -1546,7 +1546,7 @@ impl TrainingDefinition {
         let store = super::get_store(ctx)?;
         store
             .training_definition_state(&self.inner.name)
-            .map_store_failure("cannot read training")?
+            .map_store_failure("cannot read training definition state")?
             .map(Into::into)
             .ok_or_else(|| format!("training definition {:?} not found", self.inner.name).into())
     }
@@ -1572,7 +1572,7 @@ impl TrainingDefinition {
         let system_admin = is_system_admin(ctx);
         Ok(store
             .model_run(run_id)
-            .map_store_failure("cannot read training")?
+            .map_store_failure("cannot read model run")?
             .and_then(|run| visible_run(run, &self.inner.name, system_admin)))
     }
 

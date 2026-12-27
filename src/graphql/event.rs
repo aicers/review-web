@@ -832,7 +832,7 @@ fn from_filter_input(
             sensors,
             store
                 .time_series_policy_sensors()
-                .map_store_failure_as_anyhow("cannot read event")?,
+                .map_store_failure_as_anyhow("cannot read time series policy sensors")?,
         ))
     } else {
         None
@@ -905,7 +905,7 @@ fn convert_endpoint_input(
                 .context(format!("invalid ID: {}", id.as_str()))?;
             let Some(network) = network_map
                 .get_by_id(i)
-                .map_store_failure_as_anyhow("cannot read event")?
+                .map_store_failure_as_anyhow("cannot read network")?
             else {
                 bail!("no such network")
             };
@@ -941,14 +941,15 @@ fn internal_networks(store: &Store, customers: Option<&[u32]>) -> anyhow::Result
         for &customer_id in customers {
             if let Some(set) = table
                 .get(customer_id)
-                .map_store_failure_as_anyhow("cannot read event")?
+                .map_store_failure_as_anyhow("cannot read customer networks")?
             {
                 groups.insert(customer_id, set.internal_groups());
             }
         }
     } else {
         for row in table.iter() {
-            let (customer_id, set) = row.map_store_failure_as_anyhow("cannot read event")?;
+            let (customer_id, set) =
+                row.map_store_failure_as_anyhow("cannot read customer networks")?;
             groups.insert(customer_id, set.internal_groups());
         }
     }
@@ -993,7 +994,7 @@ fn check_sensor_names(
             store
                 .sensors_of_customer(*customer_id)
                 .with_context(|| format!("reading sensor history for customer {customer_id}"))
-                .map_store_failure_as_anyhow("cannot read event")?
+                .map_store_failure_as_anyhow("cannot read sensor history")?
                 .into_iter()
                 .map(|sensor| sensor.sensor),
         );
@@ -1017,7 +1018,7 @@ fn convert_sensors(
             .context(format!("invalid ID: {}", id.as_str()))?;
         let Some((node, _invalid_agents, _invalid_external_services)) = map
             .get_by_id(i)
-            .map_store_failure_as_anyhow("cannot read event")?
+            .map_store_failure_as_anyhow("cannot read node")?
         else {
             bail!("no such sensor")
         };

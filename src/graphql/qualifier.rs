@@ -12,7 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(super) struct QualifierQuery;
@@ -60,7 +60,7 @@ impl QualifierMutation {
         let map = db.qualifier_map();
         Ok(ID(map
             .insert(&description)
-            .map_store_write("cannot write qualifier", "qualifier")?
+            .map_store_write("cannot write qualifier", EntryKind::Qualifier)?
             .to_string()))
     }
 
@@ -81,7 +81,7 @@ impl QualifierMutation {
             return Err("no such qualifier".into());
         };
         map.update(id, &old.description, &description)
-            .map_store_write("cannot write qualifier", "qualifier")?;
+            .map_store_write("cannot write qualifier", EntryKind::Qualifier)?;
         Ok(ID(id.to_string()))
     }
 }

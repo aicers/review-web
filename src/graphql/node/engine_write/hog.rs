@@ -239,7 +239,7 @@ pub(in crate::graphql::node) fn check_hog_selections(
                 };
                 if map
                     .get_by_id(id)
-                    .map_store_failure("cannot read hog")?
+                    .map_store_failure("cannot read time series generation policy")?
                     .is_some()
                 {
                     return Err(refusal(

@@ -887,3 +887,36 @@ async fn column_statistics_batch_ts_is_the_display_of_the_time() {
     assert_eq!(expected, "2026-03-15T15:00:04.12Z");
     assert_eq!(res["columnStatistics"][0]["batch_ts"], json!(expected));
 }
+
+#[tokio::test]
+async fn duplicate_csv_column_extras_ask_to_update_the_model_entry() {
+    use crate::graphql::logging_test_support::CapturedEvents;
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "duplicate_csv_column_extras_ask_to_update_the_model_entry",
+    ) {
+        return;
+    }
+    let (schema, model, _) = fixture().await;
+    let query =
+        format!(r#"mutation {{ addCsvColumnExtra(model: "{model}", columnAlias: ["a"]) }}"#);
+    assert_ok(
+        &schema.execute_as_system_admin(&query).await,
+        "first insert",
+    );
+    let (events, _guard) = CapturedEvents::start();
+    let response = schema.execute_as_system_admin(&query).await;
+    let [error] = response.errors.as_slice() else {
+        panic!("expected one refusal: {:?}", response.errors);
+    };
+    assert_eq!(
+        error.message,
+        "the model already has CSV column extras; update them instead"
+    );
+    assert_eq!(
+        error.extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::Value::from("NAME_TAKEN"))
+    );
+    assert_eq!(events.errors(), Vec::<String>::new());
+}

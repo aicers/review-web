@@ -727,12 +727,12 @@ pub(crate) fn is_customer_indicator(store: &Store, name: &str, customer_id: u32)
         match store
             .model_indicator_map()
             .get(name)
-            .map_store_failure("cannot read definition")?
+            .map_store_failure("cannot read model indicator")?
         {
             Some(indicator) => store
                 .model_map()
                 .get_by_id(indicator.model_id)
-                .map_store_failure("cannot read definition")?
+                .map_store_failure("cannot read model")?
                 .is_some_and(|model| model.customer_id == customer_id),
             None => false,
         },

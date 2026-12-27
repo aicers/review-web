@@ -1091,7 +1091,7 @@ fn store_applied_node(
     let mut map = store.node_map();
     let (stored, _, _) = map
         .get_by_id(i)
-        .map_store_failure("cannot read control")?
+        .map_store_failure("cannot read node")?
         .ok_or("no such node")?;
     super::crud::merge_installation_state(&stored, &mut old);
     super::crud::merge_installation_state(&stored, &mut new);
@@ -1298,7 +1298,7 @@ async fn send_customer_change(
         let stored_customer_id = store
             .node_map()
             .get_by_id(node_id)
-            .map_store_failure("cannot read control")?
+            .map_store_failure("cannot read node")?
             .and_then(|(node, _, _)| node.profile)
             .map(|profile| profile.customer_id);
         if stored_customer_id == Some(customer_id) {

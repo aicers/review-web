@@ -10,7 +10,7 @@ use tracing::info;
 
 use super::{ParseEnumError, Role, RoleGuard};
 use crate::graphql::query_with_constraints;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::info_with_caller;
 
 #[derive(Default)]
@@ -85,7 +85,7 @@ impl TemplateMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
         map.insert(template)
-            .map_store_write("cannot write template", "template")?;
+            .map_store_write("cannot write template", EntryKind::Template)?;
         info_with_caller!(ctx, "Template {name} has been registered");
         Ok(name)
     }
@@ -98,7 +98,7 @@ impl TemplateMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
         map.remove(&name)
-            .map_store_write("cannot write template", "template")?;
+            .map_store_write("cannot write template", EntryKind::Template)?;
         info_with_caller!(ctx, "Template {name} has been deleted");
         Ok(name)
     }
@@ -153,7 +153,7 @@ impl TemplateMutation {
         let store = crate::graphql::get_store(ctx)?;
         let map = store.template_map();
         map.update(old, new)
-            .map_store_write("cannot write template", "template")?;
+            .map_store_write("cannot write template", EntryKind::Template)?;
         info_with_caller!(ctx, "Template {old_name} has been updated to {new_name}");
         Ok(true)
     }

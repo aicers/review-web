@@ -68,7 +68,7 @@ impl TorExitNodeMutation {
                         updated_at,
                     }),
             )
-            .map_store_failure("cannot read tor exit node")?;
+            .map_store_failure("cannot replace Tor exit nodes")?;
         }
 
         // The table is already written, and a Hog that misses this push pulls

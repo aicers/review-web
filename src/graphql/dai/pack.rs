@@ -150,14 +150,14 @@ impl DaiClassificationPack {
     async fn changes(&self, ctx: &Context<'_>) -> Result<Option<DaiClassificationPackChanges>> {
         Ok(get_store(ctx)?
             .classification_pack_notes(self.0.version())
-            .map_store_failure("cannot read pack")?
+            .map_store_failure("cannot read classification pack notes")?
             .map(|n| n.changes.into()))
     }
     /// Returns the pack notice, or null for DISCARDED.
     async fn notice(&self, ctx: &Context<'_>) -> Result<Option<String>> {
         Ok(get_store(ctx)?
             .classification_pack_notes(self.0.version())
-            .map_store_failure("cannot read pack")?
+            .map_store_failure("cannot read classification pack notes")?
             .map(|n| n.notice))
     }
     /// Returns device-change counts in customer ID order, limited to the caller's customers.
@@ -212,7 +212,7 @@ impl DaiPackQuery {
     ) -> Result<Vec<DaiClassificationPack>> {
         let mut records = get_store(ctx)?
             .classification_packs()
-            .map_store_failure("cannot read pack")?;
+            .map_store_failure("cannot read classification packs")?;
         records.sort_unstable_by_key(|r| std::cmp::Reverse(r.version()));
         Ok(records.into_iter().map(DaiClassificationPack).collect())
     }
@@ -230,7 +230,7 @@ impl DaiPackQuery {
     ) -> Result<Option<DaiClassificationRecompute>> {
         Ok(get_store(ctx)?
             .dai_recompute_state()
-            .map_store_failure("cannot read pack")?
+            .map_store_failure("cannot read classification recompute state")?
             .map(|s| DaiClassificationRecompute {
                 target_version: s.target.to_string(),
                 started_at: s.started_at.into(),

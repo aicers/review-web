@@ -41,7 +41,7 @@ use super::{
     node::listed_rows, time_series_generation::giganto_name, training::TrainingDocument,
 };
 use crate::customer_data_deletion::data_store_server_name;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 /// The `extensions.code` of a write refused while a customer's deletion is
 /// unfinished.
@@ -203,7 +203,7 @@ pub(super) fn node_write_error(error: anyhow::Error) -> async_graphql::Error {
                 .unwrap_or(&refused.sensor),
         );
     }
-    crate::graphql::store_failure::store_write("cannot write node", "node", &error)
+    crate::graphql::store_failure::store_write("cannot write node", EntryKind::Node, &error)
 }
 
 /// Refuses a write of a node of the customers `customer_ids`, or one giving

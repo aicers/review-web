@@ -70,7 +70,6 @@ fn shift(second: i64, current_cluster_id: Option<u32>, pcap_truncated: Option<u6
 
 fn deviation(second: i64, day_total: Option<DayTotal>, pcap_truncated: Option<u64>) -> Detail {
     Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
-        range_changed: None,
         time_series_id: "0/10.0.0.1".to_string(),
         window_start: at(second),
         basis: DeviationBasis::DayTotal,

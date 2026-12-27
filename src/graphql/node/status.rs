@@ -74,7 +74,7 @@ async fn load(
             });
         let node_list = node_list
             .into_iter()
-            .map(|res| res.map_store_failure("cannot read status row"))
+            .map(|res| res.map_store_failure("cannot read node row"))
             .collect::<Result<Vec<_>>>()?;
         (node_list, has_previous, has_next)
     };

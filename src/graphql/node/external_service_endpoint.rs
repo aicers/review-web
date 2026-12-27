@@ -57,7 +57,7 @@ fn listed_rows(
     let map = store.node_map();
     let mut rows = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("cannot read external service endpoint row")?;
+        let node = entry.map_store_failure("cannot read node row")?;
         let Some(profile) = node.profile.as_ref() else {
             continue;
         };

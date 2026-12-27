@@ -77,11 +77,11 @@ pub(in crate::graphql) fn check_data_store_changes(
         };
         for policy in store
             .time_series_generation_policies_assigned_to(&instance)
-            .map_store_failure("cannot read node apply")?
+            .map_store_failure("cannot read assigned time series generation policies")?
         {
             let uses = store
                 .time_series_generation_policy_uses(policy.id)
-                .map_store_failure("cannot read node apply")?;
+                .map_store_failure("cannot read time series generation policy uses")?;
             if uses.is_empty() {
                 unused.push((&agent.key, policy));
             } else {
@@ -166,7 +166,7 @@ fn sensor_names_after(
 ) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
     for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("cannot read node apply")?;
+        let node = entry.map_store_failure("cannot read node")?;
         if node.id != stored.id
             && node
                 .profile
@@ -242,7 +242,7 @@ pub(in crate::graphql) fn generators_of_node(
         .time_series_generation_policy_map()
         .iter(Direction::Forward, None)
     {
-        let policy = entry.map_store_failure("cannot read node apply")?;
+        let policy = entry.map_store_failure("cannot read time series generation policy")?;
         let Some(assignee) = policy.assignee else {
             continue;
         };

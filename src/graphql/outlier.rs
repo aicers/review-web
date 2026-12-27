@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::{Role, RoleGuard, customer_access, model::ModelDigest, query, training_result};
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 
 const MAX_EVENT_NUM_OF_OUTLIER: usize = 50;
@@ -71,7 +71,7 @@ impl OutlierMutation {
             let key: review_database::OutlierInfoKey = outlier_key.into();
             if !(map
                 .update_is_saved(&key)
-                .map_store_write("cannot write outlier", "outlier")?)
+                .map_store_write("cannot write outlier", EntryKind::Outlier)?)
             {
                 outdated_items.push(PreserveOutliersOutput::from(preserve));
             }

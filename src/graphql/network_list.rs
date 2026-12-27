@@ -26,7 +26,7 @@ use super::customer_network::{
 };
 use super::node::{AgentKind, SEMI_SUPERVISED_AGENT};
 use super::{Role, RoleGuard};
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller};
 
@@ -253,7 +253,7 @@ impl NetworkListMutation {
                     exclusion_list.clone(),
                     watchlist.clone(),
                 )
-                .map_store_write("cannot write network list", "network list")?;
+                .map_store_write("cannot write network list", EntryKind::NetworkList)?;
             let previous = match outcome {
                 NetworkListReplaceOutcome::Written { previous } => previous,
                 NetworkListReplaceOutcome::Stale { stored } => return Err(stale_revision(stored)),
@@ -289,7 +289,7 @@ impl NetworkListMutation {
             let Some(removed) = store
                 .network_lists_map()
                 .remove(customer_id)
-                .map_store_write("cannot write network list", "network list")?
+                .map_store_write("cannot write network list", EntryKind::NetworkList)?
             else {
                 return Ok(false);
             };

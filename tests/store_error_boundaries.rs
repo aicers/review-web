@@ -12,21 +12,32 @@ struct Boundaries {
 }
 
 fn graphql_result(output: &ReturnType) -> bool {
-    let ReturnType::Type(_, ty) = output else {
+    matches!(output, ReturnType::Type(_, ty) if graphql_type(ty))
+}
+
+fn graphql_type(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
         return false;
     };
-    let Type::Path(path) = ty.as_ref() else {
+    let Some(last) = path.path.segments.last() else {
         return false;
     };
-    path.path
+    // A two-argument Result chooses its own error rather than the GraphQL alias.
+    if let syn::PathArguments::AngleBracketed(args) = &last.arguments
+        && args.args.len() != 1
+    {
+        return false;
+    }
+    path.path.segments.last().is_some_and(|segment| {
+        matches!(
+            segment.ident.to_string().as_str(),
+            "Result" | "GraphqlResult"
+        )
+    }) && !path
+        .path
         .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "Result")
-        && !path
-            .path
-            .segments
-            .iter()
-            .any(|segment| segment.ident == "anyhow")
+        .iter()
+        .any(|segment| segment.ident == "anyhow")
 }
 
 fn store_receiver(expr: &Expr) -> bool {
@@ -52,7 +63,10 @@ fn store_receiver(expr: &Expr) -> bool {
 
 impl<'ast> Visit<'ast> for Boundaries {
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if !item.attrs.iter().any(|attr| attr.path().is_ident("cfg")) {
+        if !item.attrs.iter().any(|attr| {
+            matches!(&attr.meta, syn::Meta::List(meta)
+                if meta.path.is_ident("cfg") && meta.tokens.to_string() == "test")
+        }) {
             visit::visit_item_mod(self, item);
         }
     }
@@ -75,17 +89,20 @@ impl<'ast> Visit<'ast> for Boundaries {
         if self.graphql_result
             && let Expr::MethodCall(call) = expr.expr.as_ref()
             && store_receiver(&call.receiver)
-            && matches!(
+            // Collecting already mapped GraphQL rows preserves their boundary.
+            && !(call.method == "collect" && call.turbofish.as_ref().is_some_and(|args| {
+                args.args.iter().any(|arg| matches!(arg, syn::GenericArgument::Type(ty) if graphql_type(ty)))
+            }))
+            && !matches!(
                 call.method.to_string().as_str(),
-                "get"
-                    | "get_by_id"
-                    | "insert"
-                    | "update"
-                    | "remove"
-                    | "put"
-                    | "count"
-                    | "replace"
-                    | "update_cluster"
+                "map_store_failure"
+                    | "map_store_write"
+                    | "map_store_failure_as_anyhow"
+                    | "map_err"
+                    | "ok_or"
+                    | "ok_or_else"
+                    | "read"
+                    | "write"
             )
         {
             self.bare.push(call.method.to_string());
@@ -118,27 +135,29 @@ fn check(path: &Path) {
 #[test]
 fn resolvers_map_direct_store_errors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    check(&root.join("src/graphql.rs"));
-    check(&root.join("src/graphql"));
+    check(&root.join("src"));
 }
 
 #[test]
 fn guard_detects_a_new_bare_store_call() {
     for source in [
         "fn example() -> Result<()> { store.network_map().insert(value)?; Ok(()) }",
+        "fn example() -> GraphqlResult<()> { store.network_map().get(id).with_context(|| \"read\")?; Ok(()) }",
+        "fn example() -> Result<()> { store.training_definition(name)?; Ok(()) }",
+        "fn example() -> Result<()> { store.signature_version()?; Ok(()) }",
         "fn example() -> Result<()> { get_store(ctx)?.network_map().insert(value)?; Ok(()) }",
     ] {
         let file = syn::parse_file(source).unwrap();
         let mut boundaries = Boundaries::default();
         boundaries.visit_file(&file);
-        assert_eq!(boundaries.bare, ["insert"]);
+        assert_eq!(boundaries.bare.len(), 1, "{source}");
     }
 }
 
 #[test]
 fn guard_accepts_explicit_result_boundaries() {
     for source in [
-        r#"fn example() -> Result<()> { store.network_map().insert(value).map_store_write("write", "network")?; Ok(()) }"#,
+        r#"fn example() -> Result<()> { store.network_map().insert(value).map_store_write("write", EntryKind::Network)?; Ok(()) }"#,
         r#"fn example() -> Result<()> { get_store(ctx)?.network_map().get(key).map_store_failure("read")?; Ok(()) }"#,
     ] {
         let file = syn::parse_file(source).unwrap();

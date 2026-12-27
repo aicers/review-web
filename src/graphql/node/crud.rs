@@ -28,7 +28,7 @@ use super::{
     },
     installed_guard,
 };
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::{graphql::query_with_constraints, info_with_caller};
 
 #[Object]
@@ -407,7 +407,7 @@ impl NodeMutation {
                 .map(|(node, _, _)| {
                     let (key, _invalid_agents, _invalid_external_services) = map
                         .remove(node.id)
-                        .map_store_write("cannot write crud", "node")?;
+                        .map_store_write("cannot remove node", EntryKind::Node)?;
                     sensor_hosts.extend(traffic_filter::delete_rules_of_changed_node(
                         ctx,
                         &traffic_filters,

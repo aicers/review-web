@@ -521,7 +521,7 @@ impl Policy {
         let store = crate::graphql::get_store(ctx)?;
         Ok(store
             .time_series_generation_policy_uses(self.inner.id)
-            .map_store_failure("cannot read time series generation")?
+            .map_store_failure("cannot read time series generation policy uses")?
             .into_iter()
             .map(Into::into)
             .collect())
@@ -647,7 +647,7 @@ fn accessible_policy(
     let Some(policy) = store
         .time_series_generation_policy_map()
         .get_by_id(id)
-        .map_store_failure("cannot read time series generation")?
+        .map_store_failure("cannot read time series generation policy")?
     else {
         return Err(NO_SUCH_POLICY.into());
     };
@@ -740,15 +740,14 @@ impl TimeSeriesGenerationPolicyTotalCount {
         let map = store.time_series_generation_policy_map();
 
         let Some(scope) = users_cids else {
-            return Ok(StringNumber(
-                map.count()
-                    .map_store_failure("cannot read time series generation")?,
-            ));
+            return Ok(StringNumber(map.count().map_store_failure(
+                "cannot count time series generation policies",
+            )?));
         };
         let mut count = 0;
         for entry in map.iter(Direction::Forward, None) {
             if in_scope(
-                &entry.map_store_failure("cannot read time series generation")?,
+                &entry.map_store_failure("cannot read time series generation policy")?,
                 Some(&scope),
             ) {
                 count += 1;
@@ -963,14 +962,14 @@ pub fn time_series_generation_policies_for_generator(
 ) -> Result<Vec<TimeSeriesGenerationPolicy>> {
     let assigned = db
         .time_series_generation_policies_assigned_to(instance)
-        .map_store_failure("cannot read time series generation")?;
+        .map_store_failure("cannot read assigned time series generation policies")?;
     if assigned.is_empty() {
         return Ok(Vec::new());
     }
     let customer_id = db
         .node_map()
         .get_by_id(instance.node_id)
-        .map_store_failure("cannot read time series generation")?
+        .map_store_failure("cannot read node")?
         .and_then(|(node, _, _)| node.profile)
         .map(|profile| profile.customer_id);
     let sensors = match customer_id {
@@ -1219,7 +1218,7 @@ impl TimeSeriesGenerationPolicyMutation {
                 let i = policy.id;
                 let uses = store
                     .time_series_generation_policy_uses(i)
-                    .map_store_failure("cannot read time series generation")?;
+                    .map_store_failure("cannot read time series generation policy uses")?;
                 if !uses.is_empty() {
                     return Err(format!(
                         "time series generation policy {:?} is in use by {}",

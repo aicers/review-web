@@ -12,7 +12,7 @@ use review_database::{self as database};
 
 use super::{Role, RoleGuard};
 use crate::graphql::query_with_constraints;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 
 #[derive(Default)]
 pub(super) struct CategoryQuery;
@@ -59,7 +59,7 @@ impl CategoryMutation {
         let map = db.category_map();
         let id = map
             .insert(&name)
-            .map_store_write("cannot write category", "category")?;
+            .map_store_write("cannot write category", EntryKind::Category)?;
         Ok(ID(id.to_string()))
     }
 
@@ -80,7 +80,7 @@ impl CategoryMutation {
             return Err("no such category".into());
         };
         map.update(id, &old.name, &name)
-            .map_store_write("cannot write category", "category")?;
+            .map_store_write("cannot write category", EntryKind::Category)?;
         Ok(ID(id.to_string()))
     }
 }

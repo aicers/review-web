@@ -69,12 +69,73 @@ pub(crate) mod test_support {
     }
 }
 
+/// The caller-selected shared entry whose write may be refused.
+#[derive(Clone, Copy)]
+pub(crate) enum EntryKind {
+    BackupConfiguration,
+    CsvColumnExtra,
+    Category,
+    Cluster,
+    CustomerNetwork,
+    LabelDb,
+    Network,
+    NetworkList,
+    Node,
+    Outlier,
+    Qualifier,
+    Status,
+    Template,
+    TrafficFilter,
+    TrustedDomain,
+    TrustedUserAgent,
+    WorkflowTag,
+}
+
+impl EntryKind {
+    fn taken_message(self) -> String {
+        match self {
+            Self::TrafficFilter => {
+                "the network equals or overlaps that of a rule of the host; choose another network"
+                    .to_owned()
+            }
+            Self::CsvColumnExtra => {
+                "the model already has CSV column extras; update them instead".to_owned()
+            }
+            _ => format!("the {self} name is used already; choose another one"),
+        }
+    }
+}
+
+impl Display for EntryKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::BackupConfiguration => "backup configuration",
+            Self::CsvColumnExtra => "CSV column extra",
+            Self::Category => "category",
+            Self::Cluster => "cluster",
+            Self::CustomerNetwork => "customer network",
+            Self::LabelDb => "label db",
+            Self::Network => "network",
+            Self::NetworkList => "network list",
+            Self::Node => "node",
+            Self::Outlier => "outlier",
+            Self::Qualifier => "qualifier",
+            Self::Status => "status",
+            Self::Template => "template",
+            Self::TrafficFilter => "traffic filter",
+            Self::TrustedDomain => "trusted domain",
+            Self::TrustedUserAgent => "trusted user agent",
+            Self::WorkflowTag => "workflow tag",
+        })
+    }
+}
+
 /// Maps a shared-table write whose entry the caller selected. Only typed
 /// refusals use repository-owned sentences; all other errors are failures.
 #[must_use]
 pub(crate) fn store_write(
     operation: impl Display,
-    kind: &str,
+    kind: EntryKind,
     error: &anyhow::Error,
 ) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
@@ -92,15 +153,7 @@ pub(crate) fn store_write(
         )
     } else if let Some(refused) = error.downcast_ref::<EntryError>() {
         match refused {
-            EntryError::Taken if kind == "traffic filter" => (
-                RefusalCode::NameTaken,
-                "the network equals or overlaps that of a rule of the host; choose another network"
-                    .to_owned(),
-            ),
-            EntryError::Taken => (
-                RefusalCode::NameTaken,
-                format!("the {kind} name is used already; choose another one"),
-            ),
+            EntryError::Taken => (RefusalCode::NameTaken, kind.taken_message()),
             EntryError::Empty => (
                 RefusalCode::NameInvalid,
                 format!("the {kind} name must not be empty"),
@@ -137,7 +190,7 @@ pub(crate) trait StoreResultExt<T> {
     ///
     /// # Errors
     /// Returns a coded refusal for a typed entry error, or the fixed error otherwise.
-    fn map_store_write(self, operation: &str, kind: &str) -> async_graphql::Result<T>;
+    fn map_store_write(self, operation: &str, kind: EntryKind) -> async_graphql::Result<T>;
 
     /// Keeps a mixed helper's result type while sanitizing store failures.
     ///
@@ -151,7 +204,7 @@ impl<T> StoreResultExt<T> for anyhow::Result<T> {
         self.map_err(|error| store_failure(operation, &error))
     }
 
-    fn map_store_write(self, operation: &str, kind: &str) -> async_graphql::Result<T> {
+    fn map_store_write(self, operation: &str, kind: EntryKind) -> async_graphql::Result<T> {
         self.map_err(|error| store_write(operation, kind, &error))
     }
 

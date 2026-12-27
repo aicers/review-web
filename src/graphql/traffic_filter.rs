@@ -24,7 +24,7 @@ use super::customer_access::{
 };
 use super::node::applied_customer_and_hostname;
 use super::{Role, RoleGuard, SharedAgentManager};
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::{error_with_caller, info_with_caller, warn_with_caller};
 
@@ -257,7 +257,7 @@ impl TrafficFilterMutation {
 
         table
             .add_rules(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_store_write("cannot write traffic filter", "traffic filter")
+            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
     }
 
     /// updates traffic filtering rules
@@ -283,7 +283,7 @@ impl TrafficFilterMutation {
 
         table
             .update(&host_fqdn, network, tcp_ports, udp_ports, description)
-            .map_store_write("cannot write traffic filter", "traffic filter")
+            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
     }
 
     /// clears traffic filtering rules
@@ -305,7 +305,7 @@ impl TrafficFilterMutation {
         info_with_caller!(ctx, "All traffic filters have been deleted");
         table
             .remove(&host_fqdn)
-            .map_store_write("cannot write traffic filter", "traffic filter")
+            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
             .map(|()| 0)
     }
 
@@ -332,7 +332,7 @@ impl TrafficFilterMutation {
 
         table
             .remove_rules(&host_fqdn, &new_rules)
-            .map_store_write("cannot write traffic filter", "traffic filter")
+            .map_store_write("cannot write traffic filter", EntryKind::TrafficFilter)
     }
 
     /// applies traffic filtering rules to the agents if it is connected
@@ -370,7 +370,7 @@ impl TrafficFilterMutation {
                 let table = store.traffic_filter_map();
                 table
                     .update_time(host_fqdn)
-                    .map_store_failure("cannot read traffic filter")?;
+                    .map_store_failure("cannot update traffic filter timestamp")?;
                 res.push(format!("{host_fqdn}: {} rules are updated.", rules.len()));
             }
         }

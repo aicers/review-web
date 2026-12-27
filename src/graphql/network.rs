@@ -14,7 +14,7 @@ use super::{
     customer::{HostNetworkGroup, HostNetworkGroupInput},
 };
 use crate::graphql::query_with_constraints;
-use crate::graphql::store_failure::StoreResultExt;
+use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 use crate::info_with_caller;
 
@@ -86,7 +86,7 @@ impl NetworkMutation {
         let entry = review_database::Network::new(name.clone(), description, networks.try_into()?);
         let id = map
             .insert(entry)
-            .map_store_write("cannot write network", "network")?;
+            .map_store_write("cannot write network", EntryKind::Network)?;
         info_with_caller!(ctx, "Network {name} has been registered");
         Ok(ID(id.to_string()))
     }
@@ -108,7 +108,7 @@ impl NetworkMutation {
             let i = id.as_str().parse::<u32>().map_err(|_| "invalid ID")?;
             let key = map
                 .remove(i)
-                .map_store_write("cannot write network", "network")?;
+                .map_store_write("cannot write network", EntryKind::Network)?;
             let name = match String::from_utf8(key) {
                 Ok(key) => key,
                 Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
@@ -135,7 +135,7 @@ impl NetworkMutation {
         let store = crate::graphql::get_store(ctx)?;
         let mut map = store.network_map();
         map.update(i, &old.try_into()?, &new.try_into()?)
-            .map_store_write("cannot write network", "network")?;
+            .map_store_write("cannot write network", EntryKind::Network)?;
         info_with_caller!(
             ctx,
             "Network {:?} has been updated to {:?}",

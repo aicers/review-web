@@ -11,7 +11,7 @@ use review_database::{
 use review_protocol::types::EndpointScope;
 
 use super::{
-    STORE_FAILURE, StoreResultExt, store_failure,
+    EntryKind, STORE_FAILURE, StoreResultExt, store_failure,
     test_support::{answered, assert_store_failure},
 };
 use crate::graphql::{
@@ -49,7 +49,10 @@ fn result_boundaries_preserve_success_without_logging() {
     }
     let (events, _guard) = CapturedEvents::start();
     assert_eq!(Ok(7).map_store_failure("read").unwrap(), 7);
-    assert_eq!(Ok(8).map_store_write("write", "network").unwrap(), 8);
+    assert_eq!(
+        Ok(8).map_store_write("write", EntryKind::Network).unwrap(),
+        8
+    );
     assert_eq!(Ok(9).map_store_failure_as_anyhow("read").unwrap(), 9);
     assert_eq!(events.messages(), Vec::<String>::new());
 }
@@ -181,6 +184,12 @@ async fn an_unreadable_deletion_job_fails_every_check_of_it() {
     let schema = schema_with(
         |store| put_running_job(store, CUSTOMER, &[HOST]),
         |db| break_rows(db, DELETION_JOBS),
+    )
+    .await;
+    assert_query_fails(
+        &schema,
+        "cannot read customer data deletion job",
+        r#"{ customerDataDeletionResult(customerId: "7") { customerId } }"#,
     )
     .await;
     assert_read_fails(
@@ -428,7 +437,7 @@ fn shared_write_refusals_are_safe_under_context_and_not_logged() {
                 error = error.context("another customer's private row");
             }
             let answer = Err::<(), _>(error)
-                .map_store_write("cannot write network", "network")
+                .map_store_write("cannot write network", EntryKind::Network)
                 .unwrap_err();
             assert_eq!(answer.message, sentence);
             assert_eq!(
@@ -437,11 +446,24 @@ fn shared_write_refusals_are_safe_under_context_and_not_logged() {
             );
         }
     }
+    let csv = super::store_write(
+        "cannot insert CSV column extras",
+        EntryKind::CsvColumnExtra,
+        &anyhow::Error::new(review_database::EntryError::Taken).context("private model"),
+    );
+    assert_eq!(
+        csv.message,
+        "the model already has CSV column extras; update them instead"
+    );
+    assert_eq!(
+        csv.extensions.unwrap().get("code"),
+        Some(&async_graphql::Value::from("NAME_TAKEN"))
+    );
     let hostname = anyhow::Error::new(review_database::HostnameInUse {
         hostname: "sent.example".into(),
     })
     .context("private owner");
-    let answer = super::store_write("cannot write node", "node", &hostname);
+    let answer = super::store_write("cannot write node", EntryKind::Node, &hostname);
     assert_eq!(
         answer.message,
         "another node has hostname \"sent.example\"; choose another one"
@@ -452,7 +474,7 @@ fn shared_write_refusals_are_safe_under_context_and_not_logged() {
     );
     let overlap = super::store_write(
         "cannot write traffic filter",
-        "traffic filter",
+        EntryKind::TrafficFilter,
         &anyhow::Error::new(review_database::EntryError::Taken).context("private stored network"),
     );
     assert!(!overlap.message.contains("private"));
@@ -482,7 +504,7 @@ fn untyped_writes_and_bookkeeping_refusals_are_logged_failures() {
                 .unwrap_err()
         } else {
             Err::<(), _>(error)
-                .map_store_write("cannot update bookkeeping", "network")
+                .map_store_write("cannot update bookkeeping", EntryKind::Network)
                 .unwrap_err()
         };
         assert_store_failure(&answered(answer), &events, "cannot update bookkeeping");
