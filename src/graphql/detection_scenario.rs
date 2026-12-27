@@ -7,6 +7,7 @@ use async_graphql::{
     Value, value,
 };
 use review_protocol::types as protocol;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::{
@@ -18,7 +19,10 @@ use super::{
     timestamp::Timestamp,
     triage::ThreatCategory,
 };
-use crate::backend::{self, DetectionScenariosReplaceOutcome};
+use crate::{
+    backend::{self, DetectionScenariosReplaceOutcome},
+    info_with_caller,
+};
 
 const CODE_UNAVAILABLE: &str = "DETECTION_SCENARIO_BACKEND_UNAVAILABLE";
 
@@ -220,6 +224,7 @@ impl From<protocol::ScenarioSample> for DetectionScenarioSample {
 
 fn unavailable(_: anyhow::Error) -> async_graphql::Error {
     // Do not log the backend error: it can contain a rule or its problems.
+    warn!("the detection scenario backend is unavailable");
     async_graphql::Error::new("the detection scenario backend is unavailable")
         .extend_with(|_, extensions| extensions.set("code", CODE_UNAVAILABLE))
 }
@@ -336,7 +341,13 @@ impl DetectionScenarioMutation {
             .await
             .map_err(unavailable)?
         {
-            DetectionScenariosReplaceOutcome::Stored { revision } => Ok(StringNumber(revision)),
+            DetectionScenariosReplaceOutcome::Stored { revision } => {
+                info_with_caller!(
+                    ctx,
+                    "Detection scenarios of customer {customer_id} have been replaced at revision {revision}"
+                );
+                Ok(StringNumber(revision))
+            }
             DetectionScenariosReplaceOutcome::Stale { stored } => Err(stale_revision(stored)),
             DetectionScenariosReplaceOutcome::Refused { scenarios } => {
                 let scenarios: Vec<Value> = scenarios
@@ -373,10 +384,18 @@ impl DetectionScenarioMutation {
     async fn remove_detection_scenarios(&self, ctx: &Context<'_>, customer_id: ID) -> Result<bool> {
         check_customer_membership(ctx, &customer_id)?;
         let customer_id = parse_customer_id(&customer_id)?;
-        ctx.data::<SharedAgentManager>()?
+        let removed = ctx
+            .data::<SharedAgentManager>()?
             .remove_detection_scenarios(customer_id)
             .await
-            .map_err(unavailable)
+            .map_err(unavailable)?;
+        if removed {
+            info_with_caller!(
+                ctx,
+                "Detection scenarios of customer {customer_id} have been removed"
+            );
+        }
+        Ok(removed)
     }
 }
 

@@ -382,7 +382,50 @@ async fn unsupported_and_unavailable_managers_have_fixed_errors_without_logging_
             CODE_UNAVAILABLE,
         );
     }
+    assert_eq!(
+        captured
+            .messages()
+            .iter()
+            .filter(|message| message.as_str() == "the detection scenario backend is unavailable")
+            .count(),
+        6
+    );
     assert!(!captured.rendered().contains("private rule"));
+}
+
+#[tokio::test]
+async fn successful_writes_log_customer_and_revision_without_scenario_contents() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "successful_writes_log_customer_and_revision_without_scenario_contents",
+    ) {
+        return;
+    }
+    let (captured, _guard) = CapturedEvents::start();
+    let (schema, _) = fixture().await;
+    for query in [
+        replace(7, 42, &input(UUID, "ON", "null")),
+        r#"mutation { removeDetectionScenarios(customerId: "7") }"#.to_owned(),
+    ] {
+        let response = schema
+            .execute_as_system_admin_with_data(
+                &query,
+                crate::graphql::logging_test_support::identity("001"),
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+    }
+    for message in [
+        "Detection scenarios of customer 7 have been replaced at revision 42",
+        "Detection scenarios of customer 7 have been removed",
+    ] {
+        captured.assert_fields(
+            message,
+            "001.web-app.node-01.customer.internal",
+            Some("SystemAdministrator"),
+        );
+    }
+    assert!(!captured.rendered().contains("not even yaml"));
 }
 
 #[tokio::test]

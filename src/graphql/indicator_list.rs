@@ -3,11 +3,13 @@
 //!
 //! The lists belong to the `ThreatFeedMatch` and `AgenticAttackIndicator`
 //! models; they are unrelated to the model indicators of
-//! [`super::indicator`]. Queries read review-database directly. Every
-//! command goes to [`AgentManager::mutate_indicator_list`], which owns every
-//! write; nothing here writes a list, a version or the push revision.
+//! [`super::indicator`]. Queries read review-database directly. Commands go
+//! to [`AgentManager::mutate_indicator_list`], except manual replacements,
+//! which go to [`AgentManager::replace_manual_indicators`]. These methods
+//! own every write; nothing here writes a list, a version or the push revision.
 //!
 //! [`AgentManager::mutate_indicator_list`]: crate::backend::AgentManager::mutate_indicator_list
+//! [`AgentManager::replace_manual_indicators`]: crate::backend::AgentManager::replace_manual_indicators
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -63,7 +65,8 @@ enum IndicatorListVersionState {
     PendingApproval,
     /// The list's applied version.
     Applied,
-    /// The list's previous version, kept for rollback.
+    /// The list's previous version. Kept for rollback except for the manual
+    /// list, which refuses rollback.
     Previous,
     /// The list's rejected version.
     Rejected,
@@ -218,7 +221,9 @@ impl IndicatorListVersion {
         self.0.received_address.as_deref()
     }
 
-    /// The SHA-256 digest of the file as received, in lowercase hexadecimal.
+    /// The SHA-256 digest of the version's original data, in lowercase
+    /// hexadecimal. For fetched or uploaded versions this is the file as
+    /// received; manual versions have no source file.
     async fn original_sha256(&self) -> String {
         hex(&self.0.original_sha256)
     }
@@ -228,8 +233,8 @@ impl IndicatorListVersion {
         StringNumber(self.0.definition_revision)
     }
 
-    /// The version of the parser that parsed the file; null until a parse
-    /// succeeds.
+    /// The version of the parser that produced the indicator bundle from
+    /// the file or manual entries; null until processing succeeds.
     async fn rulec_version(&self) -> Option<&str> {
         self.0.rulec_version.as_deref()
     }
@@ -343,7 +348,8 @@ impl IndicatorList {
         self.named(self.list.fields.applied_version)
     }
 
-    /// The version applied before, kept for rollback.
+    /// The version applied before. Kept for rollback except for the manual
+    /// list, which refuses rollback.
     async fn previous_version(&self) -> Result<Option<IndicatorListVersion>> {
         self.named(self.list.fields.previous_version)
     }
@@ -433,6 +439,8 @@ fn refuse_user_agent(kind: IndicatorKind) -> Result<()> {
 }
 
 fn indicator_unavailable(_: anyhow::Error) -> async_graphql::Error {
+    // Backend errors can contain indicator values; log only a fixed message.
+    warn!("the indicator backend is unavailable");
     coded_error(CODE_UNAVAILABLE, "the indicator backend is unavailable")
 }
 
@@ -933,6 +941,7 @@ impl IndicatorListMutation {
     }
 
     /// Restores a list's previous version, returning the list's id.
+    /// The manual list refuses rollback with `PROTECTED_INDICATOR_LIST`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn rollback_indicator_list(&self, ctx: &Context<'_>, list: ID) -> Result<ID> {
         if list.as_str() == MANUAL_INDICATOR_LIST_ID {

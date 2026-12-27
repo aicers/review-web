@@ -1442,6 +1442,10 @@ async fn customer_deletion_removes_scenario_lists_and_reports_idempotently_only_
 async fn scenario_deletion_failure_names_customer_and_can_resume() {
     let test_store = TestStore::new();
     put_scenarios(&test_store, true, true);
+    let node_ids: Vec<_> = restore_review_targets(&test_store.store, 7, &[])
+        .unwrap()
+        .node_ids;
+    assert_eq!(node_ids.len(), 1);
     let hook = HookGuard::install(
         &test_store.store,
         Arc::new(|stage, customer| {
@@ -1455,6 +1459,18 @@ async fn scenario_deletion_failure_names_customer_and_can_resume() {
     let failed = job(&test_store.store, 7);
     let result = review_of(&failed);
     assert_eq!(result.status, CustomerDataDeletionStatus::Failed);
+    // The injected failure stops at the scenario step, after the nodes must
+    // be removed so that their engines cannot store another status report.
+    for node in node_ids {
+        assert!(
+            read_store(&test_store.store)
+                .unwrap()
+                .node_map()
+                .get_by_id(node)
+                .unwrap()
+                .is_none()
+        );
+    }
     assert!(
         result
             .error

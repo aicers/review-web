@@ -6587,7 +6587,7 @@ async fn customer_change_preserves_missing_context_errors() {
     #[Object]
     impl CustomerChangeQuery {
         async fn change(&self, ctx: &Context<'_>) -> String {
-            super::send_customer_change(ctx, 0, 7, vec![])
+            super::send_customer_change(ctx, 0, 7, vec![], &[])
                 .await
                 .unwrap_err()
                 .to_string()

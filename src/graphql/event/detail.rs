@@ -1359,7 +1359,8 @@ macro_rules! indicator_detail {
             async fn matched_side(&self) -> Option<EndpointRole> {
                 self.0.matched_side.map(Into::into)
             }
-            /// The source's reference for the indicator.
+            /// The source's reference for the indicator. For a threat feed
+            /// match from `manual_indicators`, the writer's entry `id`.
             async fn reference(&self) -> Option<&str> {
                 self.0.reference.as_deref()
             }

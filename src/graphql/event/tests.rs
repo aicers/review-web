@@ -5586,10 +5586,11 @@ mod detection_event {
     }
 
     #[tokio::test]
-    async fn macos_bodies_keep_their_types_and_do_not_expose_text_to_filters() {
+    async fn macos_bodies_keep_their_types_and_search_text_except_credentials() {
         use crate::graphql::event::text::TextConditions;
 
-        let endpoint = header(1, 2);
+        let mut endpoint = header(1, 2);
+        endpoint.hostname = "mac.example".into();
         let body = json!({
             "endpoint": endpoint,
             "action": "unrecognized-action",
@@ -5627,7 +5628,7 @@ mod detection_event {
             ),
         ];
         let keyword = ["private".to_string()];
-        let host = ["private-host".to_string()];
+        let host = ["MAC.EXAMPLE".to_string()];
         let user = ["private-user".to_string()];
         for (kind, body) in &samples {
             let event = raw_event(at(0), "sensor1", *kind, body.clone(), Detail::TorExitNode);
@@ -5636,7 +5637,20 @@ mod detection_event {
                 TextConditions::new(None, Some(&host), None),
                 TextConditions::new(None, None, Some(&user)),
             ] {
-                assert!(!conditions.unwrap().matches(&event), "{kind:?}");
+                assert!(conditions.unwrap().matches(&event), "{kind:?}");
+            }
+            for credential in [
+                "private-command",
+                "private-parent-command",
+                "private-argument",
+            ] {
+                let keyword = [credential.to_string()];
+                assert!(
+                    !TextConditions::new(Some(&keyword), None, None)
+                        .unwrap()
+                        .matches(&event),
+                    "{kind:?}: {credential}"
+                );
             }
         }
 

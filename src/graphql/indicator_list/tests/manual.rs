@@ -238,6 +238,9 @@ async fn manual_list_is_protected_before_and_after_storage_but_metadata_works() 
 
 #[tokio::test]
 async fn manual_roles_and_unsupported_backends() {
+    if CapturedEvents::run_isolated(module_path!(), "manual_roles_and_unsupported_backends") {
+        return;
+    }
     let (schema, _) = manual_fixture(false).await;
     for role in [
         Role::SystemAdministrator,
@@ -265,6 +268,7 @@ async fn manual_roles_and_unsupported_backends() {
             assert_eq!(schema.schema.execute(query.as_str()).await.errors.len(), 1);
         }
     }
+    let (captured, _guard) = CapturedEvents::start();
     let schema = TestSchema::new().await;
     for query in [replace(1, ""), CHECK.to_owned()] {
         refused(&schema, &query, "INDICATOR_BACKEND_UNAVAILABLE").await;
@@ -277,6 +281,15 @@ async fn manual_roles_and_unsupported_backends() {
     for query in [replace(1, ENTRY), CHECK.to_owned()] {
         refused(&schema, &query, "INDICATOR_BACKEND_UNAVAILABLE").await;
     }
+    assert_eq!(
+        captured
+            .messages()
+            .iter()
+            .filter(|message| message.as_str() == "the indicator backend is unavailable")
+            .count(),
+        4
+    );
+    assert!(!captured.rendered().contains("private indicator error"));
 }
 
 #[tokio::test]
