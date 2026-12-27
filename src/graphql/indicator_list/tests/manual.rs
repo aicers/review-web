@@ -15,6 +15,9 @@ struct ManualManager {
     pushes: Mutex<usize>,
     fail_push: bool,
     unavailable: bool,
+    /// Answers `UnknownList` when told to turn on or off a list that is not
+    /// stored, instead of accepting the command.
+    refuses_unstored: bool,
 }
 
 fn answers() -> Vec<Check> {
@@ -69,6 +72,9 @@ impl_test_agent_manager! { ManualManager {
         let store=self.store.lock().unwrap();
         let store=store.as_ref().unwrap().read().unwrap();
         if let IndicatorListCommand::SetEnabled { enabled,.. }=command {
+            if store.indicator_list(MANUAL_INDICATOR_LIST_ID).unwrap().is_none() {
+                return if self.refuses_unstored { Err(E::UnknownList) } else { Ok(MANUAL_INDICATOR_LIST_ID.to_owned()) };
+            }
             store.update_indicator_list(MANUAL_INDICATOR_LIST_ID, |editor| { editor.list_mut().state=if enabled {State::On} else {State::Off};Ok(()) }).unwrap();
         }
         Ok(MANUAL_INDICATOR_LIST_ID.to_owned())
@@ -160,6 +166,56 @@ async fn manual_revisions_empty_lists_origins_and_enablement() {
                 .state,
             if enabled { State::On } else { State::Off }
         );
+    }
+}
+
+/// What `REview` answers for a list it has not stored is its own decision, so
+/// both answers reach the caller, and neither is the required one.
+#[tokio::test]
+async fn enablement_before_storage_passes_the_command_and_returns_either_answer() {
+    for refuses_unstored in [false, true] {
+        for enabled in [true, false] {
+            let manager = Arc::new(ManualManager {
+                refuses_unstored,
+                ..ManualManager::default()
+            });
+            let schema = TestSchema::new_with_params(manager.clone(), None).await;
+            *manager.store.lock().unwrap() = Some(schema.store.clone());
+            let stored = || {
+                schema
+                    .store()
+                    .indicator_list(MANUAL_INDICATOR_LIST_ID)
+                    .unwrap()
+                    .is_some()
+            };
+            let query = format!(
+                "mutation {{ setIndicatorListEnabled(list:\"manual_indicators\",enabled:{enabled}) }}"
+            );
+
+            assert!(!stored());
+            if refuses_unstored {
+                refused(&schema, &query, "UNKNOWN_INDICATOR_LIST").await;
+            } else {
+                assert_eq!(
+                    data(&schema, &query).await,
+                    json!({"setIndicatorListEnabled":"manual_indicators"})
+                );
+            }
+            // Neither this crate nor the manager stored the list meanwhile, so
+            // the command was sent without it.
+            assert!(!stored());
+            assert_eq!(
+                *manager.commands.lock().unwrap(),
+                vec![IndicatorListCommand::SetEnabled {
+                    list_id: "manual_indicators".to_owned(),
+                    enabled,
+                }]
+            );
+            assert_eq!(
+                *manager.pushes.lock().unwrap(),
+                usize::from(!refuses_unstored)
+            );
+        }
     }
 }
 
