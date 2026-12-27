@@ -874,7 +874,7 @@ impl DaiDevice {
             .checks
             .iter()
             .copied()
-            .filter_map(DaiCheckKind::of)
+            .map(DaiCheckKind::of)
             .collect()
     }
 
@@ -1312,7 +1312,7 @@ impl DaiDeviceDetails {
             .checks
             .iter()
             .copied()
-            .filter_map(DaiCheckKind::of)
+            .map(DaiCheckKind::of)
             .collect()
     }
 

@@ -2560,7 +2560,7 @@ type DaiCheck {
 	while the customer has no endpoint IP history of the last 30 days.
 	False for `PRIVILEGED_GROUP_ADDED` while no confirmed domain controller
 	sent a group table or log records within the last 30 days. Always true
-	for the other two.
+	for the other three.
 	"""
 	hasSource: Boolean!
 	"""
@@ -2581,6 +2581,16 @@ type DaiCheck {
 	range whose site was removed after it was saved is still listed.
 	"""
 	ranges: [DaiCheckRange!]
+	"""
+	For `DEVICE_SILENT`: the hours of watched sensor time without hearing
+	the device, 1 to 720 and 24 by default. Null for the other checks.
+	"""
+	hours: Int
+	"""
+	For `DEVICE_SILENT`: whether to judge servers too, false by default.
+	Null for the other checks.
+	"""
+	includeServers: Boolean
 	"""
 	The last finished evaluation; null if there is none, and for a check
 	that is off.
@@ -2721,6 +2731,58 @@ enum DaiCheckKind {
 	group itself; the accounts in that group are not listed.
 	"""
 	PRIVILEGED_GROUP_ADDED
+	"""
+	Matches a critical device that was heard before and has not been heard
+	for `hours` hours of watched sensor time. With `includeServers`, also
+	judges servers whose type meets `gradeFloor`; a type an operator set
+	always counts. On by default, with 24 hours, critical devices only and
+	`gradeFloor` `MEDIUM`.
+	
+	A device is heard when it opens or answers a connection at an address
+	bound or fixed to it. Being asked for by others, a DNS answer naming
+	it, ARP and neighbor discovery do not count. A status report from its
+	endpoint within the last `hours` means it is not silent.
+	
+	Each sensor that heard it within 30 days before it was last heard must
+	have belonged to the customer continuously since it heard the device.
+	Neither it nor any of its channels may have left a site where it heard
+	the device since that hearing. Each must have watched for `hours` since
+	the device was last heard at any sensor.
+	Watched time ends at the earliest of the sensor's last record time and
+	its IP activity and service cursors. It excludes outages, catch-up gaps,
+	slots with observations left out, record-time jumps of more than an
+	hour, and time passed over when identification was turned on. Without
+	a last record time or either cursor, no time counts as watched.
+	
+	A device that already matches keeps its match and counts as matched
+	while it cannot be judged, unless it was heard after the match's
+	`lastHeard`. Otherwise a device that cannot be judged is counted in
+	`notJudged`.
+	
+	Known limits:
+	
+	- A connection is recorded only when it ends, so a device with only a
+	long open connection, or only ARP or neighbor discovery, can look silent.
+	- An address without a device cannot be watched; an operator can import
+	a device with a fixed address. A lease at a site without a sensor can
+	leave a device `NEVER_HEARD`.
+	- A sensor stopped, replaced under another name, moved to another
+	customer or moved out of the site within those 30 days can prevent a
+	match, as can an endpoint report more than `hours` after last hearing.
+	- If only this device sends behind a sensor, its silence also stops the
+	sensor's last record time and cannot be distinguished from an outage.
+	- An agent that stops forwarding records delays a match. Nearly every
+	slot losing observations leaves little watched time. A wrong clock
+	with a record ahead of now stops watched time up to that record.
+	- A host without a binding taking over the last address counts as the
+	device being heard. One dark input port while other ports keep working
+	can make its devices look silent: last record time is per sensor.
+	- After an outage, watched time resumes where it stopped. A device that
+	fell silent with the sensor is reported only after `hours` of watching.
+	- A match ends when the device becomes not seen after 90 days, as for
+	every device check.
+	"""
+	DEVICE_SILENT
 }
 
 """
@@ -2794,6 +2856,11 @@ type DaiCheckMatch {
 	group. The accounts in such a group are not listed.
 	"""
 	memberIsGroup: Boolean
+	"""
+	For `DEVICE_SILENT`: when a sensor last heard the device. Null for the
+	other checks.
+	"""
+	lastHeard: DateTime
 }
 
 type DaiCheckMatchConnection {
@@ -2874,6 +2941,18 @@ enum DaiCheckNotJudgedReason {
 	`SAME_ENDPOINT`, so an endpoint of the other device may be its own.
 	"""
 	ENDPOINT_UNDECIDED
+	"""
+	For `DEVICE_SILENT`: no sensor has heard the device at an address bound
+	or fixed to it. An imported device may never have been heard.
+	"""
+	NEVER_HEARD
+	"""
+	For `DEVICE_SILENT`: the device was not heard recently, but its sensors
+	have not watched long enough, no longer belong to the customer or left
+	the site, or its endpoint reported more than `hours` after it was last
+	heard, showing that the sensors could not hear it while it was alive.
+	"""
+	SENSOR_DATA_MISSING
 }
 
 """
@@ -2905,7 +2984,7 @@ input DaiCheckRangeInput {
 }
 
 """
-The settings of the five checks.
+The settings of the six checks.
 """
 input DaiCheckSettingsInput {
 	eolOs: DaiEolOsCheckInput!
@@ -2917,6 +2996,10 @@ input DaiCheckSettingsInput {
 	they are.
 	"""
 	privilegedGroupAdded: DaiPrivilegedGroupAddedCheckInput
+	"""
+	Left out or null, the stored settings of `DEVICE_SILENT` stay as they are.
+	"""
+	deviceSilent: DaiDeviceSilentCheckInput
 }
 
 """
@@ -2929,7 +3012,7 @@ type DaiChecks {
 	"""
 	revision: StringNumber!
 	"""
-	All five checks, in the order of `DaiCheckKind`.
+	All six checks, in the order of `DaiCheckKind`.
 	"""
 	checks: [DaiCheck!]!
 }
@@ -4556,6 +4639,25 @@ enum DaiDeviceRole {
 	PRINTER
 	IOT_CANDIDATE
 	SHARED_IP_OWNER
+}
+
+"""
+The settings of the check `DEVICE_SILENT`.
+"""
+input DaiDeviceSilentCheckInput {
+	enabled: Boolean!
+	"""
+	The hours of watched sensor time without hearing a device, 1 to 720.
+	"""
+	hours: Int!
+	"""
+	Whether to judge servers too, and not only critical devices.
+	"""
+	includeServers: Boolean!
+	"""
+	The lowest grade at which an inferred server type counts.
+	"""
+	gradeFloor: DaiCheckGradeFloor!
 }
 
 """
@@ -14829,10 +14931,11 @@ type Mutation {
 		version: StringNumber!,		state: DaiConflictState!
 	): Boolean!
 	"""
-	Replaces the settings of the five checks of the customer, given the
+	Replaces the settings of the six checks of the customer, given the
 	stored `revision`, and returns what `daiChecks` returns after the
-	save. Those of `PRIVILEGED_GROUP_ADDED` stay as they are stored if
-	`privilegedGroupAdded` is left out or null.
+	save. Those of `PRIVILEGED_GROUP_ADDED` and `DEVICE_SILENT` stay as stored
+	if `privilegedGroupAdded` or `deviceSilent`, respectively, is left out or
+	null.
 	
 	The new settings take effect at the next evaluation, except that a
 	check turned off shows no matches and no `evaluation` from the save
@@ -14854,9 +14957,10 @@ type Mutation {
 	refused with `CHECK_SOURCE_MISSING`, whose `check` extension holds its
 	`DaiCheckKind`; a check without a source that is on already may stay
 	on. Adding a range at a site the customer does not have is refused
-	with `UNKNOWN_DAI_SITE`, whose `site` extension holds the site. Days
-	or a number of ranges outside their limits, and a `network` that is
-	not a CIDR network, are refused with `INVALID_DAI_CHECK_SETTINGS`.
+	with `UNKNOWN_DAI_SITE`, whose `site` extension holds the site. Days,
+	hours (1 to 720), or a number of ranges outside their limits, and a
+	`network` that is not a CIDR network, are refused with
+	`INVALID_DAI_CHECK_SETTINGS`.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
 	the customer is unfinished.
@@ -18087,19 +18191,22 @@ type Query {
 		accountIds: [ID!]!
 	): DaiNames!
 	"""
-	The five checks of the customer, with their settings and what their
+	The six checks of the customer, with their settings and what their
 	last evaluation found.
 	
 	A customer that never saved settings has the defaults and revision
 	`"0"`: `EOL_OS` and `CRITICAL_WITHOUT_OWNER` are on,
 	`ENDPOINT_MISSING` is off with 7 days, `MOBILE_IN_SERVER_RANGE` is off
-	without a range, `PRIVILEGED_GROUP_ADDED` is on with 7 days, and every
+	without a range, `PRIVILEGED_GROUP_ADDED` is on with 7 days,
+	`DEVICE_SILENT` is on with 24 hours and `includeServers` false, and every
 	`gradeFloor` is `MEDIUM`.
 	
 	The checks are evaluated about once an hour. All but
 	`PRIVILEGED_GROUP_ADDED`, which is about the members of privileged
-	groups, judge the active devices that are not ignored. A device a check
-	cannot judge does not match it, and is counted in `notJudged`.
+	groups, judge the active devices that are not ignored. For `DEVICE_SILENT`,
+	an existing match stays while the device cannot be judged, unless it
+	was heard since its `lastHeard`. Otherwise a device a check cannot judge
+	does not match and is counted in `notJudged`.
 	"""
 	daiChecks(customerId: ID!): DaiChecks!
 	"""

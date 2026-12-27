@@ -258,7 +258,7 @@ fn only(kind: &str, seq: u64, devices: &Value, fields: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn device_silent_changes_are_hidden_without_losing_feed_pagination() {
+async fn device_silent_changes_are_exposed_without_losing_feed_pagination() {
     let schema = TestSchema::new().await;
     let schema = seeded(
         schema,
@@ -289,19 +289,26 @@ async fn device_silent_changes_are_hidden_without_losing_feed_pagination() {
     .await;
     let query = changes(
         "order: OLDEST_FIRST, limit: 500, kinds: [CHECK_MATCHED]",
-        "seq check",
+        "seq kind check",
     );
     assert_eq!(
         data(&schema, &query).await["daiChanges"],
         json!({
             "lastSeq": "3", "nextSeq": null,
-            "changes": [{"seq": "1", "check": "CRITICAL_WITHOUT_OWNER"}, {"seq": "3", "check": "EOL_OS"}],
+            "changes": [
+                {"seq": "1", "kind": "CHECK_MATCHED", "check": "CRITICAL_WITHOUT_OWNER"},
+                {"seq": "2", "kind": "CHECK_MATCHED", "check": "DEVICE_SILENT"},
+                {"seq": "3", "kind": "CHECK_MATCHED", "check": "EOL_OS"},
+            ],
         })
     );
-    for (order, expected) in [("OLDEST_FIRST", vec![1, 3]), ("NEWEST_FIRST", vec![3, 1])] {
+    for (order, expected) in [
+        ("OLDEST_FIRST", vec![1, 2, 3]),
+        ("NEWEST_FIRST", vec![3, 2, 1]),
+    ] {
         let (read, empty) = walk(&schema, order, 1, ", kinds: [CHECK_MATCHED]").await;
         assert_eq!(read, expected);
-        assert_eq!(empty, 1);
+        assert_eq!(empty, 0);
     }
 }
 
@@ -649,6 +656,7 @@ async fn every_check_and_identifier_kind_has_its_name() {
             DaiDeviceCheck::MobileInServerRange,
             "MOBILE_IN_SERVER_RANGE",
         ),
+        (DaiDeviceCheck::DeviceSilent, "DEVICE_SILENT"),
     ];
     let rows = kinds
         .iter()

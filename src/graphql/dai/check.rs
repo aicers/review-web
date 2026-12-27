@@ -85,18 +85,68 @@ pub(super) enum DaiCheckKind {
     /// member that is removed and added again is a new match. A member can be a
     /// group itself; the accounts in that group are not listed.
     PrivilegedGroupAdded,
+    /// Matches a critical device that was heard before and has not been heard
+    /// for `hours` hours of watched sensor time. With `includeServers`, also
+    /// judges servers whose type meets `gradeFloor`; a type an operator set
+    /// always counts. On by default, with 24 hours, critical devices only and
+    /// `gradeFloor` `MEDIUM`.
+    ///
+    /// A device is heard when it opens or answers a connection at an address
+    /// bound or fixed to it. Being asked for by others, a DNS answer naming
+    /// it, ARP and neighbor discovery do not count. A status report from its
+    /// endpoint within the last `hours` means it is not silent.
+    ///
+    /// Each sensor that heard it within 30 days before it was last heard must
+    /// have belonged to the customer continuously since it heard the device.
+    /// Neither it nor any of its channels may have left a site where it heard
+    /// the device since that hearing. Each must have watched for `hours` since
+    /// the device was last heard at any sensor.
+    /// Watched time ends at the earliest of the sensor's last record time and
+    /// its IP activity and service cursors. It excludes outages, catch-up gaps,
+    /// slots with observations left out, record-time jumps of more than an
+    /// hour, and time passed over when identification was turned on. Without
+    /// a last record time or either cursor, no time counts as watched.
+    ///
+    /// A device that already matches keeps its match and counts as matched
+    /// while it cannot be judged, unless it was heard after the match's
+    /// `lastHeard`. Otherwise a device that cannot be judged is counted in
+    /// `notJudged`.
+    ///
+    /// Known limits:
+    ///
+    /// - A connection is recorded only when it ends, so a device with only a
+    ///   long open connection, or only ARP or neighbor discovery, can look silent.
+    /// - An address without a device cannot be watched; an operator can import
+    ///   a device with a fixed address. A lease at a site without a sensor can
+    ///   leave a device `NEVER_HEARD`.
+    /// - A sensor stopped, replaced under another name, moved to another
+    ///   customer or moved out of the site within those 30 days can prevent a
+    ///   match, as can an endpoint report more than `hours` after last hearing.
+    /// - If only this device sends behind a sensor, its silence also stops the
+    ///   sensor's last record time and cannot be distinguished from an outage.
+    /// - An agent that stops forwarding records delays a match. Nearly every
+    ///   slot losing observations leaves little watched time. A wrong clock
+    ///   with a record ahead of now stops watched time up to that record.
+    /// - A host without a binding taking over the last address counts as the
+    ///   device being heard. One dark input port while other ports keep working
+    ///   can make its devices look silent: last record time is per sensor.
+    /// - After an outage, watched time resumes where it stopped. A device that
+    ///   fell silent with the sensor is reported only after `hours` of watching.
+    /// - A match ends when the device becomes not seen after 90 days, as for
+    ///   every device check.
+    DeviceSilent,
 }
 
 impl DaiCheckKind {
-    /// Returns the kind of `check`, or `None` for a check outside this API.
-    pub(super) fn of(check: db::DaiDeviceCheck) -> Option<Self> {
+    /// Returns the kind of `check`.
+    pub(super) fn of(check: db::DaiDeviceCheck) -> Self {
         match check {
-            db::DaiDeviceCheck::EolOs => Some(Self::EolOs),
-            db::DaiDeviceCheck::EndpointMissing => Some(Self::EndpointMissing),
-            db::DaiDeviceCheck::CriticalWithoutOwner => Some(Self::CriticalWithoutOwner),
-            db::DaiDeviceCheck::MobileInServerRange => Some(Self::MobileInServerRange),
-            db::DaiDeviceCheck::PrivilegedGroupAdded => Some(Self::PrivilegedGroupAdded),
-            db::DaiDeviceCheck::DeviceSilent => None,
+            db::DaiDeviceCheck::EolOs => Self::EolOs,
+            db::DaiDeviceCheck::EndpointMissing => Self::EndpointMissing,
+            db::DaiDeviceCheck::CriticalWithoutOwner => Self::CriticalWithoutOwner,
+            db::DaiDeviceCheck::MobileInServerRange => Self::MobileInServerRange,
+            db::DaiDeviceCheck::PrivilegedGroupAdded => Self::PrivilegedGroupAdded,
+            db::DaiDeviceCheck::DeviceSilent => Self::DeviceSilent,
         }
     }
 }
@@ -109,6 +159,7 @@ impl From<DaiCheckKind> for db::DaiDeviceCheck {
             DaiCheckKind::CriticalWithoutOwner => Self::CriticalWithoutOwner,
             DaiCheckKind::MobileInServerRange => Self::MobileInServerRange,
             DaiCheckKind::PrivilegedGroupAdded => Self::PrivilegedGroupAdded,
+            DaiCheckKind::DeviceSilent => Self::DeviceSilent,
         }
     }
 }
@@ -150,6 +201,14 @@ enum DaiCheckNotJudgedReason {
     /// with another one, or is in an open duplicate candidate with
     /// `SAME_ENDPOINT`, so an endpoint of the other device may be its own.
     EndpointUndecided,
+    /// For `DEVICE_SILENT`: no sensor has heard the device at an address bound
+    /// or fixed to it. An imported device may never have been heard.
+    NeverHeard,
+    /// For `DEVICE_SILENT`: the device was not heard recently, but its sensors
+    /// have not watched long enough, no longer belong to the customer or left
+    /// the site, or its endpoint reported more than `hours` after it was last
+    /// heard, showing that the sensors could not hear it while it was alive.
+    SensorDataMissing,
 }
 
 impl From<DaiCheckNotJudgedReason> for db::DaiNotJudgedReason {
@@ -159,6 +218,8 @@ impl From<DaiCheckNotJudgedReason> for db::DaiNotJudgedReason {
             DaiCheckNotJudgedReason::VersionUnknown => Self::VersionUnknown,
             DaiCheckNotJudgedReason::SiteAmbiguous => Self::SiteAmbiguous,
             DaiCheckNotJudgedReason::EndpointUndecided => Self::EndpointUndecided,
+            DaiCheckNotJudgedReason::NeverHeard => Self::NeverHeard,
+            DaiCheckNotJudgedReason::SensorDataMissing => Self::SensorDataMissing,
         }
     }
 }
@@ -168,19 +229,22 @@ pub(super) struct DaiCheckQuery;
 
 #[Object]
 impl DaiCheckQuery {
-    /// The five checks of the customer, with their settings and what their
+    /// The six checks of the customer, with their settings and what their
     /// last evaluation found.
     ///
     /// A customer that never saved settings has the defaults and revision
     /// `"0"`: `EOL_OS` and `CRITICAL_WITHOUT_OWNER` are on,
     /// `ENDPOINT_MISSING` is off with 7 days, `MOBILE_IN_SERVER_RANGE` is off
-    /// without a range, `PRIVILEGED_GROUP_ADDED` is on with 7 days, and every
+    /// without a range, `PRIVILEGED_GROUP_ADDED` is on with 7 days,
+    /// `DEVICE_SILENT` is on with 24 hours and `includeServers` false, and every
     /// `gradeFloor` is `MEDIUM`.
     ///
     /// The checks are evaluated about once an hour. All but
     /// `PRIVILEGED_GROUP_ADDED`, which is about the members of privileged
-    /// groups, judge the active devices that are not ignored. A device a check
-    /// cannot judge does not match it, and is counted in `notJudged`.
+    /// groups, judge the active devices that are not ignored. For `DEVICE_SILENT`,
+    /// an existing match stays while the device cannot be judged, unless it
+    /// was heard since its `lastHeard`. Otherwise a device a check cannot judge
+    /// does not match and is counted in `notJudged`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -271,10 +335,11 @@ pub(super) struct DaiCheckMutation;
 
 #[Object]
 impl DaiCheckMutation {
-    /// Replaces the settings of the five checks of the customer, given the
+    /// Replaces the settings of the six checks of the customer, given the
     /// stored `revision`, and returns what `daiChecks` returns after the
-    /// save. Those of `PRIVILEGED_GROUP_ADDED` stay as they are stored if
-    /// `privilegedGroupAdded` is left out or null.
+    /// save. Those of `PRIVILEGED_GROUP_ADDED` and `DEVICE_SILENT` stay as stored
+    /// if `privilegedGroupAdded` or `deviceSilent`, respectively, is left out or
+    /// null.
     ///
     /// The new settings take effect at the next evaluation, except that a
     /// check turned off shows no matches and no `evaluation` from the save
@@ -296,9 +361,10 @@ impl DaiCheckMutation {
     /// refused with `CHECK_SOURCE_MISSING`, whose `check` extension holds its
     /// `DaiCheckKind`; a check without a source that is on already may stay
     /// on. Adding a range at a site the customer does not have is refused
-    /// with `UNKNOWN_DAI_SITE`, whose `site` extension holds the site. Days
-    /// or a number of ranges outside their limits, and a `network` that is
-    /// not a CIDR network, are refused with `INVALID_DAI_CHECK_SETTINGS`.
+    /// with `UNKNOWN_DAI_SITE`, whose `site` extension holds the site. Days,
+    /// hours (1 to 720), or a number of ranges outside their limits, and a
+    /// `network` that is not a CIDR network, are refused with
+    /// `INVALID_DAI_CHECK_SETTINGS`.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of
     /// the customer is unfinished.
@@ -377,7 +443,7 @@ struct DaiChecks {
     /// The revision of the settings, incremented by every save; `"0"` for a
     /// customer that never saved any.
     revision: StringNumber<u64>,
-    /// All five checks, in the order of `DaiCheckKind`.
+    /// All six checks, in the order of `DaiCheckKind`.
     checks: Vec<DaiCheck>,
 }
 
@@ -389,7 +455,7 @@ impl From<db::DaiCustomerChecks> for DaiChecks {
             checks: inner
                 .statuses
                 .iter()
-                .filter_map(|status| DaiCheck::new(settings, status))
+                .map(|status| DaiCheck::new(settings, status))
                 .collect(),
         }
     }
@@ -408,7 +474,7 @@ struct DaiCheck {
     /// while the customer has no endpoint IP history of the last 30 days.
     /// False for `PRIVILEGED_GROUP_ADDED` while no confirmed domain controller
     /// sent a group table or log records within the last 30 days. Always true
-    /// for the other two.
+    /// for the other three.
     has_source: bool,
     /// The lowest grade at which an inferred classification value counts,
     /// `MEDIUM` by default. A value an operator set always counts. Null for
@@ -422,14 +488,20 @@ struct DaiCheck {
     /// 100 and none by default, each once, ordered by site and network. A
     /// range whose site was removed after it was saved is still listed.
     ranges: Option<Vec<DaiCheckRange>>,
+    /// For `DEVICE_SILENT`: the hours of watched sensor time without hearing
+    /// the device, 1 to 720 and 24 by default. Null for the other checks.
+    hours: Option<u32>,
+    /// For `DEVICE_SILENT`: whether to judge servers too, false by default.
+    /// Null for the other checks.
+    include_servers: Option<bool>,
     /// The last finished evaluation; null if there is none, and for a check
     /// that is off.
     evaluation: Option<DaiCheckEvaluation>,
 }
 
 impl DaiCheck {
-    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Option<Self> {
-        let kind = DaiCheckKind::of(status.check)?;
+    fn new(settings: &db::DaiChecks, status: &db::DaiCheckStatus) -> Self {
+        let kind = DaiCheckKind::of(status.check);
         let (grade_floor, days, ranges) = match kind {
             DaiCheckKind::EolOs => (Some(settings.eol_os.grade_floor), None, None),
             DaiCheckKind::EndpointMissing => (
@@ -446,19 +518,23 @@ impl DaiCheck {
             DaiCheckKind::PrivilegedGroupAdded => {
                 (None, Some(settings.privileged_group_added.days), None)
             }
+            DaiCheckKind::DeviceSilent => (Some(settings.device_silent.grade_floor), None, None),
         };
-        Some(Self {
+        Self {
             kind,
             enabled: status.enabled,
             has_source: status.has_source,
             grade_floor: grade_floor.map(Into::into),
             days,
             ranges,
+            hours: (kind == DaiCheckKind::DeviceSilent).then_some(settings.device_silent.hours),
+            include_servers: (kind == DaiCheckKind::DeviceSilent)
+                .then_some(settings.device_silent.include_servers),
             evaluation: status
                 .last_evaluation
                 .as_ref()
                 .map(|evaluation| DaiCheckEvaluation::new(kind, evaluation)),
-        })
+        }
     }
 }
 
@@ -527,6 +603,10 @@ fn not_judged_reasons(check: DaiCheckKind) -> &'static [DaiCheckNotJudgedReason]
             DaiCheckNotJudgedReason::SiteAmbiguous,
             DaiCheckNotJudgedReason::EndpointUndecided,
         ],
+        DaiCheckKind::DeviceSilent => &[
+            DaiCheckNotJudgedReason::NeverHeard,
+            DaiCheckNotJudgedReason::SensorDataMissing,
+        ],
         DaiCheckKind::CriticalWithoutOwner
         | DaiCheckKind::MobileInServerRange
         | DaiCheckKind::PrivilegedGroupAdded => &[],
@@ -582,6 +662,9 @@ struct DaiCheckMatch {
     /// For `PRIVILEGED_GROUP_ADDED`: whether the member is itself known to be a
     /// group. The accounts in such a group are not listed.
     member_is_group: Option<bool>,
+    /// For `DEVICE_SILENT`: when a sensor last heard the device. Null for the
+    /// other checks.
+    last_heard: Option<Timestamp>,
 }
 
 impl DaiCheckMatch {
@@ -602,6 +685,7 @@ impl DaiCheckMatch {
             added_at: None,
             changed_by: None,
             member_is_group: None,
+            last_heard: None,
         }
     }
 
@@ -626,7 +710,10 @@ impl DaiCheckMatch {
                 found.checked_from = Some(timestamp(from));
                 found.checked_to = Some(timestamp(to));
             }
-            db::DaiCheckReason::CriticalWithoutOwner | db::DaiCheckReason::DeviceSilent { .. } => {}
+            db::DaiCheckReason::CriticalWithoutOwner => {}
+            db::DaiCheckReason::DeviceSilent { last_heard } => {
+                found.last_heard = Some(timestamp(last_heard));
+            }
             db::DaiCheckReason::MobileInServerRange { site, ip, network } => {
                 found.address = Some(DaiSiteIp {
                     site,
@@ -695,7 +782,7 @@ impl DaiCheckActor {
     }
 }
 
-/// The settings of the five checks.
+/// The settings of the six checks.
 #[derive(InputObject)]
 struct DaiCheckSettingsInput {
     eol_os: DaiEolOsCheckInput,
@@ -705,6 +792,8 @@ struct DaiCheckSettingsInput {
     /// Left out or null, the stored settings of `PRIVILEGED_GROUP_ADDED` stay as
     /// they are.
     privileged_group_added: Option<DaiPrivilegedGroupAddedCheckInput>,
+    /// Left out or null, the stored settings of `DEVICE_SILENT` stay as they are.
+    device_silent: Option<DaiDeviceSilentCheckInput>,
 }
 
 /// The settings of the check `EOL_OS`.
@@ -756,6 +845,19 @@ struct DaiPrivilegedGroupAddedCheckInput {
     days: i64,
 }
 
+/// The settings of the check `DEVICE_SILENT`.
+#[derive(InputObject)]
+struct DaiDeviceSilentCheckInput {
+    enabled: bool,
+    /// The hours of watched sensor time without hearing a device, 1 to 720.
+    // Wider than its limits so out-of-range values get the settings refusal.
+    hours: i64,
+    /// Whether to judge servers too, and not only critical devices.
+    include_servers: bool,
+    /// The lowest grade at which an inferred server type counts.
+    grade_floor: DaiCheckGradeFloor,
+}
+
 /// A network of a site that holds servers.
 #[derive(InputObject)]
 struct DaiCheckRangeInput {
@@ -766,12 +868,12 @@ struct DaiCheckRangeInput {
 }
 
 impl DaiCheckSettingsInput {
-    /// Returns the settings review-database takes, with those of
-    /// `privileged_group_added`, the stored ones, if the input leaves them out.
+    /// Returns the settings review-database takes, keeping optional checks
+    /// as stored if the input leaves them out.
     ///
     /// # Errors
     ///
-    /// Returns the `INVALID_DAI_CHECK_SETTINGS` refusal of a number of days
+    /// Returns the `INVALID_DAI_CHECK_SETTINGS` refusal of days or hours
     /// no `u32` holds and of a malformed network. review-database checks the
     /// limits.
     fn parse(
@@ -800,6 +902,22 @@ impl DaiCheckSettingsInput {
                 )?,
             },
             None => privileged_group_added,
+        };
+        let device_silent = match self.device_silent {
+            Some(input) => db::DaiDeviceSilentSettings {
+                enabled: input.enabled,
+                hours: u32::try_from(input.hours).map_err(|_| {
+                    invalid_settings(format!(
+                        "deviceSilent.hours is {}, not {} to {}",
+                        input.hours,
+                        db::DAI_DEVICE_SILENT_MIN_HOURS,
+                        db::DAI_DEVICE_SILENT_MAX_HOURS,
+                    ))
+                })?,
+                include_servers: input.include_servers,
+                grade_floor: input.grade_floor.into(),
+            },
+            None => device_silent,
         };
         let ranges = self
             .mobile_in_server_range
@@ -866,9 +984,7 @@ pub(super) fn check_refusal(refusal: &db::DaiCheckError) -> async_graphql::Error
         }
         db::DaiCheckError::NoSource { check } => coded(refusal.to_string(), CHECK_SOURCE_MISSING)
             .extend_with(|_, extensions| {
-                if let Some(kind) = DaiCheckKind::of(*check) {
-                    extensions.set("check", kind.to_value());
-                }
+                extensions.set("check", DaiCheckKind::of(*check).to_value());
             }),
     }
 }

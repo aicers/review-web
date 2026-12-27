@@ -159,7 +159,7 @@ impl DaiChangeQuery {
             changes: page
                 .changes
                 .into_iter()
-                .filter_map(|entry| DaiFeedChange::new(entry, &gone))
+                .map(|entry| DaiFeedChange::new(entry, &gone))
                 .collect(),
             next_seq: page.next_number.map(StringNumber),
             last_seq: StringNumber(page.last_number),
@@ -292,10 +292,9 @@ struct DaiFeedChange {
 }
 
 impl DaiFeedChange {
-    /// Returns the change `entry`, or `None` for a check outside this API.
-    /// `gone` tells which devices no longer exist.
+    /// Returns the change `entry`; `gone` tells which devices no longer exist.
     #[allow(clippy::too_many_lines)] // One arm for each change.
-    fn new(entry: DaiFeedEntry, gone: &GoneDevices) -> Option<Self> {
+    fn new(entry: DaiFeedEntry, gone: &GoneDevices) -> Self {
         let change = |kind, devices: Vec<DaiFeedDevice>| Self {
             seq: StringNumber(entry.number),
             recorded_at: timestamp(entry.recorded_at),
@@ -326,7 +325,7 @@ impl DaiFeedChange {
             observation_kind: None,
             left_out: None,
         };
-        Some(match entry.change {
+        match entry.change {
             db::DaiFeedChange::NewDevice { device } => {
                 change(DaiFeedChangeKind::NewDevice, vec![device])
             }
@@ -398,7 +397,7 @@ impl DaiFeedChange {
                 ..change(DaiFeedChangeKind::ConflictOpened, devices)
             },
             db::DaiFeedChange::CheckMatched { check, device } => Self {
-                check: Some(DaiCheckKind::of(check)?),
+                check: Some(DaiCheckKind::of(check)),
                 ..change(DaiFeedChangeKind::CheckMatched, vec![device])
             },
             db::DaiFeedChange::CoverageLow {
@@ -438,12 +437,12 @@ impl DaiFeedChange {
                 group,
                 account,
             } => Self {
-                check: Some(DaiCheckKind::of(check)?),
+                check: Some(DaiCheckKind::of(check)),
                 group_sid: Some(group),
                 account: account.map(Into::into),
                 ..change(DaiFeedChangeKind::CheckMatched, Vec::new())
             },
-        })
+        }
     }
 }
 

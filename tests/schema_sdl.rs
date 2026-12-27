@@ -2554,9 +2554,9 @@ fn macos_body_fields_match_the_contract() {
     }
 }
 
-/// Dependency-only checks and reasons stay outside the public API.
+/// Silent-device checks append their enum values and expose their settings and match time.
 #[test]
-fn dai_checks_keep_their_existing_enum_values() {
+fn dai_checks_append_device_silent_and_expose_its_fields() {
     let sdl = rendered_sdl();
     assert_eq!(
         enum_values(&sdl, "DaiCheckKind"),
@@ -2566,6 +2566,7 @@ fn dai_checks_keep_their_existing_enum_values() {
             "CRITICAL_WITHOUT_OWNER",
             "MOBILE_IN_SERVER_RANGE",
             "PRIVILEGED_GROUP_ADDED",
+            "DEVICE_SILENT",
         ]
     );
     assert_eq!(
@@ -2575,6 +2576,36 @@ fn dai_checks_keep_their_existing_enum_values() {
             "VERSION_UNKNOWN",
             "SITE_AMBIGUOUS",
             "ENDPOINT_UNDECIDED",
+            "NEVER_HEARD",
+            "SENSOR_DATA_MISSING",
         ]
     );
+    for (header, expected) in [
+        (
+            "type DaiCheck {",
+            vec!["hours: Int", "includeServers: Boolean"],
+        ),
+        ("type DaiCheckMatch {", vec!["lastHeard: DateTime"]),
+        (
+            "input DaiCheckSettingsInput {",
+            vec!["deviceSilent: DaiDeviceSilentCheckInput"],
+        ),
+        (
+            "input DaiDeviceSilentCheckInput {",
+            vec![
+                "enabled: Boolean!",
+                "hours: Int!",
+                "includeServers: Boolean!",
+                "gradeFloor: DaiCheckGradeFloor!",
+            ],
+        ),
+    ] {
+        let body = definition(&sdl, header);
+        for field in expected {
+            assert!(
+                body.lines().any(|line| line.trim() == field),
+                "{header}: {field}"
+            );
+        }
+    }
 }

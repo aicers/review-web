@@ -586,7 +586,7 @@ impl DaiResolveSubject {
             .checks
             .iter()
             .copied()
-            .filter_map(DaiCheckKind::of)
+            .map(DaiCheckKind::of)
             .collect()
     }
 
@@ -986,7 +986,7 @@ impl DaiResolveHostAnswer {
             .iter()
             .flat_map(|device| &device.checks)
             .copied()
-            .filter_map(DaiCheckKind::of)
+            .map(DaiCheckKind::of)
             .collect()
     }
 }

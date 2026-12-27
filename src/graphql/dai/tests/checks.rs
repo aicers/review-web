@@ -22,14 +22,15 @@ use super::{
 };
 use crate::graphql::TestSchema;
 
-pub(super) const KINDS: [&str; 5] = [
+pub(super) const KINDS: [&str; 6] = [
     "EOL_OS",
     "ENDPOINT_MISSING",
     "CRITICAL_WITHOUT_OWNER",
     "MOBILE_IN_SERVER_RANGE",
     "PRIVILEGED_GROUP_ADDED",
+    "DEVICE_SILENT",
 ];
-const CHECKS: &str = "revision checks { kind enabled hasSource gradeFloor days \
+const CHECKS: &str = "revision checks { kind enabled hasSource gradeFloor days hours includeServers \
     ranges { site network } evaluation { finishedAt matched notJudged { reason devices } } }";
 const EOL_ON: &str = "eolOs: { enabled: true, gradeFloor: MEDIUM }";
 const EOL_OFF: &str = "eolOs: { enabled: false, gradeFloor: MEDIUM }";
@@ -37,14 +38,14 @@ const ENDPOINT_OFF: &str = "endpointMissing: { enabled: false, days: 7, gradeFlo
 const OWNER_ON: &str = "criticalWithoutOwner: { enabled: true }";
 const OWNER_OFF: &str = "criticalWithoutOwner: { enabled: false }";
 const MOBILE_OFF: &str = "mobileInServerRange: { enabled: false, ranges: [], gradeFloor: MEDIUM }";
-/// The defaults, as an input without the check of group members.
+/// The defaults, as an input without the two optional checks.
 pub(super) const DEFAULTS: [&str; 4] = [EOL_ON, ENDPOINT_OFF, OWNER_ON, MOBILE_OFF];
 
 pub(super) fn checks_query() -> String {
     format!(r#"{{ daiChecks(customerId: "{CUSTOMER}") {{ {CHECKS} }} }}"#)
 }
 
-/// Returns the save of `input`, which leaves out the check of group members.
+/// Returns the save of `input`, which leaves out the two optional checks.
 fn save(revision: u64, input: [&str; 4]) -> String {
     save_all(revision, &input)
 }
@@ -81,7 +82,7 @@ pub(super) fn matches(check: &str, page: &str) -> String {
                 firstMatched osName osVersion endOfSupport checkedFrom checkedTo
                 address {{ site ip }} network
                 account {{ accountId name }} group {{ domainSid sid name }} addedAt
-                changedBy {{ name domain sid }} memberIsGroup
+                changedBy {{ name domain sid }} memberIsGroup lastHeard
             }} }}
         }} }}"#
     )
@@ -186,7 +187,8 @@ pub(super) fn unevaluated(
     json!({
         "kind": kind, "enabled": enabled, "hasSource": has_source, "evaluation": null,
         "gradeFloor": thresholds["gradeFloor"], "days": thresholds["days"],
-        "ranges": thresholds["ranges"],
+        "ranges": thresholds["ranges"], "hours": thresholds["hours"],
+        "includeServers": thresholds["includeServers"],
     })
 }
 
@@ -201,6 +203,7 @@ async fn a_customer_that_never_saved_has_the_defaults() {
             unevaluated("CRITICAL_WITHOUT_OWNER", true, true, &json!({})),
             unevaluated("MOBILE_IN_SERVER_RANGE", false, true, &json!({ "gradeFloor": "MEDIUM", "ranges": [] })),
             unevaluated("PRIVILEGED_GROUP_ADDED", true, false, &json!({ "days": 7 })),
+            unevaluated("DEVICE_SILENT", true, true, &json!({ "hours": 24, "includeServers": false, "gradeFloor": "MEDIUM" })),
         ] })
     );
     for kind in KINDS {
@@ -272,47 +275,204 @@ async fn a_save_returns_what_is_read_and_its_revision_is_the_next_one() {
     }
 }
 
-/// Saving the existing GraphQL settings leaves a newly stored check untouched.
+/// Returns the settings of the silent-device check as an input.
+fn silent(enabled: bool, hours: i64, include_servers: bool) -> String {
+    format!(
+        "deviceSilent: {{ enabled: {enabled}, hours: {hours}, includeServers: {include_servers}, gradeFloor: HIGH }}"
+    )
+}
+
 #[tokio::test]
-async fn saving_existing_checks_preserves_the_unexposed_device_silent_settings() {
+async fn silent_settings_can_be_changed_or_kept_and_hours_have_limits() {
     let schema = TestSchema::new().await;
-    let now = wall_clock();
-    let silent = review_database::DaiDeviceSilentSettings {
-        enabled: false,
-        hours: 72,
-        include_servers: true,
-        grade_floor: review_database::DaiGradeFloor::High,
+    let save_silent = |revision, own: &str| {
+        let mut input = DEFAULTS.to_vec();
+        input.push(own);
+        save_all(revision, &input)
     };
-    {
-        let store = schema.store();
-        let mut checks = store.dai_checks(CUSTOMER, now).unwrap().settings.checks;
-        checks.device_silent = silent;
-        store.set_dai_check_settings(CUSTOMER, 0, &checks).unwrap();
+    let value = data(&schema, &save_silent(0, &silent(false, 72, true))).await;
+    let expected = unevaluated(
+        "DEVICE_SILENT",
+        false,
+        true,
+        &json!({ "hours": 72, "includeServers": true, "gradeFloor": "HIGH" }),
+    );
+    assert_eq!(value["updateDaiCheckSettings"]["checks"][5], expected);
+    for (revision, own) in [(1, ""), (2, "deviceSilent: null")] {
+        let value = data(&schema, &save_silent(revision, own)).await;
+        assert_eq!(value["updateDaiCheckSettings"]["checks"][5], expected);
+        assert_eq!(
+            data(&schema, &checks_query()).await["daiChecks"],
+            value["updateDaiCheckSettings"]
+        );
+        let stored = schema.store().dai_checks(CUSTOMER, wall_clock()).unwrap();
+        assert_eq!(
+            stored.settings.checks.device_silent,
+            review_database::DaiDeviceSilentSettings {
+                enabled: false,
+                hours: 72,
+                include_servers: true,
+                grade_floor: review_database::DaiGradeFloor::High,
+            }
+        );
     }
-    let result = data(&schema, &save(1, DEFAULTS)).await;
+    let before = data(&schema, &checks_query()).await;
+    for hours in [-1, 0, 721, 5_000_000_000] {
+        let error = refused(&schema, &save_silent(3, &silent(true, hours, false))).await;
+        assert_eq!(code(&error).as_deref(), Some("INVALID_DAI_CHECK_SETTINGS"));
+        assert_eq!(data(&schema, &checks_query()).await, before);
+    }
+    // The endpoints of the allowed range work, including turning the check on.
+    for (revision, hours) in [(3, 1), (4, 720)] {
+        let value = data(&schema, &save_silent(revision, &silent(true, hours, false))).await;
+        assert_eq!(
+            value["updateDaiCheckSettings"]["checks"][5],
+            unevaluated(
+                "DEVICE_SILENT",
+                true,
+                true,
+                &json!({ "hours": hours, "includeServers": false, "gradeFloor": "HIGH" }),
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn silent_evaluations_expose_reasons_and_last_heard_and_keep_an_unjudged_match() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    let seen = agent.at(6);
+    let now = agent.at(75);
+    let device = {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![ack(seen, "10.0.0.1", 1), activity(seen, seen, "10.0.0.1")],
+        );
+        agent.reach(&store, &[Kind::IpActivity, Kind::Service], agent.at(65));
+        apply_all(&store);
+        import(&store, "never-heard", true, None);
+        device_of_mac(&store, 1)
+    };
+    data(&schema, &format!(
+        r#"mutation {{ updateDaiDeviceContexts(customerId: "{CUSTOMER}", deviceIds: ["{device}"], input: {{ criticality: CRITICAL }}) }}"#
+    )).await;
+    let mut input = DEFAULTS.to_vec();
+    let own = silent(true, 1, false);
+    input.push(&own);
+    data(&schema, &save_all(0, &input)).await;
+
+    // There is an hour of wall time, but not an hour watched since last hearing.
+    evaluate(&schema.store(), now);
+    let evaluation = |matched: &str, missing: &str, at| {
+        json!({
+            "finishedAt": rfc3339(at), "matched": matched, "notJudged": [
+                { "reason": "NEVER_HEARD", "devices": "1" },
+                { "reason": "SENSOR_DATA_MISSING", "devices": missing },
+            ],
+        })
+    };
     assert_eq!(
-        result["updateDaiCheckSettings"]["checks"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5,
+        check_at(&schema, "DEVICE_SILENT", now).await["evaluation"],
+        evaluation("0", "1", now)
     );
     assert_eq!(
-        schema
-            .store()
-            .dai_checks(CUSTOMER, now)
-            .unwrap()
-            .settings
-            .checks
-            .device_silent,
-        silent,
+        matches_at(&schema, "DEVICE_SILENT", now).await,
+        Vec::<Value>::new()
+    );
+
+    agent.reach(&schema.store(), &[Kind::IpActivity, Kind::Service], now);
+    evaluate(&schema.store(), now);
+    assert_eq!(
+        check_at(&schema, "DEVICE_SILENT", now).await["evaluation"],
+        evaluation("1", "0", now)
+    );
+    let expected = found(
+        &json!({ "deviceId": device, "name": null, "currentAddresses": [] }),
+        now,
+        &json!({ "lastHeard": rfc3339(seen) }),
+    );
+    assert_eq!(
+        matches_at(&schema, "DEVICE_SILENT", now).await,
+        std::slice::from_ref(&expected)
+    );
+
+    // Raising the threshold leaves too little watched time. The stored match stays.
+    let own = silent(true, 2, false);
+    let mut input = DEFAULTS.to_vec();
+    input.push(&own);
+    data(&schema, &save_all(1, &input)).await;
+    let later = now + DAY;
+    evaluate(&schema.store(), later);
+    assert_eq!(
+        check_at(&schema, "DEVICE_SILENT", later).await["evaluation"],
+        evaluation("1", "0", later)
+    );
+    assert_eq!(
+        matches_at(&schema, "DEVICE_SILENT", later).await,
+        [expected]
     );
 }
 
-/// A match stored by the embedding application stays outside the existing API.
+#[tokio::test]
+async fn silent_settings_choose_critical_devices_and_optionally_servers() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    let seen = agent.at(6);
+    let now = agent.at(75);
+    let (critical, server, workstation) = {
+        let store = schema.store();
+        let mut observations = Vec::new();
+        for n in 1..=3 {
+            let address = format!("10.0.0.{n}");
+            observations.push(ack(seen, &address, n));
+            observations.push(activity(seen, seen, &address));
+        }
+        agent.send(&store, observations);
+        agent.reach(&store, &[Kind::IpActivity, Kind::Service], now);
+        apply_all(&store);
+        (
+            device_of_mac(&store, 1),
+            device_of_mac(&store, 2),
+            device_of_mac(&store, 3),
+        )
+    };
+    data(&schema, &format!(
+        r#"mutation {{ updateDaiDeviceContexts(customerId: "{CUSTOMER}", deviceIds: ["{critical}"], input: {{ criticality: CRITICAL }}) }}"#
+    )).await;
+    set(&schema, &server, "deviceType: SERVER").await;
+    set(&schema, &workstation, "deviceType: WORKSTATION").await;
+
+    for (revision, include_servers, expected) in [
+        (0, false, vec![critical.clone()]),
+        (1, true, vec![critical.clone(), server]),
+        (2, false, vec![critical]),
+    ] {
+        let own = silent(true, 1, include_servers);
+        let mut input = DEFAULTS.to_vec();
+        input.push(&own);
+        data(&schema, &save_all(revision, &input)).await;
+        evaluate(&schema.store(), now);
+        let mut matched: Vec<String> = matches_at(&schema, "DEVICE_SILENT", now)
+            .await
+            .iter()
+            .map(|row| row["device"]["deviceId"].as_str().unwrap().to_owned())
+            .collect();
+        matched.sort_unstable();
+        let mut expected = expected;
+        expected.sort_unstable();
+        assert_eq!(matched, expected, "includeServers: {include_servers}");
+        assert_eq!(
+            listed(&schema, "checks: [DEVICE_SILENT]", now).await,
+            expected
+        );
+    }
+}
+
+/// A stored match is exposed through every device read and the check filter.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One stored match, checked through every device read.
-async fn stored_device_silent_matches_are_hidden_from_device_and_resolve_reads() {
+async fn stored_device_silent_matches_are_exposed_in_device_and_resolve_reads() {
     // The check byte in review-database's (customer, check, device) key.
     const DEVICE_SILENT_CHECK_ID: u8 = 6;
     let schema = TestSchema::new().await;
@@ -382,7 +542,7 @@ async fn stored_device_silent_matches_are_hidden_from_device_and_resolve_reads()
         }}"#,
     );
     let value = data_at(&schema, &query, now).await;
-    let expected = json!(["CRITICAL_WITHOUT_OWNER"]);
+    let expected = json!(["CRITICAL_WITHOUT_OWNER", "DEVICE_SILENT"]);
     assert_eq!(value["daiDevice"]["checks"], expected);
     assert_eq!(value["daiDevicesById"][0]["device"]["checks"], expected);
     assert_eq!(
@@ -399,12 +559,48 @@ async fn stored_device_silent_matches_are_hidden_from_device_and_resolve_reads()
     );
     assert_eq!(
         listed(&schema, "checks: [CRITICAL_WITHOUT_OWNER]", now).await,
-        vec![device]
+        vec![device.clone()]
+    );
+    assert_eq!(
+        listed(&schema, "checks: [DEVICE_SILENT]", now).await,
+        vec![device.clone()]
     );
     assert_eq!(
         listed(&schema, "checks: [EOL_OS]", now).await,
         Vec::<String>::new(),
     );
+
+    // Turning it off hides an existing match immediately, before another evaluation.
+    let own = silent(false, 24, false);
+    let mut input = DEFAULTS.to_vec();
+    input.push(&own);
+    let saved = data(&schema, &save_all(0, &input)).await;
+    assert_eq!(
+        saved["updateDaiCheckSettings"]["checks"][5]["enabled"],
+        false
+    );
+    assert_eq!(
+        saved["updateDaiCheckSettings"]["checks"][5]["evaluation"],
+        Value::Null
+    );
+    assert_eq!(
+        matches_at(&schema, "DEVICE_SILENT", now).await,
+        Vec::<Value>::new()
+    );
+    assert_eq!(
+        listed(&schema, "checks: [DEVICE_SILENT]", now).await,
+        Vec::<String>::new()
+    );
+    let value = data_at(&schema, &query, now).await;
+    let expected = json!(["CRITICAL_WITHOUT_OWNER"]);
+    assert_eq!(value["daiDevice"]["checks"], expected);
+    assert_eq!(value["daiDevicesById"][0]["device"]["checks"], expected);
+    assert_eq!(
+        value["daiDevices"]["nodes"],
+        json!([{ "deviceId": device, "checks": expected }])
+    );
+    assert_eq!(value["daiResolve"][0]["checks"], expected);
+    assert_eq!(value["daiResolveHost"][0]["checks"], expected);
 }
 
 #[tokio::test]
@@ -625,6 +821,13 @@ async fn an_evaluation_counts_the_devices_that_match_and_those_not_judged() {
         ),
         ("CRITICAL_WITHOUT_OWNER", json!([])),
         ("MOBILE_IN_SERVER_RANGE", json!([])),
+        (
+            "DEVICE_SILENT",
+            json!([
+                { "reason": "NEVER_HEARD", "devices": "0" },
+                { "reason": "SENSOR_DATA_MISSING", "devices": "0" },
+            ]),
+        ),
     ] {
         let check = check_at(&schema, kind, now).await;
         assert_eq!(check["evaluation"], evaluation("0", not_judged), "{kind}");
@@ -671,7 +874,7 @@ pub(super) fn found(device: &Value, first: i64, given: &Value) -> Value {
         "device": device, "firstMatched": rfc3339(first), "osName": null, "osVersion": null,
         "endOfSupport": null, "checkedFrom": null, "checkedTo": null, "address": null,
         "network": null, "account": null, "group": null, "addedAt": null, "changedBy": null,
-        "memberIsGroup": null,
+        "memberIsGroup": null, "lastHeard": null,
     });
     for (name, value) in given.as_object().unwrap() {
         assert!(row.get(name).is_some(), "{name}");
