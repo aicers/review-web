@@ -4,6 +4,20 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.93.0](https://github.com/aicers/review-web/compare/0.92.0...0.93.0) - 2026-12-27
+
+### Added
+
+- [**breaking**] expose the DAI check for silent devices in GraphQL ([#1581](https://github.com/aicers/review-web/pull/1581))
+- add detection scenarios and manual indicators to the GraphQL API ([#1568](https://github.com/aicers/review-web/pull/1568))
+- [**breaking**] return refused FTP login counts in GraphQL ([#1572](https://github.com/aicers/review-web/pull/1572))
+- *(dai)* return slots with observations left out ([#1562](https://github.com/aicers/review-web/pull/1562))
+- [**breaking**] expose and filter macOS endpoint raw event bodies in GraphQL ([#1563](https://github.com/aicers/review-web/pull/1563))
+
+### Other
+
+- cover the manual indicator list in both states ([#1580](https://github.com/aicers/review-web/pull/1580))
+
 ## [0.92.0](https://github.com/aicers/review-web/compare/0.91.0...0.92.0) - 2026-12-27
 
 ### Added
