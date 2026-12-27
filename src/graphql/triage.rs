@@ -169,6 +169,51 @@ mod tests {
         },
     };
 
+    #[test]
+    fn scenario_categories_preserve_every_tactic() {
+        use super::ThreatCategory;
+
+        for (input, expected) in [
+            (
+                ThreatCategory::Reconnaissance,
+                EventCategory::Reconnaissance,
+            ),
+            (ThreatCategory::InitialAccess, EventCategory::InitialAccess),
+            (ThreatCategory::Execution, EventCategory::Execution),
+            (
+                ThreatCategory::CredentialAccess,
+                EventCategory::CredentialAccess,
+            ),
+            (ThreatCategory::Discovery, EventCategory::Discovery),
+            (
+                ThreatCategory::LateralMovement,
+                EventCategory::LateralMovement,
+            ),
+            (
+                ThreatCategory::CommandAndControl,
+                EventCategory::CommandAndControl,
+            ),
+            (ThreatCategory::Exfiltration, EventCategory::Exfiltration),
+            (ThreatCategory::Impact, EventCategory::Impact),
+            (ThreatCategory::Collection, EventCategory::Collection),
+            (
+                ThreatCategory::DefenseEvasion,
+                EventCategory::DefenseEvasion,
+            ),
+            (ThreatCategory::Persistence, EventCategory::Persistence),
+            (
+                ThreatCategory::PrivilegeEscalation,
+                EventCategory::PrivilegeEscalation,
+            ),
+            (
+                ThreatCategory::ResourceDevelopment,
+                EventCategory::ResourceDevelopment,
+            ),
+        ] {
+            assert_eq!(EventCategory::from(input), expected);
+        }
+    }
+
     /// A DCE/RPC packet attribute shared by the inline-policy tests, so that
     /// only the score condition differs between them.
     const DCE_RPC_PACKET_ATTR: &str = r#"[{
