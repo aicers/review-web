@@ -5601,6 +5601,8 @@ mod detection_event {
             "args": ["private-argument"],
             "flow_id": "00000000-0000-0000-0000-000000000002",
             "remote_hostname": "private-host",
+            "local_ip": "192.0.2.1",
+            "remote_ip": "2001:db8::1",
             "senta_kind": u16::MAX,
             "event": "unrecognized-event",
             "fields": [],
@@ -5659,7 +5661,7 @@ mod detection_event {
             ... on MacosProcessExecBody {{ {common} args commandLine parentCommandLine }}
             ... on MacosProcessExitBody {{ {common} exitCode signal }}
             ... on MacosFileBody {{ {common} targetFilename previousFilename }}
-            ... on MacosNetworkBody {{ {common} flowId remoteHostname }}
+            ... on MacosNetworkBody {{ {common} flowId remoteHostname localIp remoteIp }}
             ... on MacosEventBody {{ processId user sentaKind event fields {{ name }} endpoint {{ endpointId osFamily }} }}");
         let common = json!({
             "processId": u32::MAX.to_string(), "user": "private-user",
@@ -5669,7 +5671,7 @@ mod detection_event {
             json!({ "__typename": "MacosProcessExecBody", "args": ["private-argument"], "commandLine": "private-command", "parentCommandLine": "private-parent-command" }),
             json!({ "__typename": "MacosProcessExitBody", "exitCode": null, "signal": null }),
             json!({ "__typename": "MacosFileBody", "targetFilename": null, "previousFilename": null }),
-            json!({ "__typename": "MacosNetworkBody", "flowId": "00000000-0000-0000-0000-000000000002", "remoteHostname": "private-host" }),
+            json!({ "__typename": "MacosNetworkBody", "flowId": "00000000-0000-0000-0000-000000000002", "remoteHostname": "private-host", "localIp": "192.0.2.1", "remoteIp": "2001:db8::1" }),
             json!({ "__typename": "MacosEventBody", "sentaKind": u16::MAX, "event": "unrecognized-event", "fields": [] }),
         ];
         for (index, value) in expected.iter_mut().enumerate() {

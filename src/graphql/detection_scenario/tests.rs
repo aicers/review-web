@@ -116,6 +116,10 @@ async fn revisions_states_empty_lists_and_removal() {
             data(&schema, &replace(7, revision, &inputs)).await,
             json!({"replaceDetectionScenarios": revision.to_string()})
         );
+        assert_eq!(
+            data(&schema, query).await,
+            json!({"detectionScenariosRevision": revision.to_string()})
+        );
         let list = schema
             .store()
             .detection_scenarios_map()
@@ -585,4 +589,64 @@ async fn status_returns_every_field_for_two_engines_and_omits_moved_nodes() {
         data(&schema, &query.replace("\"7\"", "\"8\"")).await["detectionScenarioStatus"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn invalid_customer_ids_do_not_reach_backend() {
+    let (schema, manager) = fixture().await;
+    for query in [
+        r#"{ detectionScenariosRevision(customerId: "bad") }"#,
+        r#"{ detectionScenarioStatus(customerId: "bad") { nodeId } }"#,
+        r#"mutation { replaceDetectionScenarios(customerId: "bad", revision: "1", scenarios: []) }"#,
+        r#"mutation { removeDetectionScenarios(customerId: "bad") }"#,
+    ] {
+        let response = schema.execute_as_system_admin(query).await;
+        assert_eq!(response.errors.len(), 1, "{query}: {response:?}");
+    }
+    assert!(manager.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn scenario_operations_report_missing_context_without_panicking() {
+    let schema = crate::graphql::Schema::build(
+        crate::graphql::Query::default(),
+        crate::graphql::Mutation::default(),
+        crate::graphql::Subscription::default(),
+    )
+    .finish();
+    for query in [
+        r#"{ detectionScenariosRevision(customerId: "7") }"#.to_owned(),
+        r#"{ detectionScenarioStatus(customerId: "7") { nodeId } }"#.to_owned(),
+        r#"{ checkDetectionScenario(rule: "good") { message } }"#.to_owned(),
+        replace(7, 1, ""),
+        r#"mutation { removeDetectionScenarios(customerId: "7") }"#.to_owned(),
+    ] {
+        let response = schema
+            .execute(
+                async_graphql::Request::new(query.clone())
+                    .data(RoleGuard::Role(Role::SystemAdministrator)),
+            )
+            .await;
+        assert_eq!(response.errors.len(), 1, "{query}: {response:?}");
+        assert!(
+            response.errors[0].message.contains("does not exist"),
+            "{query}: {response:?}"
+        );
+    }
+}
+
+#[test]
+fn scenario_samples_preserve_destination_keys_and_uncapped_counts() {
+    let time = "2026-12-26T12:00:00Z".parse().unwrap();
+    let projected = DetectionScenarioSample::from(ScenarioSample {
+        source: None,
+        destination: Some("2001:db8::1".parse().unwrap()),
+        time,
+        observed: u64::MAX,
+        observed_capped: false,
+    });
+    assert_eq!(projected.source, None);
+    assert_eq!(projected.destination.as_deref(), Some("2001:db8::1"));
+    assert_eq!(projected.observed.0, u64::MAX);
+    assert!(!projected.observed_capped);
 }

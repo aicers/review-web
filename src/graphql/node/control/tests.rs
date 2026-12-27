@@ -6586,6 +6586,12 @@ async fn customer_change_preserves_missing_context_errors() {
 
     #[Object]
     impl CustomerChangeQuery {
+        async fn scenarios(&self, ctx: &Context<'_>) -> String {
+            super::send_customer_change(ctx, 0, 7, vec![], &["001.hog@node".into()])
+                .await
+                .unwrap_err()
+                .to_string()
+        }
         async fn change(&self, ctx: &Context<'_>) -> String {
             super::send_customer_change(ctx, 0, 7, vec![], &[])
                 .await
@@ -6601,6 +6607,13 @@ async fn customer_change_preserves_missing_context_errors() {
     assert_eq!(
         response.data.into_json().unwrap()["change"],
         missing(std::any::type_name::<Arc<RwLock<Store>>>())
+    );
+
+    let response = schema.execute("{ scenarios }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["scenarios"],
+        missing(std::any::type_name::<SharedAgentManager>())
     );
 
     let dir = tempfile::tempdir().unwrap();

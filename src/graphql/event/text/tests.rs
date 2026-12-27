@@ -739,3 +739,32 @@ fn a_body_without_a_host_or_user_name_meets_no_such_condition() {
     }
     assert!(TextConditions::new(None, None, None).is_none());
 }
+
+#[test]
+fn macos_events_without_a_user_still_search_other_fields() {
+    for (mut event, _) in events() {
+        let Target::RawEvent { body, .. } = &mut event.target else {
+            continue;
+        };
+        let (user, endpoint) = match body {
+            RawEventBody::MacosProcessExec(body) => (&mut body.user, &body.endpoint),
+            RawEventBody::MacosProcessExit(body) => (&mut body.user, &body.endpoint),
+            RawEventBody::MacosFile(body) => (&mut body.user, &body.endpoint),
+            RawEventBody::MacosNetwork(body) => (&mut body.user, &body.endpoint),
+            RawEventBody::MacosEvent(body) => (&mut body.user, &body.endpoint),
+            _ => continue,
+        };
+        let old_user = user.take().unwrap();
+        let hostname = [endpoint.hostname.clone()];
+        assert!(
+            TextConditions::new(Some(&hostname), Some(&hostname), None)
+                .unwrap()
+                .matches(&event)
+        );
+        assert!(
+            !TextConditions::new(None, None, Some(&[old_user]))
+                .unwrap()
+                .matches(&event)
+        );
+    }
+}
