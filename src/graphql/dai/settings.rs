@@ -22,6 +22,8 @@ impl DaiSettingsQuery {
     /// days of evidence aging, no realm, a coverage alert below 50 percent,
     /// 180 days of history and both revisions 0. The ten settable observation
     /// kinds are enabled except `SYN_FINGERPRINT`, all with null `enabledAt`.
+    /// `NEIGHBOR_DISCOVERY` is off, with null `enabledAt`, for a customer whose
+    /// settings were saved before it existed.
     /// The four `hostObservationKinds` are all on, with null `enabledAt`, also
     /// for a customer that saved other settings but never these. One id the
     /// caller is not a member of refuses the whole call with `Forbidden`.
@@ -214,6 +216,8 @@ impl DaiCustomerSettings {
     }
 
     /// The ten settable observation kinds, in kind number order.
+    /// `NEIGHBOR_DISCOVERY` is on by default, but off, with null `enabledAt`, for
+    /// a customer whose settings were saved before it existed.
     async fn observation_kinds(&self) -> Vec<DaiObservationKindSetting> {
         self.inner
             .observation_kinds

@@ -1,13 +1,15 @@
 //! Device identification (DAI): the settings, sites and relay sites of each
 //! customer, the network-to-site table, point-in-time resolve of addresses and
-//! endpoint ids, the device list and the IP device rows, the device detail and
-//! search, the endpoints of a device and what they report of its hosts, the
-//! operator device operations, the tags, owner, criticality and memo operators
-//! give devices, the change feed, the identifier conflicts with their states,
-//! the current names of devices and accounts, the checks with their settings
-//! and matches, the share of active IPs that resolve to a device, the
-//! collection status, that of the host evidence with its domain controllers
-//! and the candidate unregistered ranges, account reads and edits, the change
+//! endpoint ids, the device list, the IP device rows and their IPv6 networks,
+//! the device detail and search, the endpoints of a device and what they report
+//! of its hosts, the operator device operations, the tags, owner, criticality
+//! and memo operators give devices, the change feed, the identifier conflicts
+//! with their states, the current names of devices and accounts, the checks
+//! with their settings and matches, the share of active IPs that resolve to a
+//! device, the IPv6 networks where sensors see too little evidence, the
+//! collection status, that of the host evidence with its domain controllers,
+//! the last receipts of each sensor and the candidate unregistered ranges,
+//! account reads and edits, the change
 //! history of accounts, the domains with privileged groups, the logon sessions
 //! and network logons, device machine account marks and `NetBIOS` realm
 //! mappings, the unknown fingerprints with their labels and export, the
@@ -180,6 +182,8 @@ enum DaiObservationKind {
     SsdpAdvert,
     #[graphql(name = "DHCPV6_LEASE")]
     Dhcpv6Lease,
+    /// The MAC and the IPv6 address of a host, from the messages of IPv6 neighbor
+    /// discovery, as `ARP_PAIR` has them for IPv4.
     NeighborDiscovery,
     /// The records of a domain controller's log, such as the Kerberos tickets
     /// it issued.

@@ -51,6 +51,11 @@ enum DaiDuplicateEvidence {
     /// but not all conditions for merging the two automatically are met. The
     /// devices need not share a name.
     SameEndpoint,
+    /// `DHCPv6` leases connect the two, as for a machine with a wired and a
+    /// wireless adapter or a replaced one. The devices need not share a name,
+    /// and are never merged automatically because of it.
+    #[graphql(name = "SAME_DHCPV6_LEASE")]
+    SameDhcpv6Lease,
 }
 
 #[derive(Default)]
@@ -68,7 +73,8 @@ impl DaiDuplicateQuery {
     ///
     /// The pairs are searched for about once a day, and at most 1,000 open
     /// ones are kept per customer. A pair whose evidence is `SAME_ENDPOINT`
-    /// can also appear between two searches, and need not share a name.
+    /// can also appear between two searches. Such a pair, and one whose evidence
+    /// is `SAME_DHCPV6_LEASE`, need not share a name.
     ///
     /// Two devices are merged automatically only when an endpoint shows that
     /// they are one. A listed pair waits for an operator: merge the two with

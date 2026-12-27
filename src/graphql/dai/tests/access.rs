@@ -45,6 +45,13 @@ fn queries(customer: u32) -> Vec<String> {
             r#"{{ daiCoverageSubnets(customerId: "{customer}", site: "nosuchst") {{ network counts {{ percent }} }} }}"#
         ),
         format!(
+            r#"{{ daiIpv6Networks(customerId: "{customer}", site: "nosuchst") {{ network visibility }} }}"#
+        ),
+        format!(r#"{{ daiSensorKindReceipts(customerId: "{customer}") {{ sensor kind time }} }}"#),
+        format!(
+            r#"{{ daiIpOnlyNetworks(customerId: "{customer}", filter: {{ family: IPV6 }}, first: 1) {{ totalCount nodes {{ network }} }} }}"#
+        ),
+        format!(
             r#"{{ daiDevices(customerId: "{customer}", filter: {{ checks: [EOL_OS] }}) {{ nodes {{ checks }} }} }}"#
         ),
         format!(
@@ -557,6 +564,9 @@ async fn a_new_field_checks_the_customer_before_its_other_arguments() {
         ),
         format!(
             r#"{{ daiConflicts(customerId: "{CUSTOMER}", after: "printer") {{ totalCount }} }}"#
+        ),
+        format!(
+            r#"{{ daiIpOnlyNetworks(customerId: "{CUSTOMER}", filter: {{ network: "printer" }}, first: 101) {{ totalCount }} }}"#
         ),
         format!(
             r#"{{ daiDeviceByEndpoint(customerId: "{CUSTOMER}", endpointId: "printer") {{ deviceId }} }}"#

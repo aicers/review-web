@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::devices::{collecting, device_of_mac};
 use super::fingerprints::dhcp;
+use super::ipv6::{neighbor, reply};
 use super::{
     CUSTOMER, HOUR, MINUTE, OTHER, REALM, Seen, ack, apply_all, code, data, data_at, edited, ip,
     mac, mac_text, named_ack, refused, rfc3339, run_as, wall_clock,
@@ -301,6 +302,47 @@ async fn a_pair_has_what_its_devices_share_and_how_they_differ() {
     // Being seen together is of the 30 days up to the request.
     let later = listed(&schema, "", now + 31 * super::DAY).await;
     assert!(later.iter().all(|pair| pair["seenTogether"] == false));
+}
+
+#[tokio::test]
+async fn leases_of_one_client_make_a_pair_without_a_shared_name_that_can_be_dismissed() {
+    let schema = TestSchema::new().await;
+    let (mut agent, _) = collecting(&schema);
+    let now = agent.at(20);
+    let [holder, other] = {
+        let store = schema.store();
+        agent.send(
+            &store,
+            vec![
+                ack(agent.at(0), "10.0.0.1", 1),
+                // The lease is of the first device, and the second one uses its
+                // address.
+                reply(agent.at(1), "fd00::1", 1, Some(1)),
+                neighbor(agent.at(2), "fd00::1", 2),
+                neighbor(agent.at(7), "fd00::1", 2),
+            ],
+        );
+        apply_all(&store);
+        store.find_dai_duplicate_candidates(CUSTOMER, now).unwrap();
+        [1, 2].map(|n| device_of_mac(&store, n))
+    };
+    let pairs = listed(&schema, "", now).await;
+    let [pair] = pairs.as_slice() else {
+        panic!("one pair: {pairs:?}");
+    };
+    assert_eq!(ids(pair), sorted(&holder, &other));
+    assert_eq!(pair["evidence"], json!(["SAME_DHCPV6_LEASE"]));
+    assert_eq!(pair["sharedNames"], json!([]));
+    assert_eq!(pair["state"], "OPEN");
+
+    assert_eq!(
+        data_at(&schema, &dismiss(&[&holder, &other]), now).await,
+        json!({ "dismissDaiDuplicateCandidate": true })
+    );
+    assert_eq!(listed(&schema, "", now).await, Vec::<Value>::new());
+    let dismissed = listed(&schema, ", includeDismissed: true", now).await;
+    assert_eq!(dismissed[0]["state"], "DISMISSED");
+    assert_eq!(dismissed[0]["evidence"], json!(["SAME_DHCPV6_LEASE"]));
 }
 
 #[tokio::test]

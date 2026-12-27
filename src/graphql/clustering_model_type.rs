@@ -13,7 +13,7 @@ use super::{
     Role, RoleGuard,
     filter::{DetectionModel, RawEventKind},
     model::ModelMethod,
-    time_series_type::TimeSeriesType,
+    time_series_type::{TimeSeriesType, offered_types},
     timestamp::Timestamp,
 };
 
@@ -41,10 +41,7 @@ impl ClusteringModelTypeQuery {
         .or(RoleGuard::new(Role::SecurityManager))
         .or(RoleGuard::new(Role::SecurityMonitor))")]
     async fn time_series_types(&self) -> Vec<TimeSeriesType> {
-        database::time_series_types()
-            .iter()
-            .map(TimeSeriesType::from)
-            .collect()
+        offered_types().map(TimeSeriesType::from).collect()
     }
 
     /// The keys a training definition of `method` holds, one row per key of
