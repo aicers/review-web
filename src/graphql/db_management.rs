@@ -804,6 +804,10 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         std::fs::write(&path, b"not a directory").unwrap();
+        // RocksDB's filesystem error wording differs between platforms.
+        let cause = review_database::backup::list(&schema.store)
+            .err()
+            .expect("the backup path is a file, so listing must fail");
         for query in [
             r#"mutation { restoreFromBackup(id: "1") }"#,
             "mutation { restoreFromLatestBackup }",
@@ -811,7 +815,10 @@ mod tests {
             let (events, _guard) = CapturedEvents::start();
             let response = schema.execute_as_system_admin(query).await;
             assert_store_failure(&response.errors, &events, "cannot restore a backup");
-            assert!(events.errors()[0].contains("Not a directory"));
+            assert_eq!(
+                events.errors(),
+                [format!("cannot restore a backup: {cause:#}")]
+            );
         }
     }
 
