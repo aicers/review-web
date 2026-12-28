@@ -8893,6 +8893,25 @@ type DetectionModelProperties {
 }
 
 """
+The status of one detection model in a detector's last round.
+"""
+type DetectionModelRoundStatus {
+	"""
+	The detection model.
+	"""
+	detectionModel: DetectionModel!
+	"""
+	Why the engine skipped the model in that round, in the engine's own
+	words, or null if the model ran.
+	"""
+	skipped: String
+	"""
+	How many detections of the model the limit per round left out.
+	"""
+	truncated: StringNumber!
+}
+
+"""
 The primary subject a model's detection events are about.
 """
 type DetectionModelSubject {
@@ -9272,6 +9291,11 @@ type DetectorStatus {
 	The state of each of the detector's sources in its last round.
 	"""
 	sources: [DetectorSourceStatus!]!
+	"""
+	The status of each detection model in the detector's last round, as the
+	engine reported it. Empty before the first round.
+	"""
+	detectionModels: [DetectionModelRoundStatus!]!
 	"""
 	When the Central Manager stored the report.
 	"""
