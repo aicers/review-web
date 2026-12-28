@@ -1,6 +1,6 @@
 //! Shared projections for write rates and retained sensor receipt times.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ pub(super) fn ownership(
 
 #[cfg(test)]
 thread_local! {
+    static HOUR_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static READ_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         std::cell::RefCell::new(None);
 }
@@ -59,6 +60,9 @@ struct Rates {
     channels: HashMap<review_protocol::types::PacketChannel, u128>,
     channel_length: Duration,
     hours: Vec<HourWrite>,
+    // Include rows without storage and rows owned by other customers. Their
+    // presence, rather than their contribution, determines which gaps to probe.
+    seen_hours: BTreeSet<i64>,
     hours_read: Option<Instant>,
     hours_until: i64,
 }
@@ -184,6 +188,7 @@ fn cached_rates_attempt(
         channels: HashMap::new(),
         channel_length: Duration::ZERO,
         hours: Vec::new(),
+        seen_hours: BTreeSet::new(),
         hours_read: None,
         hours_until: end,
     });
@@ -267,17 +272,50 @@ fn cached_rates_attempt(
             .hours_read
             .is_none_or(|read| read.elapsed() >= Duration::from_secs(3600))
     {
-        let mut cursor = end.saturating_sub(8 * DAY);
-        let mut hours = Vec::new();
+        rates.hours.clear();
+        rates.seen_hours.clear();
+        rates.hours_read = Some(Instant::now());
+        rates.hours_until = end;
+    }
+    let after = end.saturating_sub(8 * DAY);
+    // Probe only absent keys, including gaps in older parts. A last-stored or
+    // latest-hour pointer cannot detect an insertion in the middle of a gap.
+    // Known rows are refreshed only by the hourly expiry above.
+    let mut cursor = after;
+    let mut gaps = Vec::new();
+    for &known in rates.seen_hours.range((
+        std::ops::Bound::Excluded(after),
+        std::ops::Bound::Included(end),
+    )) {
+        if cursor < known.saturating_sub(1) {
+            gaps.push((cursor, known - 1));
+        }
+        cursor = known;
+    }
+    if cursor < end {
+        gaps.push((cursor, end));
+    }
+    for (mut cursor, until) in gaps {
+        // Stored hour keys end on UTC hour boundaries. Adjacent known hours
+        // leave no possible key to probe, even though nanoseconds lie between.
+        if review_database::metric_hour_end(cursor.saturating_add(1))
+            .is_none_or(|next| next > until)
+        {
+            continue;
+        }
         loop {
+            // Release the store between pages; never hold it for a week-long read.
             let rows = read_store(store)?
                 .metrics_map()
-                .hours(source, cursor, end, Direction::Forward, Some(BATCH))
+                .hours(source, cursor, until, Direction::Forward, Some(BATCH))
                 .map_store_failure("cannot read seven-day sensor write rate")?;
+            #[cfg(test)]
+            HOUR_ROWS_READ.with(|count| count.set(count.get() + rows.len()));
             let count = rows.len();
             for row in rows {
                 cursor = row.end;
-                if !owns(row.end.saturating_sub(HOUR), row.end) {
+                rates.seen_hours.insert(row.end);
+                if !owns(row.end.saturating_sub(HOUR - 1), row.end) {
                     continue;
                 }
                 let MetricHourValues::Sensor(sensor) = row.values else {
@@ -286,7 +324,7 @@ fn cached_rates_attempt(
                 let Some(storage) = sensor.storage else {
                     continue;
                 };
-                hours.push(HourWrite {
+                rates.hours.push(HourWrite {
                     end: row.end,
                     minutes: storage.minutes,
                     bytes: storage.written_bytes,
@@ -297,9 +335,6 @@ fn cached_rates_attempt(
                 break;
             }
         }
-        rates.hours = hours;
-        rates.hours_read = Some(Instant::now());
-        rates.hours_until = end;
     }
     let average = crate::metrics::seven_day_write_rate_parts(
         end,
@@ -448,6 +483,183 @@ fn scan_receipts(
 #[cfg(test)]
 mod receipt_tests {
     use super::*;
+
+    fn source() -> MetricSource {
+        MetricSource {
+            host: "race".to_owned(),
+            kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+        }
+    }
+
+    fn stored_average(
+        store: &Arc<std::sync::RwLock<review_database::Store>>,
+        end: i64,
+    ) -> Option<f64> {
+        let rows = read_store(store)
+            .unwrap()
+            .metrics_map()
+            .hours(&source(), end - 8 * DAY, end, Direction::Forward, None)
+            .unwrap();
+        crate::metrics::seven_day_write_rate(end, &rows)
+    }
+
+    fn replace_hour(store: &review_database::Store, end: i64, bytes: Option<u64>) {
+        let table = store.metrics_map();
+        let mut row = table
+            .hours(&source(), end - 1, end, Direction::Forward, None)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .values;
+        let MetricHourValues::Sensor(sensor) = &mut row else {
+            panic!("sensor fixture")
+        };
+        if let Some(bytes) = bytes {
+            sensor.storage.as_mut().unwrap().written_bytes = bytes;
+        } else {
+            sensor.storage = None;
+        }
+        let mut minute = crate::graphql::health_api_tests::sensor_minute("Integrated", true);
+        minute.metrics.end = end - 1;
+        minute.received += 1;
+        table
+            .store_sensor_minute("race", "sensor", end - 1, &minute)
+            .unwrap();
+        let reading = table
+            .read_marked_hour(&review_database::MarkedMetricHour {
+                source: source(),
+                end,
+            })
+            .unwrap()
+            .unwrap();
+        table.settle_hour(&reading, Some(&row)).unwrap();
+    }
+
+    #[test]
+    fn new_hours_fill_any_part_and_are_read_only_once() {
+        use crate::graphql::health_api_tests::{hourly_history, race_row};
+        let end = 300 * HOUR;
+        for part in [0, 4] {
+            let data = hourly_history(0);
+            let backup = tempfile::tempdir().unwrap();
+            let store = Arc::new(std::sync::RwLock::new(
+                review_database::Store::new(data.path(), backup.path(), None).unwrap(),
+            ));
+            let missing = end - part * DAY - 10 * HOUR;
+            for day in 0..7 {
+                for hour in 0..20 {
+                    let time = end - day * DAY - hour * HOUR;
+                    if time != missing {
+                        race_row(&read_store(&store).unwrap(), time, true);
+                    }
+                }
+            }
+            // Include a storage-less row in a gap.
+            race_row(&read_store(&store).unwrap(), end - 22 * HOUR, true);
+            replace_hour(&read_store(&store).unwrap(), end - 22 * HOUR, None);
+            HOUR_ROWS_READ.with(|n| n.set(0));
+            let rate = || {
+                cached_rates(&store, &source(), Some(2), end, end, true)
+                    .unwrap()
+                    .average
+            };
+            assert_eq!(rate(), None);
+            let initial_reads = HOUR_ROWS_READ.with(std::cell::Cell::get);
+            for _ in 0..3 {
+                assert_eq!(rate(), None);
+            }
+            assert_eq!(HOUR_ROWS_READ.with(std::cell::Cell::get), initial_reads);
+            race_row(&read_store(&store).unwrap(), missing, true);
+            assert_eq!(rate(), stored_average(&store, end));
+            assert!(rate().is_some());
+            assert_eq!(HOUR_ROWS_READ.with(std::cell::Cell::get), initial_reads + 1);
+            let before = rate();
+            // A second first-time row changes an already present value.
+            race_row(&read_store(&store).unwrap(), end - 21 * HOUR, true);
+            replace_hour(&read_store(&store).unwrap(), end - 21 * HOUR, Some(999_999));
+            assert_eq!(rate(), stored_average(&store, end));
+            assert_ne!(rate(), before);
+            assert_eq!(HOUR_ROWS_READ.with(std::cell::Cell::get), initial_reads + 2);
+            // A replacement remains cached, then appears at the hourly expiry.
+            let before = rate();
+            replace_hour(&read_store(&store).unwrap(), missing, Some(888_888));
+            assert_eq!(rate(), before);
+            let key = (
+                Arc::as_ptr(&store).addr(),
+                source(),
+                Some(2),
+                ownership(&store, &source(), i64::MIN..i64::MAX).unwrap(),
+            );
+            CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .rates
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .hours_read = Some(
+                Instant::now()
+                    .checked_sub(Duration::from_secs(3600))
+                    .unwrap(),
+            );
+            assert_eq!(rate(), stored_average(&store, end));
+            assert_ne!(rate(), before);
+            // Reusing exactly the same latest minute must still invalidate owner history.
+            read_store(&store)
+                .unwrap()
+                .sensor_customers_map()
+                .forget_customer(2)
+                .unwrap();
+            assert_eq!(rate(), None);
+            let reads = HOUR_ROWS_READ.with(std::cell::Cell::get);
+            assert_eq!(rate(), None);
+            assert_eq!(HOUR_ROWS_READ.with(std::cell::Cell::get), reads);
+            assert!(store.try_write().is_ok());
+        }
+    }
+
+    #[test]
+    fn average_hour_ownership_matches_the_inclusive_hour() {
+        use crate::graphql::health_api_tests::{hourly_history, race_row};
+        let first = 100 * HOUR;
+        let end = first + 6 * DAY + 19 * HOUR;
+        for (change, included) in [
+            (first - HOUR, true),
+            (first - HOUR + 1, true),
+            (first - HOUR + 2, false),
+            (first, false),
+            (first + 1, false),
+        ] {
+            let data = hourly_history(change);
+            let backup = tempfile::tempdir().unwrap();
+            let store = Arc::new(std::sync::RwLock::new(
+                review_database::Store::new(data.path(), backup.path(), None).unwrap(),
+            ));
+            for day in 0..7 {
+                for hour in 0..20 {
+                    race_row(
+                        &read_store(&store).unwrap(),
+                        first + day * DAY + hour * HOUR,
+                        true,
+                    );
+                }
+            }
+            let rate = || {
+                cached_rates(&store, &source(), Some(2), end, end, true)
+                    .unwrap()
+                    .average
+            };
+            assert_eq!(rate().is_some(), included, "change={change}");
+            let reads = HOUR_ROWS_READ.with(std::cell::Cell::get);
+            assert_eq!(rate().is_some(), included);
+            assert_eq!(HOUR_ROWS_READ.with(std::cell::Cell::get), reads);
+        }
+    }
 
     #[test]
     fn rates_discard_cached_counts_when_ownership_is_forgotten() {

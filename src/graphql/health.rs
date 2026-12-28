@@ -187,7 +187,7 @@ impl HealthQuery {
             let owners = ownership()?;
             let sensor_owner = |end: i64| {
                 let start = if resolution == HealthResolution::Hour {
-                    end.saturating_sub(HOUR)
+                    end.saturating_sub(HOUR - 1)
                 } else {
                     end
                 };
@@ -831,6 +831,7 @@ impl HealthRow {
     /// Storable seconds from the latest packet volume and the seven-day write rate.
     /// Latest sensor values only; null unless every 24-hour part has at least
     /// 1,200 storage minutes, all required sizes exist and the write rate is positive.
+    /// Also null if the sensor owner changes throughout all three read attempts.
     async fn storable_time(&self, ctx: &Context<'_>) -> Result<Option<f64>> {
         let Some((source, customer)) = &self.latest_source else {
             return Ok(None);
@@ -932,7 +933,7 @@ async fn packet_paths(
                     .sensor_customers_map()
                     .owners(
                         &format!("piglet.{hostname}"),
-                        row.end.saturating_sub(HOUR)..row.end.saturating_add(1),
+                        row.end.saturating_sub(HOUR - 1)..row.end.saturating_add(1),
                     )
                     .map_store_failure("cannot read hourly packet volume ownership")?;
                 if owners.len() != 1
