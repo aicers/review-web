@@ -11226,6 +11226,1096 @@ enum GroupByUnit {
 }
 
 """
+A node agent with its stored lifecycle and current connection.
+"""
+type HealthAgent {
+	"""
+	The stored agent key.
+	"""
+	key: String!
+	"""
+	The agent's kind.
+	"""
+	kind: AgentKind!
+	"""
+	The stored lifecycle, including unknown states.
+	"""
+	lifecycle: Lifecycle!
+	"""
+	Live connection; null when unavailable or for a disconnected Log Collector.
+	"""
+	connection: HealthConnection
+	"""
+	The latest sensor row, or null if absent or owned by an earlier customer.
+	"""
+	latest: HealthRow
+}
+
+"""
+Hourly traffic and storage counters for one channel. Absent measurements remain null.
+"""
+type HealthChannelHour {
+	"""
+	Received bits per second, or null for a zero measured duration.
+	"""
+	receivedBitsPerSecond: Float
+	"""
+	Received packets per second, or null for a zero measured duration.
+	"""
+	receivedPacketsPerSecond: Float
+	"""
+	Stored bytes per second, or null for a zero measured duration.
+	"""
+	writeRate: Float
+	"""
+	Storage loss in packets, including stored-channel ring drops for storage sensors.
+	"""
+	storageLoss: StringNumber!
+	"""
+	Storage loss in percent, or null for an empty denominator.
+	"""
+	storageLossRate: Float
+	"""
+	Input port and VLAN identifying this channel.
+	"""
+	channel: HealthPacketChannel!
+	"""
+	Received packet count.
+	"""
+	rxPackets: StringNumber!
+	"""
+	Received byte count.
+	"""
+	rxBytes: StringNumber!
+	"""
+	Packets received and then dropped between sensor queues.
+	"""
+	ringDropped: StringNumber!
+	"""
+	Packets successfully written to packet storage.
+	"""
+	storedPackets: StringNumber!
+	"""
+	Bytes successfully written to packet storage.
+	"""
+	storedBytes: StringNumber!
+	"""
+	Packets lost before being written to packet storage.
+	"""
+	notStoredPackets: StringNumber!
+	"""
+	Whether this channel is selected for packet storage.
+	"""
+	storing: Boolean!
+}
+
+"""
+One channel identity, including untagged channels and VLAN 4095.
+"""
+input HealthChannelInput {
+	"""
+	The input port name.
+	"""
+	inputPort: String!
+	"""
+	The VLAN tag, or null for untagged traffic.
+	"""
+	channelVlan: Int
+}
+
+"""
+One-minute traffic and storage counters for one channel. Absent measurements remain null.
+"""
+type HealthChannelMetrics {
+	"""
+	Received bits per second, or null for a zero measured duration.
+	"""
+	receivedBitsPerSecond: Float
+	"""
+	Received packets per second, or null for a zero measured duration.
+	"""
+	receivedPacketsPerSecond: Float
+	"""
+	Stored bytes per second; latest values divide by the duration of all non-late minutes in the last hour.
+	Zero if absent from eligible rows with positive duration; null without that duration
+	or if ownership changes throughout three read attempts.
+	"""
+	writeRate: Float
+	"""
+	Storage loss in packets, including stored-channel ring drops for storage sensors.
+	"""
+	storageLoss: StringNumber!
+	"""
+	Storage loss in percent, or null for an empty denominator.
+	"""
+	storageLossRate: Float
+	"""
+	Input port and VLAN identifying this channel.
+	"""
+	channel: HealthPacketChannel!
+	"""
+	Received packet count.
+	"""
+	rxPackets: StringNumber!
+	"""
+	Received byte count.
+	"""
+	rxBytes: StringNumber!
+	"""
+	Packets received and then dropped between sensor queues.
+	"""
+	ringDropped: StringNumber!
+	"""
+	Packets successfully written to packet storage.
+	"""
+	storedPackets: StringNumber!
+	"""
+	Bytes successfully written to packet storage.
+	"""
+	storedBytes: StringNumber!
+	"""
+	Packets lost before being written to packet storage.
+	"""
+	notStoredPackets: StringNumber!
+	"""
+	Whether this channel is selected for packet storage.
+	"""
+	storing: Boolean!
+}
+
+"""
+Packet volume bytes held for one channel. Absent measurements remain null.
+"""
+type HealthChannelStorage {
+	"""
+	Input port and VLAN identifying this channel.
+	"""
+	channel: HealthPacketChannel!
+	"""
+	Packet bytes retained for this channel.
+	"""
+	bytes: StringNumber!
+}
+
+"""
+An agent's current server connection, independent of its stored enabled status.
+"""
+enum HealthConnection {
+	"""
+	Connected with an accepted configuration.
+	"""
+	READY
+	"""
+	Connected and waiting for an acceptable configuration.
+	"""
+	WAITING
+	"""
+	No current connection. Never returned for a disconnected Log Collector.
+	"""
+	NOT_CONNECTED
+}
+
+"""
+Hourly response counts for a Data Store. Absent measurements remain null.
+"""
+type HealthDataStoreHour {
+	"""
+	Customer owning this row, or null when the row belongs to nobody.
+	"""
+	customerId: Int
+	"""
+	Number of one-minute reports included in this hour.
+	"""
+	minutes: Int!
+	"""
+	Number of included minutes in which the Data Store did not answer.
+	"""
+	unansweredMinutes: Int!
+}
+
+"""
+One-minute response status of a Data Store. Absent measurements remain null.
+"""
+type HealthDataStoreMinute {
+	"""
+	Customer owning this row, or null when the row belongs to nobody.
+	"""
+	customerId: Int
+	"""
+	Whether the Data Store answered the health poll.
+	"""
+	answered: Boolean!
+}
+
+"""
+Hourly file system sizes and usage statistics. Absent measurements remain null.
+"""
+type HealthFilesystemHour {
+	"""
+	Mount point of the file system.
+	"""
+	path: String!
+	"""
+	Stored mean and maximum usage in percent; null when usage was not measured.
+	"""
+	usage: HealthHourPercent
+	"""
+	Total file system capacity in bytes; null when not reported.
+	"""
+	totalBytes: StringNumber
+	"""
+	Used file system space in bytes; null when not reported.
+	"""
+	usedBytes: StringNumber
+}
+
+"""
+One-minute file system sizes and packet storage status. Absent measurements remain null.
+"""
+type HealthFilesystemUsage {
+	"""
+	Whether this host's sensors keep packets here, matching mount points first.
+	Device numbers are used only if no listed file system has the sensor path.
+	Null for period rows. Latest rows include sensors registered on the node
+	or connected now. On a host without a node, also includes sensors with a
+	retained minute received by this server in the last 24 hours. Row end
+	times never establish recency. Retained hours supply paths only for
+	sensors known by registration or a live connection after minutes are deleted.
+	"""
+	keepsPackets: Boolean
+	"""
+	File system usage in percent; null if either size is absent or total size is zero.
+	"""
+	usage: Float
+	"""
+	Mount point of the file system.
+	"""
+	path: String!
+	"""
+	File system device number; null when not reported. It may change after a restart.
+	"""
+	device: StringNumber
+	"""
+	Total file system capacity in bytes; null when not reported.
+	"""
+	totalBytes: StringNumber
+	"""
+	Used file system space in bytes; null when not reported.
+	"""
+	usedBytes: StringNumber
+}
+
+"""
+A host visible to the caller, with stored health values and cached live state.
+"""
+type HealthHost {
+	"""
+	The exact hostname.
+	"""
+	hostname: String!
+	"""
+	The node ID, or null for an unregistered host.
+	"""
+	nodeId: ID
+	"""
+	The node name, or null for an unregistered host.
+	"""
+	name: String
+	"""
+	The current customer ID, or null for an unregistered host.
+	"""
+	customerId: ID
+	"""
+	Whether this server runs on this host, using the nodeStatusList rule.
+	"""
+	manager: Boolean!
+	"""
+	Whether the Host Agent is connected; null if the manager cannot report live state.
+	"""
+	hostAgentConnected: Boolean
+	"""
+	The last lifecycle read, in Unix nanoseconds, or null if unknown.
+	"""
+	lifecyclesRead: StringNumber
+	"""
+	The latest host row, or null if absent or owned by an earlier customer.
+	"""
+	latest: HealthRow
+	"""
+	Every agent registered on the node; empty without a node.
+	"""
+	agents: [HealthAgent!]!
+	"""
+	Every external service registered on the node; empty without a node.
+	"""
+	externalServices: [HealthService!]!
+}
+
+"""
+A page of visible hosts; unknown and unauthorized hosts are omitted.
+"""
+type HealthHostConnection {
+	"""
+	Cursor boundaries and whether more hosts exist before or after this page.
+	"""
+	pageInfo: PageInfo!
+	"""
+	Visible hosts and their cursors, in hostname order; empty when none match.
+	"""
+	edges: [HealthHostEdge!]!
+	"""
+	Visible hosts in hostname order; empty when none match.
+	"""
+	nodes: [HealthHost!]!
+}
+
+"""
+An edge in a connection.
+"""
+type HealthHostEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: HealthHost!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Hourly host measurements and stored usage statistics. Absent measurements remain null.
+"""
+type HealthHostHour {
+	"""
+	Customer owning this row, or null when the row belongs to nobody.
+	"""
+	customerId: Int
+	"""
+	Number of one-minute reports included in this hour.
+	"""
+	minutes: Int!
+	"""
+	CPU utilization in percent; null when not reported.
+	"""
+	cpuUsage: HealthHourPercent
+	"""
+	Stored mean and maximum memory usage in percent; null when memory usage was not measured.
+	"""
+	memoryUsage: HealthHourPercent
+	"""
+	Total host memory in bytes; null when not reported.
+	"""
+	totalMemory: StringNumber
+	"""
+	Used host memory in bytes; null when not reported.
+	"""
+	usedMemory: StringNumber
+	"""
+	Mounted file systems and their measurements; null when file systems could not be read.
+	"""
+	filesystems: [HealthFilesystemHour!]
+	"""
+	Whether the host clock is synchronized; null when synchronization status was unavailable.
+	"""
+	clockSynchronized: Boolean
+	"""
+	The clock offset in microseconds, or null when not reported.
+	"""
+	clockOffsetMicros: StringNumber
+}
+
+"""
+One-minute host measurements. Absent measurements remain null.
+"""
+type HealthHostMinute {
+	"""
+	Memory usage in percent; null if either size is absent or total memory is zero.
+	"""
+	memoryUsage: Float
+	"""
+	Customer owning this row, or null when the row belongs to nobody.
+	"""
+	customerId: Int
+	"""
+	CPU utilization in percent; null when not reported.
+	"""
+	cpuUsage: Float
+	"""
+	Total host memory in bytes; null when not reported.
+	"""
+	totalMemory: StringNumber
+	"""
+	Used host memory in bytes; null when not reported.
+	"""
+	usedMemory: StringNumber
+	"""
+	Mounted file systems and their measurements; null when file systems could not be read.
+	"""
+	filesystems: [HealthFilesystemUsage!]
+	"""
+	Whether the host clock is synchronized; null when synchronization status was unavailable.
+	"""
+	clockSynchronized: Boolean
+	"""
+	The clock offset in microseconds, or null when not reported.
+	"""
+	clockOffsetMicros: StringNumber
+}
+
+"""
+Stored hourly mean and maximum percentages. Absent measurements remain null.
+"""
+type HealthHourPercent {
+	"""
+	Arithmetic mean of the included usage measurements, in percent.
+	"""
+	mean: Float!
+	"""
+	Maximum of the included usage measurements, in percent.
+	"""
+	max: Float!
+}
+
+"""
+The reported network link state; never inferred from missing values.
+"""
+enum HealthLinkState {
+	"""
+	The reported up state.
+	"""
+	UP
+	"""
+	The reported down state.
+	"""
+	DOWN
+	"""
+	The reported unknown state.
+	"""
+	UNKNOWN
+}
+
+"""
+Input port and optional VLAN identifying a channel. Absent measurements remain null.
+"""
+type HealthPacketChannel {
+	"""
+	Name of the input port.
+	"""
+	inputPort: String!
+	"""
+	The VLAN tag, or null for an untagged channel; 4095 represents other channels.
+	"""
+	channelVlan: Int
+}
+
+"""
+Hourly input port counters and link status. Absent measurements remain null.
+"""
+type HealthPortHour {
+	"""
+	Storage loss summed over all channels of this port, in packets.
+	"""
+	storageLoss: StringNumber!
+	"""
+	Storage loss over all channels in percent; null for an empty denominator.
+	"""
+	storageLossRate: Float
+	"""
+	Received bits per second, or null if bytes or duration are unavailable.
+	"""
+	receivedBitsPerSecond: Float
+	"""
+	Received packets per second, or null if packets or duration are unavailable.
+	"""
+	receivedPacketsPerSecond: Float
+	"""
+	Receive errors in percent, or null if any counter is absent or the denominator is zero.
+	"""
+	receiveErrorRate: Float
+	"""
+	Capture loss in packets, or null if a required hardware counter is absent.
+	"""
+	captureLoss: StringNumber
+	"""
+	Capture loss in percent, or null if a counter is absent or the denominator is zero.
+	"""
+	captureLossRate: Float
+	"""
+	Name of the input port.
+	"""
+	inputPort: String!
+	"""
+	Reported network link state.
+	"""
+	link: HealthLinkState!
+	"""
+	Time the link was down, in nanoseconds; null when not reported.
+	"""
+	linkDown: StringNumber
+	"""
+	Number of link state transitions; null when the device did not report a counter.
+	"""
+	linkChanges: StringNumber
+	"""
+	Received packet count. Null when not reported.
+	"""
+	rxPackets: StringNumber
+	"""
+	Received byte count. Null when not reported.
+	"""
+	rxBytes: StringNumber
+	"""
+	Erroneous received frames; null when the device did not report a counter.
+	"""
+	ierrors: StringNumber
+	"""
+	Packets missed by the device; null when the device did not report a counter.
+	"""
+	imissed: StringNumber
+	"""
+	Failed receive buffer allocations; null when the device did not report a counter.
+	"""
+	rxNombuf: StringNumber
+	"""
+	Packets received and then dropped between sensor queues.
+	"""
+	ringDropped: StringNumber!
+	"""
+	Duplicate packets detected.
+	"""
+	duplicates: StringNumber!
+	"""
+	Packets with more VLAN tags than supported.
+	"""
+	excessVlanTags: StringNumber!
+	"""
+	Frames that could not be parsed.
+	"""
+	unparsed: StringNumber!
+	"""
+	Malformed frames detected.
+	"""
+	malformed: StringNumber!
+	"""
+	Packet files that could not be stored.
+	"""
+	filesNotStored: StringNumber!
+}
+
+"""
+One-minute input port counters and link status. Absent measurements remain null.
+"""
+type HealthPortMetrics {
+	"""
+	Storage loss summed over all channels of this port, in packets.
+	"""
+	storageLoss: StringNumber!
+	"""
+	Storage loss over all channels in percent; null for an empty denominator.
+	"""
+	storageLossRate: Float
+	"""
+	Received bits per second, or null if bytes or duration are unavailable.
+	"""
+	receivedBitsPerSecond: Float
+	"""
+	Received packets per second, or null if packets or duration are unavailable.
+	"""
+	receivedPacketsPerSecond: Float
+	"""
+	Receive errors in percent, or null if any counter is absent or the denominator is zero.
+	"""
+	receiveErrorRate: Float
+	"""
+	Capture loss in packets, or null if a required hardware counter is absent.
+	"""
+	captureLoss: StringNumber
+	"""
+	Capture loss in percent, or null if a counter is absent or the denominator is zero.
+	"""
+	captureLossRate: Float
+	"""
+	Name of the input port.
+	"""
+	inputPort: String!
+	"""
+	Reported network link state.
+	"""
+	link: HealthLinkState!
+	"""
+	Time the link was down, in nanoseconds; null when not reported.
+	"""
+	linkDown: StringNumber
+	"""
+	Number of link state transitions; null when the device did not report a counter.
+	"""
+	linkChanges: Int
+	"""
+	Received packet count. Null when not reported.
+	"""
+	rxPackets: StringNumber
+	"""
+	Received byte count. Null when not reported.
+	"""
+	rxBytes: StringNumber
+	"""
+	Erroneous received frames; null when the device did not report a counter.
+	"""
+	ierrors: StringNumber
+	"""
+	Packets missed by the device; null when the device did not report a counter.
+	"""
+	imissed: StringNumber
+	"""
+	Failed receive buffer allocations; null when the device did not report a counter.
+	"""
+	rxNombuf: StringNumber
+	"""
+	Packets received and then dropped between sensor queues.
+	"""
+	ringDropped: StringNumber!
+	"""
+	Duplicate packets detected.
+	"""
+	duplicates: StringNumber!
+	"""
+	Packets with more VLAN tags than supported.
+	"""
+	excessVlanTags: StringNumber!
+	"""
+	Frames that could not be parsed.
+	"""
+	unparsed: StringNumber!
+	"""
+	Malformed frames detected.
+	"""
+	malformed: StringNumber!
+	"""
+	Packet files that could not be stored.
+	"""
+	filesNotStored: StringNumber!
+}
+
+"""
+Hourly event record counters and Data Store connection status. Absent measurements remain null.
+"""
+type HealthRecordHour {
+	"""
+	Event records created.
+	"""
+	created: StringNumber!
+	"""
+	Event records created but not sent.
+	"""
+	unsent: StringNumber!
+	"""
+	Event records that could not be created.
+	"""
+	notCreated: StringNumber!
+	"""
+	Memory used by pending records, in percent; null when not reported.
+	"""
+	pendingMemoryPercent: HealthHourPercent
+	"""
+	Destination Data Store name; null when not reported.
+	"""
+	gigantoName: String
+	"""
+	Number of included minutes disconnected from the destination Data Store.
+	"""
+	disconnectedMinutes: Int!
+}
+
+"""
+One-minute event record counters and Data Store connection status. Absent measurements remain null.
+"""
+type HealthRecordMetrics {
+	"""
+	Event records created.
+	"""
+	created: StringNumber!
+	"""
+	Event records created but not sent.
+	"""
+	unsent: StringNumber!
+	"""
+	Event records that could not be created.
+	"""
+	notCreated: StringNumber!
+	"""
+	Memory used by pending records, in percent; null when not reported.
+	"""
+	pendingMemoryPercent: Float
+	"""
+	Destination Data Store name; null when not reported.
+	"""
+	gigantoName: String
+	"""
+	Whether the sensor was disconnected from its Data Store.
+	"""
+	disconnected: Boolean!
+}
+
+"""
+The stored time resolution.
+"""
+enum HealthResolution {
+	"""
+	One-minute rows, for at most seven days.
+	"""
+	MINUTE
+	"""
+	One-hour rows, for at most 366 days.
+	"""
+	HOUR
+}
+
+"""
+One stored health row, without any interpolation of missing minutes or hours.
+"""
+type HealthRow {
+	"""
+	The stored row end, in exact nanoseconds since the Unix epoch.
+	"""
+	end: StringNumber!
+	"""
+	All measurements stored in this row; absent measurements are null.
+	"""
+	values: HealthValues!
+	"""
+	Sensor write rate in bytes per second; latest values use only non-late
+	storage minutes in their last hour. Null without a sensor or measured duration,
+	or if ownership changes throughout three read attempts.
+	"""
+	writeRate: Float
+	"""
+	Remaining seconds before the packet volume reaches 90 percent usage.
+	Latest sensor values only; null without sizes or a positive recent write rate.
+	"""
+	remainingTime: Float
+	"""
+	Storable seconds from the latest packet volume and the seven-day write rate.
+	Latest sensor values only; null unless every 24-hour part has at least
+	1,200 storage minutes, all required sizes exist and the write rate is positive.
+	"""
+	storableTime: Float
+}
+
+"""
+Hourly sensor traffic, record and packet storage measurements. Absent measurements remain null.
+"""
+type HealthSensorHour {
+	"""
+	The hour's packet write rate in bytes per second, using only minutes with storage; null without them or their duration.
+	"""
+	writeRate: Float
+	"""
+	Number of one-minute reports included in this hour.
+	"""
+	minutes: Int!
+	"""
+	Total measured duration in nanoseconds.
+	"""
+	length: StringNumber!
+	"""
+	Sensor operating role reported for this row.
+	"""
+	role: HealthSensorRole!
+	"""
+	Input ports selected by the query; an empty list when none match.
+	"""
+	ports: [HealthPortHour!]!
+	"""
+	Channels selected by the query; an empty list when none match.
+	"""
+	channels: [HealthChannelHour!]!
+	"""
+	Event record delivery counters and Data Store connection status.
+	"""
+	records: HealthRecordHour!
+	"""
+	Packet storage measurements; null for a sensor report without storage values.
+	"""
+	storage: HealthStorageHour
+}
+
+"""
+One-minute sensor traffic, record and packet storage measurements. Absent measurements remain null.
+"""
+type HealthSensorMetrics {
+	"""
+	Actual retention in nanoseconds, or null without an oldest packet.
+	"""
+	actualRetention: StringNumber
+	"""
+	Whether monotonic report age exceeds two minutes.
+	"""
+	late: Boolean!
+	"""
+	Sensor process start time, in nanoseconds since the Unix epoch.
+	"""
+	processStart: StringNumber!
+	"""
+	Start of the measurement interval, in nanoseconds since the Unix epoch.
+	"""
+	start: StringNumber!
+	"""
+	End of the measurement interval, in nanoseconds since the Unix epoch.
+	"""
+	end: StringNumber!
+	"""
+	Total measured duration in nanoseconds.
+	"""
+	length: StringNumber!
+	"""
+	Monotonic age of the report in nanoseconds; independent of wall clock offset.
+	"""
+	age: StringNumber!
+	"""
+	Sensor operating role reported for this row.
+	"""
+	role: HealthSensorRole!
+	"""
+	Input ports selected by the query; an empty list when none match.
+	"""
+	ports: [HealthPortMetrics!]!
+	"""
+	Channels selected by the query; an empty list when none match.
+	"""
+	channels: [HealthChannelMetrics!]!
+	"""
+	Event record delivery counters and Data Store connection status.
+	"""
+	records: HealthRecordMetrics!
+	"""
+	Packet storage measurements; null for a sensor report without storage values.
+	"""
+	storage: HealthStorageMetrics
+}
+
+"""
+A received sensor report and server receipt time. Absent measurements remain null.
+"""
+type HealthSensorMinute {
+	"""
+	Time this server received the report, in nanoseconds since the Unix epoch.
+	"""
+	received: StringNumber!
+	"""
+	Measurements carried by this sensor report.
+	"""
+	metrics: HealthSensorMetrics!
+}
+
+"""
+The reported sensor operating role; never inferred from missing values.
+"""
+enum HealthSensorRole {
+	"""
+	Captures traffic and stores packets.
+	"""
+	INTEGRATED
+	"""
+	Captures traffic without packet storage.
+	"""
+	COLLECTOR
+	"""
+	Stores packets received from collectors.
+	"""
+	STORAGE
+}
+
+"""
+An external service, with stored lifecycle and latest Data Store response.
+"""
+type HealthService {
+	"""
+	The stored service key.
+	"""
+	key: String!
+	"""
+	The service kind.
+	"""
+	kind: ExternalServiceKind!
+	"""
+	The stored lifecycle, including services without a package lifecycle.
+	"""
+	lifecycle: Lifecycle!
+	"""
+	The latest Data Store row, or null for other kinds or absent current-owner data.
+	"""
+	latest: HealthRow
+}
+
+"""
+The source of health values on a host.
+"""
+enum HealthSourceKind {
+	"""
+	The host itself; no key is needed.
+	"""
+	HOST
+	"""
+	A sensor identified by its agent key.
+	"""
+	SENSOR
+	"""
+	A Data Store identified by its service key.
+	"""
+	DATA_STORE
+}
+
+"""
+Hourly packet volume measurements and stored usage statistics. Absent measurements remain null.
+"""
+type HealthStorageHour {
+	"""
+	Number of included minutes with storage measurements.
+	"""
+	minutes: Int!
+	"""
+	Measured duration of only the minutes with storage, in nanoseconds.
+	"""
+	length: StringNumber!
+	"""
+	Packet bytes written during the measured duration.
+	"""
+	writtenBytes: StringNumber!
+	"""
+	Stored mean and maximum usage in percent; null when usage was not measured.
+	"""
+	usage: HealthHourPercent
+	"""
+	Stored actual retention in nanoseconds, or null when no minute had it.
+	"""
+	actualRetention: StringNumber
+	"""
+	Mount point of the file system.
+	"""
+	path: String!
+	"""
+	File system device number; null when not reported. It may change after a restart.
+	"""
+	device: StringNumber
+	"""
+	Total file system capacity in bytes; null when not reported.
+	"""
+	totalBytes: StringNumber
+	"""
+	Used packet volume space in bytes, including the reserve for root; null when not reported.
+	"""
+	usedBytes: StringNumber
+	"""
+	Bytes occupied by packet files; null when not reported.
+	"""
+	packetBytes: StringNumber
+	"""
+	Bytes occupied by expired packet files; null when not reported.
+	"""
+	expiredFileBytes: StringNumber
+	"""
+	Packet bytes protected by holds; null when not reported.
+	"""
+	heldBytes: StringNumber
+	"""
+	Configured packet retention period, in hours.
+	"""
+	retentionHours: Int!
+	"""
+	Time packet storage first began, in Unix nanoseconds; null when not reported.
+	"""
+	firstStored: StringNumber
+	"""
+	Timestamp of the oldest retained packet, in Unix nanoseconds; null when not reported.
+	"""
+	oldestPacket: StringNumber
+	"""
+	Last deletion before the retention period elapsed, in Unix nanoseconds; null if none was reported.
+	"""
+	lastEarlyDeletion: StringNumber
+	"""
+	Channels selected by the query; an empty list when none match.
+	"""
+	channels: [HealthChannelStorage!]!
+	"""
+	Packet bytes whose channel could not be identified; null when not reported.
+	"""
+	unknownChannelBytes: StringNumber
+}
+
+"""
+One-minute packet volume measurements. Absent measurements remain null.
+"""
+type HealthStorageMetrics {
+	"""
+	Packet volume usage in percent; null if either size is absent or total size is zero.
+	"""
+	usage: Float
+	"""
+	Mount point of the file system.
+	"""
+	path: String!
+	"""
+	File system device number; null when not reported. It may change after a restart.
+	"""
+	device: StringNumber
+	"""
+	Total file system capacity in bytes; null when not reported.
+	"""
+	totalBytes: StringNumber
+	"""
+	Used packet volume space in bytes, including the reserve for root; null when not reported.
+	"""
+	usedBytes: StringNumber
+	"""
+	Bytes occupied by packet files; null when not reported.
+	"""
+	packetBytes: StringNumber
+	"""
+	Bytes occupied by expired packet files; null when not reported.
+	"""
+	expiredFileBytes: StringNumber
+	"""
+	Packet bytes protected by holds; null when not reported.
+	"""
+	heldBytes: StringNumber
+	"""
+	Packet bytes written during the measured duration.
+	"""
+	writtenBytes: StringNumber!
+	"""
+	Configured packet retention period, in hours.
+	"""
+	retentionHours: Int!
+	"""
+	Time packet storage first began, in Unix nanoseconds; null when not reported.
+	"""
+	firstStored: StringNumber
+	"""
+	Timestamp of the oldest retained packet, in Unix nanoseconds; null when not reported.
+	"""
+	oldestPacket: StringNumber
+	"""
+	Last deletion before the retention period elapsed, in Unix nanoseconds; null if none was reported.
+	"""
+	lastEarlyDeletion: StringNumber
+	"""
+	Channels selected by the query; an empty list when none match.
+	"""
+	channels: [HealthChannelStorage!]!
+	"""
+	Packet bytes whose channel could not be identified; null when not reported.
+	"""
+	unknownChannelBytes: StringNumber
+}
+
+"""
+Stored row values, with absent measurements represented as null.
+"""
+union HealthValues = HealthSensorMinute | HealthHostMinute | HealthDataStoreMinute | HealthSensorHour | HealthHostHour | HealthDataStoreHour
+
+"""
 The detail of a `HostLogonBruteForce` detection event: failed logons to
 one account on one endpoint.
 """
@@ -16910,6 +18000,8 @@ type Query {
 	Returns the highest customer number in use and the customers that hold
 	data.
 	
+	Stored health metrics and alerts are not searched.
+	
 	Both fields describe the same moment: a change made while the request
 	runs is in both of them or in neither.
 	"""
@@ -17477,6 +18569,23 @@ type Query {
 	A list of status of nodes.
 	"""
 	nodeStatusList(after: String, before: String, first: Int, last: Int): NodeStatusConnection!
+	"""
+	Stored values with end after `after` and at or before `until`, oldest first.
+	Times are exact Unix nanoseconds. Missing and unauthorized rows are omitted.
+	Retries an ownership change up to three times; returns no rows if ownership
+	remains unsettled, without revealing source existence or omitted data.
+	Refuses a nonpositive interval with `HEALTH_INVALID_PERIOD`, a period above
+	seven days (minute) or 366 days (hour) with `HEALTH_PERIOD_TOO_LONG`, and
+	an unrestricted sensor channel read above one hour with `HEALTH_CHANNELS_REQUIRED`.
+	"""
+	healthValues(hostname: String!, source: HealthSourceKind!, key: String, resolution: HealthResolution!, after: StringNumber!, until: StringNumber!, inputPorts: [String!], channels: [HealthChannelInput!]): [HealthRow!]!
+	"""
+	Hosts with applied profiles in scope and, for System Administrators only,
+	unregistered hosts. Reads only stored values and cached live states.
+	Unknown and unauthorized hostnames are omitted. Live fields are null if
+	the manager cannot supply cached state. Uses the usual list pagination.
+	"""
+	healthHostList(hostnames: [String!], inputPorts: [String!], channels: [HealthChannelInput!], after: String, before: String, first: Int, last: Int): HealthHostConnection!
 	"""
 	The times in which sensors that belong to the customer now belonged to
 	another customer, whose packets this customer can't hold or extract.

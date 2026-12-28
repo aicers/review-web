@@ -37,6 +37,13 @@ mod event;
 pub(crate) mod event_test_support;
 mod filter;
 mod filter_report;
+mod health;
+#[cfg(test)]
+mod health_api_tests;
+mod health_cache;
+#[cfg(test)]
+mod health_load_tests;
+mod health_values;
 mod host_scope;
 pub(crate) mod indicator;
 mod indicator_list;
@@ -254,6 +261,7 @@ fn build_schema(
     .data(traffic_filters_lock)
     .data(dai_writes_lock)
     .data(dai::ProductVersion(product_version))
+    .extension(health::LiveStateExtension)
     .extension(install_state::LatestBuildMemoExtension)
     .extension(dai::UnechoedCriticalityExtension)
     .extension(MaintenanceExtension::new(maintenance_gate));
@@ -300,6 +308,8 @@ struct SubQueryOneB(
     network::NetworkQuery,
     node::NodeQuery,
     node::NodeStatusQuery,
+    health::HealthQuery,
+    health::HealthHostQuery,
     packet_hold::PacketClosedTimeQuery,
     packet_hold::PacketHoldQuery,
     packet_hold::PacketStorageStatusQuery,
@@ -2041,6 +2051,14 @@ impl TestSchema {
             request
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_deletion_hostname_is_available(
+    store: &review_database::Store,
+    hostname: &str,
+) {
+    assert!(customer_deletion_guard::check_hostnames(store, [hostname]).is_ok());
 }
 
 #[cfg(test)]

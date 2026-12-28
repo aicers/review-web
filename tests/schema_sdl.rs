@@ -2647,3 +2647,44 @@ fn dai_checks_append_device_silent_and_expose_its_fields() {
         }
     }
 }
+
+/// Health objects publish their descriptions through GraphQL, not only rustdoc.
+#[test]
+fn health_types_have_schema_descriptions() {
+    let sdl = rendered_sdl();
+    for line in sdl.lines().filter(|line| {
+        ["type Health", "enum Health", "input Health", "union Health"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    }) {
+        let offset = sdl.find(line).unwrap();
+        assert!(
+            sdl[..offset].trim_end().ends_with("\"\"\""),
+            "missing description for {line}"
+        );
+    }
+}
+
+/// Ownership nulls and hourly percentage units are part of the health contract.
+#[test]
+fn health_descriptions_explain_ownership_and_hourly_units() {
+    let sdl = rendered_sdl();
+    for name in [
+        "HealthHostMinute",
+        "HealthHostHour",
+        "HealthDataStoreMinute",
+        "HealthDataStoreHour",
+    ] {
+        let body = definition(&sdl, &format!("type {name} {{"));
+        assert!(body.contains("Customer owning this row, or null when the row belongs to nobody."));
+        assert!(!body.contains("The stored"));
+    }
+    for name in [
+        "HealthHostHour",
+        "HealthFilesystemHour",
+        "HealthStorageHour",
+    ] {
+        let body = definition(&sdl, &format!("type {name} {{"));
+        assert!(body.contains("usage in percent; null when"));
+    }
+}

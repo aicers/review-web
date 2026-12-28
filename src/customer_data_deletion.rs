@@ -498,12 +498,16 @@ impl CustomerDataDeletionTaskManager {
 
 #[derive(Debug)]
 struct ReviewDeletionTargets {
+    /// Node hosts only, persisted by the job's `ModuleRemoval` results.
+    node_hosts: Vec<String>,
     node_ids: Vec<u32>,
     host_fqdns: Vec<String>,
 }
 
 #[derive(Debug)]
 struct CustomerDataDeletionExecutionPlan {
+    /// Node hosts for the initial module-removal results; retries use the saved results.
+    module_hosts: Vec<String>,
     customer_id: u32,
     review_targets: Option<ReviewDeletionTargets>,
     remote_targets: Vec<CustomerDataDeletionTarget>,
@@ -630,6 +634,19 @@ impl GiveUp {
     }
 }
 
+/// Returns the original node hosts, even after node removal or giving up a host.
+/// Review hosts also include health-only hosts and must not authorize unbounded deletion.
+fn deletion_node_hosts(job: &CustomerDataDeletionJob) -> Vec<String> {
+    let mut hosts: Vec<_> = job
+        .service_results
+        .iter()
+        .filter(|result| result.service == CustomerDataDeletionService::ModuleRemoval)
+        .flat_map(|result| result.host_fqdns.iter().cloned())
+        .collect();
+    sort_dedup(&mut hosts);
+    hosts
+}
+
 /// Returns the host FQDNs of `job`'s Review result.
 fn review_hosts(job: &CustomerDataDeletionJob) -> &[String] {
     job.service_results
@@ -739,7 +756,13 @@ async fn request_deletion(
         check_data_stores_in_use(store, customer_id, false)?;
         retry(store, &job, &give_up, caller)?
     } else {
-        let Some(plan) = collect_initial_plan(store, customer_id)? else {
+        let planning_store = Arc::clone(store);
+        let worker =
+            tokio::task::spawn_blocking(move || collect_initial_plan(&planning_store, customer_id));
+        let Some(plan) = worker
+            .await
+            .context("joining customer deletion planning worker")??
+        else {
             return Ok(CustomerDataDeletionRequestStatus::NoTarget);
         };
         check_endpoints_active(store, customer_id, &[])?;

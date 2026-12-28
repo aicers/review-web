@@ -11,6 +11,7 @@ pub mod customer_data_deletion;
 pub mod graphql;
 pub mod ingress;
 pub mod maintenance;
+pub mod metrics;
 
 use std::sync::RwLock;
 use std::{

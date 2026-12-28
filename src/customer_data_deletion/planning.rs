@@ -25,15 +25,19 @@ const COLLECTING_EVENTS: &str = "collecting customer deletion detection events";
 /// Returns an error if the store cannot be read, or if nothing of the
 /// customer was found but a stored detection event may be the customer's, see
 /// [`has_detection_events`].
+#[allow(clippy::too_many_lines)] // Keep the read-only initial ownership plan together.
 pub(super) fn collect_initial_plan(
     store: &RwLock<Store>,
     customer_id: u32,
 ) -> anyhow::Result<Option<CustomerDataDeletionExecutionPlan>> {
+    let health_hosts = health_customer_hosts(store, customer_id)?;
+    let has_health_hosts = !health_hosts.is_empty();
     let store = read_store(store)?;
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::CollectNodes, customer_id)?;
     let mut node_ids = Vec::new();
-    let mut host_fqdns = Vec::new();
+    let mut host_fqdns = health_hosts;
+    let mut module_hosts = Vec::new();
     let mut remote_targets = Vec::new();
 
     let node_map = store.node_map();
@@ -43,6 +47,8 @@ pub(super) fn collect_initial_plan(
             continue;
         };
         if profile.customer_id != customer_id {
+            // Historical ownership is not authority over the current node.
+            host_fqdns.retain(|host| *host != profile.hostname);
             continue;
         }
         let node_id = candidate.id;
@@ -68,6 +74,7 @@ pub(super) fn collect_initial_plan(
             .ok_or_else(|| anyhow!("customer deletion node {node_id} no longer has a profile"))?;
         node_ids.push(node.id);
         host_fqdns.push(profile.hostname.clone());
+        module_hosts.push(profile.hostname.clone());
         for agent in &node.agents {
             let service = match agent.kind {
                 AgentKind::Sensor => Some("piglet"),
@@ -85,6 +92,7 @@ pub(super) fn collect_initial_plan(
     }
     sort_dedup(&mut node_ids);
     sort_dedup(&mut host_fqdns);
+    sort_dedup(&mut module_hosts);
     remote_targets.sort_unstable_by(|a, b| a.target_service_key.cmp(&b.target_service_key));
     remote_targets.dedup_by(|a, b| a.target_service_key == b.target_service_key);
 
@@ -107,12 +115,27 @@ pub(super) fn collect_initial_plan(
     let holds_data = has_sensors || holds_row(&store, customer_id, &node_ids, &policy_ids)?;
     // The events can be very many, so they are read only if nothing else of
     // the customer was found.
-    if !holds_data && !has_detection_events(&store, customer_id)? {
+    if !holds_data
+        && !has_health_hosts
+        && store
+            .alerts_map()
+            .list(
+                &review_database::AlertFilter::new(review_database::AlertScope::of([customer_id])),
+                Direction::Forward,
+                None,
+                1,
+            )
+            .context("checking customer alerts")?
+            .is_empty()
+        && !has_detection_events(&store, customer_id)?
+    {
         return Ok(None);
     }
     Ok(Some(CustomerDataDeletionExecutionPlan {
         customer_id,
+        module_hosts: module_hosts.clone(),
         review_targets: Some(ReviewDeletionTargets {
+            node_hosts: module_hosts,
             node_ids,
             host_fqdns,
         }),
@@ -339,9 +362,9 @@ pub(super) fn initial_job(
             requested_at,
         ));
     }
-    // A plan with no node has no host and nothing to uninstall.
+    // Historical health hosts have no modules belonging to this deletion.
     if !review_targets.node_ids.is_empty() {
-        for host in &review_targets.host_fqdns {
+        for host in &plan.module_hosts {
             service_results.push(service_result(
                 CustomerDataDeletionService::ModuleRemoval,
                 vec![host.clone()],
@@ -431,6 +454,7 @@ pub(super) fn plan_from_results(
     remote_targets.dedup_by(|a, b| a.target_service_key == b.target_service_key);
     Ok(CustomerDataDeletionExecutionPlan {
         customer_id: job.customer_id,
+        module_hosts: Vec::new(),
         review_targets,
         remote_targets,
         periodic_time_series_ids: Vec::new(),
@@ -462,8 +486,141 @@ pub(super) fn restore_review_targets(
     sort_dedup(&mut node_ids);
     let mut host_fqdns = persisted_host_fqdns.to_vec();
     sort_dedup(&mut host_fqdns);
+    // Module-removal results preserve the initial node hosts after nodes disappear.
+    let mut node_hosts = store
+        .customer_data_deletion_map()
+        .get(customer_id)
+        .context("restoring customer deletion node hosts")?
+        .map_or_else(Vec::new, |job| deletion_node_hosts(&job));
+    for id in &node_ids {
+        if let Some((node, _, _)) = store
+            .node_map()
+            .get_by_id(*id)
+            .with_context(|| format!("restoring customer deletion node {id}"))?
+            && let Some(profile) = node.profile
+        {
+            node_hosts.push(profile.hostname);
+        }
+    }
+    sort_dedup(&mut node_hosts);
     Ok(ReviewDeletionTargets {
+        node_hosts,
         node_ids,
         host_fqdns,
     })
+}
+
+/// Collects hosts from retained rows even after their nodes and sensor history are gone.
+/// Releases the outer store guard between bounded reads.
+// Keep the bounded scans of both row resolutions and alerts together.
+#[allow(clippy::too_many_lines)]
+fn health_customer_hosts(
+    store_lock: &RwLock<Store>,
+    customer_id: u32,
+) -> anyhow::Result<Vec<String>> {
+    const BATCH: usize = 128;
+    let sources = {
+        let store = read_store(store_lock)?;
+        let table = store.metrics_map();
+        let mut sources = table
+            .hour_sources(None)
+            .context("collecting hourly health sources")?;
+        sources.extend(
+            table
+                .minute_sources(None)
+                .context("collecting minute health sources")?,
+        );
+        sources.sort_unstable();
+        sources.dedup();
+        sources
+    };
+    let mut hosts = Vec::new();
+    let filter = review_database::AlertFilter::new(review_database::AlertScope::of([customer_id]));
+    let mut after = None;
+    loop {
+        let alerts = read_store(store_lock)?
+            .alerts_map()
+            .list(&filter, Direction::Forward, after, BATCH)
+            .context("collecting alert hosts for deletion")?;
+        let count = alerts.len();
+        after = alerts.last().map(|alert| review_database::AlertPosition {
+            opened: alert.opened,
+            number: alert.number,
+        });
+        hosts.extend(
+            alerts
+                .iter()
+                .filter_map(|alert| alert.condition.host().map(str::to_owned)),
+        );
+        if count < BATCH {
+            break;
+        }
+    }
+    for source in sources {
+        if matches!(source.kind, review_database::MetricSourceKind::Sensor(_)) {
+            continue;
+        }
+        let mut found = false;
+        for hourly in [true, false] {
+            let mut cursor = i64::MIN;
+            loop {
+                let (count, end, matches) = if hourly {
+                    let rows = read_store(store_lock)?
+                        .metrics_map()
+                        .hours(&source, cursor, i64::MAX, Direction::Forward, Some(BATCH))
+                        .context("checking hourly health owners")?;
+                    (
+                        rows.len(),
+                        rows.last().map(|row| row.end),
+                        rows.iter().any(|row| match &row.values {
+                            review_database::MetricHourValues::Host(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricHourValues::DataStore(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricHourValues::Sensor(_) => false,
+                        }),
+                    )
+                } else {
+                    let rows = read_store(store_lock)?
+                        .metrics_map()
+                        .minutes(&source, cursor, i64::MAX, Direction::Forward, Some(BATCH))
+                        .context("checking minute health owners")?;
+                    (
+                        rows.len(),
+                        rows.last().map(|row| row.end),
+                        rows.iter().any(|row| match &row.values {
+                            review_database::MetricMinuteValues::Host(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricMinuteValues::DataStore(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricMinuteValues::Sensor(_) => false,
+                        }),
+                    )
+                };
+                if matches {
+                    found = true;
+                    break;
+                }
+                if count < BATCH {
+                    break;
+                }
+                let Some(end) = end else {
+                    break;
+                };
+                cursor = end;
+            }
+            if found {
+                break;
+            }
+        }
+        if found {
+            hosts.push(source.host);
+        }
+    }
+    sort_dedup(&mut hosts);
+    Ok(hosts)
 }

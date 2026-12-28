@@ -51,7 +51,18 @@ async fn retry_and_recovery_use_persisted_keys_after_node_deletion() {
             review.completed_at = Some(456);
             review.error = Some("previous failure".to_string());
         }
-        put_job(&test_store.store, customer_id, vec![review]);
+        put_job(
+            &test_store.store,
+            customer_id,
+            vec![
+                review,
+                terminal_result(
+                    CustomerDataDeletionService::ModuleRemoval,
+                    hostname,
+                    CustomerDataDeletionStatus::Succeeded,
+                ),
+            ],
+        );
         put_dns_event(
             &test_store,
             customer_id,
@@ -578,6 +589,11 @@ async fn a_restart_resumes_waiting_and_sends_nothing_twice() {
         vec![
             pending_result(CustomerDataDeletionService::Review, &["a.example"]),
             sent.clone(),
+            terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                "a.example",
+                CustomerDataDeletionStatus::Succeeded,
+            ),
         ],
     );
 
@@ -1026,7 +1042,19 @@ async fn shutdown_records_no_result_for_a_data_store_on_a_given_up_host() {
     put_give_up_fixture(&test_store);
     let mut stored = CustomerDataDeletionJob::new(
         7,
-        vec![pending_result(CustomerDataDeletionService::Review, &[A, C])],
+        vec![
+            pending_result(CustomerDataDeletionService::Review, &[A, C]),
+            terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                A,
+                CustomerDataDeletionStatus::Succeeded,
+            ),
+            terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                C,
+                CustomerDataDeletionStatus::Succeeded,
+            ),
+        ],
     );
     stored.abandoned_hosts = vec![A.to_string()];
     read_store(&test_store.store)

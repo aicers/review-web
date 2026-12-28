@@ -47,6 +47,8 @@ impl CustomerDataDeletionQuery {
     /// Returns the highest customer number in use and the customers that hold
     /// data.
     ///
+    /// Stored health metrics and alerts are not searched.
+    ///
     /// Both fields describe the same moment: a change made while the request
     /// runs is in both of them or in neither.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]

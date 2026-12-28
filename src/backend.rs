@@ -762,8 +762,36 @@ pub struct IndicatorVersionSummary {
     pub safety_reason: Option<String>,
 }
 
+/// The cached connection state of one host. No host is queried to produce it.
+#[derive(Clone, Debug, Default)]
+pub struct HostLiveState {
+    /// Whether the Host Agent is connected now.
+    pub host_agent_connected: bool,
+    /// Connected agent keys and whether their configuration is accepted.
+    pub agents: HashMap<String, AgentConnectionState>,
+    /// Last lifecycle read, in nanoseconds since the Unix epoch, or unknown.
+    pub lifecycles_read: Option<i64>,
+}
+
+/// The connection state of an agent connected to the server.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentConnectionState {
+    /// The agent accepted its configuration.
+    Ready,
+    /// The agent is waiting for a configuration it can accept.
+    Waiting,
+}
+
 #[async_trait]
 pub trait AgentManager: Send + Sync {
+    /// Returns cached live states by hostname without asking any host.
+    ///
+    /// # Errors
+    /// Returns an error if cached live states are unavailable or unsupported.
+    async fn host_live_states(&self) -> anyhow::Result<HashMap<String, HostLiveState>> {
+        Err(anyhow!("host live states are not supported"))
+    }
+
     /// Checks a scenario rule without storing anything, returning every
     /// problem, or an empty list when the rule can be used.
     ///
