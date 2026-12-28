@@ -2647,3 +2647,20 @@ fn dai_checks_append_device_silent_and_expose_its_fields() {
         }
     }
 }
+
+/// Health objects publish their descriptions through GraphQL, not only rustdoc.
+#[test]
+fn health_types_have_schema_descriptions() {
+    let sdl = rendered_sdl();
+    for line in sdl.lines().filter(|line| {
+        ["type Health", "enum Health", "input Health", "union Health"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    }) {
+        let offset = sdl.find(line).unwrap();
+        assert!(
+            sdl[..offset].trim_end().ends_with("\"\"\""),
+            "missing description for {line}"
+        );
+    }
+}

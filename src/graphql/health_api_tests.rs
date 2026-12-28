@@ -1155,10 +1155,11 @@ async fn host_pagination_and_filters_hide_unknown_hosts() {
                 .unwrap();
         }
     }
-    let response = schema.execute_as_system_admin(r"{healthHostList(first:1){pageInfo{hasPreviousPage hasNextPage endCursor} edges{node{hostname name manager agents{key} externalServices{key}}}}}").await;
+    let response = schema.execute_as_system_admin(r"{healthHostList(first:1){pageInfo{hasPreviousPage hasNextPage endCursor} nodes{hostname} edges{node{hostname name manager agents{key} externalServices{key}}}}}").await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let data = response.data.into_json().unwrap();
     let list = &data["healthHostList"];
+    assert_eq!(list["nodes"], json!([{"hostname":"a"}]));
     assert_eq!(
         list["edges"],
         json!([{"node":{"hostname":"a","name":null,"manager":false,"agents":[],"externalServices":[]}}])

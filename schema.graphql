@@ -11251,6 +11251,9 @@ type HealthAgent {
 	latest: HealthRow
 }
 
+"""
+Stored `ChannelHour` values. Absent measurements remain null.
+"""
 type HealthChannelHour {
 	"""
 	Received bits per second, or null for a zero measured duration.
@@ -11320,6 +11323,9 @@ input HealthChannelInput {
 	channelVlan: Int
 }
 
+"""
+Stored `ChannelMetrics` values. Absent measurements remain null.
+"""
 type HealthChannelMetrics {
 	"""
 	Received bits per second, or null for a zero measured duration.
@@ -11376,6 +11382,9 @@ type HealthChannelMetrics {
 	storing: Boolean!
 }
 
+"""
+Stored `ChannelStorage` values. Absent measurements remain null.
+"""
 type HealthChannelStorage {
 	"""
 	The stored channel.
@@ -11405,6 +11414,9 @@ enum HealthConnection {
 	NOT_CONNECTED
 }
 
+"""
+Stored `DataStoreHour` values. Absent measurements remain null.
+"""
 type HealthDataStoreHour {
 	"""
 	The stored customer id. Null when not reported.
@@ -11420,6 +11432,9 @@ type HealthDataStoreHour {
 	unansweredMinutes: Int!
 }
 
+"""
+Stored `DataStoreMinute` values. Absent measurements remain null.
+"""
 type HealthDataStoreMinute {
 	"""
 	The stored customer id. Null when not reported.
@@ -11431,6 +11446,9 @@ type HealthDataStoreMinute {
 	answered: Boolean!
 }
 
+"""
+Stored `FilesystemHour` values. Absent measurements remain null.
+"""
 type HealthFilesystemHour {
 	"""
 	The stored path.
@@ -11450,6 +11468,9 @@ type HealthFilesystemHour {
 	usedBytes: StringNumber
 }
 
+"""
+Stored `FilesystemUsage` values. Absent measurements remain null.
+"""
 type HealthFilesystemUsage {
 	"""
 	Whether this host's sensors keep packets here, matching mount points first.
@@ -11529,17 +11550,20 @@ type HealthHost {
 	externalServices: [HealthService!]!
 }
 
+"""
+A page of visible hosts; unknown and unauthorized hosts are omitted.
+"""
 type HealthHostConnection {
 	"""
-	Information to aid in pagination.
+	Cursor boundaries and whether more hosts exist before or after this page.
 	"""
 	pageInfo: PageInfo!
 	"""
-	A list of edges.
+	Visible hosts and their cursors, in hostname order; empty when none match.
 	"""
 	edges: [HealthHostEdge!]!
 	"""
-	A list of nodes.
+	Visible hosts in hostname order; empty when none match.
 	"""
 	nodes: [HealthHost!]!
 }
@@ -11558,6 +11582,9 @@ type HealthHostEdge {
 	cursor: String!
 }
 
+"""
+Stored `HostHour` values. Absent measurements remain null.
+"""
 type HealthHostHour {
 	"""
 	The stored customer id. Null when not reported.
@@ -11597,6 +11624,9 @@ type HealthHostHour {
 	clockOffsetMicros: StringNumber
 }
 
+"""
+Stored `HostMinute` values. Absent measurements remain null.
+"""
 type HealthHostMinute {
 	"""
 	Memory usage in percent; null if either size is absent or total memory is zero.
@@ -11632,6 +11662,9 @@ type HealthHostMinute {
 	clockOffsetMicros: StringNumber
 }
 
+"""
+Stored `HourPercent` values. Absent measurements remain null.
+"""
 type HealthHourPercent {
 	"""
 	The stored mean. Percent.
@@ -11661,6 +11694,9 @@ enum HealthLinkState {
 	UNKNOWN
 }
 
+"""
+Stored `PacketChannel` values. Absent measurements remain null.
+"""
 type HealthPacketChannel {
 	"""
 	The stored input port.
@@ -11672,6 +11708,9 @@ type HealthPacketChannel {
 	channelVlan: Int
 }
 
+"""
+Stored `PortHour` values. Absent measurements remain null.
+"""
 type HealthPortHour {
 	"""
 	Storage loss summed over all channels of this port, in packets.
@@ -11763,6 +11802,9 @@ type HealthPortHour {
 	filesNotStored: StringNumber!
 }
 
+"""
+Stored `PortMetrics` values. Absent measurements remain null.
+"""
 type HealthPortMetrics {
 	"""
 	Storage loss summed over all channels of this port, in packets.
@@ -11854,6 +11896,9 @@ type HealthPortMetrics {
 	filesNotStored: StringNumber!
 }
 
+"""
+Stored `RecordHour` values. Absent measurements remain null.
+"""
 type HealthRecordHour {
 	"""
 	The stored created. Records.
@@ -11881,6 +11926,9 @@ type HealthRecordHour {
 	disconnectedMinutes: Int!
 }
 
+"""
+Stored `RecordMetrics` values. Absent measurements remain null.
+"""
 type HealthRecordMetrics {
 	"""
 	The stored created. Records.
@@ -11952,6 +12000,9 @@ type HealthRow {
 	storableTime: Float
 }
 
+"""
+Stored `SensorHour` values. Absent measurements remain null.
+"""
 type HealthSensorHour {
 	"""
 	The hour's packet write rate in bytes per second, using only minutes with storage; null without them or their duration.
@@ -11987,6 +12038,9 @@ type HealthSensorHour {
 	storage: HealthStorageHour
 }
 
+"""
+Stored `SensorMetrics` values. Absent measurements remain null.
+"""
 type HealthSensorMetrics {
 	"""
 	Actual retention in nanoseconds, or null without an oldest packet.
@@ -12038,6 +12092,9 @@ type HealthSensorMetrics {
 	storage: HealthStorageMetrics
 }
 
+"""
+Stored `SensorMinute` values. Absent measurements remain null.
+"""
 type HealthSensorMinute {
 	"""
 	The stored received. Nanoseconds since the Unix epoch.
@@ -12107,6 +12164,9 @@ enum HealthSourceKind {
 	DATA_STORE
 }
 
+"""
+Stored `StorageHour` values. Absent measurements remain null.
+"""
 type HealthStorageHour {
 	"""
 	The stored minutes. Number of minutes.
@@ -12182,6 +12242,9 @@ type HealthStorageHour {
 	unknownChannelBytes: StringNumber
 }
 
+"""
+Stored `StorageMetrics` values. Absent measurements remain null.
+"""
 type HealthStorageMetrics {
 	"""
 	Packet volume usage in percent; null if either size is absent or total size is zero.

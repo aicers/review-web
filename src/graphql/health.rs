@@ -421,12 +421,7 @@ impl HealthHostQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<
-        async_graphql::connection::Connection<
-            async_graphql::connection::OpaqueCursor<Vec<u8>>,
-            HealthHost,
-        >,
-    > {
+    ) -> Result<HealthHostConnection> {
         super::query_with_constraints(
             after,
             before,
@@ -651,6 +646,45 @@ impl HealthHostQuery {
             },
         )
         .await
+        .map(HealthHostConnection)
+    }
+}
+
+type HostConnection = async_graphql::connection::Connection<
+    async_graphql::connection::OpaqueCursor<Vec<u8>>,
+    HealthHost,
+>;
+
+pub(super) struct HealthHostConnection(HostConnection);
+
+/// A page of visible hosts; unknown and unauthorized hosts are omitted.
+#[Object]
+impl HealthHostConnection {
+    /// Cursor boundaries and whether more hosts exist before or after this page.
+    async fn page_info(&self) -> async_graphql::connection::PageInfo {
+        use async_graphql::connection::CursorType;
+        async_graphql::connection::PageInfo {
+            has_previous_page: self.0.has_previous_page,
+            has_next_page: self.0.has_next_page,
+            start_cursor: self.0.edges.first().map(|edge| edge.cursor.encode_cursor()),
+            end_cursor: self.0.edges.last().map(|edge| edge.cursor.encode_cursor()),
+        }
+    }
+
+    /// Visible hosts and their cursors, in hostname order; empty when none match.
+    async fn edges(
+        &self,
+    ) -> &[async_graphql::connection::Edge<
+        async_graphql::connection::OpaqueCursor<Vec<u8>>,
+        HealthHost,
+        async_graphql::connection::EmptyFields,
+    >] {
+        &self.0.edges
+    }
+
+    /// Visible hosts in hostname order; empty when none match.
+    async fn nodes(&self) -> Vec<&HealthHost> {
+        self.0.edges.iter().map(|edge| &edge.node).collect()
     }
 }
 

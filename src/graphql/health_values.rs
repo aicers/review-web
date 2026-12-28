@@ -28,6 +28,7 @@ pub(super) struct HealthChannelHour(
     review_protocol::types::SensorRole,
     std::time::Duration,
 );
+/// Stored `ChannelHour` values. Absent measurements remain null.
 #[Object]
 impl HealthChannelHour {
     /// Received bits per second, or null for a zero measured duration.
@@ -107,6 +108,7 @@ pub(super) struct HealthChannelMetrics(
     std::time::Duration,
     Option<LatestSensor>,
 );
+/// Stored `ChannelMetrics` values. Absent measurements remain null.
 #[Object]
 impl HealthChannelMetrics {
     /// Received bits per second, or null for a zero measured duration.
@@ -201,6 +203,7 @@ impl HealthChannelMetrics {
 }
 /// Stored `ChannelStorage` values. Absent measurements remain null.
 pub(super) struct HealthChannelStorage(pub(super) review_protocol::types::ChannelStorage);
+/// Stored `ChannelStorage` values. Absent measurements remain null.
 #[Object]
 impl HealthChannelStorage {
     /// The stored channel.
@@ -214,6 +217,7 @@ impl HealthChannelStorage {
 }
 /// Stored `DataStoreHour` values. Absent measurements remain null.
 pub(super) struct HealthDataStoreHour(pub(super) review_database::DataStoreHour);
+/// Stored `DataStoreHour` values. Absent measurements remain null.
 #[Object]
 impl HealthDataStoreHour {
     /// The stored customer id. Null when not reported.
@@ -231,6 +235,7 @@ impl HealthDataStoreHour {
 }
 /// Stored `DataStoreMinute` values. Absent measurements remain null.
 pub(super) struct HealthDataStoreMinute(pub(super) review_database::DataStoreMinute);
+/// Stored `DataStoreMinute` values. Absent measurements remain null.
 #[Object]
 impl HealthDataStoreMinute {
     /// The stored customer id. Null when not reported.
@@ -244,6 +249,7 @@ impl HealthDataStoreMinute {
 }
 /// Stored `FilesystemHour` values. Absent measurements remain null.
 pub(super) struct HealthFilesystemHour(pub(super) review_database::FilesystemHour);
+/// Stored `FilesystemHour` values. Absent measurements remain null.
 #[Object]
 impl HealthFilesystemHour {
     /// The stored path.
@@ -271,6 +277,7 @@ pub(super) struct HealthFilesystemUsage(
     pub(super) review_protocol::types::node::FilesystemUsage,
     Option<bool>,
 );
+/// Stored `FilesystemUsage` values. Absent measurements remain null.
 #[Object]
 impl HealthFilesystemUsage {
     /// Whether this host's sensors keep packets here, matching mount points first.
@@ -311,6 +318,7 @@ impl HealthFilesystemUsage {
 }
 /// Stored `HostHour` values. Absent measurements remain null.
 pub(super) struct HealthHostHour(pub(super) review_database::HostHour);
+/// Stored `HostHour` values. Absent measurements remain null.
 #[Object]
 impl HealthHostHour {
     /// The stored customer id. Null when not reported.
@@ -375,6 +383,7 @@ pub(super) struct HealthHostMinute(
     pub(super) review_database::HostMinute,
     pub(super) Option<Vec<(String, Option<u64>)>>,
 );
+/// Stored `HostMinute` values. Absent measurements remain null.
 #[Object]
 impl HealthHostMinute {
     /// Memory usage in percent; null if either size is absent or total memory is zero.
@@ -444,6 +453,7 @@ impl HealthHostMinute {
 }
 /// Stored `HourPercent` values. Absent measurements remain null.
 pub(super) struct HealthHourPercent(pub(super) review_database::HourPercent);
+/// Stored `HourPercent` values. Absent measurements remain null.
 #[Object]
 impl HealthHourPercent {
     /// The stored mean. Percent.
@@ -457,6 +467,7 @@ impl HealthHourPercent {
 }
 /// Stored `PacketChannel` values. Absent measurements remain null.
 pub(super) struct HealthPacketChannel(pub(super) review_protocol::types::PacketChannel);
+/// Stored `PacketChannel` values. Absent measurements remain null.
 #[Object]
 impl HealthPacketChannel {
     /// The stored input port.
@@ -475,6 +486,7 @@ pub(super) struct HealthPortHour(
     std::time::Duration,
     crate::metrics::PacketLoss,
 );
+/// Stored `PortHour` values. Absent measurements remain null.
 #[Object]
 impl HealthPortHour {
     /// Storage loss summed over all channels of this port, in packets.
@@ -594,6 +606,7 @@ pub(super) struct HealthPortMetrics(
     std::time::Duration,
     crate::metrics::PacketLoss,
 );
+/// Stored `PortMetrics` values. Absent measurements remain null.
 #[Object]
 impl HealthPortMetrics {
     /// Storage loss summed over all channels of this port, in packets.
@@ -705,6 +718,7 @@ impl HealthPortMetrics {
 }
 /// Stored `RecordHour` values. Absent measurements remain null.
 pub(super) struct HealthRecordHour(pub(super) review_database::RecordHour);
+/// Stored `RecordHour` values. Absent measurements remain null.
 #[Object]
 impl HealthRecordHour {
     /// The stored created. Records.
@@ -737,6 +751,7 @@ impl HealthRecordHour {
 }
 /// Stored `RecordMetrics` values. Absent measurements remain null.
 pub(super) struct HealthRecordMetrics(pub(super) review_protocol::types::RecordMetrics);
+/// Stored `RecordMetrics` values. Absent measurements remain null.
 #[Object]
 impl HealthRecordMetrics {
     /// The stored created. Records.
@@ -769,6 +784,7 @@ pub(super) struct HealthSensorHour(
     pub(super) review_database::SensorHour,
     pub(super) HealthSelection,
 );
+/// Stored `SensorHour` values. Absent measurements remain null.
 #[Object]
 impl HealthSensorHour {
     /// The hour's packet write rate in bytes per second, using only minutes with storage; null without them or their duration.
@@ -851,6 +867,7 @@ pub(super) struct HealthSensorMetrics(
     pub(super) review_protocol::types::SensorMetrics,
     pub(super) HealthSelection,
 );
+/// Stored `SensorMetrics` values. Absent measurements remain null.
 #[Object]
 impl HealthSensorMetrics {
     /// Actual retention in nanoseconds, or null without an oldest packet.
@@ -960,6 +977,7 @@ pub(super) struct HealthSensorMinute(
     pub(super) review_database::SensorMinute,
     pub(super) HealthSelection,
 );
+/// Stored `SensorMinute` values. Absent measurements remain null.
 #[Object]
 impl HealthSensorMinute {
     /// The stored received. Nanoseconds since the Unix epoch.
@@ -976,6 +994,7 @@ pub(super) struct HealthStorageHour(
     pub(super) review_database::StorageHour,
     pub(super) HealthSelection,
 );
+/// Stored `StorageHour` values. Absent measurements remain null.
 #[Object]
 impl HealthStorageHour {
     /// The stored minutes. Number of minutes.
@@ -1085,6 +1104,7 @@ pub(super) struct HealthStorageMetrics(
     pub(super) review_protocol::types::StorageMetrics,
     pub(super) HealthSelection,
 );
+/// Stored `StorageMetrics` values. Absent measurements remain null.
 #[Object]
 impl HealthStorageMetrics {
     /// Packet volume usage in percent; null if either size is absent or total size is zero.
