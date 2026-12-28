@@ -222,3 +222,103 @@ async fn hourly_host_only_customer_is_accepted_after_minute_retention() {
     assert_eq!(hosts.len(), 1);
     assert_eq!(hosts[0].host, "hour-only-2");
 }
+
+#[tokio::test]
+async fn paged_health_cleanup_preserves_a_host_claimed_by_another_customer() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let test = TestStore::new();
+    put_active_node(&test, 2, "reclaimed");
+    {
+        let store = read_store(&test.store).unwrap();
+        store
+            .monitored_hosts_map()
+            .record_component("reclaimed", "sensor", 1)
+            .unwrap();
+        for index in 0..128 {
+            put_health_alert(&store, 1, &format!("old-host-{index}"));
+        }
+        put_health_alert(&store, 1, "reclaimed");
+        let table = store.metrics_map();
+        let unowned: review_database::SensorMinute = serde_json::from_value(serde_json::json!({
+            "received":0,"metrics":{"process_start":0,"start":0,"end":1,"length":{"secs":60,"nanos":0},"age":{"secs":0,"nanos":0},"role":"Collector","ports":[],"channels":[],"records":{"created":0,"unsent":0,"not_created":0,"pending_memory_percent":null,"giganto_name":null,"disconnected":false},"storage":null}
+        })).unwrap();
+        table
+            .store_sensor_minute("unowned", "sensor", 1, &unowned)
+            .unwrap();
+
+        let rows: Vec<_> = (1..=129)
+            .map(|end| review_database::PolledMinute::DataStore {
+                host: "reclaimed".to_owned(),
+                key: "store".to_owned(),
+                end,
+                values: review_database::DataStoreMinute {
+                    customer_id: Some(if end == 129 { 1 } else { 2 }),
+                    answered: true,
+                },
+            })
+            .collect();
+        table.store_polled_minutes(&rows).unwrap();
+        table
+            .store_polled_minutes(&[review_database::PolledMinute::DataStore {
+                host: "hourly-store".to_owned(),
+                key: "store".to_owned(),
+                end: HOUR,
+                values: review_database::DataStoreMinute {
+                    customer_id: Some(1),
+                    answered: true,
+                },
+            }])
+            .unwrap();
+        let marked = review_database::MarkedMetricHour {
+            source: review_database::MetricSource {
+                host: "hourly-store".to_owned(),
+                kind: review_database::MetricSourceKind::DataStore("store".to_owned()),
+            },
+            end: HOUR,
+        };
+        let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+        table
+            .settle_hour(
+                &reading,
+                Some(&review_database::MetricHourValues::DataStore(
+                    review_database::DataStoreHour {
+                        customer_id: Some(1),
+                        minutes: 1,
+                        unanswered_minutes: 0,
+                    },
+                )),
+            )
+            .unwrap();
+    }
+    assert_eq!(delete_customer_data(&test, 1).await, "ACCEPTED");
+    let store = read_store(&test.store).unwrap();
+    assert!(!store.metrics_map().holds_customer(1).unwrap());
+    assert!(store.metrics_map().holds_customer(2).unwrap());
+    assert!(
+        store
+            .metrics_map()
+            .last_stored_minute(&review_database::MetricSource {
+                host: "unowned".to_owned(),
+                kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+            })
+            .unwrap()
+            .is_some()
+    );
+
+    assert_eq!(
+        store
+            .alerts_map()
+            .open_alerts(&review_database::AlertScope::of([1]))
+            .unwrap(),
+        []
+    );
+    assert_eq!(
+        store
+            .monitored_hosts_map()
+            .components(Some("reclaimed"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(store.node_map().iter(Direction::Forward, None).count(), 1);
+}

@@ -342,3 +342,40 @@ mod seven_day_tests {
         assert_eq!(seven_day_write_rate_parts(latest + DAY, rows), None);
     }
 }
+
+#[cfg(test)]
+mod stored_average_tests {
+    use super::*;
+
+    #[test]
+    fn public_average_ignores_non_sensor_and_non_storage_rows() {
+        use review_database::{MetricHour, MetricHourValues};
+        const DAY: i64 = 86_400_000_000_000;
+        let sensor: review_database::SensorHour = serde_json::from_value(serde_json::json!({
+            "minutes":1440,"length":{"secs":86400,"nanos":0},"role":"Storage",
+            "ports":[],"channels":[],
+            "records":{"created":0,"unsent":0,"not_created":0,"pending_memory_percent":null,"giganto_name":null,"disconnected_minutes":0},
+            "storage":{"minutes":1200,"length":{"secs":72000,"nanos":0},"written_bytes":144_000,"usage":null,"actual_retention":null,"path":"/packets","device":null,"total_bytes":null,"used_bytes":null,"packet_bytes":null,"expired_file_bytes":null,"held_bytes":null,"retention_hours":168,"first_stored":null,"oldest_packet":null,"last_early_deletion":null,"channels":[],"unknown_channel_bytes":null}
+        })).unwrap();
+        let mut rows: Vec<_> = (1..=7)
+            .map(|day| MetricHour {
+                end: day * DAY,
+                values: MetricHourValues::Sensor(Box::new(sensor.clone())),
+            })
+            .collect();
+        assert_eq!(seven_day_write_rate(7 * DAY, &rows), Some(2.0));
+        let mut no_storage = sensor;
+        no_storage.storage = None;
+        rows.push(MetricHour {
+            end: 7 * DAY,
+            values: MetricHourValues::Sensor(Box::new(no_storage)),
+        });
+        rows.push(MetricHour {
+            end: 7 * DAY,
+            values: MetricHourValues::Host(review_database::HostHour::default()),
+        });
+        assert_eq!(seven_day_write_rate(7 * DAY, &rows), Some(2.0));
+        rows.remove(0);
+        assert_eq!(seven_day_write_rate(7 * DAY, &rows), None);
+    }
+}

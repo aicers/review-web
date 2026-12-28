@@ -625,16 +625,19 @@ async fn latest_late_volume_uses_nonlate_recent_rate_and_storage_only_weekly_rat
             .store_sensor_minute("rates", "sensor", latest, &minute)
             .unwrap();
     }
-    let response = schema.execute_as_system_admin(r"{healthHostList{edges{node{agents{latest{end writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{late channels{writeRate}}}}}}}}}}").await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let data = response.data.into_json().unwrap();
-    let row = &data["healthHostList"]["edges"][0]["node"]["agents"][0]["latest"];
-    assert_eq!(row["end"], latest.to_string());
-    assert_eq!(row["writeRate"], 1.0);
-    assert_eq!(row["remainingTime"], 10.0);
-    assert_eq!(row["storableTime"], 32.5);
-    assert_eq!(row["values"]["metrics"]["late"], true);
-    assert_eq!(row["values"]["metrics"]["channels"][0]["writeRate"], 2.0);
+    // Polling again must reuse the recent and weekly results consistently.
+    for _ in 0..2 {
+        let response = schema.execute_as_system_admin(r"{healthHostList{edges{node{agents{latest{end writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{late channels{writeRate}}}}}}}}}}").await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let row = &data["healthHostList"]["edges"][0]["node"]["agents"][0]["latest"];
+        assert_eq!(row["end"], latest.to_string());
+        assert_eq!(row["writeRate"], 1.0);
+        assert_eq!(row["remainingTime"], 10.0);
+        assert_eq!(row["storableTime"], 32.5);
+        assert_eq!(row["values"]["metrics"]["late"], true);
+        assert_eq!(row["values"]["metrics"]["channels"][0]["writeRate"], 2.0);
+    }
 }
 
 #[tokio::test]
@@ -914,5 +917,428 @@ async fn sensor_history_boundaries_remain_scoped_after_moves_and_removal() {
     assert_eq!(
         response.data.into_json().unwrap(),
         json!({"healthValues":expected})
+    );
+}
+
+// Select the full wire representation: adding a field here must preserve exact
+// counters and distinguish unknown measurements from measured zero values.
+const PORT_FIELDS: &str = "inputPort rxPackets rxBytes ierrors imissed rxNombuf ringDropped duplicates excessVlanTags unparsed malformed filesNotStored receivedBitsPerSecond receivedPacketsPerSecond receiveErrorRate captureLoss captureLossRate storageLoss storageLossRate";
+const CHANNEL_FIELDS: &str = "channel{inputPort channelVlan} rxPackets rxBytes ringDropped storedPackets storedBytes notStoredPackets storing receivedBitsPerSecond receivedPacketsPerSecond writeRate storageLoss storageLossRate";
+const STORAGE_FIELDS: &str = "path device totalBytes usedBytes packetBytes expiredFileBytes heldBytes writtenBytes retentionHours firstStored oldestPacket lastEarlyDeletion channels{channel{inputPort channelVlan} bytes} unknownChannelBytes";
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn complete_sensor_rows_preserve_counters_and_resolution_specific_values() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let schema = TestSchema::new().await;
+    let mut minute = sensor_minute("Storage", true);
+    minute.metrics.length = std::time::Duration::from_secs(60);
+    minute.metrics.ports[0].link_down = Some(std::time::Duration::new(2, 1));
+    minute.metrics.ports[0].link_changes = Some(3);
+    minute.metrics.records.pending_memory_percent = Some(25.0);
+    minute.metrics.records.giganto_name = Some("archive".to_owned());
+    let storage = minute.metrics.storage.as_mut().unwrap();
+    storage.last_early_deletion = Some(9);
+    storage.unknown_channel_bytes = Some(0);
+    let mut hour = serde_json::to_value(&minute.metrics).unwrap();
+    hour["minutes"] = json!(1);
+    hour["records"]["pending_memory_percent"] = json!({"mean":12.0,"max":25.0});
+    hour["records"]["disconnected_minutes"] = json!(1);
+    hour["storage"]["minutes"] = json!(1);
+    hour["storage"]["length"] = json!({"secs":30,"nanos":0});
+    hour["storage"]["usage"] = json!({"mean":50.0,"max":99.0});
+    hour["storage"]["actual_retention"] = json!(42);
+    let hour: review_database::SensorHour = serde_json::from_value(hour).unwrap();
+    {
+        let store = schema.store();
+        let table = store.metrics_map();
+        table
+            .store_sensor_minute("complete", "sensor", HOUR, &minute)
+            .unwrap();
+        let marked = table.marked_hours(HOUR, None, 1).unwrap();
+        let reading = table
+            .read_marked_hour(marked.first().unwrap())
+            .unwrap()
+            .unwrap();
+        table
+            .settle_hour(
+                &reading,
+                Some(&review_database::MetricHourValues::Sensor(Box::new(hour))),
+            )
+            .unwrap();
+    }
+    for resolution in ["MINUTE", "HOUR"] {
+        let (variant, fields) = if resolution == "MINUTE" {
+            (
+                "HealthSensorMinute",
+                format!(
+                    "received metrics{{processStart start end length age late actualRetention role ports{{{PORT_FIELDS} link linkDown linkChanges}} channels{{{CHANNEL_FIELDS}}} records{{created unsent notCreated pendingMemoryPercent gigantoName disconnected}} storage{{{STORAGE_FIELDS} usage}}}}"
+                ),
+            )
+        } else {
+            (
+                "HealthSensorHour",
+                format!(
+                    "minutes length role writeRate ports{{{PORT_FIELDS} linkDown linkChanges}} channels{{{CHANNEL_FIELDS}}} records{{created unsent notCreated pendingMemoryPercent{{mean max}} gigantoName disconnectedMinutes}} storage{{{STORAGE_FIELDS} minutes length usage{{mean max}} actualRetention}}"
+                ),
+            )
+        };
+        let query = format!(
+            r#"{{healthValues(hostname:"complete",source:SENSOR,key:"sensor",resolution:{resolution},after:"0",until:"{HOUR}"){{writeRate values{{... on {variant}{{{fields}}}}}}}}}"#
+        );
+        let response = schema.execute_as_system_admin(&query).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        assert_eq!(
+            data["healthValues"][0]["writeRate"],
+            if resolution == "MINUTE" { 1.0 } else { 2.0 }
+        );
+        let row = &data["healthValues"][0]["values"];
+        let values = if resolution == "MINUTE" {
+            assert_eq!(row["received"], "123456789");
+            let metrics = &row["metrics"];
+            for (field, expected) in [
+                ("processStart", "1"),
+                ("start", "0"),
+                ("end", "60"),
+                ("age", "120000000000"),
+                ("actualRetention", "50"),
+            ] {
+                assert_eq!(metrics[field], expected, "{field}");
+            }
+            assert_eq!(metrics["late"], false);
+            assert_eq!(metrics["ports"][0]["link"], "UP");
+            assert_eq!(metrics["ports"][0]["linkDown"], "2000000001");
+            assert_eq!(metrics["ports"][0]["linkChanges"], 3);
+            assert_eq!(
+                metrics["records"],
+                json!({"created":"1","unsent":"0","notCreated":"0","pendingMemoryPercent":25.0,"gigantoName":"archive","disconnected":false})
+            );
+            assert_eq!(metrics["storage"]["usage"], 99.0);
+            metrics
+        } else {
+            assert_eq!(row["minutes"], 1);
+            assert_eq!(row["writeRate"], 2.0);
+            assert_eq!(
+                row["records"],
+                json!({"created":"1","unsent":"0","notCreated":"0","pendingMemoryPercent":{"mean":12.0,"max":25.0},"gigantoName":"archive","disconnectedMinutes":1})
+            );
+            assert_eq!(row["storage"]["minutes"], 1);
+            assert_eq!(row["storage"]["length"], "30000000000");
+            assert_eq!(row["storage"]["usage"], json!({"mean":50.0,"max":99.0}));
+            assert_eq!(row["storage"]["actualRetention"], "42");
+            row
+        };
+        assert_eq!(values["length"], "60000000000");
+        assert_eq!(values["role"], "STORAGE");
+        let port = &values["ports"][0];
+        for (field, expected) in [
+            ("inputPort", "p"),
+            ("rxPackets", "100"),
+            ("rxBytes", "9007199254740993"),
+            ("ierrors", "1"),
+            ("imissed", "3"),
+            ("rxNombuf", "2"),
+            ("ringDropped", "7"),
+            ("duplicates", "0"),
+            ("excessVlanTags", "0"),
+            ("unparsed", "0"),
+            ("malformed", "0"),
+            ("filesNotStored", "0"),
+            ("captureLoss", "5"),
+            ("storageLoss", "7"),
+        ] {
+            assert_eq!(port[field], expected, "{field}");
+        }
+        assert_eq!(port["receivedPacketsPerSecond"], 100.0 / 60.0);
+        assert_eq!(
+            port["receivedBitsPerSecond"],
+            9_007_199_254_740_992_f64 * 8.0 / 60.0
+        );
+        assert_eq!(port["receiveErrorRate"], 1.0 / 104.0 * 100.0);
+        assert_eq!(port["captureLossRate"], 5.0 / 105.0 * 100.0);
+        assert_eq!(port["storageLossRate"], 7.0 / 97.0 * 100.0);
+        let channel = &values["channels"][0];
+        assert_eq!(
+            channel,
+            &json!({"channel":{"inputPort":"p","channelVlan":4095},"rxPackets":"90","rxBytes":"9007199254740993","ringDropped":"4","storedPackets":"90","storedBytes":"90","notStoredPackets":"3","storing":true,"receivedBitsPerSecond":9_007_199_254_740_992_f64 * 8.0 / 60.0,"receivedPacketsPerSecond":1.5,"writeRate":1.5,"storageLoss":"7","storageLossRate":7.0 / 97.0 * 100.0})
+        );
+        assert_eq!(values["channels"][1]["channel"]["channelVlan"], json!(null));
+        assert_eq!(values["channels"][1]["storageLossRate"], json!(null));
+        let mut storage = values["storage"].clone();
+        for field in ["minutes", "length", "usage", "actualRetention"] {
+            storage.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(
+            storage,
+            json!({"path":"/packets","device":"1","totalBytes":"100","usedBytes":"99","packetBytes":"80","expiredFileBytes":"5","heldBytes":"10","writtenBytes":"60","retentionHours":168,"firstStored":"1","oldestPacket":"10","lastEarlyDeletion":"9","channels":[{"channel":{"inputPort":"p","channelVlan":4095},"bytes":"9007199254740993"}],"unknownChannelBytes":"0"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn complete_host_rows_keep_hourly_statistics_and_null_measurements() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let schema = TestSchema::new().await;
+    let minute = HostMinute {
+        customer_id: Some(7),
+        cpu_usage: Some(25.0),
+        total_memory: Some(100),
+        used_memory: Some(40),
+        filesystems: Some(vec![review_protocol::types::node::FilesystemUsage {
+            path: "/data".to_owned(),
+            device: Some(9_007_199_254_740_993),
+            total_bytes: Some(200),
+            used_bytes: Some(100),
+        }]),
+        clock_synchronized: Some(false),
+        clock_offset_micros: Some(-9_007_199_254_740_993),
+    };
+    let hour: review_database::HostHour = serde_json::from_value(json!({"customer_id":7,"minutes":3,"cpu_usage":{"mean":10.0,"max":25.0},"memory_usage":{"mean":20.0,"max":40.0},"total_memory":100,"used_memory":40,"filesystems":[{"path":"/data","total_bytes":200,"used_bytes":100,"usage":{"mean":30.0,"max":50.0}}],"clock_synchronized":false,"clock_offset_micros":-9_007_199_254_740_993_i64})).unwrap();
+    {
+        let store = schema.store();
+        let table = store.metrics_map();
+        table
+            .store_polled_minutes(&[PolledMinute::Host {
+                host: "full-host".to_owned(),
+                end: HOUR,
+                values: minute,
+            }])
+            .unwrap();
+        let marked = table.marked_hours(HOUR, None, 1).unwrap();
+        let reading = table
+            .read_marked_hour(marked.first().unwrap())
+            .unwrap()
+            .unwrap();
+        table
+            .settle_hour(
+                &reading,
+                Some(&review_database::MetricHourValues::Host(hour)),
+            )
+            .unwrap();
+    }
+    for (resolution, variant, fields, expected) in [
+        (
+            "MINUTE",
+            "HealthHostMinute",
+            "customerId cpuUsage totalMemory usedMemory memoryUsage clockSynchronized clockOffsetMicros filesystems{path device totalBytes usedBytes usage keepsPackets}",
+            json!({"customerId":7,"cpuUsage":25.0,"totalMemory":"100","usedMemory":"40","memoryUsage":40.0,"clockSynchronized":false,"clockOffsetMicros":"-9007199254740993","filesystems":[{"path":"/data","device":"9007199254740993","totalBytes":"200","usedBytes":"100","usage":50.0,"keepsPackets":null}]}),
+        ),
+        (
+            "HOUR",
+            "HealthHostHour",
+            "customerId minutes cpuUsage{mean max} totalMemory usedMemory memoryUsage{mean max} clockSynchronized clockOffsetMicros filesystems{path totalBytes usedBytes usage{mean max}}",
+            json!({"customerId":7,"minutes":3,"cpuUsage":{"mean":10.0,"max":25.0},"totalMemory":"100","usedMemory":"40","memoryUsage":{"mean":20.0,"max":40.0},"clockSynchronized":false,"clockOffsetMicros":"-9007199254740993","filesystems":[{"path":"/data","totalBytes":"200","usedBytes":"100","usage":{"mean":30.0,"max":50.0}}]}),
+        ),
+    ] {
+        let query = format!(
+            r#"{{healthValues(hostname:"full-host",source:HOST,resolution:{resolution},after:"0",until:"{HOUR}"){{writeRate values{{... on {variant}{{{fields}}}}}}}}}"#
+        );
+        let response = schema.execute_as_system_admin(&query).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"healthValues":[{"writeRate":null,"values":expected}]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn host_pagination_and_filters_hide_unknown_hosts() {
+    let schema = TestSchema::new().await;
+    {
+        let store = schema.store();
+        for host in ["a", "b", "c"] {
+            store
+                .monitored_hosts_map()
+                .record_unregistered(host, 1)
+                .unwrap();
+        }
+    }
+    let response = schema.execute_as_system_admin(r"{healthHostList(first:1){pageInfo{hasPreviousPage hasNextPage endCursor} edges{node{hostname name manager agents{key} externalServices{key}}}}}").await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let list = &data["healthHostList"];
+    assert_eq!(
+        list["edges"],
+        json!([{"node":{"hostname":"a","name":null,"manager":false,"agents":[],"externalServices":[]}}])
+    );
+    assert_eq!(list["pageInfo"]["hasPreviousPage"], false);
+    assert_eq!(list["pageInfo"]["hasNextPage"], true);
+    let cursor = list["pageInfo"]["endCursor"].as_str().unwrap();
+    let query = format!(
+        r#"{{healthHostList(after:"{cursor}",first:1,hostnames:["a","b","c","unknown"],channels:[{{inputPort:"p",channelVlan:null}}]){{pageInfo{{hasPreviousPage hasNextPage startCursor}} edges{{node{{hostname}}}}}}}}"#
+    );
+    let response = schema.execute_as_system_admin(&query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let list = &data["healthHostList"];
+    assert_eq!(list["edges"], json!([{"node":{"hostname":"b"}}]));
+    assert_eq!(list["pageInfo"]["hasPreviousPage"], true);
+    assert_eq!(list["pageInfo"]["hasNextPage"], true);
+    let cursor = list["pageInfo"]["startCursor"].as_str().unwrap();
+    let query =
+        format!(r#"{{healthHostList(before:"{cursor}",last:1){{edges{{node{{hostname}}}}}}}}"#);
+    let response = schema.execute_as_system_admin(&query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"healthHostList":{"edges":[{"node":{"hostname":"a"}}]}})
+    );
+    for source in ["SENSOR", "DATA_STORE"] {
+        let query = format!(
+            r#"{{healthValues(hostname:"unknown",source:{source},resolution:MINUTE,after:"0",until:"1"){{end}}}}"#
+        );
+        let response = schema.execute_as_system_admin(&query).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"healthValues":[]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn latest_services_and_agents_survive_unsupported_live_state_and_owner_changes() {
+    let schema = TestSchema::new().await;
+    let node: review_database::Node = serde_json::from_value(json!({
+        "id":u32::MAX,"name":"stored","name_draft":null,
+        "profile":{"customer_id":1,"description":"","hostname":"stored"},
+        "profile_draft":null,"creation_time":jiff::Timestamp::now(),"host_address":null,
+        "agents":[{"node_id":u32::MAX,"key":"sensor","kind":"Sensor","status":"Enabled","config":null,"draft":null,"installed_version":null,"installed_commit":null,"lifecycle":"Running","bound_addrs":[],"instance":null,"run_as_root":false,"run_as_root_draft":null,"privilege_profile":null}],
+        "external_services":[{"node_id":u32::MAX,"key":"store","kind":"DataStore","status":"Enabled","draft":null,"installed_version":null,"installed_commit":null,"lifecycle":"Running","bound_addrs":[],"instance":null,"applied_config_digest":null,"applied_listen_port":null}]
+    })).unwrap();
+    let id = schema.store().node_map().put(&node).unwrap();
+    let end = schema.store().sensors_of_customer(1).unwrap()[0]
+        .registered
+        .unwrap()
+        + 1;
+    let mut minute = sensor_minute("Collector", false);
+    minute.metrics.end = end;
+    {
+        let store = schema.store();
+        let table = store.metrics_map();
+        table
+            .store_sensor_minute("stored", "sensor", end, &minute)
+            .unwrap();
+        table
+            .store_polled_minutes(&[
+                PolledMinute::Host {
+                    host: "stored".to_owned(),
+                    end,
+                    values: HostMinute {
+                        customer_id: Some(1),
+                        ..Default::default()
+                    },
+                },
+                PolledMinute::DataStore {
+                    host: "stored".to_owned(),
+                    key: "store".to_owned(),
+                    end,
+                    values: review_database::DataStoreMinute {
+                        customer_id: Some(1),
+                        answered: false,
+                    },
+                },
+            ])
+            .unwrap();
+    }
+    let query = r#"{healthHostList(inputPorts:["p"],channels:[{inputPort:"p",channelVlan:4095}]){edges{node{nodeId name customerId hostAgentConnected latest{writeRate remainingTime storableTime values{... on HealthHostMinute{filesystems{keepsPackets}}}} agents{key kind connection latest{writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{channels{writeRate}}}}}} externalServices{key kind latest{end writeRate remainingTime storableTime}}}}}}"#;
+    let response = schema.execute_as_system_admin(query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let host = &data["healthHostList"]["edges"][0]["node"];
+    assert_eq!(host["nodeId"], id.to_string());
+    assert_eq!(host["name"], "stored");
+    assert_eq!(host["customerId"], "1");
+    assert_eq!(host["hostAgentConnected"], json!(null));
+    assert_eq!(
+        host["latest"],
+        json!({"writeRate":null,"remainingTime":null,"storableTime":null,"values":{"filesystems":null}})
+    );
+    assert_eq!(
+        host["agents"],
+        json!([{"key":"sensor","kind":"SENSOR","connection":null,"latest":{"writeRate":null,"remainingTime":null,"storableTime":null,"values":{"metrics":{"channels":[{"writeRate":90.0 / 60.000_000_001}]}}}}])
+    );
+    assert_eq!(
+        host["externalServices"],
+        json!([{"key":"store","kind":"DATA_STORE","latest":{"end":end.to_string(),"writeRate":null,"remainingTime":null,"storableTime":null}}])
+    );
+    {
+        let store = schema.store();
+        let mut nodes = store.node_map();
+        let old = nodes.get_by_id(id).unwrap().unwrap().0;
+        let mut new = old.clone();
+        new.profile.as_mut().unwrap().customer_id = 2;
+        nodes.update(id, &old.into(), &new.into()).unwrap();
+    }
+    let response = schema.execute_as_system_admin(query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let host = &data["healthHostList"]["edges"][0]["node"];
+    assert!(host["latest"].is_null());
+    assert!(host["agents"][0]["latest"].is_null());
+    assert!(host["externalServices"][0]["latest"].is_null());
+}
+
+#[tokio::test]
+async fn period_reads_continue_after_a_full_page() {
+    let schema = TestSchema::new().await;
+    let rows: Vec<_> = (1..=129)
+        .map(|end| PolledMinute::Host {
+            host: "paged".to_owned(),
+            end,
+            values: HostMinute::default(),
+        })
+        .collect();
+    schema
+        .store()
+        .metrics_map()
+        .store_polled_minutes(&rows)
+        .unwrap();
+    let response = schema.execute_as_system_admin(r#"{healthValues(hostname:"paged",source:HOST,resolution:MINUTE,after:"0",until:"129"){end}}"#).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let expected: Vec<_> = (1..=129)
+        .map(|end| json!({"end":end.to_string()}))
+        .collect();
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"healthValues":expected})
+    );
+}
+
+#[tokio::test]
+async fn draft_nodes_and_claimed_hosts_never_bypass_customer_scope() {
+    let schema = TestSchema::new().await;
+    {
+        let store = schema.store();
+        for applied in [false, true] {
+            let node: review_database::Node = serde_json::from_value(json!({
+                "id":u32::MAX,"name":format!("node-{applied}"),"name_draft":null,
+                "profile":if applied {json!({"customer_id":2,"description":"","hostname":"claimed"})} else {json!(null)},
+                "profile_draft":{"customer_id":2,"description":"","hostname":format!("draft-{applied}")},
+                "agents":[],"external_services":[],"creation_time":jiff::Timestamp::now(),"host_address":null
+            })).unwrap();
+            store.node_map().put(&node).unwrap();
+        }
+        store
+            .monitored_hosts_map()
+            .record_unregistered("claimed", 1)
+            .unwrap();
+    }
+    let query = "{healthHostList{edges{node{hostname}}}}";
+    let response = schema
+        .execute_as_scoped_user(query, Role::SecurityMonitor, Some(vec![1]))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"healthHostList":{"edges":[]}})
+    );
+    let response = schema.execute_as_system_admin(query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"healthHostList":{"edges":[{"node":{"hostname":"claimed"}}]}})
     );
 }
