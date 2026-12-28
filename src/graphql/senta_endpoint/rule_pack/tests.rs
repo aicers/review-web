@@ -328,6 +328,9 @@ fn engine(
                 indicator_lists: Vec::new(),
                 applied_revision,
                 first_seen_binary: None,
+                kerberoasting: None,
+                listed_address_logon: None,
+                roasted_account_logon: None,
             },
             at(1_700_000_000 + i64::from(instance.node_id)),
         )

@@ -1348,6 +1348,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listed_and_roasted_logon_models_have_their_property_rows() {
+        let response = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let entries = data["detectionModelProperties"].as_array().unwrap();
+        for (model, name, family, categories, kinds, subject, role) in [
+            (
+                protocol::DetectionModel::ListedAddressLogon,
+                "LISTED_ADDRESS_LOGON",
+                "KNOWN_THREAT",
+                vec!["INITIAL_ACCESS"],
+                vec!["WINDOWS_EVENT_LOG", "JOURNALD"],
+                "ENDPOINT",
+                "TARGET",
+            ),
+            (
+                protocol::DetectionModel::RoastedAccountLogon,
+                "ROASTED_ACCOUNT_LOGON",
+                "BASELINE_DEVIATION",
+                vec!["LATERAL_MOVEMENT"],
+                vec!["WINDOWS_EVENT_LOG"],
+                "HOST",
+                "ACTOR",
+            ),
+        ] {
+            let row = entries
+                .iter()
+                .find(|row| row["detectionModel"] == name)
+                .unwrap();
+            let properties = database::properties(model);
+            assert_eq!(
+                *row,
+                serde_json::json!({
+                    "detectionModel": name, "family": family, "categories": categories,
+                    "learningMethod": "SEMI_SUPERVISED", "rawEventKinds": kinds,
+                    "primarySubject": {"kind": subject, "roleSource": {"kind": "FIXED", "role": role}},
+                    "scoreMeaning": properties.score_meaning,
+                    "requiresDeviceAccountIdentification": properties.requires_device_account_identification,
+                    "usedInTriage": properties.used_in_triage, "countedPerScenario": properties.counted_per_scenario,
+                    "operatorValues": [{"name": "enabled", "valueType": "BOOLEAN", "defaultValue": "true", "min": null, "max": null, "minExclusive": false, "cells": null}],
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn label_db_match_columns_is_a_table_list_with_its_cells() {
         let res = schema()
             .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))

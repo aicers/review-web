@@ -904,6 +904,9 @@ async fn daily_sums_keep_the_stored_customer_after_the_node_moves_or_is_removed(
                     indicator_lists: vec![],
                     applied_revision: None,
                     first_seen_binary: None,
+                    kerberoasting: None,
+                    listed_address_logon: None,
+                    roasted_account_logon: None,
                 },
                 time,
             )
@@ -1019,6 +1022,9 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
                     ],
                     applied_revision,
                     first_seen_binary: None,
+                    kerberoasting: None,
+                    listed_address_logon: None,
+                    roasted_account_logon: None,
                 },
                 time,
             )
@@ -1168,6 +1174,9 @@ async fn status_reports_list_truncated_counts_with_their_origins_in_report_order
                     indicator_lists: Vec::new(),
                     applied_revision: None,
                     first_seen_binary: None,
+                    kerberoasting: None,
+                    listed_address_logon: None,
+                    roasted_account_logon: None,
                 },
                 time,
             )
@@ -1463,4 +1472,114 @@ async fn the_agentic_source_takes_the_other_signature_operations() {
         }
     );
     assert_eq!(manager.pushes.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Tests every status block and customer scope together.
+async fn logon_status_counts_preserve_optional_blocks_values_and_customer_scope() {
+    let (schema, _) = fixture(false).await;
+    let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let instances: Vec<_> = [(7, "a.example.com"), (8, "b.example.com")]
+        .into_iter()
+        .map(|(customer, host)| {
+            crate::graphql::run_test_support::insert_agent_node(
+                &schema.store(),
+                customer,
+                host,
+                "001.hog",
+                database::AgentKind::SemiSupervised,
+                None,
+            )
+        })
+        .collect();
+    let query = "{ signatureStatus { reports { nodeId agentKey kerberoasting { reportedServicesEvicted } listedAddressLogon { reportedSourcesEvicted droppedQueueFull droppedExpired } roastedAccountLogon { addressesEvicted accountMarksEvicted addressDetailsEvicted settledAddressesEvicted watchedAccountsEvicted ticketRequestersEvicted logonsWithoutHostName droppedQueueFull droppedExpired } } } }";
+    // Every combination of optional blocks, followed by a present block of zeros.
+    for case in 0..=8 {
+        let mask = if case == 8 { 7 } else { case };
+        let mut expected = Vec::new();
+        for (index, instance) in instances.iter().enumerate() {
+            let base = if case == 8 && index == 0 {
+                0
+            } else if index == 0 {
+                u64::MAX
+            } else {
+                (1 << 53) + 1
+            };
+            let count = |offset| if base == 0 { 0 } else { base - offset };
+            let report = protocol::SignatureStatusReport {
+                loaded: vec![],
+                truncated: vec![],
+                truncated_overflow: 0,
+                os_gated_skipped: vec![],
+                home_net_fallback: false,
+                indicator_lists: vec![],
+                applied_revision: None,
+                first_seen_binary: None,
+                kerberoasting: (mask & 1 != 0).then_some(protocol::KerberoastingStatus {
+                    reported_services_evicted: count(0),
+                }),
+                listed_address_logon: (mask & 2 != 0).then_some(
+                    protocol::ListedAddressLogonStatus {
+                        reported_sources_evicted: count(1),
+                        dropped_queue_full: count(2),
+                        dropped_expired: count(3),
+                    },
+                ),
+                roasted_account_logon: (mask & 4 != 0).then_some(
+                    protocol::RoastedAccountLogonStatus {
+                        addresses_evicted: count(4),
+                        account_marks_evicted: count(5),
+                        address_details_evicted: count(6),
+                        settled_addresses_evicted: count(7),
+                        watched_accounts_evicted: count(8),
+                        ticket_requesters_evicted: count(9),
+                        logons_without_host_name: count(10),
+                        dropped_queue_full: count(11),
+                        dropped_expired: count(12),
+                    },
+                ),
+            };
+            schema
+                .store()
+                .set_signature_status_report(instance, &report, time)
+                .unwrap();
+            expected.push(json!({
+                "nodeId": instance.node_id.to_string(), "agentKey": instance.agent_key,
+                "kerberoasting": (mask & 1 != 0).then(|| json!({"reportedServicesEvicted": count(0).to_string()})),
+                "listedAddressLogon": (mask & 2 != 0).then(|| json!({
+                    "reportedSourcesEvicted": count(1).to_string(), "droppedQueueFull": count(2).to_string(), "droppedExpired": count(3).to_string(),
+                })),
+                "roastedAccountLogon": (mask & 4 != 0).then(|| json!({
+                    "addressesEvicted": count(4).to_string(), "accountMarksEvicted": count(5).to_string(), "addressDetailsEvicted": count(6).to_string(),
+                    "settledAddressesEvicted": count(7).to_string(), "watchedAccountsEvicted": count(8).to_string(), "ticketRequestersEvicted": count(9).to_string(),
+                    "logonsWithoutHostName": count(10).to_string(), "droppedQueueFull": count(11).to_string(), "droppedExpired": count(12).to_string(),
+                })),
+            }));
+        }
+        for (role, customers, indexes) in [
+            (Role::SystemAdministrator, None, vec![0, 1]),
+            (Role::SecurityAdministrator, None, vec![0, 1]),
+            (Role::SecurityAdministrator, Some(vec![7]), vec![0]),
+            (Role::SecurityAdministrator, Some(vec![8]), vec![1]),
+            (Role::SecurityAdministrator, Some(vec![9]), vec![]),
+            (Role::SecurityAdministrator, Some(vec![]), vec![]),
+        ] {
+            let response = schema.execute_as_scoped_user(query, role, customers).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let rows: Vec<_> = indexes
+                .into_iter()
+                .map(|index| expected[index].clone())
+                .collect();
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"signatureStatus": {"reports": rows}}),
+                "case {case}"
+            );
+        }
+    }
+    for role in [Role::SecurityManager, Role::SecurityMonitor] {
+        let response = schema.execute_as_scoped_user(query, role, None).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "Forbidden");
+    }
 }

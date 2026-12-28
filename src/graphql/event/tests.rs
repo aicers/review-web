@@ -2858,6 +2858,8 @@ mod detection_event {
             "PasswordSpray",
             "DefenderAlert",
             "Kerberoasting",
+            "ListedAddressLogon",
+            "RoastedAccountLogon",
             "HostStateChange",
             "EndpointTelemetryGap",
             "RepeatedOutlier",
@@ -8025,7 +8027,13 @@ mod endpoint_customer_scope {
                 dc_endpoint_ids: vec![uuid(ENDPOINT_B)],
                 account: "svc".to_string(),
                 services: 12,
-                service_sample: vec!["MSSQLSvc/db".to_string()],
+                services_requested: Vec::new(),
+                burst: review_protocol::types::ServiceBurst {
+                    start: 0,
+                    services: 0,
+                    new_services: 0,
+                },
+                history_since: 0,
                 encryption_types: vec!["0x17".to_string()],
                 truncated: 0,
             });
@@ -8608,34 +8616,255 @@ mod host_record_details {
 
     #[tokio::test]
     async fn kerberoasting_details_are_returned_exactly() {
-        let events = vec![subject(
+        use review_protocol::types::{RequestedService, ServiceBurst};
+
+        let mut detail = KerberoastingDetail {
+            dc_endpoint_ids: vec![uuid(ENDPOINT_2), uuid(ENDPOINT)],
+            account: "svc-scan".to_string(),
+            services: u64::MAX,
+            services_requested: vec![
+                RequestedService {
+                    name: "MSSQLSvc/db1".into(),
+                    first_time: i64::MAX,
+                    encryption_type: Some("0x17".into()),
+                    reported_before: false,
+                },
+                RequestedService {
+                    name: "HTTP/web1".into(),
+                    first_time: i64::MIN,
+                    encryption_type: None,
+                    reported_before: true,
+                },
+            ],
+            burst: ServiceBurst {
+                start: i64::MAX,
+                services: u64::MAX,
+                new_services: WIDE,
+            },
+            history_since: i64::MIN,
+            encryption_types: vec!["0x17".to_string(), "0x12".to_string()],
+            truncated: u64::MAX,
+        };
+        let full = subject(
             0,
             host_subject(),
             RawEventKind::WindowsEventLog,
-            Detail::Kerberoasting(KerberoastingDetail {
-                dc_endpoint_ids: vec![uuid(ENDPOINT), uuid(ENDPOINT_2)],
-                account: "svc-scan".to_string(),
-                services: WIDE,
-                service_sample: vec!["MSSQLSvc/db1".to_string(), "HTTP/web1".to_string()],
-                encryption_types: vec!["0x17".to_string()],
-                truncated: u64::MAX,
-            }),
-        )];
-        let fields = "... on KerberoastingDetail {
-            dcEndpointIds account services serviceSample encryptionTypes truncated
-        }";
-        assert_eq!(
-            stored_details(events, fields).await,
-            [json!({ "detectionModel": "KERBEROASTING", "detail": {
-                "__typename": "KerberoastingDetail",
-                "dcEndpointIds": [ENDPOINT, ENDPOINT_2],
-                "account": "svc-scan",
-                "services": WIDE.to_string(),
-                "serviceSample": ["MSSQLSvc/db1", "HTTP/web1"],
-                "encryptionTypes": ["0x17"],
-                "truncated": u64::MAX.to_string(),
-            } })]
+            Detail::Kerberoasting(detail.clone()),
         );
+        detail.services_requested.clear();
+        let empty = subject(
+            1,
+            host_subject(),
+            RawEventKind::WindowsEventLog,
+            Detail::Kerberoasting(detail),
+        );
+        let fields = "... on KerberoastingDetail {
+            dcEndpointIds account services servicesRequested { name firstTime encryptionType reportedBefore }
+            burst { start services newServices } historySince encryptionTypes truncated
+        }";
+        let expected = json!({ "detectionModel": "KERBEROASTING", "detail": {
+            "__typename": "KerberoastingDetail", "dcEndpointIds": [ENDPOINT_2, ENDPOINT],
+            "account": "svc-scan", "services": u64::MAX.to_string(),
+            "servicesRequested": [
+                {"name": "MSSQLSvc/db1", "firstTime": i64::MAX.to_string(), "encryptionType": "0x17", "reportedBefore": false},
+                {"name": "HTTP/web1", "firstTime": i64::MIN.to_string(), "encryptionType": null, "reportedBefore": true}
+            ],
+            "burst": {"start": i64::MAX.to_string(), "services": u64::MAX.to_string(), "newServices": WIDE.to_string()},
+            "historySince": i64::MIN.to_string(), "encryptionTypes": ["0x17", "0x12"], "truncated": u64::MAX.to_string()
+        }});
+        let mut expected_empty = expected.clone();
+        expected_empty["detail"]["servicesRequested"] = json!([]);
+        assert_eq!(
+            stored_details(vec![full, empty], fields).await,
+            [expected, expected_empty]
+        );
+    }
+
+    fn listed_logon(kind: review_protocol::types::LogonKind) -> Detail {
+        use review_protocol::types::{ListedAddressLogonDetail, ListedLogonSource};
+
+        Detail::ListedAddressLogon(ListedAddressLogonDetail {
+            account: "alice".into(),
+            logon_kind: kind,
+            sources: [
+                ("2001:db8::9", "2001:db8::/64", 0.4),
+                ("203.0.113.9", "203.0.113.0/24", 0.9),
+            ]
+            .into_iter()
+            .map(|(ip, indicator, list_score)| ListedLogonSource {
+                ip: ip.parse().unwrap(),
+                first_time: i64::MIN,
+                last_time: i64::MAX,
+                logons: u64::MAX,
+                list_id: format!("list-{ip}"),
+                list_name: format!("name-{ip}"),
+                list_score,
+                indicator: indicator.into(),
+            })
+            .collect(),
+            sources_total: u64::MAX,
+            truncated: u64::MAX,
+        })
+    }
+
+    fn roasted_logon() -> Detail {
+        use review_protocol::types::{
+            LogonCount, LogonsByKind, RoastedAccountLogonDetail, TicketRequester,
+        };
+
+        Detail::RoastedAccountLogon(RoastedAccountLogonDetail {
+            account: "svc".into(),
+            domains: vec!["Z.EXAMPLE".into(), "A.EXAMPLE".into()],
+            logons_by_kind: LogonsByKind {
+                windows: Some(LogonCount {
+                    count: u64::MAX,
+                    first_time: i64::MIN,
+                    last_time: i64::MAX,
+                }),
+                kerberos: Some(LogonCount {
+                    count: WIDE,
+                    first_time: i64::MIN + 1,
+                    last_time: i64::MAX - 1,
+                }),
+            },
+            endpoint_ids: vec![uuid(ENDPOINT_2), uuid(ENDPOINT)],
+            endpoints_total: u64::MAX,
+            first_time: i64::MIN,
+            last_time: i64::MAX,
+            requests: ["2001:db8::2", "203.0.113.2"]
+                .into_iter()
+                .map(|client| TicketRequester {
+                    account: format!("requester-{client}"),
+                    client: client.parse().unwrap(),
+                    first_time: i64::MIN,
+                    last_time: i64::MAX,
+                })
+                .collect(),
+            requests_truncated: true,
+            same_client: true,
+            truncated: u64::MAX,
+        })
+    }
+
+    #[tokio::test]
+    async fn listed_address_logon_details_are_returned_exactly() {
+        use review_protocol::types::LogonKind;
+
+        let events = [LogonKind::Windows, LogonKind::Ssh]
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| {
+                subject(
+                    i64::try_from(i).unwrap(),
+                    endpoint_subject(),
+                    RawEventKind::WindowsEventLog,
+                    listed_logon(kind),
+                )
+            })
+            .collect();
+        let rows = stored_details(events, "... on ListedAddressLogonDetail { account logonKind sources { ip firstTime lastTime logons listId listName listScore indicator } sourcesTotal truncated }").await;
+        for (row, kind) in rows.iter().zip(["WINDOWS", "SSH"]) {
+            assert_eq!(
+                *row,
+                json!({ "detectionModel": "LISTED_ADDRESS_LOGON", "detail": {
+                    "__typename": "ListedAddressLogonDetail", "account": "alice", "logonKind": kind,
+                    "sources": ([ ("2001:db8::9", "2001:db8::/64", 0.4), ("203.0.113.9", "203.0.113.0/24", 0.9) ]
+                        .into_iter().map(|(ip, indicator, list_score)| json!({
+                            "ip": ip, "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string(),
+                            "logons": u64::MAX.to_string(), "listId": format!("list-{ip}"), "listName": format!("name-{ip}"),
+                            "listScore": list_score, "indicator": indicator,
+                        })).collect::<Vec<_>>()),
+                    "sourcesTotal": u64::MAX.to_string(), "truncated": u64::MAX.to_string(),
+                }})
+            );
+        }
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn roasted_account_logon_details_are_returned_exactly() {
+        let mut sparse = roasted_logon();
+        if let Detail::RoastedAccountLogon(detail) = &mut sparse {
+            detail.requests.clear();
+            detail.domains.clear();
+            detail.endpoint_ids.clear();
+            detail.logons_by_kind.windows = None;
+            detail.logons_by_kind.kerberos = None;
+            detail.requests_truncated = false;
+            detail.same_client = false;
+        }
+        let events = [roasted_logon(), sparse]
+            .into_iter()
+            .enumerate()
+            .map(|(i, detail)| {
+                subject(
+                    i64::try_from(i).unwrap(),
+                    host_subject(),
+                    RawEventKind::WindowsEventLog,
+                    detail,
+                )
+            })
+            .collect();
+        let fields = "... on RoastedAccountLogonDetail { account domains logonsByKind { windows {count firstTime lastTime} kerberos {count firstTime lastTime} } endpointIds endpointsTotal firstTime lastTime requests { account client firstTime lastTime } requestsTruncated sameClient truncated }";
+        let expected = json!({"detectionModel": "ROASTED_ACCOUNT_LOGON", "detail": {
+            "__typename": "RoastedAccountLogonDetail", "account": "svc", "domains": ["Z.EXAMPLE", "A.EXAMPLE"],
+            "logonsByKind": {
+                "windows": {"count": u64::MAX.to_string(), "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string()},
+                "kerberos": {"count": WIDE.to_string(), "firstTime": (i64::MIN + 1).to_string(), "lastTime": (i64::MAX - 1).to_string()},
+            },
+            "endpointIds": [ENDPOINT_2, ENDPOINT], "endpointsTotal": u64::MAX.to_string(),
+            "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string(),
+            "requests": (["2001:db8::2", "203.0.113.2"].into_iter().map(|client| json!({
+                "account": format!("requester-{client}"), "client": client, "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string(),
+            })).collect::<Vec<_>>()),
+            "requestsTruncated": true, "sameClient": true, "truncated": u64::MAX.to_string(),
+        }});
+        let mut empty = expected.clone();
+        for field in ["requests", "domains", "endpointIds"] {
+            empty["detail"][field] = json!([]);
+        }
+        empty["detail"]["logonsByKind"] = json!({"windows": null, "kerberos": null});
+        for field in ["requestsTruncated", "sameClient"] {
+            empty["detail"][field] = json!(false);
+        }
+        assert_eq!(stored_details(events, fields).await, [expected, empty]);
+    }
+
+    #[tokio::test]
+    async fn logon_models_filter_only_their_stored_events() {
+        let schema = TestSchema::new().await;
+        {
+            let store = schema.store();
+            for (second, primary, detail) in [
+                (
+                    0,
+                    endpoint_subject(),
+                    listed_logon(review_protocol::types::LogonKind::Windows),
+                ),
+                (1, host_subject(), roasted_logon()),
+                (2, host_subject(), Detail::DnsCovertChannel),
+            ] {
+                store
+                    .events()
+                    .put_event(&subject(
+                        second,
+                        primary,
+                        RawEventKind::WindowsEventLog,
+                        detail,
+                    ))
+                    .unwrap();
+            }
+        }
+        for model in ["LISTED_ADDRESS_LOGON", "ROASTED_ACCOUNT_LOGON"] {
+            let response = schema.execute_as_system_admin(&format!("{{ eventList(filter: {{ detectionModels: [{model}] }}) {{ totalCount edges {{ node {{ detectionModel }} }} }} }}")).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"eventList": {
+                    "totalCount": "1", "edges": [{"node": {"detectionModel": model}}]
+                }})
+            );
+        }
     }
 
     #[tokio::test]

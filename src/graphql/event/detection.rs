@@ -130,8 +130,8 @@ impl DetectionEvent {
     }
 
     /// What the detection model found.
-    async fn detail(&self) -> Detail<'_> {
-        (&self.record.event().detail).into()
+    async fn detail(&self) -> async_graphql::Result<Detail<'_>> {
+        (&self.record.event().detail).try_into()
     }
 
     /// The engine instance that sent the event.

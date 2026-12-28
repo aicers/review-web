@@ -920,6 +920,7 @@ fn customer_data_deletion_result_contract() {
 /// `eventCountsByDetectionModel` counts into the same enum, so a counted value
 /// can be passed back as a filter.
 #[test]
+#[allow(clippy::too_many_lines)] // Pins every detection-model enum value together.
 fn detection_models_cross_as_the_detection_model_enum() {
     let sdl = rendered_sdl();
 
@@ -989,6 +990,14 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "SCENARIO_MATCH",
             "POLICY_SCENARIO_MATCH",
             "EMERGING_PATTERN",
+            "PERIODIC_CONNECTIONS",
+            "LARGE_OUTBOUND_TRANSFER",
+            "NEW_DESTINATION_UPLOAD",
+            "REMOTE_EXECUTION_FIRST_SEEN",
+            "REMOTE_ADMIN_FIRST_SEEN",
+            "REMOTE_ADMIN_FAN_OUT",
+            "LISTED_ADDRESS_LOGON",
+            "ROASTED_ACCOUNT_LOGON",
         ],
         "{REGENERATE}"
     );
@@ -1404,6 +1413,8 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "TimeOfWeekDeviationDetail",
             "TimeSeriesFirstSeenDetail",
             "EmergingPatternDetail",
+            "ListedAddressLogonDetail",
+            "RoastedAccountLogonDetail",
         ]
     );
 }
@@ -1864,7 +1875,9 @@ fn host_record_details_and_truncation_origins_have_the_protocol_shapes() {
                 "dcEndpointIds: [String!]!",
                 "account: String!",
                 "services: StringNumber!",
-                "serviceSample: [String!]!",
+                "servicesRequested: [RequestedService!]!",
+                "burst: ServiceBurst!",
+                "historySince: StringNumber!",
                 "encryptionTypes: [String!]!",
                 "truncated: StringNumber!",
             ],
@@ -2686,5 +2699,185 @@ fn health_descriptions_explain_ownership_and_hourly_units() {
     ] {
         let body = definition(&sdl, &format!("type {name} {{"));
         assert!(body.contains("usage in percent; null when"));
+    }
+}
+
+/// Logon detail and engine count fields retain their public names and nullability.
+#[test]
+#[allow(clippy::too_many_lines)] // One table pins the related public types.
+fn logon_details_and_status_counts_have_their_contractual_shapes_and_descriptions() {
+    let sdl = rendered_sdl();
+    assert!(!sdl.contains("serviceSample"));
+    assert_eq!(enum_values(&sdl, "LogonKind"), ["WINDOWS", "SSH"]);
+    for (name, expected) in [
+        (
+            "RequestedService",
+            vec![
+                "name: String!",
+                "firstTime: StringNumber!",
+                "encryptionType: String",
+                "reportedBefore: Boolean!",
+            ],
+        ),
+        (
+            "ServiceBurst",
+            vec![
+                "start: StringNumber!",
+                "services: StringNumber!",
+                "newServices: StringNumber!",
+            ],
+        ),
+        (
+            "ListedAddressLogonDetail",
+            vec![
+                "account: String!",
+                "logonKind: LogonKind!",
+                "sources: [ListedLogonSource!]!",
+                "sourcesTotal: StringNumber!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "ListedLogonSource",
+            vec![
+                "ip: String!",
+                "firstTime: StringNumber!",
+                "lastTime: StringNumber!",
+                "logons: StringNumber!",
+                "listId: String!",
+                "listName: String!",
+                "listScore: Float!",
+                "indicator: String!",
+            ],
+        ),
+        (
+            "RoastedAccountLogonDetail",
+            vec![
+                "account: String!",
+                "domains: [String!]!",
+                "logonsByKind: LogonsByKind!",
+                "endpointIds: [String!]!",
+                "endpointsTotal: StringNumber!",
+                "firstTime: StringNumber!",
+                "lastTime: StringNumber!",
+                "requests: [TicketRequester!]!",
+                "requestsTruncated: Boolean!",
+                "sameClient: Boolean!",
+                "truncated: StringNumber!",
+            ],
+        ),
+        (
+            "LogonsByKind",
+            vec!["windows: LogonCount", "kerberos: LogonCount"],
+        ),
+        (
+            "LogonCount",
+            vec![
+                "count: StringNumber!",
+                "firstTime: StringNumber!",
+                "lastTime: StringNumber!",
+            ],
+        ),
+        (
+            "TicketRequester",
+            vec![
+                "account: String!",
+                "client: String!",
+                "firstTime: StringNumber!",
+                "lastTime: StringNumber!",
+            ],
+        ),
+        (
+            "KerberoastingStatus",
+            vec!["reportedServicesEvicted: StringNumber!"],
+        ),
+        (
+            "ListedAddressLogonStatus",
+            vec![
+                "reportedSourcesEvicted: StringNumber!",
+                "droppedQueueFull: StringNumber!",
+                "droppedExpired: StringNumber!",
+            ],
+        ),
+        (
+            "RoastedAccountLogonStatus",
+            vec![
+                "addressesEvicted: StringNumber!",
+                "accountMarksEvicted: StringNumber!",
+                "addressDetailsEvicted: StringNumber!",
+                "settledAddressesEvicted: StringNumber!",
+                "watchedAccountsEvicted: StringNumber!",
+                "ticketRequestersEvicted: StringNumber!",
+                "logonsWithoutHostName: StringNumber!",
+                "droppedQueueFull: StringNumber!",
+                "droppedExpired: StringNumber!",
+            ],
+        ),
+    ] {
+        let header = format!("type {name} {{");
+        assert_eq!(members(&sdl, &header), expected, "{name}");
+        let prefix = sdl.split_once(&header).unwrap().0.trim_end();
+        assert!(
+            prefix.ends_with("\"\"\""),
+            "{name} needs a type description"
+        );
+        let body = definition(&sdl, &header);
+        for field in &expected {
+            let description = body.split_once(field).unwrap().0.trim_end();
+            assert!(
+                description.ends_with("\"\"\""),
+                "{name}.{field} needs a field description"
+            );
+        }
+    }
+    let header = "type SignatureEngineStatus {";
+    let status = members(&sdl, header);
+    for field in [
+        "kerberoasting: KerberoastingStatus",
+        "listedAddressLogon: ListedAddressLogonStatus",
+        "roastedAccountLogon: RoastedAccountLogonStatus",
+    ] {
+        assert!(status.contains(&field));
+        let description = definition(&sdl, header)
+            .split_once(field)
+            .unwrap()
+            .0
+            .trim_end();
+        assert!(
+            description.ends_with("\"\"\""),
+            "{field} needs a description"
+        );
+    }
+    for (name, fields) in [
+        ("KerberoastingDetail", vec!["historySince"]),
+        ("RequestedService", vec!["firstTime"]),
+        ("ServiceBurst", vec!["start"]),
+        ("ListedLogonSource", vec!["firstTime", "lastTime"]),
+        ("RoastedAccountLogonDetail", vec!["firstTime", "lastTime"]),
+        ("LogonCount", vec!["firstTime", "lastTime"]),
+        ("TicketRequester", vec!["firstTime", "lastTime"]),
+    ] {
+        let header = format!("type {name} {{");
+        for field in fields {
+            let prefix = definition(&sdl, &header)
+                .split_once(&format!("{field}: "))
+                .unwrap()
+                .0
+                .trim_end();
+            let description = prefix
+                .strip_suffix("\"\"\"")
+                .unwrap()
+                .rsplit_once("\"\"\"")
+                .unwrap()
+                .1;
+            assert!(
+                description
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains("nanoseconds since the Unix epoch"),
+                "{name}.{field} needs its time unit"
+            );
+        }
     }
 }

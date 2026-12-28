@@ -81,6 +81,16 @@ pub(super) enum DetectionModel {
     ScenarioMatch,
     PolicyScenarioMatch,
     EmergingPattern,
+    PeriodicConnections,
+    LargeOutboundTransfer,
+    NewDestinationUpload,
+    RemoteExecutionFirstSeen,
+    RemoteAdminFirstSeen,
+    RemoteAdminFanOut,
+    /// A successful logon from an address on an indicator list.
+    ListedAddressLogon,
+    /// A logon from an address new for an account whose service ticket was requested.
+    RoastedAccountLogon,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
@@ -291,6 +301,16 @@ mod tests {
                 "DEFENDER_ALERT",
             ),
             (protocol::DetectionModel::Kerberoasting, 32, "KERBEROASTING"),
+            (
+                protocol::DetectionModel::ListedAddressLogon,
+                54,
+                "LISTED_ADDRESS_LOGON",
+            ),
+            (
+                protocol::DetectionModel::RoastedAccountLogon,
+                55,
+                "ROASTED_ACCOUNT_LOGON",
+            ),
             (
                 protocol::DetectionModel::HostStateChange,
                 33,

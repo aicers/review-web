@@ -69,14 +69,18 @@ pub(super) enum Detail<'a> {
     TimeOfWeekDeviation(TimeOfWeekDeviationDetail<'a>),
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail<'a>),
     EmergingPattern(EmergingPatternDetail<'a>),
+    ListedAddressLogon(ListedAddressLogonDetail<'a>),
+    RoastedAccountLogon(RoastedAccountLogonDetail<'a>),
 }
 
-impl<'a> From<&'a protocol::Detail> for Detail<'a> {
+impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
+    type Error = async_graphql::Error;
+
     // Keep every protocol detail in one exhaustive match.
     #[allow(clippy::too_many_lines)]
-    fn from(detail: &'a protocol::Detail) -> Self {
+    fn try_from(detail: &'a protocol::Detail) -> Result<Self, Self::Error> {
         // No wildcard arm: a detail added to review-protocol must be mapped.
-        match detail {
+        Ok(match detail {
             protocol::Detail::EmergingPattern(detail) => {
                 Self::EmergingPattern(EmergingPatternDetail(detail))
             }
@@ -204,7 +208,24 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::EndpointTelemetryGap(detail) => {
                 Self::EndpointTelemetryGap(EndpointTelemetryGapDetail(detail))
             }
-        }
+            protocol::Detail::ListedAddressLogon(detail) => {
+                Self::ListedAddressLogon(ListedAddressLogonDetail(detail))
+            }
+            protocol::Detail::RoastedAccountLogon(detail) => {
+                Self::RoastedAccountLogon(RoastedAccountLogonDetail(detail))
+            }
+            // These dependency models do not yet have GraphQL details.
+            protocol::Detail::PeriodicConnections(_)
+            | protocol::Detail::LargeOutboundTransfer(_)
+            | protocol::Detail::NewDestinationUpload(_)
+            | protocol::Detail::RemoteExecutionFirstSeen(_)
+            | protocol::Detail::RemoteAdminFirstSeen(_)
+            | protocol::Detail::RemoteAdminFanOut(_) => {
+                return Err(async_graphql::Error::new(
+                    "this detection detail is not supported",
+                ));
+            }
+        })
     }
 }
 
@@ -1813,14 +1834,31 @@ impl KerberoastingDetail<'_> {
         &self.0.account
     }
 
-    /// The number of distinct service names requested.
+    /// All distinct services requested in the window.
     async fn services(&self) -> StringNumber<u64> {
         StringNumber(self.0.services)
     }
 
-    /// Some of the service names requested.
-    async fn service_sample(&self) -> &[String] {
-        &self.0.service_sample
+    /// At most 100 requested services; fewer than `services` if cut. New services
+    /// of `burst` come first, then the others in first-request order.
+    async fn services_requested(&self) -> Vec<RequestedService<'_>> {
+        self.0
+            .services_requested
+            .iter()
+            .map(RequestedService)
+            .collect()
+    }
+
+    /// The 60 consecutive seconds in which the most services not reported
+    /// before were first requested.
+    async fn burst(&self) -> ServiceBurst<'_> {
+        ServiceBurst(&self.0.burst)
+    }
+
+    /// Since when the engine remembers what it reported, in nanoseconds since
+    /// the Unix epoch, UTC.
+    async fn history_since(&self) -> StringNumber<i64> {
+        StringNumber(self.0.history_since)
     }
 
     /// The ticket encryption types seen.
@@ -1832,6 +1870,284 @@ impl KerberoastingDetail<'_> {
     /// caps cut.
     async fn truncated(&self) -> StringNumber<u64> {
         StringNumber(self.0.truncated)
+    }
+}
+
+/// The kind of a successful logon.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::LogonKind")]
+enum LogonKind {
+    /// A Windows logon.
+    Windows,
+    /// An SSH logon.
+    Ssh,
+}
+
+/// A service requested in a Kerberoasting window.
+struct RequestedService<'a>(&'a protocol::RequestedService);
+
+/// A service requested in a Kerberoasting window.
+#[Object]
+impl RequestedService<'_> {
+    /// The service name.
+    async fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// The first request in the window, in nanoseconds since the Unix epoch, UTC.
+    async fn first_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.first_time)
+    }
+
+    /// RC4 if any ticket in the window was RC4, otherwise the first encryption type; null
+    /// if no record had one.
+    async fn encryption_type(&self) -> Option<&str> {
+        self.0.encryption_type.as_deref()
+    }
+
+    /// Whether an earlier detection of the same account and client contained this
+    /// service; can be false for one reported long ago or before `historySince`.
+    async fn reported_before(&self) -> bool {
+        self.0.reported_before
+    }
+}
+
+/// The 60 consecutive seconds in which the most services not reported before were first
+/// requested.
+struct ServiceBurst<'a>(&'a protocol::ServiceBurst);
+
+/// The 60 consecutive seconds in which the most services not reported before were first
+/// requested.
+#[Object]
+impl ServiceBurst<'_> {
+    /// The start of the burst, in nanoseconds since the Unix epoch, UTC.
+    async fn start(&self) -> StringNumber<i64> {
+        StringNumber(self.0.start)
+    }
+
+    /// The number of services first requested in these seconds.
+    async fn services(&self) -> StringNumber<u64> {
+        StringNumber(self.0.services)
+    }
+
+    /// Those services that were not reported before.
+    async fn new_services(&self) -> StringNumber<u64> {
+        StringNumber(self.0.new_services)
+    }
+}
+
+/// A successful logon to an endpoint from an address on an indicator list.
+pub(super) struct ListedAddressLogonDetail<'a>(&'a protocol::ListedAddressLogonDetail);
+
+/// A successful logon to an endpoint from an address on an indicator list.
+#[Object]
+impl ListedAddressLogonDetail<'_> {
+    /// The account that logged on.
+    async fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// The kind of successful logon.
+    async fn logon_kind(&self) -> LogonKind {
+        self.0.logon_kind.into()
+    }
+
+    /// At most 16 source addresses, highest `listScore` first.
+    async fn sources(&self) -> Vec<ListedLogonSource<'_>> {
+        self.0.sources.iter().map(ListedLogonSource).collect()
+    }
+
+    /// Sources counted up to 64; 64 means 64 or more.
+    async fn sources_total(&self) -> StringNumber<u64> {
+        StringNumber(self.0.sources_total)
+    }
+
+    /// Detections of this model dropped before sending since the previous one sent.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// A source address matched to an indicator list.
+struct ListedLogonSource<'a>(&'a protocol::ListedLogonSource);
+
+/// A source address matched to an indicator list.
+#[Object]
+impl ListedLogonSource<'_> {
+    /// The source IP address.
+    async fn ip(&self) -> String {
+        self.0.ip.to_string()
+    }
+
+    /// The first logon, in nanoseconds since the Unix epoch, UTC.
+    async fn first_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.first_time)
+    }
+
+    /// The last logon, in nanoseconds since the Unix epoch, UTC.
+    async fn last_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.last_time)
+    }
+
+    /// The number of logons.
+    async fn logons(&self) -> StringNumber<u64> {
+        StringNumber(self.0.logons)
+    }
+
+    /// The indicator list id.
+    async fn list_id(&self) -> &str {
+        &self.0.list_id
+    }
+
+    /// The indicator list name.
+    async fn list_name(&self) -> &str {
+        &self.0.list_name
+    }
+
+    /// The indicator's own score, otherwise the list's.
+    async fn list_score(&self) -> f64 {
+        self.0.list_score
+    }
+
+    /// The normalized list value, not the observed address.
+    async fn indicator(&self) -> &str {
+        &self.0.indicator
+    }
+}
+
+/// A logon of an account whose service ticket had been requested, from an address new for
+/// that account.
+pub(super) struct RoastedAccountLogonDetail<'a>(&'a protocol::RoastedAccountLogonDetail);
+
+/// A logon of an account whose service ticket had been requested, from an address new for
+/// that account.
+#[Object]
+impl RoastedAccountLogonDetail<'_> {
+    /// The account in lower case, without domain.
+    async fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// Domains seen with the name, at most 4.
+    async fn domains(&self) -> &[String] {
+        &self.0.domains
+    }
+
+    /// Logon counts grouped by record kind.
+    async fn logons_by_kind(&self) -> LogonsByKind<'_> {
+        LogonsByKind(&self.0.logons_by_kind)
+    }
+
+    /// Endpoints whose records were counted, at most 16, as hyphenated UUIDs. For a
+    /// Kerberos record this is the domain controller, not the server logged on to.
+    async fn endpoint_ids(&self) -> Vec<String> {
+        self.0
+            .endpoint_ids
+            .iter()
+            .map(|id| id.hyphenated().to_string())
+            .collect()
+    }
+
+    /// Endpoints counted up to 64; 64 means 64 or more.
+    async fn endpoints_total(&self) -> StringNumber<u64> {
+        StringNumber(self.0.endpoints_total)
+    }
+
+    /// The first logon, in nanoseconds since the Unix epoch, UTC.
+    async fn first_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.first_time)
+    }
+
+    /// The last logon, in nanoseconds since the Unix epoch, UTC.
+    async fn last_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.last_time)
+    }
+
+    /// Who had requested the account's ticket, at most 32; can be empty.
+    async fn requests(&self) -> Vec<TicketRequester<'_>> {
+        self.0.requests.iter().map(TicketRequester).collect()
+    }
+
+    /// Whether requesters may be missing from `requests`.
+    async fn requests_truncated(&self) -> bool {
+        self.0.requests_truncated
+    }
+
+    /// Whether the source is a client that had requested the account's ticket before.
+    async fn same_client(&self) -> bool {
+        self.0.same_client
+    }
+
+    /// Detections of this model dropped before sending since the previous one sent.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// Logon counts grouped by Windows record kind.
+struct LogonsByKind<'a>(&'a protocol::LogonsByKind);
+
+/// Logon counts grouped by Windows record kind.
+#[Object]
+impl LogonsByKind<'_> {
+    /// Windows event 4624 logons; null if none was seen.
+    async fn windows(&self) -> Option<LogonCount<'_>> {
+        self.0.windows.as_ref().map(LogonCount)
+    }
+
+    /// Windows event 4768 logons; null if none was seen.
+    async fn kerberos(&self) -> Option<LogonCount<'_>> {
+        self.0.kerberos.as_ref().map(LogonCount)
+    }
+}
+
+/// The count and time range of logons.
+struct LogonCount<'a>(&'a protocol::LogonCount);
+
+/// The count and time range of logons.
+#[Object]
+impl LogonCount<'_> {
+    /// The number of logons.
+    async fn count(&self) -> StringNumber<u64> {
+        StringNumber(self.0.count)
+    }
+
+    /// The first logon, in nanoseconds since the Unix epoch, UTC.
+    async fn first_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.first_time)
+    }
+
+    /// The last logon, in nanoseconds since the Unix epoch, UTC.
+    async fn last_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.last_time)
+    }
+}
+
+/// A requester of an account's service ticket.
+struct TicketRequester<'a>(&'a protocol::TicketRequester);
+
+/// A requester of an account's service ticket.
+#[Object]
+impl TicketRequester<'_> {
+    /// The account that requested the ticket.
+    async fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// The client IP address.
+    async fn client(&self) -> String {
+        self.0.client.to_string()
+    }
+
+    /// The start of the remembered requests, in nanoseconds since the Unix epoch, UTC.
+    /// Can precede the first request, back to the start of its UTC day.
+    async fn first_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.first_time)
+    }
+
+    /// The end of the remembered requests, in nanoseconds since the Unix epoch, UTC.
+    async fn last_time(&self) -> StringNumber<i64> {
+        StringNumber(self.0.last_time)
     }
 }
 
