@@ -8831,6 +8831,104 @@ mod host_record_details {
     }
 
     #[tokio::test]
+    async fn roasted_account_logon_kinds_are_independently_optional() {
+        let events = [true, false]
+            .into_iter()
+            .enumerate()
+            .map(|(i, windows)| {
+                let mut detail = roasted_logon();
+                let Detail::RoastedAccountLogon(logon) = &mut detail else {
+                    unreachable!("roasted_logon constructs this detail");
+                };
+                if windows {
+                    logon.logons_by_kind.kerberos = None;
+                } else {
+                    logon.logons_by_kind.windows = None;
+                }
+                subject(
+                    i64::try_from(i).unwrap(),
+                    host_subject(),
+                    RawEventKind::WindowsEventLog,
+                    detail,
+                )
+            })
+            .collect();
+        let fields = "... on RoastedAccountLogonDetail { logonsByKind { windows { count } kerberos { count } } }";
+        assert_eq!(
+            stored_details(events, fields).await,
+            [
+                json!({"detectionModel": "ROASTED_ACCOUNT_LOGON", "detail": {
+                    "__typename": "RoastedAccountLogonDetail", "logonsByKind": {
+                        "windows": {"count": u64::MAX.to_string()}, "kerberos": null,
+                    },
+                }}),
+                json!({"detectionModel": "ROASTED_ACCOUNT_LOGON", "detail": {
+                    "__typename": "RoastedAccountLogonDetail", "logonsByKind": {
+                        "windows": null, "kerberos": {"count": WIDE.to_string()},
+                    },
+                }}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_dependency_details_return_an_explicit_error() {
+        use review_protocol::types::RemoteAdminDetail;
+
+        let detail = RemoteAdminDetail {
+            channels: Vec::new(),
+            ports: Vec::new(),
+            operations: Vec::new(),
+            new_targets: 0,
+            usual_targets: 0,
+            previous_max: 0,
+            source_first_seen: 0,
+            target_limit_reached: false,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        for (detail, model) in [
+            (
+                Detail::RemoteExecutionFirstSeen(detail.clone()),
+                "REMOTE_EXECUTION_FIRST_SEEN",
+            ),
+            (
+                Detail::RemoteAdminFirstSeen(detail.clone()),
+                "REMOTE_ADMIN_FIRST_SEEN",
+            ),
+            (Detail::RemoteAdminFanOut(detail), "REMOTE_ADMIN_FAN_OUT"),
+        ] {
+            let schema = TestSchema::new().await;
+            schema
+                .store()
+                .events()
+                .put_event(&subject(0, host_subject(), RawEventKind::Conn, detail))
+                .unwrap();
+            let metadata = schema
+                .execute_as_system_admin(
+                    "{ eventList(filter: {}) { edges { node { detectionModel } } } }",
+                )
+                .await;
+            assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+            assert_eq!(
+                metadata.data.into_json().unwrap(),
+                json!({"eventList": {"edges": [{"node": {"detectionModel": model}}]}})
+            );
+            let response = schema
+                .execute_as_system_admin(
+                    "{ eventList(filter: {}) { edges { node { detail { __typename } } } } }",
+                )
+                .await;
+            assert_eq!(response.errors.len(), 1);
+            assert_eq!(
+                response.errors[0].message,
+                "this detection detail is not supported"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn logon_models_filter_only_their_stored_events() {
         let schema = TestSchema::new().await;
         {
