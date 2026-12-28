@@ -331,6 +331,9 @@ fn engine(
                 kerberoasting: None,
                 listed_address_logon: None,
                 roasted_account_logon: None,
+                dropped_records: Vec::new(),
+                script_content: None,
+                yara: None,
             },
             at(1_700_000_000 + i64::from(instance.node_id)),
         )

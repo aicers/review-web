@@ -220,7 +220,9 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             | protocol::Detail::NewDestinationUpload(_)
             | protocol::Detail::RemoteExecutionFirstSeen(_)
             | protocol::Detail::RemoteAdminFirstSeen(_)
-            | protocol::Detail::RemoteAdminFanOut(_) => {
+            | protocol::Detail::RemoteAdminFanOut(_)
+            | protocol::Detail::SnortSignature(_)
+            | protocol::Detail::YaraSignature(_) => {
                 return Err(async_graphql::Error::new(
                     "this detection detail is not supported",
                 ));

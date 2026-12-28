@@ -8843,6 +8843,8 @@ enum DetectionModel {
 	A logon from an address new for an account whose service ticket was requested.
 	"""
 	ROASTED_ACCOUNT_LOGON
+	SNORT_SIGNATURE
+	YARA_SIGNATURE
 }
 
 type DetectionModelEventCounter {
@@ -9629,6 +9631,44 @@ type DriverLoadBody {
 	signature: String!
 	signatureStatus: String!
 	endpoint: SentaEndpointHeader
+}
+
+"""
+The kind of records a queue of an engine holds.
+"""
+enum DroppedRecordOrigin {
+	"""
+	Records from endpoints.
+	"""
+	HOST
+	"""
+	Records from network sensors.
+	"""
+	NETWORK
+}
+
+"""
+The records one queue of an engine dropped because it was full.
+"""
+type DroppedRecords {
+	"""
+	Which records the queue holds.
+	"""
+	origin: DroppedRecordOrigin!
+	"""
+	The queue's name: the detection model that reads it or, for a queue
+	that holds one protocol's network records, the protocol.
+	"""
+	queue: String!
+	"""
+	The total number of records dropped since the engine started. A
+	smaller value than before means that the engine was restarted.
+	"""
+	count: StringNumber!
+	"""
+	When the last record was dropped.
+	"""
+	lastDroppedAt: DateTime!
 }
 
 type ElementCount {
@@ -20688,6 +20728,58 @@ input ScoreConditionInput {
 	weight: Float
 }
 
+"""
+An endpoint that sent script content only in part or not at all.
+"""
+type ScriptContentEndpoint {
+	"""
+	The endpoint id, a hyphenated UUID.
+	"""
+	endpointId: ID!
+	"""
+	The sum of the endpoint's `rateLimited`, `suppressed` and `cutText`
+	counts since the engine started. A smaller value than before means
+	that the engine was restarted.
+	"""
+	count: StringNumber!
+}
+
+"""
+The script content that endpoints sent only in part or not at all, as
+totals since the engine started. A smaller value than before means that
+the engine was restarted.
+"""
+type ScriptContentStatus {
+	"""
+	The records sent as `rate_limited`, with the start of the text at most.
+	"""
+	rateLimited: StringNumber!
+	"""
+	The scans that `suppressed` records stand for, without content. Some
+	can be of content that was sent before or that the policy leaves out.
+	"""
+	suppressed: StringNumber!
+	"""
+	The scans the endpoints' AMSI providers reported as dropped. It may be
+	inaccurate.
+	"""
+	providerDropped: StringNumber!
+	"""
+	The `full` records whose text was cut at its size limit.
+	"""
+	cutText: StringNumber!
+	"""
+	The `full` records whose binary content was cut at its size limit.
+	This is normal for large files.
+	"""
+	cutBinary: StringNumber!
+	"""
+	The endpoints with the largest sums of `rateLimited`, `suppressed` and
+	`cutText`, the largest first, in report order.
+	"""
+	endpoints: [ScriptContentEndpoint!]!
+}
+
 input SearchFilterInput {
 	time: OutlierTimeRange
 	distance: OutlierDistanceRange
@@ -21663,6 +21755,16 @@ type SignatureEngineStatus {
 	Roasted-account logon counts since engine start; null while the model is disabled.
 	"""
 	roastedAccountLogon: RoastedAccountLogonStatus
+	"""
+	The records the engine dropped because a queue was full, one entry per
+	queue that dropped any, in report order.
+	"""
+	droppedRecords: [DroppedRecords!]!
+	"""
+	The script content that endpoints sent only in part or not at all;
+	null until the engine has counted its first AMSI record.
+	"""
+	scriptContent: ScriptContentStatus
 }
 
 type SignatureReconversion {
@@ -21707,6 +21809,8 @@ enum SignatureSource {
 	`agentic_attack_indicators` list.
 	"""
 	AGENTIC_ATTACK_DETECTIONS
+	SNORT_COMMUNITY
+	YARA_FORGE
 }
 
 enum SignatureSourceOrigin {

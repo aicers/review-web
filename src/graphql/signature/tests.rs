@@ -907,6 +907,9 @@ async fn daily_sums_keep_the_stored_customer_after_the_node_moves_or_is_removed(
                     kerberoasting: None,
                     listed_address_logon: None,
                     roasted_account_logon: None,
+                    dropped_records: Vec::new(),
+                    script_content: None,
+                    yara: None,
                 },
                 time,
             )
@@ -1025,6 +1028,9 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
                     kerberoasting: None,
                     listed_address_logon: None,
                     roasted_account_logon: None,
+                    dropped_records: Vec::new(),
+                    script_content: None,
+                    yara: None,
                 },
                 time,
             )
@@ -1177,6 +1183,9 @@ async fn status_reports_list_truncated_counts_with_their_origins_in_report_order
                     kerberoasting: None,
                     listed_address_logon: None,
                     roasted_account_logon: None,
+                    dropped_records: Vec::new(),
+                    script_content: None,
+                    yara: None,
                 },
                 time,
             )
@@ -1236,6 +1245,149 @@ async fn status_reports_list_truncated_counts_with_their_origins_in_report_order
             ],
         }]}})
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture covers full and empty reports in every scope.
+async fn status_reports_return_dropped_records_and_script_content_in_customer_scope() {
+    use protocol::{DroppedRecordOrigin, DroppedRecords, ScriptContentStatus};
+
+    use crate::graphql::time_series_generation_test_support::insert_generator_node;
+
+    const ABOVE_2_53: u64 = (1 << 53) + 1;
+
+    let (schema, _) = fixture(false).await;
+    let time = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let endpoints = [
+        uuid::Uuid::from_u128(0xffff_4567_89ab_cdef_0123_4567_89ab_cdef),
+        uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+    ];
+    // Not in the order producers send, to show that the order is kept.
+    let dropped_records = vec![
+        DroppedRecords {
+            origin: DroppedRecordOrigin::Network,
+            queue: "http".into(),
+            count: ABOVE_2_53,
+            last_dropped_at: 1_700_000_000_123_456_789,
+        },
+        DroppedRecords {
+            origin: DroppedRecordOrigin::Host,
+            queue: "sigma_signature".into(),
+            count: u64::MAX,
+            last_dropped_at: i64::MIN,
+        },
+        DroppedRecords {
+            origin: DroppedRecordOrigin::Host,
+            queue: "kerberoasting".into(),
+            count: 1,
+            last_dropped_at: i64::MAX,
+        },
+    ];
+    let script_content = ScriptContentStatus {
+        rate_limited: ABOVE_2_53,
+        suppressed: u64::MAX,
+        provider_dropped: 3,
+        cut_text: 4,
+        cut_binary: 0,
+        endpoints: vec![(endpoints[0], ABOVE_2_53), (endpoints[1], 2)],
+    };
+    for (host, customer, dropped_records, script_content) in [
+        ("a.example.com", 7, dropped_records, Some(script_content)),
+        ("b.example.com", 8, Vec::new(), None),
+    ] {
+        let store = schema.store();
+        let instance = insert_generator_node(&store, host, customer);
+        let mut map = store.node_map();
+        let (mut node, _, _) = map.get_by_id(instance.node_id).unwrap().unwrap();
+        let old = database::NodeUpdate::from(node.clone());
+        for agent in &mut node.agents {
+            if agent.key == instance.agent_key {
+                agent.kind = database::AgentKind::SemiSupervised;
+            }
+        }
+        map.update(instance.node_id, &old, &database::NodeUpdate::from(node))
+            .unwrap();
+        store
+            .set_signature_status_report(
+                &instance,
+                &protocol::SignatureStatusReport {
+                    loaded: Vec::new(),
+                    truncated: Vec::new(),
+                    truncated_overflow: 0,
+                    os_gated_skipped: Vec::new(),
+                    home_net_fallback: false,
+                    indicator_lists: Vec::new(),
+                    applied_revision: None,
+                    first_seen_binary: None,
+                    kerberoasting: None,
+                    listed_address_logon: None,
+                    roasted_account_logon: None,
+                    dropped_records,
+                    script_content,
+                    yara: None,
+                },
+                time,
+            )
+            .unwrap();
+    }
+
+    let full = json!({
+        "droppedRecords": [
+            {
+                "origin": "NETWORK",
+                "queue": "http",
+                "count": "9007199254740993",
+                "lastDroppedAt": "2023-11-14T22:13:20.123456789Z",
+            },
+            {
+                "origin": "HOST",
+                "queue": "sigma_signature",
+                "count": u64::MAX.to_string(),
+                "lastDroppedAt": "1677-09-21T00:12:43.145224192Z",
+            },
+            {
+                "origin": "HOST",
+                "queue": "kerberoasting",
+                "count": "1",
+                "lastDroppedAt": "2262-04-11T23:47:16.854775807Z",
+            },
+        ],
+        "scriptContent": {
+            "rateLimited": "9007199254740993",
+            "suppressed": u64::MAX.to_string(),
+            "providerDropped": "3",
+            "cutText": "4",
+            "cutBinary": "0",
+            "endpoints": [
+                {"endpointId": "ffff4567-89ab-cdef-0123-456789abcdef", "count": "9007199254740993"},
+                {"endpointId": "01234567-89ab-cdef-0123-456789abcdef", "count": "2"},
+            ],
+        },
+    });
+    let empty = json!({"droppedRecords": [], "scriptContent": null});
+    let query = "{signatureStatus {reports {
+        droppedRecords {origin queue count lastDroppedAt}
+        scriptContent {rateLimited suppressed providerDropped cutText cutBinary endpoints {endpointId count}}
+    }}}";
+    for (customers, expected) in [
+        (None, json!([full, empty])),
+        (Some(vec![7]), json!([full])),
+        (Some(vec![8]), json!([empty])),
+        (Some(vec![9]), json!([])),
+    ] {
+        let response = schema
+            .execute_as_scoped_user(query, Role::SecurityAdministrator, customers)
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"signatureStatus": {"reports": expected}})
+        );
+    }
+    for role in [Role::SecurityManager, Role::SecurityMonitor] {
+        let response = schema.execute_as_scoped_user(query, role, None).await;
+        assert!(!response.errors.is_empty(), "{role:?}");
+    }
 }
 
 /// A manager recording the agentic attack source hook, the signature path the
@@ -1538,6 +1690,9 @@ async fn logon_status_counts_preserve_optional_blocks_values_and_customer_scope(
                         dropped_expired: count(12),
                     },
                 ),
+                dropped_records: Vec::new(),
+                script_content: None,
+                yara: None,
             };
             schema
                 .store()

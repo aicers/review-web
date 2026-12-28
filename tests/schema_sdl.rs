@@ -998,6 +998,8 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "REMOTE_ADMIN_FAN_OUT",
             "LISTED_ADDRESS_LOGON",
             "ROASTED_ACCOUNT_LOGON",
+            "SNORT_SIGNATURE",
+            "YARA_SIGNATURE",
         ],
         "{REGENERATE}"
     );
@@ -1763,6 +1765,8 @@ fn truncation_daily_sums_carry_a_rule_or_indicator_key() {
             "SIGMA_HQ",
             "SIGMA_HQ_EMERGING",
             "AGENTIC_ATTACK_DETECTIONS",
+            "SNORT_COMMUNITY",
+            "YARA_FORGE",
         ]
     );
 }
@@ -1925,6 +1929,30 @@ fn host_record_details_and_truncation_origins_have_the_protocol_shapes() {
             vec!["endpointId: String!"],
         ),
         ("type SensorTruncationOrigin {", vec!["sensor: String!"]),
+        (
+            "type DroppedRecords {",
+            vec![
+                "origin: DroppedRecordOrigin!",
+                "queue: String!",
+                "count: StringNumber!",
+                "lastDroppedAt: DateTime!",
+            ],
+        ),
+        (
+            "type ScriptContentStatus {",
+            vec![
+                "rateLimited: StringNumber!",
+                "suppressed: StringNumber!",
+                "providerDropped: StringNumber!",
+                "cutText: StringNumber!",
+                "cutBinary: StringNumber!",
+                "endpoints: [ScriptContentEndpoint!]!",
+            ],
+        ),
+        (
+            "type ScriptContentEndpoint {",
+            vec!["endpointId: ID!", "count: StringNumber!"],
+        ),
     ] {
         assert_eq!(fields(header), expected, "{header}: {REGENERATE}");
     }
@@ -1949,6 +1977,19 @@ fn host_record_details_and_truncation_origins_have_the_protocol_shapes() {
         status.get(overflow - 1).map(String::as_str),
         Some("truncated: [SignatureTruncatedCount!]!"),
         "{REGENERATE}"
+    );
+    for field in [
+        "droppedRecords: [DroppedRecords!]!",
+        "scriptContent: ScriptContentStatus",
+    ] {
+        assert!(
+            status.iter().any(|line| line == field),
+            "{field}: {REGENERATE}"
+        );
+    }
+    assert_eq!(
+        enum_values(&sdl, "DroppedRecordOrigin"),
+        ["HOST", "NETWORK"]
     );
 }
 

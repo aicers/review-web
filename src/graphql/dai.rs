@@ -456,7 +456,7 @@ fn request_time(ctx: &Context<'_>) -> Result<i64> {
 }
 
 /// Returns the `DateTime` of `nanos`, nanoseconds since the UNIX epoch.
-fn timestamp(nanos: i64) -> Timestamp {
+pub(super) fn timestamp(nanos: i64) -> Timestamp {
     jiff::Timestamp::from_nanosecond(i128::from(nanos))
         .expect("every i64 of nanoseconds, years 1677 to 2262, is within jiff's range")
         .into()
