@@ -191,6 +191,9 @@ pub(super) fn delete_review_data(
             &invalid_external_services,
         )?;
     }
+    drop(store);
+    delete_health_data(store_lock, customer_id, &targets.host_fqdns)?;
+    let store = read_store(store_lock)?;
     // A node is removed before these rows, so its late reports cannot recreate them.
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::Scenarios, customer_id)
@@ -530,4 +533,113 @@ pub(super) fn retry_external_service_deletion(
     store
         .external_service_map()
         .delete(node_id, external_service_key)
+}
+
+/// Deletes health rows in bounded steps and removes settings only for unclaimed hosts.
+fn delete_health_data(
+    store_lock: &RwLock<Store>,
+    customer_id: u32,
+    hosts: &[String],
+) -> anyhow::Result<()> {
+    let periods = {
+        let store = read_store(store_lock)?;
+        if let Some(job) = store
+            .customer_data_deletion_map()
+            .get(customer_id)
+            .context("reading the health deletion job")?
+        {
+            job.sensor_periods
+        } else {
+            // Direct worker calls have no persisted job. Normal deletion and
+            // restart recovery always use the periods captured in the job.
+            store
+                .sensors_of_customer(customer_id)
+                .context("reading sensor deletion periods")?
+                .into_iter()
+                .filter_map(|sensor| {
+                    let mut periods = sensor.parts;
+                    let first = periods.first_mut()?;
+                    if first.start == sensor.registered {
+                        first.start = None;
+                    }
+                    Some(review_database::CustomerSensorPeriods {
+                        sensor: sensor.sensor,
+                        periods,
+                    })
+                })
+                .collect()
+        }
+    };
+    let mut run = review_database::MetricCustomerDeletionRun::new(customer_id, &periods)
+        .context("planning customer health metric deletion")?;
+    loop {
+        #[cfg(test)]
+        tests::checkpoint(
+            &*read_store(store_lock)?,
+            tests::Stage::HealthMetrics,
+            customer_id,
+        )?;
+        let finished = read_store(store_lock)?
+            .metrics_map()
+            .customer_deletion_step(&mut run)
+            .with_context(|| format!("deleting health metrics for customer {customer_id}"))?;
+        if finished {
+            break;
+        }
+    }
+    loop {
+        #[cfg(test)]
+        tests::checkpoint(
+            &*read_store(store_lock)?,
+            tests::Stage::HealthAlerts,
+            customer_id,
+        )?;
+        let finished = read_store(store_lock)?
+            .alerts_map()
+            .customer_deletion_step(customer_id)
+            .with_context(|| format!("deleting alerts for customer {customer_id}"))?;
+        if finished {
+            break;
+        }
+    }
+    let mut hosts = hosts.to_vec();
+    hosts.extend(
+        periods
+            .iter()
+            .filter_map(|period| period.sensor.strip_prefix("piglet.").map(str::to_owned)),
+    );
+    sort_dedup(&mut hosts);
+    for host in &hosts {
+        #[cfg(test)]
+        tests::checkpoint(
+            &*read_store(store_lock)?,
+            tests::Stage::HealthHosts,
+            customer_id,
+        )?;
+        // Node operations take the outer read guard. Keep the claim check and
+        // removal atomic against a hostname being registered again, releasing
+        // the exclusive guard before moving on to the next host.
+        let store = store_lock.write().map_err(|_| {
+            anyhow!("locking health settings for host {host}: database store lock poisoned")
+        })?;
+        let mut claimed = false;
+        for node in store.node_map().iter(Direction::Forward, None) {
+            let node = node.context("checking whether a deleted host has a node again")?;
+            if node
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.hostname == *host)
+            {
+                claimed = true;
+                break;
+            }
+        }
+        if !claimed {
+            store
+                .monitored_hosts_map()
+                .remove_host(host, timestamp_nanos()?)
+                .with_context(|| format!("removing health settings for host {host}"))?;
+        }
+    }
+    Ok(())
 }

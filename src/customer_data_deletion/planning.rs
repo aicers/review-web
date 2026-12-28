@@ -29,11 +29,12 @@ pub(super) fn collect_initial_plan(
     store: &RwLock<Store>,
     customer_id: u32,
 ) -> anyhow::Result<Option<CustomerDataDeletionExecutionPlan>> {
+    let health_hosts = health_customer_hosts(store, customer_id)?;
     let store = read_store(store)?;
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::CollectNodes, customer_id)?;
     let mut node_ids = Vec::new();
-    let mut host_fqdns = Vec::new();
+    let mut host_fqdns = health_hosts;
     let mut remote_targets = Vec::new();
 
     let node_map = store.node_map();
@@ -107,7 +108,23 @@ pub(super) fn collect_initial_plan(
     let holds_data = has_sensors || holds_row(&store, customer_id, &node_ids, &policy_ids)?;
     // The events can be very many, so they are read only if nothing else of
     // the customer was found.
-    if !holds_data && !has_detection_events(&store, customer_id)? {
+    if !holds_data
+        && !store
+            .metrics_map()
+            .holds_customer(customer_id)
+            .context("checking stored health metrics")?
+        && store
+            .alerts_map()
+            .list(
+                &review_database::AlertFilter::new(review_database::AlertScope::of([customer_id])),
+                Direction::Forward,
+                None,
+                1,
+            )
+            .context("checking customer alerts")?
+            .is_empty()
+        && !has_detection_events(&store, customer_id)?
+    {
         return Ok(None);
     }
     Ok(Some(CustomerDataDeletionExecutionPlan {
@@ -466,4 +483,119 @@ pub(super) fn restore_review_targets(
         node_ids,
         host_fqdns,
     })
+}
+
+/// Collects hosts from retained rows even after their nodes and sensor history are gone.
+/// Releases the outer store guard between bounded reads.
+// Keep the bounded scans of both row resolutions and alerts together.
+#[allow(clippy::too_many_lines)]
+fn health_customer_hosts(
+    store_lock: &RwLock<Store>,
+    customer_id: u32,
+) -> anyhow::Result<Vec<String>> {
+    const BATCH: usize = 128;
+    let sources = {
+        let store = read_store(store_lock)?;
+        let table = store.metrics_map();
+        let mut sources = table
+            .hour_sources(None)
+            .context("collecting hourly health sources")?;
+        sources.extend(
+            table
+                .minute_sources(None)
+                .context("collecting minute health sources")?,
+        );
+        sources.sort_unstable();
+        sources.dedup();
+        sources
+    };
+    let mut hosts = Vec::new();
+    let filter = review_database::AlertFilter::new(review_database::AlertScope::of([customer_id]));
+    let mut after = None;
+    loop {
+        let alerts = read_store(store_lock)?
+            .alerts_map()
+            .list(&filter, Direction::Forward, after, BATCH)
+            .context("collecting alert hosts for deletion")?;
+        let count = alerts.len();
+        after = alerts.last().map(|alert| review_database::AlertPosition {
+            opened: alert.opened,
+            number: alert.number,
+        });
+        hosts.extend(
+            alerts
+                .iter()
+                .filter_map(|alert| alert.condition.host().map(str::to_owned)),
+        );
+        if count < BATCH {
+            break;
+        }
+    }
+    for source in sources {
+        if matches!(source.kind, review_database::MetricSourceKind::Sensor(_)) {
+            continue;
+        }
+        let mut found = false;
+        for hourly in [true, false] {
+            let mut cursor = i64::MIN;
+            loop {
+                let (count, end, matches) = if hourly {
+                    let rows = read_store(store_lock)?
+                        .metrics_map()
+                        .hours(&source, cursor, i64::MAX, Direction::Forward, Some(BATCH))
+                        .context("checking hourly health owners")?;
+                    (
+                        rows.len(),
+                        rows.last().map(|row| row.end),
+                        rows.iter().any(|row| match &row.values {
+                            review_database::MetricHourValues::Host(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricHourValues::DataStore(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricHourValues::Sensor(_) => false,
+                        }),
+                    )
+                } else {
+                    let rows = read_store(store_lock)?
+                        .metrics_map()
+                        .minutes(&source, cursor, i64::MAX, Direction::Forward, Some(BATCH))
+                        .context("checking minute health owners")?;
+                    (
+                        rows.len(),
+                        rows.last().map(|row| row.end),
+                        rows.iter().any(|row| match &row.values {
+                            review_database::MetricMinuteValues::Host(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricMinuteValues::DataStore(value) => {
+                                value.customer_id == Some(customer_id)
+                            }
+                            review_database::MetricMinuteValues::Sensor(_) => false,
+                        }),
+                    )
+                };
+                if matches {
+                    found = true;
+                    break;
+                }
+                if count < BATCH {
+                    break;
+                }
+                let Some(end) = end else {
+                    break;
+                };
+                cursor = end;
+            }
+            if found {
+                break;
+            }
+        }
+        if found {
+            hosts.push(source.host);
+        }
+    }
+    sort_dedup(&mut hosts);
+    Ok(hosts)
 }

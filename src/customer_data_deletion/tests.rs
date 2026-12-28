@@ -1472,6 +1472,9 @@ pub(crate) enum Stage {
     Channels,
     Nodes,
     EngineCounts,
+    HealthMetrics,
+    HealthAlerts,
+    HealthHosts,
     Scenarios,
     /// Before the customer is forgotten in the history of the sensors.
     SensorCustomers,
@@ -3481,6 +3484,7 @@ fn ip_history(store: &Store, customer_id: u32) -> Vec<SentaEndpointIpHistory> {
 
 mod customer_numbers;
 mod data_store;
+mod health;
 mod module_removal;
 mod packet_holds;
 mod planning;
