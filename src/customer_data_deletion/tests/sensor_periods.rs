@@ -498,3 +498,128 @@ async fn startup_after_history_removal_sends_saved_periods_to_a_new_data_store()
     assert_eq!(done.sensor_periods, saved.sensor_periods);
     assert!(all_succeeded(&done));
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn health_rows_follow_saved_customer_periods_even_after_node_removal() {
+    const HOUR: i64 = 3_600_000_000_000;
+    for customer in [7, 8] {
+        for removed in [false, true] {
+            let test = TestStore::new();
+            let node = put_customer_node(&test, 7, "moved.example", vec![sensor_agent()]);
+            let registered = read_store(&test.store)
+                .unwrap()
+                .sensors_of_customer(7)
+                .unwrap()
+                .first()
+                .unwrap()
+                .registered
+                .unwrap();
+            let moved = move_sensor(&test, node, 8);
+            assert!(registered < moved);
+            // Registration and move normally share an hour. The fixture does not
+            // need a whole hour owned by A, even if the clock crosses an hour.
+            let before = registered / HOUR * HOUR;
+            let crossing = review_database::metric_hour_end(moved).unwrap();
+            assert_ne!(moved, crossing, "fixture requires a move inside the hour");
+            let hours = [before - HOUR, before, crossing, crossing + HOUR];
+            let mut ends = vec![
+                registered - 1,
+                registered,
+                registered + 1,
+                moved - 1,
+                moved,
+                moved + 1,
+            ];
+            ends.extend(hours);
+            ends.sort_unstable();
+            ends.dedup();
+            let source = review_database::MetricSource {
+                host: "moved.example".to_owned(),
+                kind: review_database::MetricSourceKind::Sensor("001.piglet".to_owned()),
+            };
+            {
+                let store = read_store(&test.store).unwrap();
+                let table = store.metrics_map();
+                let mut minute: review_database::SensorMinute = serde_json::from_value(serde_json::json!({
+                    "received":0,"metrics":{"process_start":0,"start":0,"end":1,"length":{"secs":60,"nanos":0},"age":{"secs":0,"nanos":0},"role":"Collector","ports":[],"channels":[],"records":{"created":0,"unsent":0,"not_created":0,"pending_memory_percent":null,"giganto_name":null,"disconnected":false},"storage":null}
+                })).unwrap();
+                for &end in &ends {
+                    minute.metrics.end = end;
+                    table
+                        .store_sensor_minute(&source.host, "001.piglet", end, &minute)
+                        .unwrap();
+                }
+                let mut hour = serde_json::to_value(&minute.metrics).unwrap();
+                hour["minutes"] = serde_json::json!(1);
+                hour["records"]["disconnected_minutes"] = serde_json::json!(0);
+                let hour: review_database::SensorHour = serde_json::from_value(hour).unwrap();
+                for end in hours {
+                    let marked = review_database::MarkedMetricHour {
+                        source: source.clone(),
+                        end,
+                    };
+                    let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+                    table
+                        .settle_hour(
+                            &reading,
+                            Some(&review_database::MetricHourValues::Sensor(Box::new(
+                                hour.clone(),
+                            ))),
+                        )
+                        .unwrap();
+                }
+                if removed {
+                    store.node_map().remove(node).unwrap();
+                }
+            }
+            assert_eq!(delete_customer_data(&test, customer).await, "ACCEPTED");
+            let saved = job(&test.store, customer);
+            assert_eq!(
+                saved.sensor_periods,
+                vec![sensor_periods(
+                    "piglet.moved.example",
+                    &[if customer == 7 {
+                        (None, Some(moved))
+                    } else {
+                        (Some(moved), None)
+                    }],
+                )]
+            );
+            assert!(all_succeeded(&saved), "{saved:?}");
+            let store = read_store(&test.store).unwrap();
+            let table = store.metrics_map();
+            let minutes = table
+                .minutes(&source, 0, i64::MAX, Direction::Forward, None)
+                .unwrap();
+            let expected: Vec<_> = ends
+                .into_iter()
+                .filter(|&end| {
+                    if customer == 7 {
+                        end >= moved
+                    } else {
+                        end < moved
+                    }
+                })
+                .collect();
+            assert_eq!(
+                minutes.iter().map(|row| row.end).collect::<Vec<_>>(),
+                expected,
+                "customer {customer}, removed {removed}"
+            );
+            let remaining = table
+                .hours(&source, 0, i64::MAX, Direction::Forward, None)
+                .unwrap();
+            let expected = if customer == 7 {
+                vec![crossing + HOUR]
+            } else {
+                vec![before - HOUR, before]
+            };
+            assert_eq!(
+                remaining.iter().map(|row| row.end).collect::<Vec<_>>(),
+                expected,
+                "customer {customer}, removed {removed}"
+            );
+        }
+    }
+}

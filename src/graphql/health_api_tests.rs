@@ -537,133 +537,205 @@ async fn packet_filesystems_use_paths_before_device_numbers() {
 async fn latest_late_volume_uses_nonlate_recent_rate_and_storage_only_weekly_rate() {
     use std::time::Duration;
     const HOUR: i64 = 3_600_000_000_000;
-    let schema = TestSchema::new().await;
-    let latest;
-    {
-        let store = schema.store();
-        store
-            .node_map()
-            .put(&review_database::Node {
-                id: u32::MAX,
-                name: "rates".to_owned(),
-                name_draft: None,
-                profile: Some(review_database::NodeProfile {
-                    customer_id: 1,
-                    description: String::new(),
-                    hostname: "rates".to_owned(),
-                }),
-                profile_draft: None,
-                agents: vec![review_database::Agent {
-                    node_id: u32::MAX,
-                    key: "sensor".to_owned(),
-                    kind: review_database::AgentKind::Sensor,
-                    status: review_database::AgentStatus::Enabled,
-                    config: None,
-                    draft: None,
-                    installed_version: None,
-                    installed_commit: None,
-                    lifecycle: review_database::Lifecycle::Running,
-                    bound_addrs: vec![],
-                    instance: None,
-                    run_as_root: false,
-                    run_as_root_draft: None,
-                    privilege_profile: None,
-                }],
-                external_services: vec![],
-                creation_time: jiff::Timestamp::now(),
-                host_address: None,
-            })
-            .unwrap();
-        let registered = store
-            .sensors_of_customer(1)
-            .unwrap()
-            .first()
-            .unwrap()
-            .registered
-            .unwrap();
-        latest = (registered / HOUR + 1) * HOUR + 8 * 24 * HOUR + HOUR / 2;
-        let mut minute = sensor_minute("Integrated", true);
-        let mut storage = serde_json::to_value(minute.metrics.storage.as_ref().unwrap()).unwrap();
-        storage["minutes"] = json!(50);
-        storage["length"] = json!({"secs":3000,"nanos":0});
-        storage["written_bytes"] = json!(6000);
-        storage["usage"] = json!({"mean":20.0,"max":50.0});
-        storage["actual_retention"] = json!(2 * HOUR);
-        let hour = review_database::SensorHour {
-            minutes: 60,
-            length: Duration::from_secs(3600),
-            role: review_protocol::types::SensorRole::Integrated,
-            ports: vec![],
-            channels: vec![],
-            records: review_database::RecordHour {
-                created: 0,
-                unsent: 0,
-                not_created: 0,
-                pending_memory_percent: None,
-                giganto_name: None,
-                disconnected_minutes: 0,
-            },
-            storage: Some(serde_json::from_value(storage).unwrap()),
-        };
-        let table = store.metrics_map();
-        minute.metrics.age = Duration::new(120, 1);
-        for back in 0..168 {
-            let end = latest - HOUR / 2 - back * HOUR;
-            minute.metrics.end = end;
-            table
-                .store_sensor_minute("rates", "sensor", end, &minute)
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RecentRows {
+        Mixed,
+        OnlyLatest,
+        LateWithOlderNonlate,
+    }
+    for mode in [
+        RecentRows::Mixed,
+        RecentRows::OnlyLatest,
+        RecentRows::LateWithOlderNonlate,
+    ] {
+        let schema = TestSchema::new().await;
+        let latest;
+        {
+            let store = schema.store();
+            store
+                .node_map()
+                .put(&review_database::Node {
+                    id: u32::MAX,
+                    name: "rates".to_owned(),
+                    name_draft: None,
+                    profile: Some(review_database::NodeProfile {
+                        customer_id: 1,
+                        description: String::new(),
+                        hostname: "rates".to_owned(),
+                    }),
+                    profile_draft: None,
+                    agents: vec![review_database::Agent {
+                        node_id: u32::MAX,
+                        key: "sensor".to_owned(),
+                        kind: review_database::AgentKind::Sensor,
+                        status: review_database::AgentStatus::Enabled,
+                        config: None,
+                        draft: None,
+                        installed_version: None,
+                        installed_commit: None,
+                        lifecycle: review_database::Lifecycle::Running,
+                        bound_addrs: vec![],
+                        instance: None,
+                        run_as_root: false,
+                        run_as_root_draft: None,
+                        privilege_profile: None,
+                    }],
+                    external_services: vec![],
+                    creation_time: jiff::Timestamp::now(),
+                    host_address: None,
+                })
                 .unwrap();
-            let marked = review_database::MarkedMetricHour {
-                source: review_database::MetricSource {
-                    host: "rates".to_owned(),
-                    kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+            let registered = store
+                .sensors_of_customer(1)
+                .unwrap()
+                .first()
+                .unwrap()
+                .registered
+                .unwrap();
+            latest = (registered / HOUR + 1) * HOUR + 8 * 24 * HOUR + HOUR / 2;
+            let mut minute = sensor_minute("Integrated", true);
+            let mut storage =
+                serde_json::to_value(minute.metrics.storage.as_ref().unwrap()).unwrap();
+            storage["minutes"] = json!(50);
+            storage["length"] = json!({"secs":3000,"nanos":0});
+            storage["written_bytes"] = json!(6000);
+            storage["usage"] = json!({"mean":20.0,"max":50.0});
+            storage["actual_retention"] = json!(2 * HOUR);
+            let hour = review_database::SensorHour {
+                minutes: 60,
+                length: Duration::from_secs(3600),
+                role: review_protocol::types::SensorRole::Integrated,
+                ports: vec![],
+                channels: vec![],
+                records: review_database::RecordHour {
+                    created: 0,
+                    unsent: 0,
+                    not_created: 0,
+                    pending_memory_percent: None,
+                    giganto_name: None,
+                    disconnected_minutes: 0,
                 },
-                end,
+                storage: Some(serde_json::from_value(storage).unwrap()),
             };
-            let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+            let table = store.metrics_map();
+            minute.metrics.age = Duration::new(120, 1);
+            for back in 0..168 {
+                let end = latest - HOUR / 2 - back * HOUR;
+                minute.metrics.end = end;
+                table
+                    .store_sensor_minute("rates", "sensor", end, &minute)
+                    .unwrap();
+                let marked = review_database::MarkedMetricHour {
+                    source: review_database::MetricSource {
+                        host: "rates".to_owned(),
+                        kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+                    },
+                    end,
+                };
+                let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+                table
+                    .settle_hour(
+                        &reading,
+                        Some(&review_database::MetricHourValues::Sensor(Box::new(
+                            hour.clone(),
+                        ))),
+                    )
+                    .unwrap();
+            }
+            if mode != RecentRows::Mixed {
+                let mut retention = review_database::MetricRetentionRun::new(latest, 0);
+                while !table.retention_step(&mut retention).unwrap() {}
+            }
+            minute.metrics.end = latest
+                - if mode == RecentRows::LateWithOlderNonlate {
+                    HOUR + 1
+                } else {
+                    60_000_000_000
+                };
+            minute.metrics.length = Duration::from_secs(60);
+            minute.metrics.age = Duration::ZERO;
+            minute.metrics.channels.first_mut().unwrap().stored_bytes = 120;
+            if mode != RecentRows::OnlyLatest {
+                table
+                    .store_sensor_minute("rates", "sensor", minute.metrics.end, &minute)
+                    .unwrap();
+            }
+            if mode == RecentRows::LateWithOlderNonlate {
+                minute.metrics.end = latest - 60_000_000_000;
+                minute.metrics.age = Duration::new(120, 1);
+                table
+                    .store_sensor_minute("rates", "sensor", minute.metrics.end, &minute)
+                    .unwrap();
+            }
+            minute.metrics.end = latest;
+            minute.metrics.age = Duration::new(120, 1);
+            minute.metrics.channels.first_mut().unwrap().stored_bytes = 600;
+            let mut late_only = minute.metrics.channels.first().unwrap().clone();
+            late_only.channel.channel_vlan = Some(1234);
+            minute.metrics.channels.push(late_only);
+            let storage = minute.metrics.storage.as_mut().unwrap();
+            storage.written_bytes = 600;
+            storage.used_bytes = Some(80);
+            storage.packet_bytes = Some(60);
             table
-                .settle_hour(
-                    &reading,
-                    Some(&review_database::MetricHourValues::Sensor(Box::new(
-                        hour.clone(),
-                    ))),
-                )
+                .store_sensor_minute("rates", "sensor", latest, &minute)
                 .unwrap();
         }
-        minute.metrics.end = latest - 60_000_000_000;
-        minute.metrics.length = Duration::from_secs(60);
-        minute.metrics.age = Duration::ZERO;
-        minute.metrics.channels.first_mut().unwrap().stored_bytes = 120;
-        table
-            .store_sensor_minute("rates", "sensor", minute.metrics.end, &minute)
-            .unwrap();
-        minute.metrics.end = latest;
-        minute.metrics.age = Duration::new(120, 1);
-        minute.metrics.channels.first_mut().unwrap().stored_bytes = 600;
-        let mut late_only = minute.metrics.channels.first().unwrap().clone();
-        late_only.channel.channel_vlan = Some(1234);
-        minute.metrics.channels.push(late_only);
-        let storage = minute.metrics.storage.as_mut().unwrap();
-        storage.written_bytes = 600;
-        storage.used_bytes = Some(80);
-        storage.packet_bytes = Some(60);
-        table
-            .store_sensor_minute("rates", "sensor", latest, &minute)
-            .unwrap();
-    }
-    // Polling again must reuse the recent and weekly results consistently.
-    for _ in 0..2 {
-        let response = schema.execute_as_system_admin(r"{healthHostList{edges{node{agents{latest{end writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{late channels{writeRate}}}}}}}}}}").await;
-        assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let data = response.data.into_json().unwrap();
-        let row = &data["healthHostList"]["edges"][0]["node"]["agents"][0]["latest"];
-        assert_eq!(row["end"], latest.to_string());
-        assert_eq!(row["writeRate"], 1.0);
-        assert_eq!(row["remainingTime"], 10.0);
-        assert_eq!(row["storableTime"], 32.5);
-        assert_eq!(row["values"]["metrics"]["late"], true);
-        assert_eq!(row["values"]["metrics"]["channels"][0]["writeRate"], 2.0);
-        assert_eq!(row["values"]["metrics"]["channels"][2]["writeRate"], 0.0);
+        // Polling again must reuse the recent and weekly results consistently.
+        for _ in 0..2 {
+            let response = schema.execute_as_system_admin(r"{healthHostList{edges{node{agents{latest{end writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{late channels{storedBytes writeRate}}}}}}}}}}").await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let data = response.data.into_json().unwrap();
+            let row = &data["healthHostList"]["edges"][0]["node"]["agents"][0]["latest"];
+            assert_eq!(row["end"], latest.to_string());
+            assert_eq!(
+                row["writeRate"],
+                if mode == RecentRows::Mixed {
+                    json!(1.0)
+                } else {
+                    json!(null)
+                }
+            );
+            assert_eq!(
+                row["remainingTime"],
+                if mode == RecentRows::Mixed {
+                    json!(10.0)
+                } else {
+                    json!(null)
+                }
+            );
+            assert_eq!(row["storableTime"], 32.5);
+            assert_eq!(row["values"]["metrics"]["late"], true);
+            assert_eq!(
+                row["values"]["metrics"]["channels"][0]["storedBytes"],
+                "600"
+            );
+            if mode != RecentRows::Mixed {
+                assert!(
+                    row["values"]["metrics"]["channels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|channel| channel["writeRate"].is_null())
+                );
+            }
+            assert_eq!(
+                row["values"]["metrics"]["channels"][0]["writeRate"],
+                if mode == RecentRows::Mixed {
+                    json!(2.0)
+                } else {
+                    json!(null)
+                }
+            );
+            assert_eq!(
+                row["values"]["metrics"]["channels"][2]["writeRate"],
+                if mode == RecentRows::Mixed {
+                    json!(0.0)
+                } else {
+                    json!(null)
+                }
+            );
+        }
     }
 }
 
@@ -1691,6 +1763,187 @@ async fn storable_time_completes_newest_and_older_parts_without_a_new_minute() {
                 )
             };
             assert_eq!(row["storableTime"], json!(expected), "part={part}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn manager_matches_configured_or_os_hostname_with_and_without_nodes() {
+    const CONFIGURED: &str = "manager.customer.test";
+    let os = gethostname::gethostname().to_string_lossy().into_owned();
+    assert_ne!(os, CONFIGURED);
+    for configured in [false, true] {
+        for with_node in [false, true] {
+            let schema = TestSchema::new_with_manager_node_hostname(
+                std::sync::Arc::new(super::MockAgentManager {}),
+                configured.then(|| CONFIGURED.to_owned()),
+            )
+            .await;
+            for host in [&os, CONFIGURED] {
+                let store = schema.store();
+                if with_node {
+                    let mut node = race_node();
+                    node.name = host.to_owned();
+                    node.profile.as_mut().unwrap().hostname = host.to_owned();
+                    store.node_map().put(&node).unwrap();
+                } else {
+                    store
+                        .monitored_hosts_map()
+                        .record_unregistered(host, 1)
+                        .unwrap();
+                }
+            }
+            let response = schema
+                .execute_as_system_admin("{healthHostList{nodes{hostname manager}}}")
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let data = response.data.into_json().unwrap();
+            let hosts = data["healthHostList"]["nodes"].as_array().unwrap();
+            assert_eq!(hosts.len(), 2);
+            for host in hosts {
+                assert_eq!(
+                    host["manager"],
+                    host["hostname"] == if configured { CONFIGURED } else { &os }
+                );
+            }
+            if with_node {
+                let response = schema
+                    .execute_as_system_admin("{nodeStatusList{nodes{manager profile{hostname}}}}")
+                    .await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let data = response.data.into_json().unwrap();
+                let nodes = data["nodeStatusList"]["nodes"].as_array().unwrap();
+                assert_eq!(nodes.len(), 2);
+                for node in nodes {
+                    let host = hosts
+                        .iter()
+                        .find(|host| host["hostname"] == node["profile"]["hostname"])
+                        .unwrap();
+                    assert_eq!(node["manager"], host["manager"]);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hostname_filter_does_not_disclose_another_customers_host() {
+    let schema = TestSchema::new().await;
+    for (host, customer) in [("a-host", 1), ("b-host", 2)] {
+        let mut node = race_node();
+        node.name = host.to_owned();
+        let profile = node.profile.as_mut().unwrap();
+        profile.hostname = host.to_owned();
+        profile.customer_id = customer;
+        schema.store().node_map().put(&node).unwrap();
+    }
+    let mut answers = Vec::new();
+    for names in [
+        r#""a-host","b-host","unknown""#,
+        r#""b-host""#,
+        r#""unknown""#,
+    ] {
+        let query = format!(
+            "{{healthHostList(first:1,hostnames:[{names}]){{nodes{{hostname}} edges{{cursor node{{hostname}}}} pageInfo{{hasPreviousPage hasNextPage startCursor endCursor}}}}}}"
+        );
+        let response = schema
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![1]))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        answers.push(response.data.into_json().unwrap());
+    }
+    assert_eq!(
+        answers[0]["healthHostList"]["nodes"],
+        json!([{"hostname":"a-host"}])
+    );
+    assert_eq!(answers[1], answers[2]);
+    assert_eq!(answers[1]["healthHostList"]["nodes"], json!([]));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn period_port_and_untagged_channel_restrictions_preserve_rows_and_port_loss() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let schema = TestSchema::new().await;
+    let mut minute = sensor_minute("Integrated", false);
+    minute.metrics.end = HOUR;
+    minute
+        .metrics
+        .channels
+        .last_mut()
+        .unwrap()
+        .not_stored_packets = 5;
+    let mut port = minute.metrics.ports.first().unwrap().clone();
+    port.input_port = "q".to_owned();
+    minute.metrics.ports.push(port);
+    let mut channel = minute.metrics.channels.first().unwrap().clone();
+    channel.channel.input_port = "q".to_owned();
+    minute.metrics.channels.push(channel);
+    let mut hour = serde_json::to_value(&minute.metrics).unwrap();
+    hour["minutes"] = json!(1);
+    hour["records"]["disconnected_minutes"] = json!(0);
+    {
+        let store = schema.store();
+        let table = store.metrics_map();
+        table
+            .store_sensor_minute("filters", "sensor", HOUR, &minute)
+            .unwrap();
+        let marked = review_database::MarkedMetricHour {
+            source: review_database::MetricSource {
+                host: "filters".to_owned(),
+                kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+            },
+            end: HOUR,
+        };
+        let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+        table
+            .settle_hour(
+                &reading,
+                Some(&review_database::MetricHourValues::Sensor(Box::new(
+                    serde_json::from_value(hour).unwrap(),
+                ))),
+            )
+            .unwrap();
+    }
+    for (resolution, variant, wrapper) in [
+        ("MINUTE", "HealthSensorMinute", true),
+        ("HOUR", "HealthSensorHour", false),
+    ] {
+        for (filter, ports, channels) in [
+            (
+                r#",inputPorts:["p"]"#,
+                json!([{"inputPort":"p","storageLoss":"8"}]),
+                json!([{"channel":{"inputPort":"p","channelVlan":4095}},{"channel":{"inputPort":"p","channelVlan":null}}]),
+            ),
+            (
+                r#",channels:[{inputPort:"p",channelVlan:null}]"#,
+                json!([{"inputPort":"p","storageLoss":"8"},{"inputPort":"q","storageLoss":"3"}]),
+                json!([{"channel":{"inputPort":"p","channelVlan":null}}]),
+            ),
+            (r#",inputPorts:["absent"]"#, json!([]), json!([])),
+            (
+                r#",channels:[{inputPort:"p",channelVlan:123}]"#,
+                json!([{"inputPort":"p","storageLoss":"8"},{"inputPort":"q","storageLoss":"3"}]),
+                json!([]),
+            ),
+        ] {
+            let fields = "ports{inputPort storageLoss} channels{channel{inputPort channelVlan}}";
+            let fields = if wrapper {
+                format!("metrics{{{fields}}}")
+            } else {
+                fields.to_owned()
+            };
+            let query = format!(
+                r#"{{healthValues(hostname:"filters",source:SENSOR,key:"sensor",resolution:{resolution},after:"0",until:"{HOUR}"{filter}){{end values{{... on {variant}{{{fields}}}}}}}}}"#
+            );
+            let response = schema.execute_as_system_admin(&query).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let values = json!({"ports":ports,"channels":channels});
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"healthValues":[{"end":HOUR.to_string(),"values":if wrapper { json!({"metrics":values}) } else { values }}]}),
+                "{resolution} {filter}"
+            );
         }
     }
 }

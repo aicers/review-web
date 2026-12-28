@@ -85,10 +85,58 @@ async fn health_load_and_concurrent_query_latency() {
                     )
                     .unwrap();
             }
+            for back in 1..60 {
+                let end = latest - back * 60_000_000_000;
+                minute.metrics.end = end;
+                table
+                    .store_sensor_minute(&host, "sensor", end, &minute)
+                    .unwrap();
+            }
+        }
+        // The minute rows used to settle older hours are not part of the
+        // latest-hour workload. Keep exactly its 60 one-minute samples.
+        let table = store.metrics_map();
+        let mut retention =
+            review_database::MetricRetentionRun::new(latest - 59 * 60_000_000_000, 0);
+        while !table.retention_step(&mut retention).unwrap() {}
+        for sensor in 0..300 {
+            let source = review_database::MetricSource {
+                host: format!("load-{sensor:03}"),
+                kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+            };
+            let minutes = table
+                .minutes(
+                    &source,
+                    latest - hour_ns,
+                    latest,
+                    rocksdb::Direction::Forward,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(minutes.len(), 60);
+            assert!(
+                minutes
+                    .windows(2)
+                    .all(|pair| pair[1].end - pair[0].end == 60_000_000_000)
+            );
+            assert_eq!(
+                table
+                    .minutes(&source, 0, latest, rocksdb::Direction::Forward, None)
+                    .unwrap()
+                    .len(),
+                60
+            );
+            assert_eq!(
+                table
+                    .hours(&source, 0, latest, rocksdb::Direction::Forward, None)
+                    .unwrap()
+                    .len(),
+                168
+            );
         }
     }
     println!(
-        "seeded 300 sensors x 4 ports x 129 channels, 168 minute/hour rows each in {:?}",
+        "seeded 300 sensors x 4 ports x 129 channels, 60 minute and 168 hour rows each in {:?}",
         start.elapsed()
     );
     let fields = "edges{node{hostname agents{latest{writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{ports{inputPort storageLoss} channels{channel{inputPort channelVlan} rxPackets storageLoss writeRate}}}}}}}}";
