@@ -12022,6 +12022,7 @@ type HealthRow {
 	Storable seconds from the latest packet volume and the seven-day write rate.
 	Latest sensor values only; null unless every 24-hour part has at least
 	1,200 storage minutes, all required sizes exist and the write rate is positive.
+	Also null if the sensor owner changes throughout all three read attempts.
 	"""
 	storableTime: Float
 }

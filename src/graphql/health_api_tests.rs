@@ -1517,3 +1517,180 @@ async fn period_revalidates_earlier_pages_after_an_owner_move() {
         }
     }
 }
+
+/// Seeds exact nanosecond boundaries without relying on the wall clock of a move.
+pub(super) fn hourly_history(change: i64) -> tempfile::TempDir {
+    use bincode::Options;
+    let dir = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    {
+        let store = review_database::Store::new(dir.path(), backup.path(), None).unwrap();
+        let mut node = race_node();
+        node.profile.as_mut().unwrap().customer_id = 2;
+        store.node_map().put(&node).unwrap();
+    }
+    let path = dir.path().join("states.db");
+    let options = rocksdb::Options::default();
+    let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+    let raw = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
+        &options, &path, families,
+    )
+    .unwrap();
+    // SensorCustomerTable serializes a sequence of (time, customer_id) entries.
+    let history = bincode::DefaultOptions::new()
+        .serialize(&vec![(i64::MIN, Some(1_u32)), (change, Some(2_u32))])
+        .unwrap();
+    raw.put_cf(
+        raw.cf_handle("sensor_customers").unwrap(),
+        b"piglet.race",
+        history,
+    )
+    .unwrap();
+    drop(raw);
+    dir
+}
+
+#[tokio::test]
+async fn hourly_ownership_uses_only_the_inclusive_hour_for_values_and_packet_paths() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let end = 100 * HOUR;
+    for (change, owner) in [
+        (end - HOUR, Some(2)),
+        (end - HOUR + 1, Some(2)),
+        (end - HOUR + 2, None),
+        (end, None),
+        (end + 1, Some(1)),
+    ] {
+        let schema = TestSchema::new_in(
+            std::sync::Arc::new(super::MockAgentManager {}),
+            hourly_history(change),
+        )
+        .await;
+        {
+            let store = schema.store();
+            race_row(&store, end, true);
+            // Leave the hourly fallback as the only sensor packet path.
+            let mut retention = review_database::MetricRetentionRun::new(end + 1, 0);
+            while !store.metrics_map().retention_step(&mut retention).unwrap() {}
+            store
+                .metrics_map()
+                .store_polled_minutes(&[PolledMinute::Host {
+                    host: "race".to_owned(),
+                    end: end + 1,
+                    values: HostMinute {
+                        customer_id: Some(2),
+                        filesystems: Some(vec![review_protocol::types::node::FilesystemUsage {
+                            path: "/packets".to_owned(),
+                            device: None,
+                            total_bytes: Some(100),
+                            used_bytes: Some(50),
+                        }]),
+                        ..HostMinute::default()
+                    },
+                }])
+                .unwrap();
+        }
+        let query = format!(
+            r#"{{healthValues(hostname:"race",source:SENSOR,key:"sensor",resolution:HOUR,after:"{}",until:"{end}"){{end}}}}"#,
+            end - 1
+        );
+        for customer in [1, 2] {
+            let response = schema
+                .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let rows = response.data.into_json().unwrap();
+            assert_eq!(
+                rows["healthValues"].as_array().unwrap().len(),
+                usize::from(owner == Some(customer)),
+                "change={change}"
+            );
+        }
+        let response = schema.execute_as_system_admin(&query).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["healthValues"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let response = schema.execute_as_system_admin(r"{healthHostList{edges{node{latest{values{... on HealthHostMinute{filesystems{keepsPackets}}}}}}}}").await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        // The node's present customer is 2. Customer 1's historical rows must
+        // never contribute a packet path to that node.
+        assert_eq!(
+            data["healthHostList"]["edges"][0]["node"]["latest"]["values"]["filesystems"][0]["keepsPackets"],
+            owner == Some(2),
+            "change={change}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn storable_time_completes_newest_and_older_parts_without_a_new_minute() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let end = 300 * HOUR;
+    for part in 0..7 {
+        let schema = TestSchema::new_in(
+            std::sync::Arc::new(super::MockAgentManager {}),
+            hourly_history(0),
+        )
+        .await;
+        let missing = end - part * 24 * HOUR - 10 * HOUR;
+        {
+            let store = schema.store();
+            for day in 0..7 {
+                for hour in 0..20 {
+                    let time = end - day * 24 * HOUR - hour * HOUR;
+                    if time != missing {
+                        race_row(&store, time, true);
+                    }
+                }
+            }
+            // Store the missing hour's input before the latest report. Settling
+            // it later changes neither the latest end nor its receipt time.
+            race_row(&store, missing, false);
+            race_row(&store, end + 1, false);
+        }
+        let query = r"{healthHostList{edges{node{agents{latest{end storableTime}}}}}}";
+        for filled in [false, true] {
+            if filled {
+                race_row(&schema.store(), missing, true);
+            }
+            let response = schema.execute_as_system_admin(query).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let data = response.data.into_json().unwrap();
+            let row = &data["healthHostList"]["edges"][0]["node"]["agents"][0]["latest"];
+            assert_eq!(row["end"], (end + 1).to_string());
+            assert_eq!(row["storableTime"].is_number(), filled, "{data}");
+            let expected = {
+                let store = schema.store();
+                let hours = store
+                    .metrics_map()
+                    .hours(
+                        &review_database::MetricSource {
+                            host: "race".to_owned(),
+                            kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+                        },
+                        end - 7 * 24 * HOUR,
+                        end + 1,
+                        review_database::event::Direction::Forward,
+                        None,
+                    )
+                    .unwrap();
+                let storage = sensor_minute("Integrated", true).metrics.storage.unwrap();
+                crate::metrics::storable_time(
+                    storage.total_bytes,
+                    storage.used_bytes,
+                    storage.packet_bytes,
+                    storage.expired_file_bytes,
+                    storage.held_bytes,
+                    crate::metrics::seven_day_write_rate(end + 1, &hours),
+                )
+            };
+            assert_eq!(row["storableTime"], json!(expected), "part={part}");
+        }
+    }
+}
