@@ -31,6 +31,7 @@ use crate::graphql::{
 };
 
 mod closed_times;
+mod extraction;
 mod storage_status;
 
 /// The sensors of customer 1.

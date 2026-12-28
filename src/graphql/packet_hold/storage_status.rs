@@ -143,7 +143,7 @@ impl PacketStorageStatusQuery {
 /// Returns `CUSTOMER_DELETION_IN_PROGRESS`, `Forbidden` or
 /// `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER`, and an error if the store cannot be
 /// read.
-fn check_access(ctx: &Context<'_>, customer_id: u32, sensors: &[String]) -> Result<()> {
+pub(super) fn check_access(ctx: &Context<'_>, customer_id: u32, sensors: &[String]) -> Result<()> {
     // The store is locked anew for each check, because the one in the middle
     // locks it itself.
     check_customer_read(
@@ -331,7 +331,7 @@ impl TryFrom<protocol::UnlistedPacketHold> for UnlistedPacketHold {
 /// Neither time with `stopped` nor a coverage of `NONE` counts as time whose
 /// packets are still there.
 #[derive(SimpleObject)]
-struct PacketStorageSegment {
+pub(super) struct PacketStorageSegment {
     /// The start, which is in the segment.
     start: Timestamp,
     /// The end, which is not in the segment.
@@ -372,6 +372,28 @@ impl PacketStorageSegment {
             coverage,
             channels,
         })
+    }
+}
+
+impl From<&protocol::PacketSegment> for PacketStorageSegment {
+    fn from(segment: &protocol::PacketSegment) -> Self {
+        let (coverage, channels) = match &segment.state {
+            protocol::PacketSegmentState::Stored {
+                other_channels,
+                channels,
+            } => (
+                Some((*other_channels).into()),
+                channels.iter().map(Into::into).collect(),
+            ),
+            protocol::PacketSegmentState::Stopped => (None, Vec::new()),
+        };
+        Self {
+            start: from_nanos(segment.range.start).into(),
+            end: from_nanos(segment.range.end).into(),
+            stopped: coverage.is_none(),
+            coverage,
+            channels,
+        }
     }
 }
 
@@ -449,7 +471,13 @@ impl PacketExtractionSummary {
 
 /// What a sensor is doing for an unfinished extraction.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
-enum PacketExtractionState {
+pub(super) enum PacketExtractionState {
+    /// The sensor has no job with this ID.
+    Unknown,
+    /// The file is uploaded, or the extraction found no packets.
+    Finished,
+    /// The job failed; its error gives the reason.
+    Failed,
     /// The extraction has not started yet. It waits for another one or for
     /// free disk space.
     Queued,
@@ -463,7 +491,7 @@ enum PacketExtractionState {
 
 /// Why the packet storage status of a sensor could not be read.
 #[derive(SimpleObject)]
-struct PacketStorageFailure {
+pub(super) struct PacketStorageFailure {
     /// The kind of failure.
     reason: PacketStorageFailureReason,
     /// The text of the failure if `reason` is `ERROR`, and null otherwise.

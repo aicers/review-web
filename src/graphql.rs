@@ -319,6 +319,7 @@ struct SubQueryOneB(
 
 #[derive(MergedObject, Default)]
 struct SubQueryTwoA(
+    packet_hold::PacketExtractionQuery,
     config_revision::ConfigRevisionQuery,
     time_series_generation::TimeSeriesGenerationPolicyQuery,
     statistics::StatisticsQuery,
@@ -384,6 +385,7 @@ struct SubMutationOneB(
     node::NodeMutation,
     outlier::OutlierMutation,
     packet_hold::PacketHoldMutation,
+    packet_hold::PacketExtractionMutation,
 );
 
 #[derive(MergedObject, Default)]
