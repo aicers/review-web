@@ -4,6 +4,22 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.95.0](https://github.com/aicers/review-web/compare/0.94.0...0.95.0) - 2026-12-28
+
+### Added
+
+- [**breaking**] return an engine's dropped records and partial script content ([#1596](https://github.com/aicers/review-web/pull/1596))
+- [**breaking**] return logon detections and replace the Kerberoasting service sample ([#1591](https://github.com/aicers/review-web/pull/1591))
+- return why a detector skipped a detection model in GraphQL ([#1588](https://github.com/aicers/review-web/pull/1588))
+
+### Fixed
+
+- correct sensor hour ownership and include newly stored hours ([#1592](https://github.com/aicers/review-web/pull/1592))
+
+### Other
+
+- cover health queries and customer sensor data deletion ([#1593](https://github.com/aicers/review-web/pull/1593))
+
 ## [0.94.0](https://github.com/aicers/review-web/compare/0.93.0...0.94.0) - 2026-12-28
 
 ### Added
