@@ -1230,6 +1230,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connection_transfer_and_admin_models_have_their_property_rows() {
+        let res = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        let entries = data["detectionModelProperties"].as_array().unwrap();
+        let first = entries
+            .iter()
+            .position(|entry| entry["detectionModel"] == "PERIODIC_CONNECTIONS")
+            .unwrap();
+        assert_eq!(entries[first - 1]["detectionModel"], "EMERGING_PATTERN");
+        let expected: Vec<_> = [
+            (
+                "PERIODIC_CONNECTIONS",
+                "BEHAVIOR_THRESHOLD",
+                "COMMAND_AND_CONTROL",
+                vec!["CONN"],
+            ),
+            (
+                "LARGE_OUTBOUND_TRANSFER",
+                "BEHAVIOR_THRESHOLD",
+                "EXFILTRATION",
+                vec!["CONN"],
+            ),
+            (
+                "NEW_DESTINATION_UPLOAD",
+                "BEHAVIOR_THRESHOLD",
+                "EXFILTRATION",
+                vec!["CONN"],
+            ),
+            (
+                "REMOTE_EXECUTION_FIRST_SEEN",
+                "BASELINE_DEVIATION",
+                "LATERAL_MOVEMENT",
+                vec!["DCE_RPC"],
+            ),
+            (
+                "REMOTE_ADMIN_FIRST_SEEN",
+                "BASELINE_DEVIATION",
+                "LATERAL_MOVEMENT",
+                vec!["HTTP", "CONN", "DCE_RPC"],
+            ),
+            (
+                "REMOTE_ADMIN_FAN_OUT",
+                "BASELINE_DEVIATION",
+                "LATERAL_MOVEMENT",
+                vec!["HTTP", "CONN", "DCE_RPC"],
+            ),
+        ]
+        .into_iter()
+        .map(|(model, family, category, kinds)| {
+            serde_json::json!({
+                "detectionModel": model,
+                "family": family,
+                "categories": [category],
+                "learningMethod": "SEMI_SUPERVISED",
+                "rawEventKinds": kinds,
+                "primarySubject": {
+                    "kind": "HOST",
+                    "roleSource": { "kind": "FIXED", "role": "ACTOR" },
+                },
+                "scoreMeaning": "From 0 to 1; higher is more suspicious.",
+                "requiresDeviceAccountIdentification": false,
+                "usedInTriage": true,
+                "countedPerScenario": false,
+                "operatorValues": [{
+                    "name": "enabled", "valueType": "BOOLEAN", "defaultValue": "true",
+                    "min": null, "max": null, "minExclusive": false, "cells": null,
+                }],
+            })
+        })
+        .collect();
+        assert_eq!(entries[first..first + expected.len()], expected);
+    }
+
+    #[tokio::test]
     async fn ftp_brute_force_score_counts_refused_logins() {
         let res = schema()
             .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))

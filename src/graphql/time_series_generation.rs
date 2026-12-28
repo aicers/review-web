@@ -2186,6 +2186,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_external_sent_bytes_type_creates_a_policy_with_its_values() {
+        const TYPE: &str = "host_daily_external_sent_bytes";
+
+        let schema = TestSchema::new().await;
+        insert_generator_node(&schema.store(), HOST_A, 1);
+        insert_internal_network(&schema.store(), 1);
+        let sensor = sensor_name(HOST_A);
+        let mutation =
+            from_type_mutation(1, "sent", 1, &[&sensor]).replace("server_daily_tls", TYPE);
+        let res = schema.execute_as_system_admin(&mutation).await;
+        assert_ok(&res);
+        assert_eq!(
+            res.data.to_string(),
+            r#"{insertTimeSeriesGenerationPolicyFromType: "0"}"#
+        );
+        let res = schema
+            .execute_as_system_admin(
+                r#"{
+                    timeSeriesGenerationPolicy(id: "0") {
+                        name rawEventKind measure groupBy groupByUnit counterpartScope
+                        slotSize windowSize utcOffset srcIp dstIp sensors
+                        timeSeriesType { id version } state customerId
+                    }
+                }"#,
+            )
+            .await;
+        assert_ok(&res);
+        assert_json_eq!(
+            res.data.into_json().unwrap()["timeSeriesGenerationPolicy"],
+            json!({
+                "name": "sent",
+                "rawEventKind": "CONN",
+                "measure": "SUM_ORIG_BYTES",
+                "groupBy": "SOURCE",
+                "groupByUnit": "IP",
+                "counterpartScope": "EXTERNAL",
+                "slotSize": "FIVE_MINUTES",
+                "windowSize": "ONE_DAY",
+                "utcOffset": 32400,
+                "srcIp": null,
+                "dstIp": null,
+                "sensors": [sensor],
+                "timeSeriesType": { "id": TYPE, "version": "1" },
+                "state": "DRAFT",
+                "customerId": "1",
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn every_network_type_creates_a_network_policy_but_custom_network_policies_are_refused() {
         let schema = TestSchema::new().await;
         insert_generator_node(&schema.store(), HOST_A, 1);

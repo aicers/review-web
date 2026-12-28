@@ -69,6 +69,12 @@ pub(super) enum Detail<'a> {
     TimeOfWeekDeviation(TimeOfWeekDeviationDetail<'a>),
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail<'a>),
     EmergingPattern(EmergingPatternDetail<'a>),
+    PeriodicConnections(PeriodicConnectionsDetail<'a>),
+    LargeOutboundTransfer(LargeOutboundTransferDetail<'a>),
+    NewDestinationUpload(NewDestinationUploadDetail<'a>),
+    RemoteExecutionFirstSeen(RemoteExecutionFirstSeenDetail<'a>),
+    RemoteAdminFirstSeen(RemoteAdminFirstSeenDetail<'a>),
+    RemoteAdminFanOut(RemoteAdminFanOutDetail<'a>),
     ListedAddressLogon(ListedAddressLogonDetail<'a>),
     RoastedAccountLogon(RoastedAccountLogonDetail<'a>),
 }
@@ -81,6 +87,24 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
     fn try_from(detail: &'a protocol::Detail) -> Result<Self, Self::Error> {
         // No wildcard arm: a detail added to review-protocol must be mapped.
         Ok(match detail {
+            protocol::Detail::PeriodicConnections(detail) => {
+                Self::PeriodicConnections(PeriodicConnectionsDetail(detail))
+            }
+            protocol::Detail::LargeOutboundTransfer(detail) => {
+                Self::LargeOutboundTransfer(LargeOutboundTransferDetail(detail))
+            }
+            protocol::Detail::NewDestinationUpload(detail) => {
+                Self::NewDestinationUpload(NewDestinationUploadDetail(detail))
+            }
+            protocol::Detail::RemoteExecutionFirstSeen(detail) => {
+                Self::RemoteExecutionFirstSeen(RemoteExecutionFirstSeenDetail(detail))
+            }
+            protocol::Detail::RemoteAdminFirstSeen(detail) => {
+                Self::RemoteAdminFirstSeen(RemoteAdminFirstSeenDetail(detail))
+            }
+            protocol::Detail::RemoteAdminFanOut(detail) => {
+                Self::RemoteAdminFanOut(RemoteAdminFanOutDetail(detail))
+            }
             protocol::Detail::EmergingPattern(detail) => {
                 Self::EmergingPattern(EmergingPatternDetail(detail))
             }
@@ -215,14 +239,7 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
                 Self::RoastedAccountLogon(RoastedAccountLogonDetail(detail))
             }
             // These dependency models do not yet have GraphQL details.
-            protocol::Detail::PeriodicConnections(_)
-            | protocol::Detail::LargeOutboundTransfer(_)
-            | protocol::Detail::NewDestinationUpload(_)
-            | protocol::Detail::RemoteExecutionFirstSeen(_)
-            | protocol::Detail::RemoteAdminFirstSeen(_)
-            | protocol::Detail::RemoteAdminFanOut(_)
-            | protocol::Detail::SnortSignature(_)
-            | protocol::Detail::YaraSignature(_) => {
+            protocol::Detail::SnortSignature(_) | protocol::Detail::YaraSignature(_) => {
                 return Err(async_graphql::Error::new(
                     "this detection detail is not supported",
                 ));
@@ -3107,3 +3124,465 @@ macro_rules! scenario_detail {
 
 scenario_detail!(ScenarioMatchDetail);
 scenario_detail!(PolicyScenarioMatchDetail);
+
+/// Returns the time `nanoseconds` after the Unix epoch.
+fn time_of(nanoseconds: i64) -> async_graphql::Result<Timestamp> {
+    Ok(jiff::Timestamp::from_nanosecond(i128::from(nanoseconds))?.into())
+}
+
+/// Where the name of a destination came from.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::DestinationNameSource")]
+pub(super) enum DestinationNameSource {
+    /// A TLS name.
+    Tls,
+    /// An HTTP name.
+    Http,
+    /// A DNS name.
+    Dns,
+    /// No name; the destination is a network.
+    None,
+}
+
+/// The span over which an outbound amount was judged.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::TransferBasis")]
+pub(super) enum TransferBasis {
+    /// An hour.
+    Hour,
+    /// A day.
+    Day,
+    /// A week.
+    Week,
+}
+
+/// A remote administration channel.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::RemoteAdminChannel")]
+pub(super) enum RemoteAdminChannel {
+    /// Windows Remote Management.
+    WinRm,
+    /// Remote Desktop Protocol.
+    Rdp,
+    /// Secure Shell.
+    Ssh,
+    /// A remote execution interface.
+    RemoteExecution,
+}
+
+/// A remote execution interface.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::RemoteInterface")]
+pub(super) enum RemoteInterface {
+    /// Service control.
+    ServiceControl,
+    /// Task scheduler.
+    TaskScheduler,
+    /// Windows Management Instrumentation.
+    Wmi,
+}
+
+/// What a remote execution operation does.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::RemoteAction")]
+pub(super) enum RemoteAction {
+    /// Creates a resource.
+    Create,
+    /// Starts a resource.
+    Start,
+    /// Changes a resource.
+    Change,
+    /// Executes an operation.
+    Execute,
+}
+
+/// An external destination, grouped by name.
+pub(super) struct Destination<'a>(&'a protocol::Destination);
+
+/// An external destination, grouped by name.
+#[Object]
+impl Destination<'_> {
+    /// The group, usually the lowercase registrable domain; a network in CIDR
+    /// notation, with `nameSource` `NONE`, when the engine has no name. The
+    /// peer chooses a TLS, HTTP or DNS name and can forge it, so display
+    /// `nameSource` and the addresses in the event's related IPs beside it.
+    async fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// Where the name came from.
+    async fn name_source(&self) -> DestinationNameSource {
+        self.0.name_source.into()
+    }
+
+    /// The destination ports, at most 8.
+    async fn ports(&self) -> &[u16] {
+        &self.0.ports
+    }
+
+    /// The number of internal hosts that recently connected to it, this host
+    /// included.
+    async fn internal_hosts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.internal_hosts)
+    }
+
+    /// The share of `internalHosts` in the internal hosts that recently
+    /// connected to any external destination, 0 to 1.
+    async fn internal_share(&self) -> f64 {
+        self.0.internal_share
+    }
+
+    /// When this host first connected to it, as far as the engine remembers.
+    async fn first_seen(&self) -> async_graphql::Result<Timestamp> {
+        time_of(self.0.first_seen)
+    }
+}
+
+/// The detail of a `PeriodicConnections` detection event: a host connects
+/// repeatedly to one external destination at regular intervals.
+pub(super) struct PeriodicConnectionsDetail<'a>(&'a protocol::PeriodicConnectionsDetail);
+
+/// The detail of a `PeriodicConnections` detection event: a host connects
+/// repeatedly to one external destination at regular intervals.
+#[Object]
+impl PeriodicConnectionsDetail<'_> {
+    /// The external destination.
+    async fn destination(&self) -> Destination<'_> {
+        Destination(&self.0.destination)
+    }
+
+    /// The destination port.
+    async fn port(&self) -> u16 {
+        self.0.port
+    }
+
+    /// The IP protocol number.
+    async fn proto(&self) -> u8 {
+        self.0.proto
+    }
+
+    /// The number of check-ins counted; connections started close together
+    /// count as one.
+    async fn check_ins(&self) -> StringNumber<u64> {
+        StringNumber(self.0.check_ins)
+    }
+
+    /// The median seconds between the starts of check-ins.
+    async fn median_interval_secs(&self) -> f64 {
+        self.0.median_interval_secs
+    }
+
+    /// How much the intervals scatter for their usual length, as the engine
+    /// measures it; 0 is perfectly regular. It cannot be computed from the
+    /// other fields.
+    async fn dispersion(&self) -> f64 {
+        self.0.dispersion
+    }
+
+    /// The median bytes sent per check-in.
+    async fn median_sent_bytes(&self) -> StringNumber<u64> {
+        StringNumber(self.0.median_sent_bytes)
+    }
+
+    /// How much the bytes sent per check-in scatter relative to their median;
+    /// 0 when that median is 0.
+    async fn sent_dispersion(&self) -> f64 {
+        self.0.sent_dispersion
+    }
+
+    /// The number of hours of the last 24 with a check-in.
+    async fn active_hours(&self) -> u8 {
+        self.0.active_hours
+    }
+
+    /// The share of check-ins without an answer, 0 to 1.
+    async fn unanswered_share(&self) -> f64 {
+        self.0.unanswered_share
+    }
+
+    /// The number of other hosts that recently did the same to this
+    /// destination and port and were not reported.
+    async fn other_hosts(&self) -> StringNumber<u64> {
+        StringNumber(self.0.other_hosts)
+    }
+
+    /// Whether this reports again something already reported, because it grew
+    /// or went on.
+    async fn repeated(&self) -> bool {
+        self.0.repeated
+    }
+
+    /// The number of detections of this model at this site that the engine's
+    /// output limit dropped since the last one it sent for them.
+    async fn suppressed_detections(&self) -> StringNumber<u64> {
+        StringNumber(self.0.suppressed_detections)
+    }
+
+    /// The number of addresses left out of the event's related IPs because of
+    /// the model's maximum. An address left out more than once can count more
+    /// than once.
+    async fn truncated_related_ips(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_related_ips)
+    }
+}
+
+/// The bytes a host sent to a destination on one day.
+#[derive(SimpleObject)]
+pub(super) struct DailySentBytes {
+    /// The start of the UTC day.
+    day: Timestamp,
+    /// The bytes sent on that day.
+    sent_bytes: StringNumber<u64>,
+}
+
+// Both models have the same protocol payload, but distinct GraphQL union
+// members. The attributes passed in are the description of the type.
+macro_rules! outbound_transfer_detail {
+    ($(#[$($doc:tt)*])* $name:ident) => {
+        $(#[$($doc)*])*
+        pub(super) struct $name<'a>(&'a protocol::OutboundTransferDetail);
+
+        $(#[$($doc)*])*
+        #[Object]
+        impl $name<'_> {
+            /// The span the amount was judged over; always `DAY` for
+            /// `NewDestinationUpload`.
+            async fn basis(&self) -> TransferBasis {
+                self.0.basis.into()
+            }
+
+            /// The external destination.
+            async fn destination(&self) -> Destination<'_> {
+                Destination(&self.0.destination)
+            }
+
+            /// The bytes sent to this destination in the span of `basis`; for
+            /// `WEEK` only on the days counted, without the days already
+            /// reported on their own.
+            async fn sent_bytes(&self) -> StringNumber<u64> {
+                StringNumber(self.0.sent_bytes)
+            }
+
+            /// The bytes received from this destination over the same span and
+            /// counted days.
+            async fn received_bytes(&self) -> StringNumber<u64> {
+                StringNumber(self.0.received_bytes)
+            }
+
+            /// Each counted day and the bytes sent on it, oldest first, at
+            /// most 7; empty unless `basis` is `WEEK`.
+            async fn daily_sent(&self) -> async_graphql::Result<Vec<DailySentBytes>> {
+                self.0
+                    .daily_sent
+                    .iter()
+                    .map(|&(day, sent_bytes)| {
+                        Ok(DailySentBytes {
+                            day: time_of(day)?,
+                            sent_bytes: StringNumber(sent_bytes),
+                        })
+                    })
+                    .collect()
+            }
+
+            /// The most bytes this host sent to this destination in one
+            /// earlier day.
+            async fn previous_daily_max(&self) -> StringNumber<u64> {
+                StringNumber(self.0.previous_daily_max)
+            }
+
+            /// The most bytes this host sent to any one external destination
+            /// in one earlier day; for display only.
+            async fn host_daily_max(&self) -> StringNumber<u64> {
+                StringNumber(self.0.host_daily_max)
+            }
+
+            /// The number of other internal hosts that uploaded to this
+            /// destination around the same days; an estimate when large.
+            async fn other_uploading_hosts(&self) -> StringNumber<u64> {
+                StringNumber(self.0.other_uploading_hosts)
+            }
+
+            /// When the engine first saw this host.
+            async fn host_first_seen(&self) -> async_graphql::Result<Timestamp> {
+                time_of(self.0.host_first_seen)
+            }
+
+            /// Whether this reports again something already reported, because
+            /// it grew or went on.
+            async fn repeated(&self) -> bool {
+                self.0.repeated
+            }
+
+            /// The number of detections of this model at this site that the
+            /// engine's output limit dropped since the last one it sent for
+            /// them.
+            async fn suppressed_detections(&self) -> StringNumber<u64> {
+                StringNumber(self.0.suppressed_detections)
+            }
+
+            /// The number of addresses left out of the event's related IPs
+            /// because of the model's maximum. An address left out more than
+            /// once can count more than once.
+            async fn truncated_related_ips(&self) -> StringNumber<u64> {
+                StringNumber(self.0.truncated_related_ips)
+            }
+        }
+    };
+}
+
+outbound_transfer_detail!(
+    /// The detail of a `LargeOutboundTransfer` detection event: a host sent a
+    /// large amount to one external destination, at once or over several days.
+    LargeOutboundTransferDetail
+);
+outbound_transfer_detail!(
+    /// The detail of a `NewDestinationUpload` detection event: a host sent a
+    /// large amount to an external destination that is new or unusual for it
+    /// and that few other hosts had uploaded to before.
+    NewDestinationUploadDetail
+);
+
+/// A remote execution operation.
+pub(super) struct RemoteOperation<'a>(&'a protocol::RemoteOperation);
+
+/// A remote execution operation.
+#[Object]
+impl RemoteOperation<'_> {
+    /// The remote execution interface.
+    async fn interface(&self) -> RemoteInterface {
+        self.0.interface.into()
+    }
+
+    /// The DCE-RPC operation number.
+    async fn opnum(&self) -> u16 {
+        self.0.opnum
+    }
+
+    /// What the operation does.
+    async fn action(&self) -> RemoteAction {
+        self.0.action.into()
+    }
+
+    /// The MITRE ATT&CK technique ID, such as `T1569.002`.
+    async fn technique(&self) -> &str {
+        &self.0.technique
+    }
+}
+
+// The three models have the same protocol payload, but distinct GraphQL union
+// members, and count different hosts as new targets. The attributes passed in
+// are the descriptions of the type and of `newTargets`.
+macro_rules! remote_admin_detail {
+    (
+        $(#[$($doc:tt)*])* $name:ident,
+        $(#[$($new_targets_doc:tt)*])* new_targets $(,)?
+    ) => {
+        $(#[$($doc)*])*
+        pub(super) struct $name<'a>(&'a protocol::RemoteAdminDetail);
+
+        $(#[$($doc)*])*
+        #[Object]
+        impl $name<'_> {
+            /// Each channel used, once.
+            async fn channels(&self) -> Vec<RemoteAdminChannel> {
+                self.0.channels.iter().map(|&c| c.into()).collect()
+            }
+
+            /// The destination ports, at most 8.
+            async fn ports(&self) -> &[u16] {
+                &self.0.ports
+            }
+
+            /// The operations, at most 16; only for the channel
+            /// `REMOTE_EXECUTION`.
+            async fn operations(&self) -> Vec<RemoteOperation<'_>> {
+                self.0.operations.iter().map(RemoteOperation).collect()
+            }
+
+            $(#[$($new_targets_doc)*])*
+            async fn new_targets(&self) -> StringNumber<u64> {
+                StringNumber(self.0.new_targets)
+            }
+
+            /// The number of hosts the source administered in the period
+            /// before.
+            async fn usual_targets(&self) -> StringNumber<u64> {
+                StringNumber(self.0.usual_targets)
+            }
+
+            /// The source's past baseline of new targets that
+            /// `RemoteAdminFanOut` compares with. It is not necessarily the
+            /// source's highest past count.
+            async fn previous_max(&self) -> StringNumber<u64> {
+                StringNumber(self.0.previous_max)
+            }
+
+            /// When the engine first saw the source.
+            async fn source_first_seen(&self) -> async_graphql::Result<Timestamp> {
+                time_of(self.0.source_first_seen)
+            }
+
+            /// Whether the engine could not remember every target: whether a
+            /// target is new is then uncertain, or `newTargets` is an
+            /// estimate.
+            async fn target_limit_reached(&self) -> bool {
+                self.0.target_limit_reached
+            }
+
+            /// Whether this reports again something already reported, because
+            /// it grew or went on.
+            async fn repeated(&self) -> bool {
+                self.0.repeated
+            }
+
+            /// The number of detections of this model at this site that the
+            /// engine's output limit dropped since the last one it sent for
+            /// them.
+            async fn suppressed_detections(&self) -> StringNumber<u64> {
+                StringNumber(self.0.suppressed_detections)
+            }
+
+            /// The number of addresses left out of the event's related IPs
+            /// because of the model's maximum.
+            async fn truncated_related_ips(&self) -> StringNumber<u64> {
+                StringNumber(self.0.truncated_related_ips)
+            }
+        }
+    };
+}
+
+remote_admin_detail!(
+    /// The detail of a `RemoteExecutionFirstSeen` detection event: a host used
+    /// service control, task scheduler or WMI on an internal host it had not
+    /// used that interface on before. Earlier observations extend only as far
+    /// as the engine remembers.
+    RemoteExecutionFirstSeenDetail,
+    /// The number of distinct internal hosts the source had not used this
+    /// remote execution interface on before, as far as the engine remembers.
+    /// The source may have administered them already, over another channel or
+    /// interface.
+    new_targets,
+);
+remote_admin_detail!(
+    /// The detail of a `RemoteAdminFirstSeen` detection event: a host used a
+    /// remote administration channel it had not used to any internal host
+    /// before. Earlier observations extend only as far as the engine
+    /// remembers.
+    RemoteAdminFirstSeenDetail,
+    /// The number of distinct internal hosts the source reached over the newly
+    /// used channel, up to when the detection was made, as far as the engine
+    /// remembers. The source may have administered them already over another
+    /// channel.
+    new_targets,
+);
+remote_admin_detail!(
+    /// The detail of a `RemoteAdminFanOut` detection event: in a short time, a
+    /// host administered more internal hosts new to it than its own past
+    /// baseline. Earlier observations extend only as far as the engine
+    /// remembers.
+    RemoteAdminFanOutDetail,
+    /// The number of distinct internal hosts the source had not administered
+    /// over any channel before, all channels taken together, as far as the
+    /// engine remembers.
+    new_targets,
+);

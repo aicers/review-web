@@ -208,7 +208,7 @@ async fn time_series_types_take_the_catalog_roles() {
 }
 
 #[tokio::test]
-async fn network_types_follow_the_twelve_ip_types_and_have_only_time_of_week_deviation() {
+async fn network_types_follow_the_first_twelve_ip_types_and_have_only_time_of_week_deviation() {
     let data = query(TYPES).await;
     let types = data["timeSeriesTypes"].as_array().unwrap();
     let network_ids = [
@@ -239,4 +239,35 @@ async fn network_types_follow_the_twelve_ip_types_and_have_only_time_of_week_dev
         }
         assert_eq!(t["order"], index.to_string());
     }
+}
+
+#[tokio::test]
+async fn host_daily_external_sent_bytes_ends_the_catalog() {
+    let data = query(TYPES).await;
+    let last = data["timeSeriesTypes"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        *last,
+        json!({
+            "id": "host_daily_external_sent_bytes",
+            "version": "1",
+            "order": "22",
+            "rawEventKind": "CONN",
+            "method": "TIMESERIES",
+            "measure": "SUM_ORIG_BYTES",
+            "groupBy": "SOURCE",
+            "groupByUnit": "IP",
+            "counterpartScope": "EXTERNAL",
+            "slotSize": "FIVE_MINUTES",
+            "windowSize": "ONE_DAY",
+            "threatRole": "ACTOR",
+            "fixedValues": [],
+            "operatorValues": [],
+            "minWindowSeconds": null,
+            "detectionModels": ["TIME_OF_WEEK_DEVIATION"],
+            "descriptionEn": "Host daily external bytes sent. Sums the bytes each source IP \
+                sent to external destinations in its Conn events, per 5-minute slot of a day.",
+            "descriptionKo": "호스트 하루 외부 송신량. 출발지 IP마다 외부 목적지로 보낸 Conn의 \
+                바이트를 하루의 5분 슬롯별로 합한다.",
+        })
+    );
 }

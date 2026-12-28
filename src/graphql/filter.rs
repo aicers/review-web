@@ -283,6 +283,32 @@ mod tests {
     }
 
     #[test]
+    fn connection_transfer_and_admin_models_keep_their_wire_numbers_and_graphql_names() {
+        use async_graphql::InputType;
+
+        for (number, name) in (48..).zip([
+            "PERIODIC_CONNECTIONS",
+            "LARGE_OUTBOUND_TRANSFER",
+            "NEW_DESTINATION_UPLOAD",
+            "REMOTE_EXECUTION_FIRST_SEEN",
+            "REMOTE_ADMIN_FIRST_SEEN",
+            "REMOTE_ADMIN_FAN_OUT",
+        ]) {
+            let model = protocol::DetectionModel::try_from(number).unwrap();
+            let graphql = DetectionModel::from(model);
+            assert_eq!(
+                graphql.to_value(),
+                async_graphql::Value::Enum(async_graphql::Name::new(name))
+            );
+            assert_eq!(
+                DetectionModel::parse(Some(graphql.to_value())).unwrap(),
+                graphql
+            );
+            assert_eq!(protocol::DetectionModel::from(graphql), model);
+        }
+    }
+
+    #[test]
     fn host_record_models_keep_their_wire_numbers_and_graphql_names() {
         use async_graphql::InputType;
 

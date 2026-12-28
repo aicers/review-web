@@ -1415,6 +1415,12 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "TimeOfWeekDeviationDetail",
             "TimeSeriesFirstSeenDetail",
             "EmergingPatternDetail",
+            "PeriodicConnectionsDetail",
+            "LargeOutboundTransferDetail",
+            "NewDestinationUploadDetail",
+            "RemoteExecutionFirstSeenDetail",
+            "RemoteAdminFirstSeenDetail",
+            "RemoteAdminFanOutDetail",
             "ListedAddressLogonDetail",
             "RoastedAccountLogonDetail",
         ]
@@ -2921,4 +2927,184 @@ fn logon_details_and_status_counts_have_their_contractual_shapes_and_description
             );
         }
     }
+}
+
+/// The details of the periodic connection, outbound transfer and remote
+/// administration models have the shapes clients build on, and every field is
+/// described.
+#[test]
+#[allow(clippy::too_many_lines)] // One entry for each type and enum.
+fn connection_transfer_and_admin_details_have_their_shapes() {
+    const TRANSFER: &[&str] = &[
+        "basis: TransferBasis!",
+        "destination: Destination!",
+        "sentBytes: StringNumber!",
+        "receivedBytes: StringNumber!",
+        "dailySent: [DailySentBytes!]!",
+        "previousDailyMax: StringNumber!",
+        "hostDailyMax: StringNumber!",
+        "otherUploadingHosts: StringNumber!",
+        "hostFirstSeen: DateTime!",
+        "repeated: Boolean!",
+        "suppressedDetections: StringNumber!",
+        "truncatedRelatedIps: StringNumber!",
+    ];
+    const ADMIN: &[&str] = &[
+        "channels: [RemoteAdminChannel!]!",
+        "ports: [Int!]!",
+        "operations: [RemoteOperation!]!",
+        "newTargets: StringNumber!",
+        "usualTargets: StringNumber!",
+        "previousMax: StringNumber!",
+        "sourceFirstSeen: DateTime!",
+        "targetLimitReached: Boolean!",
+        "repeated: Boolean!",
+        "suppressedDetections: StringNumber!",
+        "truncatedRelatedIps: StringNumber!",
+    ];
+
+    let sdl = rendered_sdl();
+    let types: [(&str, &[&str]); 9] = [
+        (
+            "PeriodicConnectionsDetail",
+            &[
+                "destination: Destination!",
+                "port: Int!",
+                "proto: Int!",
+                "checkIns: StringNumber!",
+                "medianIntervalSecs: Float!",
+                "dispersion: Float!",
+                "medianSentBytes: StringNumber!",
+                "sentDispersion: Float!",
+                "activeHours: Int!",
+                "unansweredShare: Float!",
+                "otherHosts: StringNumber!",
+                "repeated: Boolean!",
+                "suppressedDetections: StringNumber!",
+                "truncatedRelatedIps: StringNumber!",
+            ],
+        ),
+        ("LargeOutboundTransferDetail", TRANSFER),
+        ("NewDestinationUploadDetail", TRANSFER),
+        ("RemoteExecutionFirstSeenDetail", ADMIN),
+        ("RemoteAdminFirstSeenDetail", ADMIN),
+        ("RemoteAdminFanOutDetail", ADMIN),
+        (
+            "Destination",
+            &[
+                "name: String!",
+                "nameSource: DestinationNameSource!",
+                "ports: [Int!]!",
+                "internalHosts: StringNumber!",
+                "internalShare: Float!",
+                "firstSeen: DateTime!",
+            ],
+        ),
+        (
+            "DailySentBytes",
+            &["day: DateTime!", "sentBytes: StringNumber!"],
+        ),
+        (
+            "RemoteOperation",
+            &[
+                "interface: RemoteInterface!",
+                "opnum: Int!",
+                "action: RemoteAction!",
+                "technique: String!",
+            ],
+        ),
+    ];
+    for (name, expected) in types {
+        let header = format!("type {name} {{");
+        assert_eq!(members(&sdl, &header), expected, "{name}");
+        assert!(
+            sdl.contains(&format!("\"\"\"\n{header}")),
+            "{name} has a description"
+        );
+        for field in expected {
+            assert!(!description(&sdl, name, field).is_empty(), "{name} {field}");
+        }
+    }
+    for (name, expected) in [
+        ("DestinationNameSource", vec!["TLS", "HTTP", "DNS", "NONE"]),
+        ("TransferBasis", vec!["HOUR", "DAY", "WEEK"]),
+        (
+            "RemoteAdminChannel",
+            vec!["WIN_RM", "RDP", "SSH", "REMOTE_EXECUTION"],
+        ),
+        (
+            "RemoteInterface",
+            vec!["SERVICE_CONTROL", "TASK_SCHEDULER", "WMI"],
+        ),
+        ("RemoteAction", vec!["CREATE", "START", "CHANGE", "EXECUTE"]),
+    ] {
+        assert_eq!(enum_values(&sdl, name), expected, "{name}");
+    }
+}
+
+/// `newTargets` means something else for each remote administration model, and
+/// each type describes only its own meaning.
+#[test]
+fn remote_administration_targets_are_described_per_model() {
+    let sdl = rendered_sdl();
+    let types = [
+        (
+            "RemoteExecutionFirstSeenDetail",
+            "The number of distinct internal hosts the source had not used this remote \
+             execution interface on before, as far as the engine remembers. The source may have \
+             administered them already, over another channel or interface.",
+        ),
+        (
+            "RemoteAdminFirstSeenDetail",
+            "The number of distinct internal hosts the source reached over the newly used \
+             channel, up to when the detection was made, as far as the engine remembers. The \
+             source may have administered them already over another channel.",
+        ),
+        (
+            "RemoteAdminFanOutDetail",
+            "The number of distinct internal hosts the source had not administered over any \
+             channel before, all channels taken together, as far as the engine remembers.",
+        ),
+    ];
+    for (name, new_targets) in types {
+        assert_eq!(
+            description(&sdl, name, "newTargets: StringNumber!"),
+            new_targets,
+            "{name}"
+        );
+        assert_eq!(
+            description(&sdl, name, "previousMax: StringNumber!"),
+            "The source's past baseline of new targets that `RemoteAdminFanOut` compares with. \
+             It is not necessarily the source's highest past count.",
+            "{name}"
+        );
+    }
+}
+
+/// Returns the description of `field`, given with its type, in the type
+/// `name`, on one line.
+fn description(sdl: &str, name: &str, field: &str) -> String {
+    let mut described = String::new();
+    let mut open = false;
+    for line in definition(sdl, &format!("type {name} {{"))
+        .lines()
+        .map(str::trim)
+    {
+        if line == "\"\"\"" {
+            open = !open;
+            if open {
+                described.clear();
+            }
+        } else if open {
+            if !described.is_empty() {
+                described.push(' ');
+            }
+            described.push_str(line);
+        } else if line == field {
+            return described;
+        } else {
+            described.clear();
+        }
+    }
+    panic!("{name} has no field {field}");
 }
