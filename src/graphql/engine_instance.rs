@@ -12,12 +12,13 @@ use async_graphql::{
     types::ID,
 };
 use review_database as database;
-use review_protocol::types::RoundFilterReport;
+use review_protocol::types::{self as protocol, RoundFilterReport};
 use tracing::info;
 
 use super::{
     Role, RoleGuard, SharedAgentManager,
     customer_access::{load_accessible_node, model_by_name, users_customers},
+    filter::DetectionModel,
     gen_agent_lookup_key,
     model::TIMESERIES_KIND,
     refusal::{RefusalCode, refusal},
@@ -355,6 +356,9 @@ struct DetectorStatus {
     events: StringNumber<u64>,
     /// The state of each of the detector's sources in its last round.
     sources: Vec<DetectorSourceStatus>,
+    /// The status of each detection model in the detector's last round, as the
+    /// engine reported it. Empty before the first round.
+    detection_models: Vec<DetectionModelRoundStatus>,
     /// When the Central Manager stored the report.
     reported_at: Timestamp,
     #[graphql(skip)]
@@ -383,6 +387,11 @@ impl DetectorStatus {
             reason: status.reason,
             events: StringNumber(status.events),
             sources: status.sources.into_iter().map(Into::into).collect(),
+            detection_models: status
+                .detection_models
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             reported_at: status.reported_at.into(),
             applied,
         }
@@ -462,6 +471,28 @@ enum SourceState {
     ServedByNoNode,
     /// Reading the source's events failed, which failed the round.
     Failed,
+}
+
+/// The status of one detection model in a detector's last round.
+#[derive(SimpleObject)]
+struct DetectionModelRoundStatus {
+    /// The detection model.
+    detection_model: DetectionModel,
+    /// Why the engine skipped the model in that round, in the engine's own
+    /// words, or null if the model ran.
+    skipped: Option<String>,
+    /// How many detections of the model the limit per round left out.
+    truncated: StringNumber<u64>,
+}
+
+impl From<protocol::DetectionModelStatus> for DetectionModelRoundStatus {
+    fn from(status: protocol::DetectionModelStatus) -> Self {
+        Self {
+            detection_model: status.detection_model.into(),
+            skipped: status.skipped,
+            truncated: StringNumber(status.truncated),
+        }
+    }
 }
 
 #[cfg(test)]

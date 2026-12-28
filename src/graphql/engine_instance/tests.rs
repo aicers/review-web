@@ -846,6 +846,88 @@ async fn the_read_returns_the_stopped_state_and_every_status() {
 }
 
 #[tokio::test]
+async fn the_read_returns_the_detection_models_as_stored() {
+    use review_protocol::types::{DetectionModel, DetectionModelStatus};
+    let f = fixture().await;
+    // Neither in the order of the enum nor in that of the names.
+    let detection_models = vec![
+        DetectionModelStatus {
+            detection_model: DetectionModel::ThreatFeedMatch,
+            skipped: None,
+            truncated: 0,
+        },
+        DetectionModelStatus {
+            detection_model: DetectionModel::FarOutlier,
+            skipped: Some("the model has no prefix approach".to_string()),
+            truncated: 0,
+        },
+        DetectionModelStatus {
+            detection_model: DetectionModel::PortScan,
+            skipped: None,
+            truncated: u64::MAX,
+        },
+    ];
+    {
+        let store = f.store();
+        write_refs(
+            &store,
+            &f.engine_a,
+            &[(1, "model-a1"), (2, "model-a2"), (3, "model-a3")],
+            &[],
+        );
+        let failed = review_database::DetectorStatus {
+            detection_models,
+            ..finished_status()
+        };
+        let succeeded = review_database::DetectorStatus {
+            outcome: Some(review_database::RoundOutcome::Succeeded),
+            reason: None,
+            ..failed.clone()
+        };
+        let first = first_status(review_database::DetectorState::Running);
+        for (id, status) in [(1, &succeeded), (2, &failed), (3, &first)] {
+            store.set_detector_status(&f.engine_a, id, status).unwrap();
+        }
+    }
+
+    let query = format!(
+        "{{ engineInstance(nodeId: \"{}\", agentKey: \"{ENGINE_KEY}\") {{ detectors {{ \
+         detectorId outcome detectionModels {{ detectionModel skipped truncated }} }} }} }}",
+        f.engine_a.node_id
+    );
+    let models = json!([
+        { "detectionModel": "THREAT_FEED_MATCH", "skipped": null, "truncated": "0" },
+        {
+            "detectionModel": "FAR_OUTLIER",
+            "skipped": "the model has no prefix approach",
+            "truncated": "0"
+        },
+        {
+            "detectionModel": "PORT_SCAN",
+            "skipped": null,
+            "truncated": u64::MAX.to_string()
+        },
+    ]);
+    let expected = json!([
+        { "detectorId": "1", "outcome": "SUCCEEDED", "detectionModels": models },
+        { "detectorId": "2", "outcome": "FAILED", "detectionModels": models },
+        { "detectorId": "3", "outcome": null, "detectionModels": [] },
+    ]);
+    for role in [
+        Role::SystemAdministrator,
+        Role::SecurityAdministrator,
+        Role::SecurityMonitor,
+    ] {
+        assert_eq!(
+            data(f.as_role(&query, role, &[A]).await)["engineInstance"]["detectors"],
+            expected
+        );
+    }
+    forbidden(&f.sec(&query, &[B]).await);
+    forbidden(&f.as_role(&query, Role::SecurityManager, &[A]).await);
+}
+
+#[tokio::test]
 async fn the_read_shows_every_detector_state_and_outcome() {
     let f = fixture().await;
     {
