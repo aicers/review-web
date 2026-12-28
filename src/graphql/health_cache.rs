@@ -13,6 +13,36 @@ const HOUR: i64 = 3_600_000_000_000;
 const DAY: i64 = HOUR * 24;
 const BATCH: usize = 128;
 const CAPACITY: usize = 2048;
+pub(super) const OWNERSHIP_ATTEMPTS: usize = 3;
+
+pub(super) fn ownership(
+    store: &std::sync::RwLock<review_database::Store>,
+    source: &MetricSource,
+    range: std::ops::Range<i64>,
+) -> Result<Vec<(i64, i64, Option<u32>)>> {
+    Ok(read_store(store)?
+        .sensor_customers_map()
+        .owners(&format!("piglet.{}", source.host), range)
+        .map_store_failure("cannot read health metric ownership")?
+        .into_iter()
+        .map(|part| (part.times.start, part.times.end, part.customer_id))
+        .collect())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static READ_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(super) fn read_checkpoint() {
+    READ_HOOK.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
+}
 
 #[derive(Clone, Copy)]
 struct HourWrite {
@@ -52,6 +82,7 @@ pub(super) struct RateProjection {
     pub(super) recent: Option<f64>,
     pub(super) average: Option<f64>,
     pub(super) channels: HashMap<review_protocol::types::PacketChannel, Option<f64>>,
+    pub(super) missing_channel_rate: Option<f64>,
 }
 
 pub(super) async fn rates(
@@ -80,7 +111,6 @@ pub(super) fn read_store(
         .map_err(|_| async_graphql::Error::new("health store is unavailable"))
 }
 
-#[allow(clippy::too_many_lines)]
 fn cached_rates(
     store: &Arc<std::sync::RwLock<review_database::Store>>,
     source: &MetricSource,
@@ -89,18 +119,39 @@ fn cached_rates(
     received: i64,
     include_average: bool,
 ) -> Result<RateProjection> {
-    let owners = read_store(store)?
-        .sensor_customers_map()
-        .owners(&format!("piglet.{}", source.host), i64::MIN..i64::MAX)
-        .map_store_failure("cannot read write-rate ownership")?;
+    for _ in 0..OWNERSHIP_ATTEMPTS {
+        if let Some(rates) =
+            cached_rates_attempt(store, source, customer, end, received, include_average)?
+        {
+            return Ok(rates);
+        }
+    }
+    // Do not reveal whether an inaccessible source exists or changed owners.
+    Ok(RateProjection {
+        recent: None,
+        average: None,
+        channels: HashMap::new(),
+        missing_channel_rate: None,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn cached_rates_attempt(
+    store: &Arc<std::sync::RwLock<review_database::Store>>,
+    source: &MetricSource,
+    customer: Option<u32>,
+    end: i64,
+    received: i64,
+    include_average: bool,
+) -> Result<Option<RateProjection>> {
+    let owners = ownership(store, source, i64::MIN..i64::MAX)?;
+    #[cfg(test)]
+    read_checkpoint();
     let key = (
         Arc::as_ptr(store).addr(),
         source.clone(),
         customer,
-        owners
-            .iter()
-            .map(|part| (part.times.start, part.times.end, part.customer_id))
-            .collect(),
+        owners.clone(),
     );
     let entry = {
         let mut cache = CACHE
@@ -122,9 +173,9 @@ fn cached_rates(
         .lock()
         .map_err(|_| async_graphql::Error::new("health rate cache is unavailable"))?;
     let owns = |start: i64, end: i64| {
-        owners.iter().any(|part| {
-            part.times.start <= start && part.times.end > end && part.customer_id == customer
-        })
+        owners
+            .iter()
+            .any(|part| part.0 <= start && part.1 > end && part.2 == customer)
     };
     let mut rates = entry.take().unwrap_or_else(|| Rates {
         minute_end: i64::MIN,
@@ -198,12 +249,17 @@ fn cached_rates(
                 )
             })
             .collect();
+        let missing_channel_rate = crate::metrics::per_second(0, rates.channel_length);
+        if ownership(store, source, i64::MIN..i64::MAX)? != owners {
+            return Ok(None);
+        }
         *entry = Some(rates);
-        return Ok(RateProjection {
+        return Ok(Some(RateProjection {
             recent,
             average: None,
             channels,
-        });
+            missing_channel_rate,
+        }));
     }
     if end < rates.hours_until.saturating_sub(DAY)
         || end > rates.hours_until.saturating_add(HOUR)
@@ -253,12 +309,16 @@ fn cached_rates(
             .map(|hour| (hour.end, hour.minutes, hour.bytes, hour.length)),
     );
     let recent = rates.recent;
+    if ownership(store, source, i64::MIN..i64::MAX)? != owners {
+        return Ok(None);
+    }
     *entry = Some(rates);
-    Ok(RateProjection {
+    Ok(Some(RateProjection {
         recent,
         average,
         channels: HashMap::new(),
-    })
+        missing_channel_rate: None,
+    }))
 }
 
 #[derive(Default)]
@@ -461,6 +521,127 @@ mod receipt_tests {
             },
             (None, None)
         );
+        assert!(store.try_write().is_ok());
+    }
+
+    #[test]
+    fn rate_reads_retry_owner_changes_before_caching_minutes_and_hours() {
+        use crate::graphql::health_api_tests::{move_race_sensor, race_node, race_row};
+        for hourly in [false, true] {
+            for customer in [1, 2] {
+                let data = tempfile::tempdir().unwrap();
+                let backup = tempfile::tempdir().unwrap();
+                let store = Arc::new(std::sync::RwLock::new(
+                    review_database::Store::new(data.path(), backup.path(), None).unwrap(),
+                ));
+                let id = read_store(&store)
+                    .unwrap()
+                    .node_map()
+                    .put(&race_node())
+                    .unwrap();
+                let base = (i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap() / HOUR
+                    + 2)
+                    * HOUR;
+                let end = if hourly {
+                    base + 168 * HOUR
+                } else {
+                    base + HOUR
+                };
+                if hourly {
+                    for n in 1..168 {
+                        race_row(&read_store(&store).unwrap(), base + n * HOUR, true);
+                    }
+                } else {
+                    race_row(&read_store(&store).unwrap(), end - 60_000_000_000, false);
+                }
+                let injected = Arc::clone(&store);
+                let mut moved = false;
+                READ_HOOK.with_borrow_mut(|hook| {
+                    *hook = Some(Box::new(move || {
+                        if !moved {
+                            moved = true;
+                            let guard = read_store(&injected).unwrap();
+                            move_race_sensor(&guard, id);
+                            race_row(&guard, end, hourly);
+                        }
+                    }));
+                });
+                let source = MetricSource {
+                    host: "race".to_owned(),
+                    kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+                };
+                let raced =
+                    cached_rates(&store, &source, Some(customer), end, end, hourly).unwrap();
+                READ_HOOK.with_borrow_mut(|hook| *hook = None);
+                let settled =
+                    cached_rates(&store, &source, Some(customer), end, end, hourly).unwrap();
+                assert_eq!(raced.recent, settled.recent);
+                assert_eq!(raced.average, settled.average);
+                assert_eq!(raced.channels, settled.channels);
+                let value = if hourly { raced.average } else { raced.recent };
+                assert_eq!(value.is_some(), customer == 2);
+                let owners = ownership(&store, &source, i64::MIN..i64::MAX).unwrap();
+                let cache = CACHE.get().unwrap().lock().unwrap();
+                for ((identity, key_source, _, history), entry) in cache.iter() {
+                    if *identity == Arc::as_ptr(&store).addr()
+                        && *key_source == source
+                        && *history != owners
+                    {
+                        assert!(
+                            entry.rates.lock().unwrap().is_none(),
+                            "changed ownership must not publish a projection"
+                        );
+                    }
+                }
+                assert!(store.try_write().is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn unsettled_rates_stop_after_three_attempts_without_publishing() {
+        use crate::graphql::health_api_tests::{race_node, race_row};
+        let data = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let store = Arc::new(std::sync::RwLock::new(
+            review_database::Store::new(data.path(), backup.path(), None).unwrap(),
+        ));
+        let id = read_store(&store)
+            .unwrap()
+            .node_map()
+            .put(&race_node())
+            .unwrap();
+        let end = i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap() + HOUR;
+        race_row(&read_store(&store).unwrap(), end, false);
+        let injected = Arc::clone(&store);
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&attempts);
+        READ_HOOK.with_borrow_mut(|hook| {
+            *hook = Some(Box::new(move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let guard = read_store(&injected).unwrap();
+                let mut nodes = guard.node_map();
+                let old = nodes.get_by_id(id).unwrap().unwrap().0;
+                let mut new = old.clone();
+                let profile = new.profile.as_mut().unwrap();
+                profile.customer_id = if profile.customer_id == 1 { 2 } else { 1 };
+                nodes.update(id, &old.into(), &new.into()).unwrap();
+            }));
+        });
+        let source = MetricSource {
+            host: "race".to_owned(),
+            kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+        };
+        let rates = cached_rates(&store, &source, Some(1), end, end, false).unwrap();
+        READ_HOOK.with_borrow_mut(|hook| *hook = None);
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            OWNERSHIP_ATTEMPTS
+        );
+        assert_eq!(rates.recent, None);
+        assert_eq!(rates.average, None);
+        assert_eq!(rates.missing_channel_rate, None);
+        assert!(rates.channels.is_empty());
         assert!(store.try_write().is_ok());
     }
 

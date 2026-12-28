@@ -11337,7 +11337,8 @@ type HealthChannelMetrics {
 	receivedPacketsPerSecond: Float
 	"""
 	Stored bytes per second; latest values divide by the duration of all non-late minutes in the last hour.
-	Null without a measured duration or eligible recent rows.
+	Zero if absent from eligible rows with positive duration; null without that duration
+	or if ownership changes throughout three read attempts.
 	"""
 	writeRate: Float
 	"""
@@ -11984,7 +11985,8 @@ type HealthRow {
 	values: HealthValues!
 	"""
 	Sensor write rate in bytes per second; latest values use only non-late
-	storage minutes in their last hour. Null without a sensor or measured duration.
+	storage minutes in their last hour. Null without a sensor or measured duration,
+	or if ownership changes throughout three read attempts.
 	"""
 	writeRate: Float
 	"""
@@ -18570,6 +18572,8 @@ type Query {
 	"""
 	Stored values with end after `after` and at or before `until`, oldest first.
 	Times are exact Unix nanoseconds. Missing and unauthorized rows are omitted.
+	Retries an ownership change up to three times; returns no rows if ownership
+	remains unsettled, without revealing source existence or omitted data.
 	Refuses a nonpositive interval with `HEALTH_INVALID_PERIOD`, a period above
 	seven days (minute) or 366 days (hour) with `HEALTH_PERIOD_TOO_LONG`, and
 	an unrestricted sensor channel read above one hour with `HEALTH_CHANNELS_REQUIRED`.

@@ -510,6 +510,22 @@ async fn packet_filesystems_use_paths_before_device_numbers() {
         response.data.into_json().unwrap(),
         json!({"healthHostList":{"edges":[{"node":{"latest":{"values":{"filesystems":[{"path":"/packets","keepsPackets":true},{"path":"/wrong","keepsPackets":false},{"path":"/other","keepsPackets":true}]}}}}]}})
     );
+    for query in [
+        r"{healthHostList{nodes{latest{values{... on HealthHostMinute{filesystems{path keepsPackets}}}}} edges{node{latest{values{... on HealthHostMinute{filesystems{path keepsPackets}}}}}}}}",
+        r"query {healthHostList{nodes{... PacketFiles} edges{node{... PacketFiles}}}} fragment PacketFiles on HealthHost {latest{values{... on HealthHostMinute{filesystems{path keepsPackets}}}}}",
+    ] {
+        let response = schema.execute_as_system_admin(query).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let both = response.data.into_json().unwrap();
+        assert_eq!(
+            both["healthHostList"]["nodes"],
+            nodes["healthHostList"]["nodes"]
+        );
+        assert_eq!(
+            both["healthHostList"]["edges"][0]["node"],
+            nodes["healthHostList"]["nodes"][0]
+        );
+    }
     assert_eq!(
         nodes["healthHostList"]["nodes"][0]["latest"]["values"]["filesystems"],
         json!([{"path":"/packets","keepsPackets":true},{"path":"/wrong","keepsPackets":false},{"path":"/other","keepsPackets":true}])
@@ -624,6 +640,9 @@ async fn latest_late_volume_uses_nonlate_recent_rate_and_storage_only_weekly_rat
         minute.metrics.end = latest;
         minute.metrics.age = Duration::new(120, 1);
         minute.metrics.channels.first_mut().unwrap().stored_bytes = 600;
+        let mut late_only = minute.metrics.channels.first().unwrap().clone();
+        late_only.channel.channel_vlan = Some(1234);
+        minute.metrics.channels.push(late_only);
         let storage = minute.metrics.storage.as_mut().unwrap();
         storage.written_bytes = 600;
         storage.used_bytes = Some(80);
@@ -644,6 +663,7 @@ async fn latest_late_volume_uses_nonlate_recent_rate_and_storage_only_weekly_rat
         assert_eq!(row["storableTime"], 32.5);
         assert_eq!(row["values"]["metrics"]["late"], true);
         assert_eq!(row["values"]["metrics"]["channels"][0]["writeRate"], 2.0);
+        assert_eq!(row["values"]["metrics"]["channels"][2]["writeRate"], 0.0);
     }
 }
 
@@ -1357,4 +1377,143 @@ async fn draft_nodes_and_claimed_hosts_never_bypass_customer_scope() {
         response.data.into_json().unwrap(),
         json!({"healthHostList":{"edges":[{"node":{"hostname":"claimed"}}]}})
     );
+}
+
+/// Fixtures deliberately put end times ahead of the owner change: clocks can run ahead.
+pub(super) fn race_node() -> review_database::Node {
+    serde_json::from_value(json!({
+        "id":u32::MAX,"name":"race","name_draft":null,
+        "profile":{"customer_id":1,"description":"","hostname":"race"},
+        "profile_draft":null,"external_services":[],
+        "creation_time":jiff::Timestamp::now(),"host_address":null,
+        "agents":[{"node_id":u32::MAX,"key":"sensor","kind":"Sensor",
+            "status":"Enabled","config":null,"draft":null,
+            "installed_version":null,"installed_commit":null,"lifecycle":"Running",
+            "bound_addrs":[],"instance":null,"run_as_root":false,
+            "run_as_root_draft":null,"privilege_profile":null}]
+    }))
+    .unwrap()
+}
+
+pub(super) fn race_row(store: &review_database::Store, end: i64, hourly: bool) {
+    let mut minute = sensor_minute("Integrated", true);
+    minute.metrics.end = end;
+    minute.metrics.age = std::time::Duration::ZERO;
+    let table = store.metrics_map();
+    table
+        .store_sensor_minute("race", "sensor", end, &minute)
+        .unwrap();
+    if hourly {
+        let mut hour = serde_json::to_value(&minute.metrics).unwrap();
+        hour["minutes"] = json!(60);
+        hour["ports"] = json!([]);
+        hour["channels"] = json!([]);
+        hour["records"]["disconnected_minutes"] = json!(0);
+        hour["storage"]["minutes"] = json!(60);
+        hour["storage"]["length"] = json!({"secs":3600,"nanos":0});
+        hour["storage"]["usage"] = json!(null);
+        hour["storage"]["actual_retention"] = json!(null);
+        let marked = review_database::MarkedMetricHour {
+            source: review_database::MetricSource {
+                host: "race".to_owned(),
+                kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+            },
+            end,
+        };
+        let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+        table
+            .settle_hour(
+                &reading,
+                Some(&review_database::MetricHourValues::Sensor(Box::new(
+                    serde_json::from_value(hour).unwrap(),
+                ))),
+            )
+            .unwrap();
+    }
+}
+
+pub(super) fn move_race_sensor(store: &review_database::Store, id: u32) {
+    let mut nodes = store.node_map();
+    let old = nodes.get_by_id(id).unwrap().unwrap().0;
+    let mut new = old.clone();
+    new.profile.as_mut().unwrap().customer_id = 2;
+    nodes.update(id, &old.into(), &new.into()).unwrap();
+}
+
+#[tokio::test]
+async fn period_revalidates_earlier_pages_after_an_owner_move() {
+    const HOUR: i64 = 3_600_000_000_000;
+    for hourly in [false, true] {
+        for customer in [1, 2] {
+            let schema = TestSchema::new().await;
+            let id = schema.store().node_map().put(&race_node()).unwrap();
+            let base =
+                (i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap() / HOUR + 2) * HOUR;
+            let step = if hourly { HOUR } else { 60_000_000_000 };
+            for n in 1..=128 {
+                race_row(&schema.store(), base + n * step, hourly);
+            }
+            let store = schema.store.clone();
+            let mut moved = false;
+            super::health_cache::READ_HOOK.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move || {
+                    if !moved {
+                        moved = true;
+                        let guard = store.read().unwrap();
+                        move_race_sensor(&guard, id);
+                        race_row(&guard, base + 129 * step, hourly);
+                    }
+                }));
+            });
+            let resolution = if hourly { "HOUR" } else { "MINUTE" };
+            let query = format!(
+                r#"{{healthValues(hostname:"race",source:SENSOR,key:"sensor",resolution:{resolution},after:"{base}",until:"{}",channels:[]){{end}}}}"#,
+                base + 129 * step
+            );
+            let response = schema
+                .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                .await;
+            super::health_cache::READ_HOOK.with_borrow_mut(|hook| *hook = None);
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let data = response.data.into_json().unwrap();
+            assert_eq!(
+                data["healthValues"].as_array().unwrap().len(),
+                if customer == 1 { 0 } else { 129 }
+            );
+            let settled = schema
+                .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                .await;
+            assert_eq!(settled.data.into_json().unwrap(), data);
+            let injected = schema.store.clone();
+            let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+            let count = attempts.clone();
+            super::health_cache::READ_HOOK.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move || {
+                    count.set(count.get() + 1);
+                    let guard = injected.read().unwrap();
+                    let mut nodes = guard.node_map();
+                    let old = nodes.get_by_id(id).unwrap().unwrap().0;
+                    let mut new = old.clone();
+                    let profile = new.profile.as_mut().unwrap();
+                    profile.customer_id = if profile.customer_id == 1 { 2 } else { 1 };
+                    nodes.update(id, &old.into(), &new.into()).unwrap();
+                }));
+            });
+            let query = format!(
+                r#"{{healthValues(hostname:"race",source:SENSOR,key:"sensor",resolution:{resolution},after:"{base}",until:"{}",channels:[]){{end}}}}"#,
+                base + step
+            );
+            let response = schema
+                .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                .await;
+            super::health_cache::READ_HOOK.with_borrow_mut(|hook| *hook = None);
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"healthValues":[]})
+            );
+            assert_eq!(attempts.get(), super::health_cache::OWNERSHIP_ATTEMPTS);
+            assert!(schema.store.try_write().is_ok());
+        }
+    }
 }

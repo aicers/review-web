@@ -85,6 +85,8 @@ fn refusal(code: &'static str, message: &'static str) -> async_graphql::Error {
 impl HealthQuery {
     /// Stored values with end after `after` and at or before `until`, oldest first.
     /// Times are exact Unix nanoseconds. Missing and unauthorized rows are omitted.
+    /// Retries an ownership change up to three times; returns no rows if ownership
+    /// remains unsettled, without revealing source existence or omitted data.
     /// Refuses a nonpositive interval with `HEALTH_INVALID_PERIOD`, a period above
     /// seven days (minute) or 366 days (hour) with `HEALTH_PERIOD_TOO_LONG`, and
     /// an unrestricted sensor channel read above one hour with `HEALTH_CHANNELS_REQUIRED`.
@@ -168,124 +170,133 @@ impl HealthQuery {
         let visible = |customer: Option<u32>| {
             customer.map_or(admin, |id| customer_access::is_member(scope.as_deref(), id))
         };
-        let owners = if matches!(source.kind, MetricSourceKind::Sensor(_)) {
-            let start = if resolution == HealthResolution::Hour {
-                after.saturating_sub(HOUR)
-            } else {
-                after
-            };
-            get_store(ctx)?
-                .sensor_customers_map()
-                .owners(
-                    &format!("piglet.{}", source.host),
-                    start..until.saturating_add(1),
-                )
-                .map_store_failure("cannot read health metric ownership")?
-        } else {
-            Vec::new()
-        };
-        let sensor_owner = |end: i64| {
-            let start = if resolution == HealthResolution::Hour {
-                end.saturating_sub(HOUR)
-            } else {
-                end
-            };
-            owners
-                .iter()
-                .find(|part| part.times.start <= start && part.times.end > end)
-                .and_then(|part| part.customer_id)
-        };
-        let mut rows = Vec::new();
-        let mut cursor = after;
-        loop {
-            let batch = {
-                let store = get_store(ctx)?;
-                let map = store.metrics_map();
-                if resolution == HealthResolution::Minute {
-                    map.minutes(&source, cursor, until, Direction::Forward, Some(BATCH))
-                        .map_store_failure("cannot read minute health values")?
-                        .into_iter()
-                        .map(|row| {
-                            let customer = match &row.values {
-                                MetricMinuteValues::Sensor(_) => sensor_owner(row.end),
-                                MetricMinuteValues::Host(v) => v.customer_id,
-                                MetricMinuteValues::DataStore(v) => v.customer_id,
-                            };
-                            let values = row.values;
-
-                            let values = match values {
-                                MetricMinuteValues::Sensor(mut v) => {
-                                    let mut selection = selection.clone();
-                                    selection.trim_minute(&mut v);
-                                    HealthValues::SensorMinute(HealthSensorMinute(*v, selection))
-                                }
-                                MetricMinuteValues::Host(v) => {
-                                    HealthValues::HostMinute(HealthHostMinute(v, None))
-                                }
-                                MetricMinuteValues::DataStore(v) => {
-                                    HealthValues::DataStoreMinute(HealthDataStoreMinute(v))
-                                }
-                            };
-                            (
-                                row.end,
-                                visible(customer).then_some(HealthRow {
-                                    end: StringNumber(row.end),
-                                    values,
-                                    latest_source: None,
-                                }),
-                            )
-                        })
-                        .collect::<Vec<_>>()
+        let store = ctx.data::<std::sync::Arc<std::sync::RwLock<review_database::Store>>>()?;
+        let ownership = || {
+            if matches!(source.kind, MetricSourceKind::Sensor(_)) {
+                let start = if resolution == HealthResolution::Hour {
+                    after.saturating_sub(HOUR)
                 } else {
-                    map.hours(&source, cursor, until, Direction::Forward, Some(BATCH))
-                        .map_store_failure("cannot read hourly health values")?
-                        .into_iter()
-                        .map(|row| {
-                            let customer = match &row.values {
-                                MetricHourValues::Sensor(_) => sensor_owner(row.end),
-                                MetricHourValues::Host(v) => v.customer_id,
-                                MetricHourValues::DataStore(v) => v.customer_id,
-                            };
-                            let values = row.values;
-
-                            let values = match values {
-                                MetricHourValues::Sensor(mut v) => {
-                                    let mut selection = selection.clone();
-                                    selection.trim_hour(&mut v);
-                                    HealthValues::SensorHour(HealthSensorHour(*v, selection))
-                                }
-                                MetricHourValues::Host(v) => {
-                                    HealthValues::HostHour(HealthHostHour(v))
-                                }
-                                MetricHourValues::DataStore(v) => {
-                                    HealthValues::DataStoreHour(HealthDataStoreHour(v))
-                                }
-                            };
-                            (
-                                row.end,
-                                visible(customer).then_some(HealthRow {
-                                    end: StringNumber(row.end),
-                                    values,
-                                    latest_source: None,
-                                }),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                }
+                    after
+                };
+                super::health_cache::ownership(store, &source, start..until.saturating_add(1))
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        for _ in 0..super::health_cache::OWNERSHIP_ATTEMPTS {
+            let owners = ownership()?;
+            let sensor_owner = |end: i64| {
+                let start = if resolution == HealthResolution::Hour {
+                    end.saturating_sub(HOUR)
+                } else {
+                    end
+                };
+                owners
+                    .iter()
+                    .find(|part| part.0 <= start && part.1 > end)
+                    .and_then(|part| part.2)
             };
-            let count = batch.len();
-            for (end, row) in batch {
-                cursor = end;
-                if let Some(row) = row {
-                    rows.push(row);
+            let mut rows = Vec::new();
+            let mut cursor = after;
+            loop {
+                let batch = {
+                    let store = get_store(ctx)?;
+                    let map = store.metrics_map();
+                    if resolution == HealthResolution::Minute {
+                        map.minutes(&source, cursor, until, Direction::Forward, Some(BATCH))
+                            .map_store_failure("cannot read minute health values")?
+                            .into_iter()
+                            .map(|row| {
+                                let customer = match &row.values {
+                                    MetricMinuteValues::Sensor(_) => sensor_owner(row.end),
+                                    MetricMinuteValues::Host(v) => v.customer_id,
+                                    MetricMinuteValues::DataStore(v) => v.customer_id,
+                                };
+                                let values = row.values;
+
+                                let values = match values {
+                                    MetricMinuteValues::Sensor(mut v) => {
+                                        let mut selection = selection.clone();
+                                        selection.trim_minute(&mut v);
+                                        HealthValues::SensorMinute(HealthSensorMinute(
+                                            *v, selection,
+                                        ))
+                                    }
+                                    MetricMinuteValues::Host(v) => {
+                                        HealthValues::HostMinute(HealthHostMinute(v, None))
+                                    }
+                                    MetricMinuteValues::DataStore(v) => {
+                                        HealthValues::DataStoreMinute(HealthDataStoreMinute(v))
+                                    }
+                                };
+                                (
+                                    row.end,
+                                    visible(customer).then_some(HealthRow {
+                                        end: StringNumber(row.end),
+                                        values,
+                                        latest_source: None,
+                                    }),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        map.hours(&source, cursor, until, Direction::Forward, Some(BATCH))
+                            .map_store_failure("cannot read hourly health values")?
+                            .into_iter()
+                            .map(|row| {
+                                let customer = match &row.values {
+                                    MetricHourValues::Sensor(_) => sensor_owner(row.end),
+                                    MetricHourValues::Host(v) => v.customer_id,
+                                    MetricHourValues::DataStore(v) => v.customer_id,
+                                };
+                                let values = row.values;
+
+                                let values = match values {
+                                    MetricHourValues::Sensor(mut v) => {
+                                        let mut selection = selection.clone();
+                                        selection.trim_hour(&mut v);
+                                        HealthValues::SensorHour(HealthSensorHour(*v, selection))
+                                    }
+                                    MetricHourValues::Host(v) => {
+                                        HealthValues::HostHour(HealthHostHour(v))
+                                    }
+                                    MetricHourValues::DataStore(v) => {
+                                        HealthValues::DataStoreHour(HealthDataStoreHour(v))
+                                    }
+                                };
+                                (
+                                    row.end,
+                                    visible(customer).then_some(HealthRow {
+                                        end: StringNumber(row.end),
+                                        values,
+                                        latest_source: None,
+                                    }),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }
+                };
+                #[cfg(test)]
+                super::health_cache::read_checkpoint();
+                let count = batch.len();
+                for (end, row) in batch {
+                    cursor = end;
+                    if let Some(row) = row {
+                        rows.push(row);
+                    }
                 }
+                if count < BATCH {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            if count < BATCH {
-                break;
+            // Re-read after all pages, including those already filtered. A store
+            // read guard does not serialize writes through database map handles.
+            if ownership()? == owners {
+                return Ok(rows);
             }
-            tokio::task::yield_now().await;
         }
-        Ok(rows)
+        Ok(Vec::new())
     }
 }
 
@@ -772,7 +783,8 @@ mod tests {
 #[async_graphql::ComplexObject]
 impl HealthRow {
     /// Sensor write rate in bytes per second; latest values use only non-late
-    /// storage minutes in their last hour. Null without a sensor or measured duration.
+    /// storage minutes in their last hour. Null without a sensor or measured duration,
+    /// or if ownership changes throughout three read attempts.
     async fn write_rate(&self, ctx: &Context<'_>) -> Result<Option<f64>> {
         if let HealthValues::SensorHour(sensor) = &self.values {
             return Ok(sensor.0.storage.as_ref().and_then(|storage| {

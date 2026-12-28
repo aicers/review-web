@@ -120,16 +120,20 @@ impl HealthChannelMetrics {
         crate::metrics::per_second(u128::from(self.0.rx_packets), self.2)
     }
     /// Stored bytes per second; latest values divide by the duration of all non-late minutes in the last hour.
-    /// Null without a measured duration or eligible recent rows.
+    /// Zero if absent from eligible rows with positive duration; null without that duration
+    /// or if ownership changes throughout three read attempts.
     async fn write_rate(
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<f64>> {
         if let Some(latest) = &self.3 {
-            return latest
-                .rates(ctx)
-                .await
-                .map(|rates| rates.channels.get(&self.0.channel).copied().flatten());
+            return latest.rates(ctx).await.map(|rates| {
+                rates
+                    .channels
+                    .get(&self.0.channel)
+                    .copied()
+                    .unwrap_or(rates.missing_channel_rate)
+            });
         }
         Ok(crate::metrics::per_second(
             u128::from(self.0.stored_bytes),
