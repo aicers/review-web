@@ -2904,18 +2904,18 @@ async fn network_policy_detectors_are_refused_on_draft_save_and_every_apply() {
 
 #[tokio::test]
 async fn emerging_pattern_can_be_disabled_for_centroids_but_not_prefix_types() {
-    let f = fixture().await;
-    let document = format!(
-        "{}[detectors.detection_models.emerging_pattern]\nenabled = false\n",
-        f.doc(URL_MODEL, &[&f.sensor_a], "")
-    );
-    f.retrain(ClusteringModelTypeRef::Catalog {
-        id: "conn_shape".into(),
-        version: 1,
-    });
-    ok(f.save(&f.engine_a, Some(&document)).await);
-    assert_eq!(f.agent(&f.engine_a).draft, Some(config(&document)));
     for mutation in MUTATIONS {
+        let f = fixture().await;
+        let document = format!(
+            "{}[detectors.detection_models.emerging_pattern]\nenabled = false\n",
+            f.doc(URL_MODEL, &[&f.sensor_a], "")
+        );
+        f.retrain(ClusteringModelTypeRef::Catalog {
+            id: "conn_shape".into(),
+            version: 1,
+        });
+        ok(f.save(&f.engine_a, Some(&document)).await);
+        assert_eq!(f.agent(&f.engine_a).draft, Some(config(&document)));
         ok(f.apply_through(mutation).await);
         assert_eq!(
             f.stored_sections().unwrap()["emerging_pattern"]["enabled"],
@@ -2923,6 +2923,10 @@ async fn emerging_pattern_can_be_disabled_for_centroids_but_not_prefix_types() {
         );
     }
     let f = fixture().await;
+    let document = format!(
+        "{}[detectors.detection_models.emerging_pattern]\nenabled = false\n",
+        f.doc(URL_MODEL, &[&f.sensor_a], "")
+    );
     assert_eq!(
         f.refused_everywhere(&document).await,
         (

@@ -109,6 +109,44 @@ async fn every_field_and_both_column_values_are_returned() {
 }
 
 #[tokio::test]
+async fn empty_collections_and_zero_counts_are_returned_without_nulls() {
+    let schema = TestSchema::new().await;
+    let mut event = event();
+    let Detail::EmergingPattern(detail) = &mut event.detail else {
+        unreachable!("the fixture is an emerging pattern");
+    };
+    detail.columns.clear();
+    detail.top_sources.clear();
+    detail.top_destinations.clear();
+    detail.representatives.clear();
+    detail.truncated_sources = 0;
+    detail.truncated_destinations = 0;
+    detail.truncated = 0;
+    detail.shape = ClusterShape::Profile { columns: vec![] };
+    event.validate().unwrap();
+    schema.store().events().put_event(&event).unwrap();
+    assert_eq!(
+        nodes(
+            &schema,
+            "detail { ... on EmergingPatternDetail {
+                columns { name value { __typename } }
+                topSources { source count } topDestinations { destination count }
+                truncatedSources truncatedDestinations truncated
+                shape { prefix { signature } profile { columns { name value } } }
+                representatives { sensor time }
+            } }"
+        )
+        .await,
+        vec![json!({ "detail": {
+            "columns": [], "topSources": [], "topDestinations": [],
+            "truncatedSources": "0", "truncatedDestinations": "0", "truncated": "0",
+            "shape": { "prefix": null, "profile": { "columns": [] } },
+            "representatives": [],
+        } })],
+    );
+}
+
+#[tokio::test]
 async fn model_filter_and_counts_select_only_emerging_patterns() {
     let schema = TestSchema::new().await;
     schema.store().events().put_event(&event()).unwrap();
