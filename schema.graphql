@@ -13251,7 +13251,7 @@ type KerberoastingDetail {
 	"""
 	account: String!
 	"""
-	All distinct services requested in the window.
+	The number of distinct services requested in the window.
 	"""
 	services: StringNumber!
 	"""
@@ -13556,11 +13556,12 @@ type ListedAddressLogonDetail {
 	"""
 	sources: [ListedLogonSource!]!
 	"""
-	Sources counted up to 64; 64 means 64 or more.
+	The number of sources, counted up to 64; 64 means 64 or more.
 	"""
 	sourcesTotal: StringNumber!
 	"""
-	Detections of this model dropped before sending since the previous one sent.
+	The number of detections of this model dropped before sending since the previous
+	one sent.
 	"""
 	truncated: StringNumber!
 }
@@ -20305,7 +20306,7 @@ type RoastedAccountLogonDetail {
 	"""
 	endpointIds: [String!]!
 	"""
-	Endpoints counted up to 64; 64 means 64 or more.
+	The number of endpoints, counted up to 64; 64 means 64 or more.
 	"""
 	endpointsTotal: StringNumber!
 	"""
@@ -20329,7 +20330,8 @@ type RoastedAccountLogonDetail {
 	"""
 	sameClient: Boolean!
 	"""
-	Detections of this model dropped before sending since the previous one sent.
+	The number of detections of this model dropped before sending since the previous
+	one sent.
 	"""
 	truncated: StringNumber!
 }
@@ -21580,7 +21582,7 @@ type ServiceBurst {
 	"""
 	services: StringNumber!
 	"""
-	Those services that were not reported before.
+	The number of these services that were not reported before.
 	"""
 	newServices: StringNumber!
 }

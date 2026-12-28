@@ -8750,18 +8750,21 @@ mod host_record_details {
     async fn listed_address_logon_details_are_returned_exactly() {
         use review_protocol::types::LogonKind;
 
-        let events = [LogonKind::Windows, LogonKind::Ssh]
-            .into_iter()
-            .enumerate()
-            .map(|(i, kind)| {
-                subject(
-                    i64::try_from(i).unwrap(),
-                    endpoint_subject(),
-                    RawEventKind::WindowsEventLog,
-                    listed_logon(kind),
-                )
-            })
-            .collect();
+        let events = [
+            (LogonKind::Windows, RawEventKind::WindowsEventLog),
+            (LogonKind::Ssh, RawEventKind::Journald),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, raw_kind))| {
+            subject(
+                i64::try_from(i).unwrap(),
+                endpoint_subject(),
+                raw_kind,
+                listed_logon(kind),
+            )
+        })
+        .collect();
         let rows = stored_details(events, "... on ListedAddressLogonDetail { account logonKind sources { ip firstTime lastTime logons listId listName listScore indicator } sourcesTotal truncated }").await;
         for (row, kind) in rows.iter().zip(["WINDOWS", "SSH"]) {
             assert_eq!(
@@ -8872,9 +8875,51 @@ mod host_record_details {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
     async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::RemoteAdminDetail;
+        use review_protocol::types::{
+            Destination, DestinationNameSource, OutboundTransferDetail, PeriodicConnectionsDetail,
+            RemoteAdminDetail, TransferBasis,
+        };
 
+        let destination = Destination {
+            name: "example.com".to_string(),
+            name_source: DestinationNameSource::Dns,
+            ports: vec![443],
+            internal_hosts: 1,
+            internal_share: 1.0,
+            first_seen: 0,
+        };
+        let periodic = PeriodicConnectionsDetail {
+            destination: destination.clone(),
+            port: 443,
+            proto: 6,
+            check_ins: 1,
+            median_interval_secs: 1.0,
+            dispersion: 0.0,
+            median_sent_bytes: 1,
+            sent_dispersion: 0.0,
+            active_hours: 1,
+            unanswered_share: 0.0,
+            other_hosts: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        let outbound = OutboundTransferDetail {
+            basis: TransferBasis::Day,
+            destination,
+            sent_bytes: 1,
+            received_bytes: 1,
+            daily_sent: Vec::new(),
+            previous_daily_max: 0,
+            host_daily_max: 0,
+            other_uploading_hosts: 0,
+            host_first_seen: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
         let detail = RemoteAdminDetail {
             channels: Vec::new(),
             ports: Vec::new(),
@@ -8889,6 +8934,18 @@ mod host_record_details {
             truncated_related_ips: 0,
         };
         for (detail, model) in [
+            (
+                Detail::PeriodicConnections(periodic),
+                "PERIODIC_CONNECTIONS",
+            ),
+            (
+                Detail::LargeOutboundTransfer(outbound.clone()),
+                "LARGE_OUTBOUND_TRANSFER",
+            ),
+            (
+                Detail::NewDestinationUpload(outbound),
+                "NEW_DESTINATION_UPLOAD",
+            ),
             (
                 Detail::RemoteExecutionFirstSeen(detail.clone()),
                 "REMOTE_EXECUTION_FIRST_SEEN",
@@ -8905,6 +8962,16 @@ mod host_record_details {
                 .events()
                 .put_event(&subject(0, host_subject(), RawEventKind::Conn, detail))
                 .unwrap();
+            schema
+                .store()
+                .events()
+                .put_event(&subject(
+                    1,
+                    endpoint_subject(),
+                    RawEventKind::WindowsEventLog,
+                    listed_logon(review_protocol::types::LogonKind::Windows),
+                ))
+                .unwrap();
             let metadata = schema
                 .execute_as_system_admin(
                     "{ eventList(filter: {}) { edges { node { detectionModel } } } }",
@@ -8913,17 +8980,42 @@ mod host_record_details {
             assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
             assert_eq!(
                 metadata.data.into_json().unwrap(),
-                json!({"eventList": {"edges": [{"node": {"detectionModel": model}}]}})
+                json!({"eventList": {"edges": [
+                    {"node": {"detectionModel": model}},
+                    {"node": {"detectionModel": "LISTED_ADDRESS_LOGON"}},
+                ]}})
             );
             let response = schema
                 .execute_as_system_admin(
                     "{ eventList(filter: {}) { edges { node { detail { __typename } } } } }",
                 )
                 .await;
-            assert_eq!(response.errors.len(), 1);
+            assert_eq!(response.errors.len(), 1, "{model}");
             assert_eq!(
                 response.errors[0].message,
                 "this detection detail is not supported"
+            );
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"eventList": {"edges": [
+                    {"node": null},
+                    {"node": {"detail": {"__typename": "ListedAddressLogonDetail"}}},
+                ]}}),
+                "{model}",
+            );
+
+            // Raw-event lookups exclude these subject-targeted detections.
+            let by_raw_key = schema
+                .execute_as_system_admin(&format!(
+                    r#"{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: CONN, sensor: "{ENDPOINT}", time: "{}" }}]) {{ detail {{ __typename }} }} }}"#,
+                    at(0),
+                ))
+                .await;
+            assert!(by_raw_key.errors.is_empty(), "{:?}", by_raw_key.errors);
+            assert_eq!(
+                by_raw_key.data.into_json().unwrap(),
+                json!({"detectionEventsByRawEventKeys": [[]]}),
+                "{model}",
             );
         }
     }

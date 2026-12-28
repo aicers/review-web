@@ -1834,7 +1834,7 @@ impl KerberoastingDetail<'_> {
         &self.0.account
     }
 
-    /// All distinct services requested in the window.
+    /// The number of distinct services requested in the window.
     async fn services(&self) -> StringNumber<u64> {
         StringNumber(self.0.services)
     }
@@ -1930,7 +1930,7 @@ impl ServiceBurst<'_> {
         StringNumber(self.0.services)
     }
 
-    /// Those services that were not reported before.
+    /// The number of these services that were not reported before.
     async fn new_services(&self) -> StringNumber<u64> {
         StringNumber(self.0.new_services)
     }
@@ -1957,12 +1957,13 @@ impl ListedAddressLogonDetail<'_> {
         self.0.sources.iter().map(ListedLogonSource).collect()
     }
 
-    /// Sources counted up to 64; 64 means 64 or more.
+    /// The number of sources, counted up to 64; 64 means 64 or more.
     async fn sources_total(&self) -> StringNumber<u64> {
         StringNumber(self.0.sources_total)
     }
 
-    /// Detections of this model dropped before sending since the previous one sent.
+    /// The number of detections of this model dropped before sending since the previous
+    /// one sent.
     async fn truncated(&self) -> StringNumber<u64> {
         StringNumber(self.0.truncated)
     }
@@ -2048,7 +2049,7 @@ impl RoastedAccountLogonDetail<'_> {
             .collect()
     }
 
-    /// Endpoints counted up to 64; 64 means 64 or more.
+    /// The number of endpoints, counted up to 64; 64 means 64 or more.
     async fn endpoints_total(&self) -> StringNumber<u64> {
         StringNumber(self.0.endpoints_total)
     }
@@ -2078,7 +2079,8 @@ impl RoastedAccountLogonDetail<'_> {
         self.0.same_client
     }
 
-    /// Detections of this model dropped before sending since the previous one sent.
+    /// The number of detections of this model dropped before sending since the previous
+    /// one sent.
     async fn truncated(&self) -> StringNumber<u64> {
         StringNumber(self.0.truncated)
     }
