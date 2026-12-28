@@ -1632,7 +1632,7 @@ async fn hourly_ownership_uses_only_the_inclusive_hour_for_values_and_packet_pat
 async fn storable_time_completes_newest_and_older_parts_without_a_new_minute() {
     const HOUR: i64 = 3_600_000_000_000;
     let end = 300 * HOUR;
-    for part in [0, 4] {
+    for part in 0..7 {
         let schema = TestSchema::new_in(
             std::sync::Arc::new(super::MockAgentManager {}),
             hourly_history(0),
@@ -1665,6 +1665,32 @@ async fn storable_time_completes_newest_and_older_parts_without_a_new_minute() {
             let row = &data["healthHostList"]["edges"][0]["node"]["agents"][0]["latest"];
             assert_eq!(row["end"], (end + 1).to_string());
             assert_eq!(row["storableTime"].is_number(), filled, "{data}");
+            let expected = {
+                let store = schema.store();
+                let hours = store
+                    .metrics_map()
+                    .hours(
+                        &review_database::MetricSource {
+                            host: "race".to_owned(),
+                            kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+                        },
+                        end - 7 * 24 * HOUR,
+                        end + 1,
+                        review_database::event::Direction::Forward,
+                        None,
+                    )
+                    .unwrap();
+                let storage = sensor_minute("Integrated", true).metrics.storage.unwrap();
+                crate::metrics::storable_time(
+                    storage.total_bytes,
+                    storage.used_bytes,
+                    storage.packet_bytes,
+                    storage.expired_file_bytes,
+                    storage.held_bytes,
+                    crate::metrics::seven_day_write_rate(end + 1, &hours),
+                )
+            };
+            assert_eq!(row["storableTime"], json!(expected), "part={part}");
         }
     }
 }
