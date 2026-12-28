@@ -1,5 +1,7 @@
 //! Stored health queries; these never ask a host or a Data Store.
 
+use std::{collections::HashMap, sync::Arc};
+
 use async_graphql::{
     Context, Enum, ErrorExtensions, InputObject, Object, Result, SimpleObject, StringNumber, Union,
 };
@@ -144,6 +146,7 @@ impl HealthQuery {
         };
         let selection = super::health_values::HealthSelection {
             latest: None,
+            port_losses: HashMap::default(),
             ports: input_ports,
             channels: channels.map(|channels| {
                 channels
@@ -210,9 +213,11 @@ impl HealthQuery {
                             let values = row.values;
 
                             let values = match values {
-                                MetricMinuteValues::Sensor(v) => HealthValues::SensorMinute(
-                                    HealthSensorMinute(*v, selection.clone()),
-                                ),
+                                MetricMinuteValues::Sensor(mut v) => {
+                                    let mut selection = selection.clone();
+                                    selection.trim_minute(&mut v);
+                                    HealthValues::SensorMinute(HealthSensorMinute(*v, selection))
+                                }
                                 MetricMinuteValues::Host(v) => {
                                     HealthValues::HostMinute(HealthHostMinute(v, None))
                                 }
@@ -243,9 +248,11 @@ impl HealthQuery {
                             let values = row.values;
 
                             let values = match values {
-                                MetricHourValues::Sensor(v) => HealthValues::SensorHour(
-                                    HealthSensorHour(*v, selection.clone()),
-                                ),
+                                MetricHourValues::Sensor(mut v) => {
+                                    let mut selection = selection.clone();
+                                    selection.trim_hour(&mut v);
+                                    HealthValues::SensorHour(HealthSensorHour(*v, selection))
+                                }
                                 MetricHourValues::Host(v) => {
                                     HealthValues::HostHour(HealthHostHour(v))
                                 }
@@ -380,6 +387,7 @@ fn latest_row(
                         customer,
                         end: row.end,
                         received,
+                        rates: Arc::default(),
                     });
                     selection
                 })),
@@ -432,6 +440,7 @@ impl HealthHostQuery {
                 let before = before.map(|cursor| cursor.0);
                 let selection = super::health_values::HealthSelection {
                     latest: None,
+                    port_losses: HashMap::default(),
                     ports: input_ports,
                     channels: channels.map(|channels| {
                         channels
@@ -605,15 +614,18 @@ impl HealthHostQuery {
                         values: HealthValues::HostMinute(values),
                         ..
                     }) = &mut latest
-                        && ctx
-                            .look_ahead()
-                            .field("edges")
-                            .field("node")
-                            .field("latest")
-                            .field("values")
-                            .field("filesystems")
-                            .field("keepsPackets")
-                            .exists()
+                        && [
+                            ctx.look_ahead().field("edges").field("node"),
+                            ctx.look_ahead().field("nodes"),
+                        ]
+                        .iter()
+                        .any(|host| {
+                            host.field("latest")
+                                .field("values")
+                                .field("filesystems")
+                                .field("keepsPackets")
+                                .exists()
+                        })
                     {
                         values.1 = Some(
                             packet_paths(ctx, &hostname, node.as_ref(), state, customer).await?,
@@ -768,18 +780,15 @@ impl HealthRow {
         let HealthValues::SensorMinute(sensor) = &self.values else {
             return Ok(None);
         };
-        if let Some((source, customer)) = &self.latest_source {
-            return super::health_cache::rates(
-                ctx,
-                source,
-                *customer,
-                self.end.0,
-                sensor.0.received,
-                false,
-                None,
-            )
-            .await
-            .map(|rates| rates.0);
+        if self.latest_source.is_some() {
+            return sensor
+                .1
+                .latest
+                .as_ref()
+                .expect("latest sensor rows have rate context")
+                .rates(ctx)
+                .await
+                .map(|rates| rates.recent);
         }
         Ok(sensor.0.metrics.storage.as_ref().and_then(|storage| {
             crate::metrics::per_second(u128::from(storage.written_bytes), sensor.0.metrics.length)
@@ -818,23 +827,16 @@ impl HealthRow {
         let Some(storage) = &sensor.0.metrics.storage else {
             return Ok(None);
         };
-        let (_, average) = super::health_cache::rates(
-            ctx,
-            source,
-            *customer,
-            self.end.0,
-            sensor.0.received,
-            true,
-            None,
-        )
-        .await?;
+        let rates =
+            super::health_cache::rates(ctx, source, *customer, self.end.0, sensor.0.received, true)
+                .await?;
         Ok(crate::metrics::storable_time(
             storage.total_bytes,
             storage.used_bytes,
             storage.packet_bytes,
             storage.expired_file_bytes,
             storage.held_bytes,
-            average,
+            rates.average,
         ))
     }
 }

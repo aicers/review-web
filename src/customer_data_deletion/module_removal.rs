@@ -6,7 +6,7 @@ use super::{
     Supervisor, check_data_stores_in_use, data_store_host, failed_removal,
     installed_modules_message, is_abandoned, is_remote_service, live_module_attempts,
     module_removal_hosts, numbered_rows, persist_terminal, read_job, read_store, record_called,
-    record_removed, removed_by, review_hosts,
+    record_removed, removed_by,
 };
 
 impl Supervisor {
@@ -24,10 +24,10 @@ impl Supervisor {
     pub(super) async fn remove_senders(&self, customer_id: u32) -> Result<(), Halt> {
         let job = read_job(&self.store, customer_id).map_err(|error| Halt::stop(&error))?;
         let abandoned = &job.abandoned_hosts;
-        let review_hosts: Vec<String> = review_hosts(&job)
-            .iter()
+        let review_hosts: Vec<String> = module_removal_hosts(&job)
+            .into_iter()
+            .map(|(host, _)| host)
             .filter(|host| !abandoned.contains(host))
-            .cloned()
             .collect();
         let hosts = module_removal_hosts(&job);
         let progress = std::sync::Mutex::default();

@@ -536,6 +536,7 @@ pub(super) fn retry_external_service_deletion(
 }
 
 /// Deletes health rows in bounded steps and removes settings only for unclaimed hosts.
+#[allow(clippy::too_many_lines)] // Keep the ordered, retryable health cleanup steps together.
 fn delete_health_data(
     store_lock: &RwLock<Store>,
     customer_id: u32,
@@ -609,6 +610,15 @@ fn delete_health_data(
             .filter_map(|period| period.sensor.strip_prefix("piglet.").map(str::to_owned)),
     );
     sort_dedup(&mut hosts);
+    {
+        let store = read_store(store_lock)?;
+        for node in store.node_map().iter(Direction::Forward, None) {
+            let node = node.context("collecting claimed health hosts")?;
+            if let Some(profile) = node.profile {
+                hosts.retain(|host| *host != profile.hostname);
+            }
+        }
+    }
     for host in &hosts {
         #[cfg(test)]
         tests::checkpoint(

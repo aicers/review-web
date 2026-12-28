@@ -41,6 +41,8 @@ mod health;
 #[cfg(test)]
 mod health_api_tests;
 mod health_cache;
+#[cfg(test)]
+mod health_load_tests;
 mod health_values;
 mod host_scope;
 pub(crate) mod indicator;
@@ -2049,6 +2051,14 @@ impl TestSchema {
             request
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_deletion_hostname_is_available(
+    store: &review_database::Store,
+    hostname: &str,
+) {
+    assert!(customer_deletion_guard::check_hostnames(store, [hostname]).is_ok());
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 //! Active query settings, display-only results and the packet send boundary.
 
 use std::sync::Arc;
-use std::task::Poll;
 
 use futures::{FutureExt, poll};
 use review_database::{
@@ -709,13 +708,15 @@ async fn every_send_changing_mutation_waits_before_storing_and_responding() {
 async fn deletion_does_not_wait_for_a_send_guard() {
     let schema = TestSchema::new().await;
     let _guard = schema.active_query_send_gate.read().await;
-    let mut response = Box::pin(
+    // Planning may yield to a blocking worker, but must finish while the
+    // send guard is still held.
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
         schema.execute_as_system_admin(r#"mutation { deleteCustomerData(customerId: "1") }"#),
-    );
-    match poll!(&mut response) {
-        Poll::Ready(response) => assert!(response.errors.is_empty(), "{:?}", response.errors),
-        Poll::Pending => panic!("deleteCustomerData waited for a send guard"),
-    }
+    )
+    .await
+    .expect("deleteCustomerData must not wait for the held send guard");
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
 }
 
 #[tokio::test]

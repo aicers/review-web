@@ -504,6 +504,8 @@ struct ReviewDeletionTargets {
 
 #[derive(Debug)]
 struct CustomerDataDeletionExecutionPlan {
+    /// Node hosts for the initial module-removal results; retries use the saved results.
+    module_hosts: Vec<String>,
     customer_id: u32,
     review_targets: Option<ReviewDeletionTargets>,
     remote_targets: Vec<CustomerDataDeletionTarget>,
@@ -739,7 +741,13 @@ async fn request_deletion(
         check_data_stores_in_use(store, customer_id, false)?;
         retry(store, &job, &give_up, caller)?
     } else {
-        let Some(plan) = collect_initial_plan(store, customer_id)? else {
+        let planning_store = Arc::clone(store);
+        let worker =
+            tokio::task::spawn_blocking(move || collect_initial_plan(&planning_store, customer_id));
+        let Some(plan) = worker
+            .await
+            .context("joining customer deletion planning worker")??
+        else {
             return Ok(CustomerDataDeletionRequestStatus::NoTarget);
         };
         check_endpoints_active(store, customer_id, &[])?;

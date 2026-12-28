@@ -25,6 +25,7 @@ const COLLECTING_EVENTS: &str = "collecting customer deletion detection events";
 /// Returns an error if the store cannot be read, or if nothing of the
 /// customer was found but a stored detection event may be the customer's, see
 /// [`has_detection_events`].
+#[allow(clippy::too_many_lines)] // Keep the read-only initial ownership plan together.
 pub(super) fn collect_initial_plan(
     store: &RwLock<Store>,
     customer_id: u32,
@@ -36,6 +37,7 @@ pub(super) fn collect_initial_plan(
     tests::checkpoint(&store, tests::Stage::CollectNodes, customer_id)?;
     let mut node_ids = Vec::new();
     let mut host_fqdns = health_hosts;
+    let mut module_hosts = Vec::new();
     let mut remote_targets = Vec::new();
 
     let node_map = store.node_map();
@@ -45,6 +47,8 @@ pub(super) fn collect_initial_plan(
             continue;
         };
         if profile.customer_id != customer_id {
+            // Historical ownership is not authority over the current node.
+            host_fqdns.retain(|host| *host != profile.hostname);
             continue;
         }
         let node_id = candidate.id;
@@ -70,6 +74,7 @@ pub(super) fn collect_initial_plan(
             .ok_or_else(|| anyhow!("customer deletion node {node_id} no longer has a profile"))?;
         node_ids.push(node.id);
         host_fqdns.push(profile.hostname.clone());
+        module_hosts.push(profile.hostname.clone());
         for agent in &node.agents {
             let service = match agent.kind {
                 AgentKind::Sensor => Some("piglet"),
@@ -87,6 +92,7 @@ pub(super) fn collect_initial_plan(
     }
     sort_dedup(&mut node_ids);
     sort_dedup(&mut host_fqdns);
+    sort_dedup(&mut module_hosts);
     remote_targets.sort_unstable_by(|a, b| a.target_service_key.cmp(&b.target_service_key));
     remote_targets.dedup_by(|a, b| a.target_service_key == b.target_service_key);
 
@@ -127,6 +133,7 @@ pub(super) fn collect_initial_plan(
     }
     Ok(Some(CustomerDataDeletionExecutionPlan {
         customer_id,
+        module_hosts,
         review_targets: Some(ReviewDeletionTargets {
             node_ids,
             host_fqdns,
@@ -354,9 +361,9 @@ pub(super) fn initial_job(
             requested_at,
         ));
     }
-    // A plan with no node has no host and nothing to uninstall.
+    // Historical health hosts have no modules belonging to this deletion.
     if !review_targets.node_ids.is_empty() {
-        for host in &review_targets.host_fqdns {
+        for host in &plan.module_hosts {
             service_results.push(service_result(
                 CustomerDataDeletionService::ModuleRemoval,
                 vec![host.clone()],
@@ -446,6 +453,7 @@ pub(super) fn plan_from_results(
     remote_targets.dedup_by(|a, b| a.target_service_key == b.target_service_key);
     Ok(CustomerDataDeletionExecutionPlan {
         customer_id: job.customer_id,
+        module_hosts: Vec::new(),
         review_targets,
         remote_targets,
         periodic_time_series_ids: Vec::new(),

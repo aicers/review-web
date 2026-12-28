@@ -224,10 +224,23 @@ async fn hourly_host_only_customer_is_accepted_after_minute_retention() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Keep moved-host setup and all cross-customer assertions together.
 async fn paged_health_cleanup_preserves_a_host_claimed_by_another_customer() {
     const HOUR: i64 = 3_600_000_000_000;
     let test = TestStore::new();
+    put_active_node(&test, 1, "own");
     put_active_node(&test, 2, "reclaimed");
+    read_store(&test.store)
+        .unwrap()
+        .traffic_filter_map()
+        .add_rules(
+            "reclaimed",
+            "10.0.0.0/24".parse().unwrap(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
     {
         let store = read_store(&test.store).unwrap();
         store
@@ -290,7 +303,32 @@ async fn paged_health_cleanup_preserves_a_host_claimed_by_another_customer() {
             )
             .unwrap();
     }
+    let plan = collect_initial_plan(&test.store, 1).unwrap().unwrap();
+    let job = initial_job(&plan, 1);
+    assert!(!review_hosts(&job).contains(&"reclaimed".to_owned()));
+    assert_eq!(
+        module_removal_hosts(&job)
+            .into_iter()
+            .map(|(host, _)| host)
+            .collect::<Vec<_>>(),
+        vec!["own".to_owned()]
+    );
+    {
+        let data = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path(), backup.path(), None).unwrap();
+        store.customer_data_deletion_map().put(&job).unwrap();
+        crate::graphql::assert_deletion_hostname_is_available(&store, "reclaimed");
+    }
     assert_eq!(delete_customer_data(&test, 1).await, "ACCEPTED");
+    assert!(
+        read_store(&test.store)
+            .unwrap()
+            .traffic_filter_map()
+            .get("reclaimed")
+            .unwrap()
+            .is_some()
+    );
     let store = read_store(&test.store).unwrap();
     assert!(!store.metrics_map().holds_customer(1).unwrap());
     assert!(store.metrics_map().holds_customer(2).unwrap());

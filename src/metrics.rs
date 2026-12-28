@@ -171,6 +171,58 @@ pub fn storable_time(
     Some(((total? as f64 * 0.9 - held? as f64 - other as f64) / rate).max(0.0))
 }
 
+/// Returns the seven-day average byte write rate from stored hourly rows.
+/// The seven 24-hour parts end at `latest_end`, in Unix nanoseconds. Each must
+/// contain at least 1,200 minutes with storage. Rows outside them never substitute
+/// for missing rows, and minutes without storage affect neither sum nor duration.
+#[must_use]
+pub fn seven_day_write_rate(latest_end: i64, rows: &[review_database::MetricHour]) -> Option<f64> {
+    seven_day_write_rate_parts(
+        latest_end,
+        rows.iter().filter_map(|row| {
+            let review_database::MetricHourValues::Sensor(sensor) = &row.values else {
+                return None;
+            };
+            let storage = sensor.storage.as_ref()?;
+            Some((
+                row.end,
+                storage.minutes,
+                storage.written_bytes,
+                storage.length,
+            ))
+        }),
+    )
+}
+
+/// Returns the seven-day average from hourly storage projections.
+/// Each tuple holds end time in Unix nanoseconds, storage minutes, written bytes,
+/// and the measured storage duration. Each 24-hour part ending at `latest_end`
+/// needs 1,200 storage minutes. Returns none for an incomplete part or zero duration.
+#[must_use]
+pub fn seven_day_write_rate_parts(
+    latest_end: i64,
+    rows: impl IntoIterator<Item = (i64, u32, u64, Duration)>,
+) -> Option<f64> {
+    const DAY: i128 = 86_400_000_000_000;
+    let mut minutes = [0_u64; 7];
+    let mut bytes = 0_u128;
+    let mut length = Duration::ZERO;
+    for (end, count, written, measured) in rows {
+        let distance = i128::from(latest_end) - i128::from(end);
+        if !(0..7 * DAY).contains(&distance) {
+            continue;
+        }
+        let part = usize::try_from(distance / DAY).ok()?;
+        *minutes.get_mut(part)? += u64::from(count);
+        bytes += u128::from(written);
+        length = length.checked_add(measured)?;
+    }
+    if minutes.iter().any(|minutes| *minutes < 1_200) {
+        return None;
+    }
+    per_second(bytes, length)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,63 +293,6 @@ mod tests {
             None
         );
     }
-}
-
-/// Returns the seven-day average byte write rate from stored hourly rows.
-/// The seven 24-hour parts end at `latest_end`, in Unix nanoseconds. Each must
-/// contain at least 1,200 minutes with storage. Rows outside them never substitute
-/// for missing rows, and minutes without storage affect neither sum nor duration.
-#[must_use]
-pub fn seven_day_write_rate(latest_end: i64, rows: &[review_database::MetricHour]) -> Option<f64> {
-    seven_day_write_rate_parts(
-        latest_end,
-        rows.iter().filter_map(|row| {
-            let review_database::MetricHourValues::Sensor(sensor) = &row.values else {
-                return None;
-            };
-            let storage = sensor.storage.as_ref()?;
-            Some((
-                row.end,
-                storage.minutes,
-                storage.written_bytes,
-                storage.length,
-            ))
-        }),
-    )
-}
-
-/// Returns the seven-day average from hourly storage projections.
-/// Each tuple holds end time in Unix nanoseconds, storage minutes, written bytes,
-/// and the measured storage duration. Each 24-hour part ending at `latest_end`
-/// needs 1,200 storage minutes. Returns none for an incomplete part or zero duration.
-#[must_use]
-pub fn seven_day_write_rate_parts(
-    latest_end: i64,
-    rows: impl IntoIterator<Item = (i64, u32, u64, Duration)>,
-) -> Option<f64> {
-    const DAY: i128 = 86_400_000_000_000;
-    let mut minutes = [0_u64; 7];
-    let mut bytes = 0_u128;
-    let mut length = Duration::ZERO;
-    for (end, count, written, measured) in rows {
-        let distance = i128::from(latest_end) - i128::from(end);
-        if !(0..7 * DAY).contains(&distance) {
-            continue;
-        }
-        let part = usize::try_from(distance / DAY).ok()?;
-        *minutes.get_mut(part)? += u64::from(count);
-        bytes += u128::from(written);
-        length = length.checked_add(measured)?;
-    }
-    if minutes.iter().any(|minutes| *minutes < 1_200) {
-        return None;
-    }
-    per_second(bytes, length)
-}
-
-#[cfg(test)]
-mod seven_day_tests {
-    use super::*;
 
     #[test]
     fn lagging_hours_are_measured_against_the_latest_minute() {
@@ -341,11 +336,6 @@ mod seven_day_tests {
         );
         assert_eq!(seven_day_write_rate_parts(latest + DAY, rows), None);
     }
-}
-
-#[cfg(test)]
-mod stored_average_tests {
-    use super::*;
 
     #[test]
     fn public_average_ignores_non_sensor_and_non_storage_rows() {

@@ -47,6 +47,12 @@ struct CacheEntry {
 type Entry = Arc<CacheEntry>;
 static CACHE: OnceLock<Mutex<HashMap<Key, Entry>>> = OnceLock::new();
 
+pub(super) struct RateProjection {
+    pub(super) recent: Option<f64>,
+    pub(super) average: Option<f64>,
+    pub(super) channels: HashMap<review_protocol::types::PacketChannel, Option<f64>>,
+}
+
 pub(super) async fn rates(
     ctx: &Context<'_>,
     source: &MetricSource,
@@ -54,20 +60,11 @@ pub(super) async fn rates(
     end: i64,
     received: i64,
     include_average: bool,
-    channel: Option<review_protocol::types::PacketChannel>,
-) -> Result<(Option<f64>, Option<f64>)> {
+) -> Result<RateProjection> {
     let store = Arc::clone(ctx.data::<Arc<std::sync::RwLock<review_database::Store>>>()?);
     let source = source.clone();
     let worker = tokio::task::spawn_blocking(move || {
-        cached_rates(
-            &store,
-            &source,
-            customer,
-            end,
-            received,
-            include_average,
-            channel.as_ref(),
-        )
+        cached_rates(&store, &source, customer, end, received, include_average)
     });
     worker
         .await
@@ -90,8 +87,7 @@ fn cached_rates(
     end: i64,
     received: i64,
     include_average: bool,
-    channel: Option<&review_protocol::types::PacketChannel>,
-) -> Result<(Option<f64>, Option<f64>)> {
+) -> Result<RateProjection> {
     let owners = read_store(store)?
         .sensor_customers_map()
         .owners(&format!("piglet.{}", source.host), i64::MIN..i64::MAX)
@@ -186,14 +182,20 @@ fn cached_rates(
         rates.received = received;
     }
     if !include_average {
-        let recent = channel.map_or(rates.recent, |channel| {
-            rates
-                .channels
-                .get(channel)
-                .and_then(|(bytes, length)| crate::metrics::per_second(*bytes, *length))
-        });
+        let recent = rates.recent;
+        let channels = rates
+            .channels
+            .iter()
+            .map(|(channel, (bytes, length))| {
+                (channel.clone(), crate::metrics::per_second(*bytes, *length))
+            })
+            .collect();
         *entry = Some(rates);
-        return Ok((recent, None));
+        return Ok(RateProjection {
+            recent,
+            average: None,
+            channels,
+        });
     }
     if end < rates.hours_until.saturating_sub(DAY)
         || end > rates.hours_until.saturating_add(HOUR)
@@ -244,7 +246,11 @@ fn cached_rates(
     );
     let recent = rates.recent;
     *entry = Some(rates);
-    Ok((recent, average))
+    Ok(RateProjection {
+        recent,
+        average,
+        channels: HashMap::new(),
+    })
 }
 
 #[derive(Default)]
@@ -413,7 +419,11 @@ mod receipt_tests {
             .unwrap();
         for _ in 0..2 {
             assert_eq!(
-                cached_rates(&store, &source, Some(1), end, minute.received, false, None).unwrap(),
+                {
+                    let rates = cached_rates(&store, &source, Some(1), end, minute.received, false)
+                        .unwrap();
+                    (rates.recent, rates.average)
+                },
                 (Some(1.0), None)
             );
         }
@@ -425,7 +435,11 @@ mod receipt_tests {
             .forget_customer(1)
             .unwrap();
         assert_eq!(
-            cached_rates(&store, &source, Some(1), end, minute.received, false, None).unwrap(),
+            {
+                let rates =
+                    cached_rates(&store, &source, Some(1), end, minute.received, false).unwrap();
+                (rates.recent, rates.average)
+            },
             (None, None)
         );
         assert!(store.try_write().is_ok());

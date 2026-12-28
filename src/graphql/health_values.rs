@@ -1,17 +1,17 @@
 //! Stored health values; integer counters and nanosecond durations are strings.
 use async_graphql::{Enum, Object, StringNumber};
-/// The reported `SensorRole`; never inferred from missing values.
+/// The reported sensor operating role; never inferred from missing values.
 #[derive(Enum, Clone, Copy, Eq, PartialEq)]
 #[graphql(remote = "review_protocol::types::SensorRole")]
 pub(super) enum HealthSensorRole {
-    /// The reported integrated state.
+    /// Captures traffic and stores packets.
     Integrated,
-    /// The reported collector state.
+    /// Captures traffic without packet storage.
     Collector,
-    /// The reported storage state.
+    /// Stores packets received from collectors.
     Storage,
 }
-/// The reported `LinkState`; never inferred from missing values.
+/// The reported network link state; never inferred from missing values.
 #[derive(Enum, Clone, Copy, Eq, PartialEq)]
 #[graphql(remote = "review_protocol::types::LinkState")]
 pub(super) enum HealthLinkState {
@@ -22,13 +22,13 @@ pub(super) enum HealthLinkState {
     /// The reported unknown state.
     Unknown,
 }
-/// Stored `ChannelHour` values. Absent measurements remain null.
+/// Hourly traffic and storage counters for one channel. Absent measurements remain null.
 pub(super) struct HealthChannelHour(
     pub(super) review_database::ChannelHour,
     review_protocol::types::SensorRole,
     std::time::Duration,
 );
-/// Stored `ChannelHour` values. Absent measurements remain null.
+/// Hourly traffic and storage counters for one channel. Absent measurements remain null.
 #[Object]
 impl HealthChannelHour {
     /// Received bits per second, or null for a zero measured duration.
@@ -68,47 +68,47 @@ impl HealthChannelHour {
         crate::metrics::loss_rate(loss.lost, loss.total)
     }
 
-    /// The stored channel.
+    /// Input port and VLAN identifying this channel.
     async fn channel(&self) -> HealthPacketChannel {
         HealthPacketChannel(self.0.channel.clone())
     }
-    /// The stored rx packets. Packets.
+    /// Received packet count.
     async fn rx_packets(&self) -> StringNumber<u64> {
         StringNumber(self.0.rx_packets)
     }
-    /// The stored rx bytes. Bytes.
+    /// Received byte count.
     async fn rx_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.rx_bytes)
     }
-    /// The stored ring dropped. Packets.
+    /// Packets received and then dropped between sensor queues.
     async fn ring_dropped(&self) -> StringNumber<u64> {
         StringNumber(self.0.ring_dropped)
     }
-    /// The stored stored packets. Packets.
+    /// Packets successfully written to packet storage.
     async fn stored_packets(&self) -> StringNumber<u64> {
         StringNumber(self.0.stored_packets)
     }
-    /// The stored stored bytes. Bytes.
+    /// Bytes successfully written to packet storage.
     async fn stored_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.stored_bytes)
     }
-    /// The stored not stored packets. Packets.
+    /// Packets lost before being written to packet storage.
     async fn not_stored_packets(&self) -> StringNumber<u64> {
         StringNumber(self.0.not_stored_packets)
     }
-    /// The stored storing.
+    /// Whether this channel is selected for packet storage.
     async fn storing(&self) -> bool {
         self.0.storing
     }
 }
-/// Stored `ChannelMetrics` values. Absent measurements remain null.
+/// One-minute traffic and storage counters for one channel. Absent measurements remain null.
 pub(super) struct HealthChannelMetrics(
     pub(super) review_protocol::types::ChannelMetrics,
     review_protocol::types::SensorRole,
     std::time::Duration,
     Option<LatestSensor>,
 );
-/// Stored `ChannelMetrics` values. Absent measurements remain null.
+/// One-minute traffic and storage counters for one channel. Absent measurements remain null.
 #[Object]
 impl HealthChannelMetrics {
     /// Received bits per second, or null for a zero measured duration.
@@ -126,17 +126,10 @@ impl HealthChannelMetrics {
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<f64>> {
         if let Some(latest) = &self.3 {
-            return super::health_cache::rates(
-                ctx,
-                &latest.source,
-                latest.customer,
-                latest.end,
-                latest.received,
-                false,
-                Some(self.0.channel.clone()),
-            )
-            .await
-            .map(|rates| rates.0);
+            return latest
+                .rates(ctx)
+                .await
+                .map(|rates| rates.channels.get(&self.0.channel).copied().flatten());
         }
         Ok(crate::metrics::per_second(
             u128::from(self.0.stored_bytes),
@@ -168,116 +161,116 @@ impl HealthChannelMetrics {
         crate::metrics::loss_rate(loss.lost, loss.total)
     }
 
-    /// The stored channel.
+    /// Input port and VLAN identifying this channel.
     async fn channel(&self) -> HealthPacketChannel {
         HealthPacketChannel(self.0.channel.clone())
     }
-    /// The stored rx packets. Packets.
+    /// Received packet count.
     async fn rx_packets(&self) -> StringNumber<u64> {
         StringNumber(self.0.rx_packets)
     }
-    /// The stored rx bytes. Bytes.
+    /// Received byte count.
     async fn rx_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.rx_bytes)
     }
-    /// The stored ring dropped. Packets.
+    /// Packets received and then dropped between sensor queues.
     async fn ring_dropped(&self) -> StringNumber<u64> {
         StringNumber(self.0.ring_dropped)
     }
-    /// The stored stored packets. Packets.
+    /// Packets successfully written to packet storage.
     async fn stored_packets(&self) -> StringNumber<u64> {
         StringNumber(self.0.stored_packets)
     }
-    /// The stored stored bytes. Bytes.
+    /// Bytes successfully written to packet storage.
     async fn stored_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.stored_bytes)
     }
-    /// The stored not stored packets. Packets.
+    /// Packets lost before being written to packet storage.
     async fn not_stored_packets(&self) -> StringNumber<u64> {
         StringNumber(self.0.not_stored_packets)
     }
-    /// The stored storing.
+    /// Whether this channel is selected for packet storage.
     async fn storing(&self) -> bool {
         self.0.storing
     }
 }
-/// Stored `ChannelStorage` values. Absent measurements remain null.
+/// Packet volume bytes held for one channel. Absent measurements remain null.
 pub(super) struct HealthChannelStorage(pub(super) review_protocol::types::ChannelStorage);
-/// Stored `ChannelStorage` values. Absent measurements remain null.
+/// Packet volume bytes held for one channel. Absent measurements remain null.
 #[Object]
 impl HealthChannelStorage {
-    /// The stored channel.
+    /// Input port and VLAN identifying this channel.
     async fn channel(&self) -> HealthPacketChannel {
         HealthPacketChannel(self.0.channel.clone())
     }
-    /// The stored bytes. Bytes.
+    /// Packet bytes retained for this channel.
     async fn bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.bytes)
     }
 }
-/// Stored `DataStoreHour` values. Absent measurements remain null.
+/// Hourly response counts for a Data Store. Absent measurements remain null.
 pub(super) struct HealthDataStoreHour(pub(super) review_database::DataStoreHour);
-/// Stored `DataStoreHour` values. Absent measurements remain null.
+/// Hourly response counts for a Data Store. Absent measurements remain null.
 #[Object]
 impl HealthDataStoreHour {
-    /// The stored customer id. Null when not reported.
+    /// Customer owning this row, or null when the row belongs to nobody.
     async fn customer_id(&self) -> Option<u32> {
         self.0.customer_id.as_ref().copied()
     }
-    /// The stored minutes. Number of minutes.
+    /// Minutes. Number of minutes.
     async fn minutes(&self) -> u32 {
         self.0.minutes
     }
-    /// The stored unanswered minutes. Minutes.
+    /// Unanswered minutes. Minutes.
     async fn unanswered_minutes(&self) -> u32 {
         self.0.unanswered_minutes
     }
 }
-/// Stored `DataStoreMinute` values. Absent measurements remain null.
+/// One-minute response status of a Data Store. Absent measurements remain null.
 pub(super) struct HealthDataStoreMinute(pub(super) review_database::DataStoreMinute);
-/// Stored `DataStoreMinute` values. Absent measurements remain null.
+/// One-minute response status of a Data Store. Absent measurements remain null.
 #[Object]
 impl HealthDataStoreMinute {
-    /// The stored customer id. Null when not reported.
+    /// Customer owning this row, or null when the row belongs to nobody.
     async fn customer_id(&self) -> Option<u32> {
         self.0.customer_id.as_ref().copied()
     }
-    /// The stored answered.
+    /// Whether the Data Store answered the health poll.
     async fn answered(&self) -> bool {
         self.0.answered
     }
 }
-/// Stored `FilesystemHour` values. Absent measurements remain null.
+/// Hourly file system sizes and usage statistics. Absent measurements remain null.
 pub(super) struct HealthFilesystemHour(pub(super) review_database::FilesystemHour);
-/// Stored `FilesystemHour` values. Absent measurements remain null.
+/// Hourly file system sizes and usage statistics. Absent measurements remain null.
 #[Object]
 impl HealthFilesystemHour {
-    /// The stored path.
+    /// Mount point of the file system.
     async fn path(&self) -> String {
         self.0.path.clone()
     }
-    /// The stored usage. Null when not reported.
+    /// Stored mean and maximum usage in percent; null when usage was not measured.
     async fn usage(&self) -> Option<HealthHourPercent> {
         self.0.usage.as_ref().map(|value| HealthHourPercent(*value))
     }
-    /// The stored total bytes. Bytes. Null when not reported.
+    /// Total bytes. Bytes. Null when not reported.
     async fn total_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .total_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored used bytes. Bytes. Null when not reported.
+    /// Used bytes. Bytes. Null when not reported.
     async fn used_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.used_bytes.as_ref().map(|value| StringNumber(*value))
     }
 }
-/// Stored `FilesystemUsage` values. Absent measurements remain null.
+/// One-minute file system sizes and packet storage status. Absent measurements remain null.
 pub(super) struct HealthFilesystemUsage(
     pub(super) review_protocol::types::node::FilesystemUsage,
     Option<bool>,
 );
-/// Stored `FilesystemUsage` values. Absent measurements remain null.
+/// One-minute file system sizes and packet storage status. Absent measurements remain null.
 #[Object]
 impl HealthFilesystemUsage {
     /// Whether this host's sensors keep packets here, matching mount points first.
@@ -296,68 +289,68 @@ impl HealthFilesystemUsage {
         crate::metrics::usage(self.0.used_bytes, self.0.total_bytes)
     }
 
-    /// The stored path.
+    /// Mount point of the file system.
     async fn path(&self) -> String {
         self.0.path.clone()
     }
-    /// The stored device. Null when not reported.
+    /// File system device number; null when not reported. It may change after a restart.
     async fn device(&self) -> Option<StringNumber<u64>> {
         self.0.device.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored total bytes. Bytes. Null when not reported.
+    /// Total bytes. Bytes. Null when not reported.
     async fn total_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .total_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored used bytes. Bytes. Null when not reported.
+    /// Used bytes. Bytes. Null when not reported.
     async fn used_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.used_bytes.as_ref().map(|value| StringNumber(*value))
     }
 }
-/// Stored `HostHour` values. Absent measurements remain null.
+/// Hourly host measurements and stored usage statistics. Absent measurements remain null.
 pub(super) struct HealthHostHour(pub(super) review_database::HostHour);
-/// Stored `HostHour` values. Absent measurements remain null.
+/// Hourly host measurements and stored usage statistics. Absent measurements remain null.
 #[Object]
 impl HealthHostHour {
-    /// The stored customer id. Null when not reported.
+    /// Customer owning this row, or null when the row belongs to nobody.
     async fn customer_id(&self) -> Option<u32> {
         self.0.customer_id.as_ref().copied()
     }
-    /// The stored minutes. Number of minutes.
+    /// Minutes. Number of minutes.
     async fn minutes(&self) -> u32 {
         self.0.minutes
     }
-    /// The stored cpu usage. Percent. Null when not reported.
+    /// Cpu usage. Percent. Null when not reported.
     async fn cpu_usage(&self) -> Option<HealthHourPercent> {
         self.0
             .cpu_usage
             .as_ref()
             .map(|value| HealthHourPercent(*value))
     }
-    /// The stored memory usage. Null when not reported.
+    /// Stored mean and maximum memory usage in percent; null when memory usage was not measured.
     async fn memory_usage(&self) -> Option<HealthHourPercent> {
         self.0
             .memory_usage
             .as_ref()
             .map(|value| HealthHourPercent(*value))
     }
-    /// The stored total memory. Bytes. Null when not reported.
+    /// Total memory. Bytes. Null when not reported.
     async fn total_memory(&self) -> Option<StringNumber<u64>> {
         self.0
             .total_memory
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored used memory. Bytes. Null when not reported.
+    /// Used memory. Bytes. Null when not reported.
     async fn used_memory(&self) -> Option<StringNumber<u64>> {
         self.0
             .used_memory
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored filesystems. Null when not reported.
+    /// Mounted file systems and their measurements; null when file systems could not be read.
     async fn filesystems(&self) -> Option<Vec<HealthFilesystemHour>> {
         self.0.filesystems.as_ref().map(|value| {
             value
@@ -366,7 +359,7 @@ impl HealthHostHour {
                 .collect()
         })
     }
-    /// The stored clock synchronized. Null when not reported.
+    /// Whether the host clock is synchronized; null when synchronization status was unavailable.
     async fn clock_synchronized(&self) -> Option<bool> {
         self.0.clock_synchronized.as_ref().copied()
     }
@@ -378,12 +371,12 @@ impl HealthHostHour {
             .map(|value| StringNumber(*value))
     }
 }
-/// Stored `HostMinute` values. Absent measurements remain null.
+/// One-minute host measurements. Absent measurements remain null.
 pub(super) struct HealthHostMinute(
     pub(super) review_database::HostMinute,
     pub(super) Option<Vec<(String, Option<u64>)>>,
 );
-/// Stored `HostMinute` values. Absent measurements remain null.
+/// One-minute host measurements. Absent measurements remain null.
 #[Object]
 impl HealthHostMinute {
     /// Memory usage in percent; null if either size is absent or total memory is zero.
@@ -391,29 +384,29 @@ impl HealthHostMinute {
         crate::metrics::usage(self.0.used_memory, self.0.total_memory)
     }
 
-    /// The stored customer id. Null when not reported.
+    /// Customer owning this row, or null when the row belongs to nobody.
     async fn customer_id(&self) -> Option<u32> {
         self.0.customer_id.as_ref().copied()
     }
-    /// The stored cpu usage. Percent. Null when not reported.
+    /// Cpu usage. Percent. Null when not reported.
     async fn cpu_usage(&self) -> Option<f32> {
         self.0.cpu_usage.as_ref().copied()
     }
-    /// The stored total memory. Bytes. Null when not reported.
+    /// Total memory. Bytes. Null when not reported.
     async fn total_memory(&self) -> Option<StringNumber<u64>> {
         self.0
             .total_memory
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored used memory. Bytes. Null when not reported.
+    /// Used memory. Bytes. Null when not reported.
     async fn used_memory(&self) -> Option<StringNumber<u64>> {
         self.0
             .used_memory
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored filesystems. Null when not reported.
+    /// Mounted file systems and their measurements; null when file systems could not be read.
     async fn filesystems(&self) -> Option<Vec<HealthFilesystemUsage>> {
         self.0.filesystems.as_ref().map(|value| {
             value
@@ -439,7 +432,7 @@ impl HealthHostMinute {
                 .collect()
         })
     }
-    /// The stored clock synchronized. Null when not reported.
+    /// Whether the host clock is synchronized; null when synchronization status was unavailable.
     async fn clock_synchronized(&self) -> Option<bool> {
         self.0.clock_synchronized.as_ref().copied()
     }
@@ -451,26 +444,26 @@ impl HealthHostMinute {
             .map(|value| StringNumber(*value))
     }
 }
-/// Stored `HourPercent` values. Absent measurements remain null.
+/// Stored hourly mean and maximum percentages. Absent measurements remain null.
 pub(super) struct HealthHourPercent(pub(super) review_database::HourPercent);
-/// Stored `HourPercent` values. Absent measurements remain null.
+/// Stored hourly mean and maximum percentages. Absent measurements remain null.
 #[Object]
 impl HealthHourPercent {
-    /// The stored mean. Percent.
+    /// Mean. Percent.
     async fn mean(&self) -> f32 {
         self.0.mean
     }
-    /// The stored max. Percent.
+    /// Max. Percent.
     async fn max(&self) -> f32 {
         self.0.max
     }
 }
-/// Stored `PacketChannel` values. Absent measurements remain null.
+/// Input port and optional VLAN identifying a channel. Absent measurements remain null.
 pub(super) struct HealthPacketChannel(pub(super) review_protocol::types::PacketChannel);
-/// Stored `PacketChannel` values. Absent measurements remain null.
+/// Input port and optional VLAN identifying a channel. Absent measurements remain null.
 #[Object]
 impl HealthPacketChannel {
-    /// The stored input port.
+    /// Name of the input port.
     async fn input_port(&self) -> String {
         self.0.input_port.clone()
     }
@@ -479,14 +472,14 @@ impl HealthPacketChannel {
         self.0.channel_vlan.as_ref().copied()
     }
 }
-/// Stored `PortHour` values. Absent measurements remain null.
+/// Hourly input port counters and link status. Absent measurements remain null.
 pub(super) struct HealthPortHour(
     pub(super) review_database::PortHour,
     review_protocol::types::SensorRole,
     std::time::Duration,
     crate::metrics::PacketLoss,
 );
-/// Stored `PortHour` values. Absent measurements remain null.
+/// Hourly input port counters and link status. Absent measurements remain null.
 #[Object]
 impl HealthPortHour {
     /// Storage loss summed over all channels of this port, in packets.
@@ -532,81 +525,81 @@ impl HealthPortHour {
         crate::metrics::loss_rate(loss.lost, loss.total)
     }
 
-    /// The stored input port.
+    /// Name of the input port.
     async fn input_port(&self) -> String {
         self.0.input_port.clone()
     }
-    /// The stored link.
+    /// Reported network link state.
     async fn link(&self) -> HealthLinkState {
         self.0.link.into()
     }
-    /// The stored link down. Nanoseconds. Null when not reported.
+    /// Time the link was down, in nanoseconds; null when not reported.
     async fn link_down(&self) -> Option<StringNumber<u128>> {
         self.0
             .link_down
             .as_ref()
             .map(|value| StringNumber(value.as_nanos()))
     }
-    /// The stored link changes. Null when not reported.
+    /// Number of link state transitions; null when the device did not report a counter.
     async fn link_changes(&self) -> Option<StringNumber<u64>> {
         self.0
             .link_changes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored rx packets. Packets. Null when not reported.
+    /// Received packet count. Null when not reported.
     async fn rx_packets(&self) -> Option<StringNumber<u64>> {
         self.0.rx_packets.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored rx bytes. Bytes. Null when not reported.
+    /// Received byte count. Null when not reported.
     async fn rx_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.rx_bytes.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored ierrors. Frames. Null when not reported.
+    /// Erroneous received frames; null when the device did not report a counter.
     async fn ierrors(&self) -> Option<StringNumber<u64>> {
         self.0.ierrors.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored imissed. Packets. Null when not reported.
+    /// Packets missed by the device; null when the device did not report a counter.
     async fn imissed(&self) -> Option<StringNumber<u64>> {
         self.0.imissed.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored rx nombuf. Failed allocations. Null when not reported.
+    /// Failed receive buffer allocations; null when the device did not report a counter.
     async fn rx_nombuf(&self) -> Option<StringNumber<u64>> {
         self.0.rx_nombuf.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored ring dropped. Packets.
+    /// Packets received and then dropped between sensor queues.
     async fn ring_dropped(&self) -> StringNumber<u64> {
         StringNumber(self.0.ring_dropped)
     }
-    /// The stored duplicates. Packets.
+    /// Duplicate packets detected.
     async fn duplicates(&self) -> StringNumber<u64> {
         StringNumber(self.0.duplicates)
     }
-    /// The stored excess vlan tags. Packets.
+    /// Packets with more VLAN tags than supported.
     async fn excess_vlan_tags(&self) -> StringNumber<u64> {
         StringNumber(self.0.excess_vlan_tags)
     }
-    /// The stored unparsed. Frames.
+    /// Frames that could not be parsed.
     async fn unparsed(&self) -> StringNumber<u64> {
         StringNumber(self.0.unparsed)
     }
-    /// The stored malformed. Frames.
+    /// Malformed frames detected.
     async fn malformed(&self) -> StringNumber<u64> {
         StringNumber(self.0.malformed)
     }
-    /// The stored files not stored. Files.
+    /// Packet files that could not be stored.
     async fn files_not_stored(&self) -> StringNumber<u64> {
         StringNumber(self.0.files_not_stored)
     }
 }
-/// Stored `PortMetrics` values. Absent measurements remain null.
+/// One-minute input port counters and link status. Absent measurements remain null.
 pub(super) struct HealthPortMetrics(
     pub(super) review_protocol::types::PortMetrics,
     review_protocol::types::SensorRole,
     std::time::Duration,
     crate::metrics::PacketLoss,
 );
-/// Stored `PortMetrics` values. Absent measurements remain null.
+/// One-minute input port counters and link status. Absent measurements remain null.
 #[Object]
 impl HealthPortMetrics {
     /// Storage loss summed over all channels of this port, in packets.
@@ -652,139 +645,139 @@ impl HealthPortMetrics {
         crate::metrics::loss_rate(loss.lost, loss.total)
     }
 
-    /// The stored input port.
+    /// Name of the input port.
     async fn input_port(&self) -> String {
         self.0.input_port.clone()
     }
-    /// The stored link.
+    /// Reported network link state.
     async fn link(&self) -> HealthLinkState {
         self.0.link.into()
     }
-    /// The stored link down. Nanoseconds. Null when not reported.
+    /// Time the link was down, in nanoseconds; null when not reported.
     async fn link_down(&self) -> Option<StringNumber<u128>> {
         self.0
             .link_down
             .as_ref()
             .map(|value| StringNumber(value.as_nanos()))
     }
-    /// The stored link changes. Null when not reported.
+    /// Number of link state transitions; null when the device did not report a counter.
     async fn link_changes(&self) -> Option<u32> {
         self.0.link_changes.as_ref().copied()
     }
-    /// The stored rx packets. Packets. Null when not reported.
+    /// Received packet count. Null when not reported.
     async fn rx_packets(&self) -> Option<StringNumber<u64>> {
         self.0.rx_packets.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored rx bytes. Bytes. Null when not reported.
+    /// Received byte count. Null when not reported.
     async fn rx_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.rx_bytes.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored ierrors. Frames. Null when not reported.
+    /// Erroneous received frames; null when the device did not report a counter.
     async fn ierrors(&self) -> Option<StringNumber<u64>> {
         self.0.ierrors.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored imissed. Packets. Null when not reported.
+    /// Packets missed by the device; null when the device did not report a counter.
     async fn imissed(&self) -> Option<StringNumber<u64>> {
         self.0.imissed.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored rx nombuf. Failed allocations. Null when not reported.
+    /// Failed receive buffer allocations; null when the device did not report a counter.
     async fn rx_nombuf(&self) -> Option<StringNumber<u64>> {
         self.0.rx_nombuf.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored ring dropped. Packets.
+    /// Packets received and then dropped between sensor queues.
     async fn ring_dropped(&self) -> StringNumber<u64> {
         StringNumber(self.0.ring_dropped)
     }
-    /// The stored duplicates. Packets.
+    /// Duplicate packets detected.
     async fn duplicates(&self) -> StringNumber<u64> {
         StringNumber(self.0.duplicates)
     }
-    /// The stored excess vlan tags. Packets.
+    /// Packets with more VLAN tags than supported.
     async fn excess_vlan_tags(&self) -> StringNumber<u64> {
         StringNumber(self.0.excess_vlan_tags)
     }
-    /// The stored unparsed. Frames.
+    /// Frames that could not be parsed.
     async fn unparsed(&self) -> StringNumber<u64> {
         StringNumber(self.0.unparsed)
     }
-    /// The stored malformed. Frames.
+    /// Malformed frames detected.
     async fn malformed(&self) -> StringNumber<u64> {
         StringNumber(self.0.malformed)
     }
-    /// The stored files not stored. Files.
+    /// Packet files that could not be stored.
     async fn files_not_stored(&self) -> StringNumber<u64> {
         StringNumber(self.0.files_not_stored)
     }
 }
-/// Stored `RecordHour` values. Absent measurements remain null.
+/// Hourly event record counters and Data Store connection status. Absent measurements remain null.
 pub(super) struct HealthRecordHour(pub(super) review_database::RecordHour);
-/// Stored `RecordHour` values. Absent measurements remain null.
+/// Hourly event record counters and Data Store connection status. Absent measurements remain null.
 #[Object]
 impl HealthRecordHour {
-    /// The stored created. Records.
+    /// Event records created.
     async fn created(&self) -> StringNumber<u64> {
         StringNumber(self.0.created)
     }
-    /// The stored unsent. Records.
+    /// Event records created but not sent.
     async fn unsent(&self) -> StringNumber<u64> {
         StringNumber(self.0.unsent)
     }
-    /// The stored not created. Records.
+    /// Event records that could not be created.
     async fn not_created(&self) -> StringNumber<u64> {
         StringNumber(self.0.not_created)
     }
-    /// The stored pending memory percent. Percent. Null when not reported.
+    /// Memory used by pending records, in percent; null when not reported.
     async fn pending_memory_percent(&self) -> Option<HealthHourPercent> {
         self.0
             .pending_memory_percent
             .as_ref()
             .map(|value| HealthHourPercent(*value))
     }
-    /// The stored giganto name. Null when not reported.
+    /// Destination Data Store name; null when not reported.
     async fn giganto_name(&self) -> Option<String> {
         self.0.giganto_name.clone()
     }
-    /// The stored disconnected minutes. Minutes.
+    /// Disconnected minutes. Minutes.
     async fn disconnected_minutes(&self) -> u32 {
         self.0.disconnected_minutes
     }
 }
-/// Stored `RecordMetrics` values. Absent measurements remain null.
+/// One-minute event record counters and Data Store connection status. Absent measurements remain null.
 pub(super) struct HealthRecordMetrics(pub(super) review_protocol::types::RecordMetrics);
-/// Stored `RecordMetrics` values. Absent measurements remain null.
+/// One-minute event record counters and Data Store connection status. Absent measurements remain null.
 #[Object]
 impl HealthRecordMetrics {
-    /// The stored created. Records.
+    /// Event records created.
     async fn created(&self) -> StringNumber<u64> {
         StringNumber(self.0.created)
     }
-    /// The stored unsent. Records.
+    /// Event records created but not sent.
     async fn unsent(&self) -> StringNumber<u64> {
         StringNumber(self.0.unsent)
     }
-    /// The stored not created. Records.
+    /// Event records that could not be created.
     async fn not_created(&self) -> StringNumber<u64> {
         StringNumber(self.0.not_created)
     }
-    /// The stored pending memory percent. Percent. Null when not reported.
+    /// Memory used by pending records, in percent; null when not reported.
     async fn pending_memory_percent(&self) -> Option<f32> {
         self.0.pending_memory_percent.as_ref().copied()
     }
-    /// The stored giganto name. Null when not reported.
+    /// Destination Data Store name; null when not reported.
     async fn giganto_name(&self) -> Option<String> {
         self.0.giganto_name.clone()
     }
-    /// The stored disconnected.
+    /// Whether the sensor was disconnected from its Data Store.
     async fn disconnected(&self) -> bool {
         self.0.disconnected
     }
 }
-/// Stored `SensorHour` values. Absent measurements remain null.
+/// Hourly sensor traffic, record and packet storage measurements. Absent measurements remain null.
 pub(super) struct HealthSensorHour(
     pub(super) review_database::SensorHour,
     pub(super) HealthSelection,
 );
-/// Stored `SensorHour` values. Absent measurements remain null.
+/// Hourly sensor traffic, record and packet storage measurements. Absent measurements remain null.
 #[Object]
 impl HealthSensorHour {
     /// The hour's packet write rate in bytes per second, using only minutes with storage; null without them or their duration.
@@ -794,19 +787,19 @@ impl HealthSensorHour {
         })
     }
 
-    /// The stored minutes. Number of minutes.
+    /// Minutes. Number of minutes.
     async fn minutes(&self) -> u32 {
         self.0.minutes
     }
-    /// The stored length. Nanoseconds.
+    /// Total measured duration in nanoseconds.
     async fn length(&self) -> StringNumber<u128> {
         StringNumber(self.0.length.as_nanos())
     }
-    /// The stored role.
+    /// Sensor operating role reported for this row.
     async fn role(&self) -> HealthSensorRole {
         self.0.role.into()
     }
-    /// The stored ports.
+    /// Input ports selected by the query; an empty list when none match.
     async fn ports(&self) -> Vec<HealthPortHour> {
         self.0
             .ports
@@ -817,31 +810,37 @@ impl HealthSensorHour {
                     value.clone(),
                     self.0.role,
                     self.0.length,
-                    self.0
-                        .channels
-                        .iter()
-                        .filter(|channel| channel.channel.input_port == value.input_port)
-                        .fold(
-                            crate::metrics::PacketLoss { lost: 0, total: 0 },
-                            |sum, channel| {
-                                let loss = crate::metrics::storage_loss(
-                                    self.0.role,
-                                    channel.storing,
-                                    channel.stored_packets,
-                                    channel.not_stored_packets,
-                                    channel.ring_dropped,
-                                );
-                                crate::metrics::PacketLoss {
-                                    lost: sum.lost + loss.lost,
-                                    total: sum.total + loss.total,
-                                }
-                            },
-                        ),
+                    self.1
+                        .port_losses
+                        .get(&value.input_port)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            self.0
+                                .channels
+                                .iter()
+                                .filter(|channel| channel.channel.input_port == value.input_port)
+                                .fold(
+                                    crate::metrics::PacketLoss { lost: 0, total: 0 },
+                                    |sum, channel| {
+                                        let loss = crate::metrics::storage_loss(
+                                            self.0.role,
+                                            channel.storing,
+                                            channel.stored_packets,
+                                            channel.not_stored_packets,
+                                            channel.ring_dropped,
+                                        );
+                                        crate::metrics::PacketLoss {
+                                            lost: sum.lost + loss.lost,
+                                            total: sum.total + loss.total,
+                                        }
+                                    },
+                                )
+                        }),
                 )
             })
             .collect()
     }
-    /// The stored channels.
+    /// Channels selected by the query; an empty list when none match.
     async fn channels(&self) -> Vec<HealthChannelHour> {
         self.0
             .channels
@@ -850,11 +849,11 @@ impl HealthSensorHour {
             .map(|value| HealthChannelHour(value.clone(), self.0.role, self.0.length))
             .collect()
     }
-    /// The stored records.
+    /// Event record delivery counters and Data Store connection status.
     async fn records(&self) -> HealthRecordHour {
         HealthRecordHour(self.0.records.clone())
     }
-    /// The stored storage. Null when not reported.
+    /// Packet storage measurements; null for a sensor report without storage values.
     async fn storage(&self) -> Option<HealthStorageHour> {
         self.0
             .storage
@@ -862,14 +861,14 @@ impl HealthSensorHour {
             .map(|value| HealthStorageHour(value.clone(), self.1.clone()))
     }
 }
-/// Stored `SensorMetrics` values. Absent measurements remain null.
-pub(super) struct HealthSensorMetrics(
-    pub(super) review_protocol::types::SensorMetrics,
+/// One-minute sensor traffic, record and packet storage measurements. Absent measurements remain null.
+pub(super) struct HealthSensorMetrics<'a>(
+    pub(super) &'a review_protocol::types::SensorMetrics,
     pub(super) HealthSelection,
 );
-/// Stored `SensorMetrics` values. Absent measurements remain null.
+/// One-minute sensor traffic, record and packet storage measurements. Absent measurements remain null.
 #[Object]
-impl HealthSensorMetrics {
+impl HealthSensorMetrics<'_> {
     /// Actual retention in nanoseconds, or null without an oldest packet.
     async fn actual_retention(&self) -> Option<StringNumber<i128>> {
         crate::metrics::actual_retention(
@@ -885,31 +884,31 @@ impl HealthSensorMetrics {
     async fn late(&self) -> bool {
         crate::metrics::is_late(self.0.age)
     }
-    /// The stored process start. Nanoseconds since the Unix epoch.
+    /// Process start. Nanoseconds since the Unix epoch.
     async fn process_start(&self) -> StringNumber<i64> {
         StringNumber(self.0.process_start)
     }
-    /// The stored start. Nanoseconds since the Unix epoch.
+    /// Start. Nanoseconds since the Unix epoch.
     async fn start(&self) -> StringNumber<i64> {
         StringNumber(self.0.start)
     }
-    /// The stored end. Nanoseconds since the Unix epoch.
+    /// End. Nanoseconds since the Unix epoch.
     async fn end(&self) -> StringNumber<i64> {
         StringNumber(self.0.end)
     }
-    /// The stored length. Nanoseconds.
+    /// Total measured duration in nanoseconds.
     async fn length(&self) -> StringNumber<u128> {
         StringNumber(self.0.length.as_nanos())
     }
-    /// The stored age. Nanoseconds.
+    /// Monotonic age of the report in nanoseconds; independent of wall clock offset.
     async fn age(&self) -> StringNumber<u128> {
         StringNumber(self.0.age.as_nanos())
     }
-    /// The stored role.
+    /// Sensor operating role reported for this row.
     async fn role(&self) -> HealthSensorRole {
         self.0.role.into()
     }
-    /// The stored ports.
+    /// Input ports selected by the query; an empty list when none match.
     async fn ports(&self) -> Vec<HealthPortMetrics> {
         self.0
             .ports
@@ -920,31 +919,37 @@ impl HealthSensorMetrics {
                     value.clone(),
                     self.0.role,
                     self.0.length,
-                    self.0
-                        .channels
-                        .iter()
-                        .filter(|channel| channel.channel.input_port == value.input_port)
-                        .fold(
-                            crate::metrics::PacketLoss { lost: 0, total: 0 },
-                            |sum, channel| {
-                                let loss = crate::metrics::storage_loss(
-                                    self.0.role,
-                                    channel.storing,
-                                    channel.stored_packets,
-                                    channel.not_stored_packets,
-                                    channel.ring_dropped,
-                                );
-                                crate::metrics::PacketLoss {
-                                    lost: sum.lost + loss.lost,
-                                    total: sum.total + loss.total,
-                                }
-                            },
-                        ),
+                    self.1
+                        .port_losses
+                        .get(&value.input_port)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            self.0
+                                .channels
+                                .iter()
+                                .filter(|channel| channel.channel.input_port == value.input_port)
+                                .fold(
+                                    crate::metrics::PacketLoss { lost: 0, total: 0 },
+                                    |sum, channel| {
+                                        let loss = crate::metrics::storage_loss(
+                                            self.0.role,
+                                            channel.storing,
+                                            channel.stored_packets,
+                                            channel.not_stored_packets,
+                                            channel.ring_dropped,
+                                        );
+                                        crate::metrics::PacketLoss {
+                                            lost: sum.lost + loss.lost,
+                                            total: sum.total + loss.total,
+                                        }
+                                    },
+                                )
+                        }),
                 )
             })
             .collect()
     }
-    /// The stored channels.
+    /// Channels selected by the query; an empty list when none match.
     async fn channels(&self) -> Vec<HealthChannelMetrics> {
         self.0
             .channels
@@ -960,11 +965,11 @@ impl HealthSensorMetrics {
             })
             .collect()
     }
-    /// The stored records.
+    /// Event record delivery counters and Data Store connection status.
     async fn records(&self) -> HealthRecordMetrics {
         HealthRecordMetrics(self.0.records.clone())
     }
-    /// The stored storage. Null when not reported.
+    /// Packet storage measurements; null for a sensor report without storage values.
     async fn storage(&self) -> Option<HealthStorageMetrics> {
         self.0
             .storage
@@ -972,44 +977,44 @@ impl HealthSensorMetrics {
             .map(|value| HealthStorageMetrics(value.clone(), self.1.clone()))
     }
 }
-/// Stored `SensorMinute` values. Absent measurements remain null.
+/// A received sensor report and server receipt time. Absent measurements remain null.
 pub(super) struct HealthSensorMinute(
     pub(super) review_database::SensorMinute,
     pub(super) HealthSelection,
 );
-/// Stored `SensorMinute` values. Absent measurements remain null.
+/// A received sensor report and server receipt time. Absent measurements remain null.
 #[Object]
 impl HealthSensorMinute {
-    /// The stored received. Nanoseconds since the Unix epoch.
+    /// Time this server received the report, in nanoseconds since the Unix epoch.
     async fn received(&self) -> StringNumber<i64> {
         StringNumber(self.0.received)
     }
-    /// The stored metrics.
-    async fn metrics(&self) -> HealthSensorMetrics {
-        HealthSensorMetrics(self.0.metrics.clone(), self.1.clone())
+    /// Measurements carried by this sensor report.
+    async fn metrics(&self) -> HealthSensorMetrics<'_> {
+        HealthSensorMetrics(&self.0.metrics, self.1.clone())
     }
 }
-/// Stored `StorageHour` values. Absent measurements remain null.
+/// Hourly packet volume measurements and stored usage statistics. Absent measurements remain null.
 pub(super) struct HealthStorageHour(
     pub(super) review_database::StorageHour,
     pub(super) HealthSelection,
 );
-/// Stored `StorageHour` values. Absent measurements remain null.
+/// Hourly packet volume measurements and stored usage statistics. Absent measurements remain null.
 #[Object]
 impl HealthStorageHour {
-    /// The stored minutes. Number of minutes.
+    /// Minutes. Number of minutes.
     async fn minutes(&self) -> u32 {
         self.0.minutes
     }
-    /// The stored length. Nanoseconds.
+    /// Total measured duration in nanoseconds.
     async fn length(&self) -> StringNumber<u128> {
         StringNumber(self.0.length.as_nanos())
     }
-    /// The stored written bytes. Bytes.
+    /// Written bytes. Bytes.
     async fn written_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.written_bytes)
     }
-    /// The stored usage. Null when not reported.
+    /// Stored mean and maximum usage in percent; null when usage was not measured.
     async fn usage(&self) -> Option<HealthHourPercent> {
         self.0.usage.as_ref().map(|value| HealthHourPercent(*value))
     }
@@ -1020,69 +1025,69 @@ impl HealthStorageHour {
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored path.
+    /// Mount point of the file system.
     async fn path(&self) -> String {
         self.0.path.clone()
     }
-    /// The stored device. Null when not reported.
+    /// File system device number; null when not reported. It may change after a restart.
     async fn device(&self) -> Option<StringNumber<u64>> {
         self.0.device.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored total bytes. Bytes. Null when not reported.
+    /// Total bytes. Bytes. Null when not reported.
     async fn total_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .total_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored used bytes. Bytes. Null when not reported.
+    /// Used bytes. Bytes. Null when not reported.
     async fn used_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.used_bytes.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored packet bytes. Bytes. Null when not reported.
+    /// Packet bytes. Bytes. Null when not reported.
     async fn packet_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .packet_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored expired file bytes. Bytes. Null when not reported.
+    /// Expired file bytes. Bytes. Null when not reported.
     async fn expired_file_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .expired_file_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored held bytes. Bytes. Null when not reported.
+    /// Held bytes. Bytes. Null when not reported.
     async fn held_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.held_bytes.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored retention hours. Hours.
+    /// Configured packet retention period, in hours.
     async fn retention_hours(&self) -> u32 {
         self.0.retention_hours
     }
-    /// The stored first stored. Nanoseconds since the Unix epoch. Null when not reported.
+    /// Time packet storage first began, in Unix nanoseconds; null when not reported.
     async fn first_stored(&self) -> Option<StringNumber<i64>> {
         self.0
             .first_stored
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored oldest packet. Nanoseconds since the Unix epoch. Null when not reported.
+    /// Timestamp of the oldest retained packet, in Unix nanoseconds; null when not reported.
     async fn oldest_packet(&self) -> Option<StringNumber<i64>> {
         self.0
             .oldest_packet
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored last early deletion. Nanoseconds since the Unix epoch. Null when not reported.
+    /// Last deletion before the retention period elapsed, in Unix nanoseconds; null if none was reported.
     async fn last_early_deletion(&self) -> Option<StringNumber<i64>> {
         self.0
             .last_early_deletion
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored channels.
+    /// Channels selected by the query; an empty list when none match.
     async fn channels(&self) -> Vec<HealthChannelStorage> {
         self.0
             .channels
@@ -1091,7 +1096,7 @@ impl HealthStorageHour {
             .map(|value| HealthChannelStorage(value.clone()))
             .collect()
     }
-    /// The stored unknown channel bytes. Bytes. Null when not reported.
+    /// Packet bytes whose channel could not be identified; null when not reported.
     async fn unknown_channel_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .unknown_channel_bytes
@@ -1099,12 +1104,12 @@ impl HealthStorageHour {
             .map(|value| StringNumber(*value))
     }
 }
-/// Stored `StorageMetrics` values. Absent measurements remain null.
+/// One-minute packet volume measurements. Absent measurements remain null.
 pub(super) struct HealthStorageMetrics(
     pub(super) review_protocol::types::StorageMetrics,
     pub(super) HealthSelection,
 );
-/// Stored `StorageMetrics` values. Absent measurements remain null.
+/// One-minute packet volume measurements. Absent measurements remain null.
 #[Object]
 impl HealthStorageMetrics {
     /// Packet volume usage in percent; null if either size is absent or total size is zero.
@@ -1112,73 +1117,73 @@ impl HealthStorageMetrics {
         crate::metrics::usage(self.0.used_bytes, self.0.total_bytes)
     }
 
-    /// The stored path.
+    /// Mount point of the file system.
     async fn path(&self) -> String {
         self.0.path.clone()
     }
-    /// The stored device. Null when not reported.
+    /// File system device number; null when not reported. It may change after a restart.
     async fn device(&self) -> Option<StringNumber<u64>> {
         self.0.device.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored total bytes. Bytes. Null when not reported.
+    /// Total bytes. Bytes. Null when not reported.
     async fn total_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .total_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored used bytes. Bytes. Null when not reported.
+    /// Used bytes. Bytes. Null when not reported.
     async fn used_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.used_bytes.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored packet bytes. Bytes. Null when not reported.
+    /// Packet bytes. Bytes. Null when not reported.
     async fn packet_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .packet_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored expired file bytes. Bytes. Null when not reported.
+    /// Expired file bytes. Bytes. Null when not reported.
     async fn expired_file_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .expired_file_bytes
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored held bytes. Bytes. Null when not reported.
+    /// Held bytes. Bytes. Null when not reported.
     async fn held_bytes(&self) -> Option<StringNumber<u64>> {
         self.0.held_bytes.as_ref().map(|value| StringNumber(*value))
     }
-    /// The stored written bytes. Bytes.
+    /// Written bytes. Bytes.
     async fn written_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.written_bytes)
     }
-    /// The stored retention hours. Hours.
+    /// Configured packet retention period, in hours.
     async fn retention_hours(&self) -> u32 {
         self.0.retention_hours
     }
-    /// The stored first stored. Nanoseconds since the Unix epoch. Null when not reported.
+    /// Time packet storage first began, in Unix nanoseconds; null when not reported.
     async fn first_stored(&self) -> Option<StringNumber<i64>> {
         self.0
             .first_stored
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored oldest packet. Nanoseconds since the Unix epoch. Null when not reported.
+    /// Timestamp of the oldest retained packet, in Unix nanoseconds; null when not reported.
     async fn oldest_packet(&self) -> Option<StringNumber<i64>> {
         self.0
             .oldest_packet
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored last early deletion. Nanoseconds since the Unix epoch. Null when not reported.
+    /// Last deletion before the retention period elapsed, in Unix nanoseconds; null if none was reported.
     async fn last_early_deletion(&self) -> Option<StringNumber<i64>> {
         self.0
             .last_early_deletion
             .as_ref()
             .map(|value| StringNumber(*value))
     }
-    /// The stored channels.
+    /// Channels selected by the query; an empty list when none match.
     async fn channels(&self) -> Vec<HealthChannelStorage> {
         self.0
             .channels
@@ -1187,7 +1192,7 @@ impl HealthStorageMetrics {
             .map(|value| HealthChannelStorage(value.clone()))
             .collect()
     }
-    /// The stored unknown channel bytes. Bytes. Null when not reported.
+    /// Packet bytes whose channel could not be identified; null when not reported.
     async fn unknown_channel_bytes(&self) -> Option<StringNumber<u64>> {
         self.0
             .unknown_channel_bytes
@@ -1196,22 +1201,103 @@ impl HealthStorageMetrics {
     }
 }
 
-/// Filters applied only while presenting entries; calculations retain all channels.
+/// Latest row identity and a shared, lazily resolved recent rate projection.
 #[derive(Clone)]
 pub(super) struct LatestSensor {
     pub(super) source: review_database::MetricSource,
     pub(super) customer: Option<u32>,
     pub(super) end: i64,
     pub(super) received: i64,
+    pub(super) rates: std::sync::Arc<tokio::sync::OnceCell<super::health_cache::RateProjection>>,
+}
+impl LatestSensor {
+    pub(super) async fn rates(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<&super::health_cache::RateProjection> {
+        self.rates
+            .get_or_try_init(|| {
+                super::health_cache::rates(
+                    ctx,
+                    &self.source,
+                    self.customer,
+                    self.end,
+                    self.received,
+                    false,
+                )
+            })
+            .await
+    }
 }
 
+/// Output filters and port losses computed before unselected channels are discarded.
 #[derive(Clone, Default)]
 pub(super) struct HealthSelection {
     pub(super) latest: Option<LatestSensor>,
+    pub(super) port_losses: std::collections::HashMap<String, crate::metrics::PacketLoss>,
     pub(super) ports: Option<Vec<String>>,
     pub(super) channels: Option<Vec<review_protocol::types::PacketChannel>>,
 }
 impl HealthSelection {
+    pub(super) fn trim_minute(&mut self, sensor: &mut review_database::SensorMinute) {
+        self.record_losses(
+            sensor.metrics.role,
+            sensor.metrics.channels.iter().map(|c| {
+                (
+                    c.channel.input_port.as_str(),
+                    c.storing,
+                    c.stored_packets,
+                    c.not_stored_packets,
+                    c.ring_dropped,
+                )
+            }),
+        );
+        sensor.metrics.channels.retain(|c| self.channel(&c.channel));
+        sensor.metrics.channels.shrink_to_fit();
+        sensor.metrics.ports.retain(|p| self.port(&p.input_port));
+        if let Some(storage) = &mut sensor.metrics.storage {
+            storage.channels.retain(|c| self.channel(&c.channel));
+            storage.channels.shrink_to_fit();
+        }
+    }
+    pub(super) fn trim_hour(&mut self, sensor: &mut review_database::SensorHour) {
+        self.record_losses(
+            sensor.role,
+            sensor.channels.iter().map(|c| {
+                (
+                    c.channel.input_port.as_str(),
+                    c.storing,
+                    c.stored_packets,
+                    c.not_stored_packets,
+                    c.ring_dropped,
+                )
+            }),
+        );
+        sensor.channels.retain(|c| self.channel(&c.channel));
+        sensor.channels.shrink_to_fit();
+        sensor.ports.retain(|p| self.port(&p.input_port));
+        if let Some(storage) = &mut sensor.storage {
+            storage.channels.retain(|c| self.channel(&c.channel));
+            storage.channels.shrink_to_fit();
+        }
+    }
+    fn record_losses<'a>(
+        &mut self,
+        role: review_protocol::types::SensorRole,
+        channels: impl Iterator<Item = (&'a str, bool, u64, u64, u64)>,
+    ) {
+        self.port_losses.clear();
+        for (port, storing, stored, lost, ring) in channels {
+            let loss = crate::metrics::storage_loss(role, storing, stored, lost, ring);
+            let sum = self
+                .port_losses
+                .entry(port.to_owned())
+                .or_insert(crate::metrics::PacketLoss { lost: 0, total: 0 });
+            sum.lost += loss.lost;
+            sum.total += loss.total;
+        }
+    }
+
     fn port(&self, port: &str) -> bool {
         self.ports
             .as_ref()
@@ -1223,5 +1309,34 @@ impl HealthSelection {
                 .channels
                 .as_ref()
                 .is_none_or(|channels| channels.contains(channel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_channel_selection_releases_payload_but_keeps_port_loss() {
+        let mut minute = crate::graphql::health_api_tests::sensor_minute("Storage", true);
+        let mut selection = HealthSelection {
+            channels: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut hour: review_database::SensorHour = serde_json::from_value(serde_json::json!({
+            "minutes":1,"length":minute.metrics.length,"role":"Storage","ports":[],
+            "channels":minute.metrics.channels,"records":{"created":0,"unsent":0,"not_created":0,
+            "pending_memory_percent":null,"giganto_name":null,"disconnected_minutes":0},"storage":null
+        })).unwrap();
+        selection.trim_hour(&mut hour);
+        assert_eq!(hour.channels.capacity(), 0);
+        assert_eq!(selection.port_losses.get("p").unwrap().lost, 7);
+        selection.trim_minute(&mut minute);
+        assert_eq!(minute.metrics.channels.capacity(), 0);
+        assert_eq!(
+            minute.metrics.storage.as_ref().unwrap().channels.capacity(),
+            0
+        );
+        assert_eq!(selection.port_losses.get("p").unwrap().lost, 7);
     }
 }

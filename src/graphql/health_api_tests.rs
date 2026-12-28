@@ -501,11 +501,18 @@ async fn packet_filesystems_use_paths_before_device_numbers() {
             }])
             .unwrap();
     }
+    let nodes = schema.execute_as_system_admin(r"{healthHostList{nodes{latest{values{... on HealthHostMinute{filesystems{path keepsPackets}}}}}}}").await;
+    assert!(nodes.errors.is_empty(), "{:?}", nodes.errors);
+    let nodes = nodes.data.into_json().unwrap();
     let response = schema.execute_as_system_admin(r"{healthHostList{edges{node{latest{values{... on HealthHostMinute{filesystems{path keepsPackets}}}}}}}}").await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
         response.data.into_json().unwrap(),
         json!({"healthHostList":{"edges":[{"node":{"latest":{"values":{"filesystems":[{"path":"/packets","keepsPackets":true},{"path":"/wrong","keepsPackets":false},{"path":"/other","keepsPackets":true}]}}}}]}})
+    );
+    assert_eq!(
+        nodes["healthHostList"]["nodes"][0]["latest"]["values"]["filesystems"],
+        json!([{"path":"/packets","keepsPackets":true},{"path":"/wrong","keepsPackets":false},{"path":"/other","keepsPackets":true}])
     );
 }
 
