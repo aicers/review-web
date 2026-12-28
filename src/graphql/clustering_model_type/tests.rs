@@ -311,6 +311,7 @@ async fn dns_query_and_the_centroid_types_are_served_as_the_catalog_holds() {
                 "SOURCE_CONCENTRATED_OUTLIER",
                 "CLUSTER_NOVELTY",
                 "CLUSTER_INFLOW_SURGE",
+                "EMERGING_PATTERN",
             ],
         ),
         (
@@ -321,6 +322,7 @@ async fn dns_query_and_the_centroid_types_are_served_as_the_catalog_holds() {
                 "SOURCE_CONCENTRATED_OUTLIER",
                 "CLUSTER_NOVELTY",
                 "CLUSTER_INFLOW_SURGE",
+                "EMERGING_PATTERN",
             ],
         ),
     ] {
@@ -698,4 +700,18 @@ async fn host_catalog_metadata_and_csv_defaults_come_from_recipes() {
         assert!(keys.contains(&json!({"key":key, "status":"REQUIRED_FOR_HOST_KIND"})));
     }
     assert!(keys.contains(&json!({"key":"sources", "status":"REQUIRED_FOR_NON_HOST_KIND"})));
+}
+
+#[tokio::test]
+async fn emerging_pattern_is_listed_only_for_raw_event_centroid_types() {
+    let data = query(TYPES).await;
+    for entry in data["clusteringModelTypes"].as_array().unwrap() {
+        let models = entry["detectionModels"].as_array().unwrap();
+        assert_eq!(
+            models.contains(&json!("EMERGING_PATTERN")),
+            entry["approach"] == "CENTROID" && entry["method"] == "MULTIDIMENSION",
+            "{}",
+            entry["id"],
+        );
+    }
 }

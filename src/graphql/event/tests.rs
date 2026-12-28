@@ -2864,6 +2864,7 @@ mod detection_event {
             "SourceConcentratedOutlier",
             "ClusterNovelty",
             "ClusterInflowSurge",
+            "EmergingPattern",
             "EndpointVerdict",
             "CustomerFirstSeenBinary",
             "WindowClusterNovelty",
@@ -6066,6 +6067,7 @@ mod detection_event {
         );
     }
 
+    mod emerging_pattern;
     mod endpoint_verdict;
     mod macos;
     mod network_fields;
@@ -6255,6 +6257,7 @@ mod filter_conditions {
                     | DetectionModel::SourceConcentratedOutlier
                     | DetectionModel::ClusterNovelty
                     | DetectionModel::ClusterInflowSurge
+                    | DetectionModel::EmergingPattern
                     | DetectionModel::WindowClusterNovelty
                     | DetectionModel::WindowClusterShift
             ) {

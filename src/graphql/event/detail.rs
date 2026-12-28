@@ -68,6 +68,7 @@ pub(super) enum Detail<'a> {
     WindowClusterShift(WindowClusterShiftDetail<'a>),
     TimeOfWeekDeviation(TimeOfWeekDeviationDetail<'a>),
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail<'a>),
+    EmergingPattern(EmergingPatternDetail<'a>),
 }
 
 impl<'a> From<&'a protocol::Detail> for Detail<'a> {
@@ -76,6 +77,9 @@ impl<'a> From<&'a protocol::Detail> for Detail<'a> {
     fn from(detail: &'a protocol::Detail) -> Self {
         // No wildcard arm: a detail added to review-protocol must be mapped.
         match detail {
+            protocol::Detail::EmergingPattern(detail) => {
+                Self::EmergingPattern(EmergingPatternDetail(detail))
+            }
             protocol::Detail::RepeatedOutlier(detail) => {
                 Self::RepeatedOutlier(RepeatedOutlierDetail(detail))
             }
@@ -2249,6 +2253,153 @@ impl ClusterInflowSurgeDetail<'_> {
             .map(RepresentativeEvent)
             .collect()
     }
+}
+
+/// The detail of an `EmergingPattern` detection.
+pub(super) struct EmergingPatternDetail<'a>(&'a protocol::EmergingPatternDetail);
+
+#[Object]
+impl EmergingPatternDetail<'_> {
+    /// The records of the pattern in the target's window.
+    async fn records(&self) -> StringNumber<u64> {
+        StringNumber(self.0.records)
+    }
+
+    /// The records expected there from the cluster's earlier inflow.
+    async fn usual_records(&self) -> f64 {
+        self.0.usual_records
+    }
+
+    /// All records that joined the cluster in the same time.
+    async fn cluster_records(&self) -> StringNumber<u64> {
+        StringNumber(self.0.cluster_records)
+    }
+
+    /// The earlier records the comparison rests on.
+    async fn known_records(&self) -> StringNumber<u64> {
+        StringNumber(self.0.known_records)
+    }
+
+    /// The earliest of the known records.
+    async fn known_since(&self) -> Timestamp {
+        self.0.known_since.into()
+    }
+
+    /// Feature columns with weight greater than zero, in format order.
+    async fn columns(&self) -> Vec<PatternColumn<'_>> {
+        self.0.columns.iter().map(PatternColumn).collect()
+    }
+
+    /// At most 5 sources with the most records, ties going to the lower in string order.
+    async fn top_sources(&self) -> Vec<SourceEventCount<'_>> {
+        self.0
+            .top_sources
+            .iter()
+            .map(|(source, count)| SourceEventCount {
+                source,
+                count: StringNumber(*count),
+            })
+            .collect()
+    }
+
+    /// At most 5 destinations with the most records, ties going to the lower in string order.
+    async fn top_destinations(&self) -> Vec<DestinationEventCount<'_>> {
+        self.0
+            .top_destinations
+            .iter()
+            .map(|(destination, count)| DestinationEventCount {
+                destination,
+                count: StringNumber(*count),
+            })
+            .collect()
+    }
+
+    /// The sources left out of the related IPs to stay within `MAX_RELATED_IPS`.
+    async fn truncated_sources(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_sources)
+    }
+
+    /// The destinations left out of the related IPs to stay within `MAX_RELATED_IPS`.
+    async fn truncated_destinations(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated_destinations)
+    }
+
+    /// What the cluster is.
+    async fn shape(&self) -> ClusterShape<'_> {
+        ClusterShape(&self.0.shape)
+    }
+
+    /// The raw events of the pattern, at most `MAX_REPRESENTATIVES`.
+    async fn representatives(&self) -> Vec<RepresentativeEvent<'_>> {
+        self.0
+            .representatives
+            .iter()
+            .map(RepresentativeEvent)
+            .collect()
+    }
+
+    /// The events cut by the engine's cap for a round.
+    async fn truncated(&self) -> StringNumber<u64> {
+        StringNumber(self.0.truncated)
+    }
+}
+
+/// A destination and its raw event count.
+#[derive(SimpleObject)]
+struct DestinationEventCount<'a> {
+    destination: &'a str,
+    count: StringNumber<u64>,
+}
+
+/// One feature column describing an emerging pattern.
+struct PatternColumn<'a>(&'a protocol::PatternColumn);
+
+#[Object]
+impl PatternColumn<'_> {
+    /// The column's name in the clustering format.
+    async fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// The pattern's value and, for a number, the cluster's usual range.
+    async fn value(&self) -> PatternValue<'_> {
+        match &self.0.value {
+            protocol::PatternValue::Same { value } => PatternValue::Same(PatternSame { value }),
+            protocol::PatternValue::Range {
+                low,
+                high,
+                usual_low,
+                usual_high,
+            } => PatternValue::Range(PatternRange {
+                low: *low,
+                high: *high,
+                usual_low: *usual_low,
+                usual_high: *usual_high,
+            }),
+        }
+    }
+}
+
+/// A shared category or network, or a numeric range of an emerging pattern.
+#[derive(Union)]
+enum PatternValue<'a> {
+    Same(PatternSame<'a>),
+    Range(PatternRange),
+}
+
+/// A category or network shared by all records of the pattern.
+#[derive(SimpleObject)]
+struct PatternSame<'a> {
+    value: &'a str,
+}
+
+/// The pattern's numeric range and the middle 90% of the cluster's known records.
+#[derive(SimpleObject)]
+struct PatternRange {
+    low: f64,
+    high: f64,
+    usual_low: f64,
+    usual_high: f64,
 }
 
 /// The key of a raw event a `Target::Subject` detection rests on.
