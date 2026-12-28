@@ -4,6 +4,17 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.94.0](https://github.com/aicers/review-web/compare/0.93.0...0.94.0) - 2026-12-28
+
+### Added
+
+- [**breaking**] add stored health and live state APIs ([#1585](https://github.com/aicers/review-web/pull/1585))
+- [**breaking**] return emerging pattern detections in GraphQL ([#1583](https://github.com/aicers/review-web/pull/1583))
+
+### Other
+
+- cover discarding signature versions still converting ([#1584](https://github.com/aicers/review-web/pull/1584))
+
 ## [0.93.0](https://github.com/aicers/review-web/compare/0.92.0...0.93.0) - 2026-12-27
 
 ### Added
