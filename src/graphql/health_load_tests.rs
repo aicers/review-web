@@ -22,7 +22,7 @@ async fn health_load_and_concurrent_query_latency() {
     let schema = std::sync::Arc::new(TestSchema::new().await);
     let start = Instant::now();
     let mut minute = health_api_tests::sensor_minute("Integrated", true);
-    let port = minute.metrics.ports[0].clone();
+    let port = minute.metrics.ports.first().unwrap().clone();
     minute.metrics.ports = (0..4)
         .map(|i| {
             let mut p = port.clone();
@@ -30,7 +30,7 @@ async fn health_load_and_concurrent_query_latency() {
             p
         })
         .collect();
-    let channel = minute.metrics.channels[0].clone();
+    let channel = minute.metrics.channels.first().unwrap().clone();
     minute.metrics.channels = (0..4)
         .flat_map(|p| {
             let value = channel.clone();
