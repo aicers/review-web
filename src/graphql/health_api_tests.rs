@@ -1223,6 +1223,14 @@ async fn latest_services_and_agents_survive_unsupported_live_state_and_owner_cha
         + 1;
     let mut minute = sensor_minute("Collector", false);
     minute.metrics.end = end;
+    // Loss on the hidden untagged channel still contributes to its port.
+    minute
+        .metrics
+        .channels
+        .iter_mut()
+        .find(|channel| channel.channel.channel_vlan.is_none())
+        .unwrap()
+        .not_stored_packets = 5;
     {
         let store = schema.store();
         let table = store.metrics_map();
@@ -1251,7 +1259,7 @@ async fn latest_services_and_agents_survive_unsupported_live_state_and_owner_cha
             ])
             .unwrap();
     }
-    let query = r#"{healthHostList(inputPorts:["p"],channels:[{inputPort:"p",channelVlan:4095}]){edges{node{nodeId name customerId hostAgentConnected latest{writeRate remainingTime storableTime values{... on HealthHostMinute{filesystems{keepsPackets}}}} agents{key kind connection latest{writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{channels{writeRate}}}}}} externalServices{key kind latest{end writeRate remainingTime storableTime}}}}}}"#;
+    let query = r#"{healthHostList(inputPorts:["p"],channels:[{inputPort:"p",channelVlan:4095}]){edges{node{nodeId name customerId hostAgentConnected latest{writeRate remainingTime storableTime values{... on HealthHostMinute{filesystems{keepsPackets}}}} agents{key kind connection latest{writeRate remainingTime storableTime values{... on HealthSensorMinute{metrics{ports{storageLoss} channels{writeRate}}}}}} externalServices{key kind latest{end writeRate remainingTime storableTime}}}}}}"#;
     let response = schema.execute_as_system_admin(query).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let data = response.data.into_json().unwrap();
@@ -1266,7 +1274,7 @@ async fn latest_services_and_agents_survive_unsupported_live_state_and_owner_cha
     );
     assert_eq!(
         host["agents"],
-        json!([{"key":"sensor","kind":"SENSOR","connection":null,"latest":{"writeRate":null,"remainingTime":null,"storableTime":null,"values":{"metrics":{"channels":[{"writeRate":90.0 / 60.000_000_001}]}}}}])
+        json!([{"key":"sensor","kind":"SENSOR","connection":null,"latest":{"writeRate":null,"remainingTime":null,"storableTime":null,"values":{"metrics":{"ports":[{"storageLoss":"8"}],"channels":[{"writeRate":90.0 / 60.000_000_001}]}}}}])
     );
     assert_eq!(
         host["externalServices"],

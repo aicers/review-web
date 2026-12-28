@@ -367,7 +367,7 @@ fn latest_row(
         return Ok(None);
     };
     let (owner, values) = match row.values {
-        MetricMinuteValues::Sensor(v) => {
+        MetricMinuteValues::Sensor(mut v) => {
             let owner = store
                 .sensor_customers_map()
                 .owners(
@@ -377,22 +377,21 @@ fn latest_row(
                 .map_store_failure("cannot read latest sensor ownership")?
                 .first()
                 .and_then(|part| part.customer_id);
-            let received = v.received;
+            let mut selection = selection.clone();
+            selection.latest = Some(super::health_values::LatestSensor {
+                source: source.clone(),
+                customer,
+                end: row.end,
+                received: v.received,
+                rates: Arc::default(),
+            });
+            selection.trim_minute(&mut v);
             (
                 owner,
-                HealthValues::SensorMinute(HealthSensorMinute(*v, {
-                    let mut selection = selection.clone();
-                    selection.latest = Some(super::health_values::LatestSensor {
-                        source: source.clone(),
-                        customer,
-                        end: row.end,
-                        received,
-                        rates: Arc::default(),
-                    });
-                    selection
-                })),
+                HealthValues::SensorMinute(HealthSensorMinute(*v, selection)),
             )
         }
+
         MetricMinuteValues::Host(v) => (
             v.customer_id,
             HealthValues::HostMinute(HealthHostMinute(v, None)),

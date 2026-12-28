@@ -814,28 +814,7 @@ impl HealthSensorHour {
                         .port_losses
                         .get(&value.input_port)
                         .copied()
-                        .unwrap_or_else(|| {
-                            self.0
-                                .channels
-                                .iter()
-                                .filter(|channel| channel.channel.input_port == value.input_port)
-                                .fold(
-                                    crate::metrics::PacketLoss { lost: 0, total: 0 },
-                                    |sum, channel| {
-                                        let loss = crate::metrics::storage_loss(
-                                            self.0.role,
-                                            channel.storing,
-                                            channel.stored_packets,
-                                            channel.not_stored_packets,
-                                            channel.ring_dropped,
-                                        );
-                                        crate::metrics::PacketLoss {
-                                            lost: sum.lost + loss.lost,
-                                            total: sum.total + loss.total,
-                                        }
-                                    },
-                                )
-                        }),
+                        .unwrap_or(crate::metrics::PacketLoss { lost: 0, total: 0 }),
                 )
             })
             .collect()
@@ -923,28 +902,7 @@ impl HealthSensorMetrics<'_> {
                         .port_losses
                         .get(&value.input_port)
                         .copied()
-                        .unwrap_or_else(|| {
-                            self.0
-                                .channels
-                                .iter()
-                                .filter(|channel| channel.channel.input_port == value.input_port)
-                                .fold(
-                                    crate::metrics::PacketLoss { lost: 0, total: 0 },
-                                    |sum, channel| {
-                                        let loss = crate::metrics::storage_loss(
-                                            self.0.role,
-                                            channel.storing,
-                                            channel.stored_packets,
-                                            channel.not_stored_packets,
-                                            channel.ring_dropped,
-                                        );
-                                        crate::metrics::PacketLoss {
-                                            lost: sum.lost + loss.lost,
-                                            total: sum.total + loss.total,
-                                        }
-                                    },
-                                )
-                        }),
+                        .unwrap_or(crate::metrics::PacketLoss { lost: 0, total: 0 }),
                 )
             })
             .collect()

@@ -360,3 +360,60 @@ async fn paged_health_cleanup_preserves_a_host_claimed_by_another_customer() {
     );
     assert_eq!(store.node_map().iter(Direction::Forward, None).count(), 1);
 }
+
+#[test]
+fn health_cleanup_rechecks_a_hostname_claimed_after_candidate_selection() {
+    let test = TestStore::new();
+    let hostname = "claimed-during-cleanup";
+    read_store(&test.store)
+        .unwrap()
+        .monitored_hosts_map()
+        .record_component(hostname, "sensor", 1)
+        .unwrap();
+    let store_lock = Arc::clone(&test.store);
+    let hook = HookGuard::install(
+        &test.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::HealthHosts {
+                let node = Node {
+                    host_address: None,
+                    id: u32::MAX,
+                    name: hostname.to_owned(),
+                    name_draft: None,
+                    profile: Some(NodeProfile {
+                        customer_id: 2,
+                        description: String::new(),
+                        hostname: hostname.to_owned(),
+                    }),
+                    profile_draft: None,
+                    agents: Vec::new(),
+                    external_services: Vec::new(),
+                    creation_time: jiff::Timestamp::now(),
+                };
+                read_store(&store_lock)?.node_map().put(&node)?;
+            }
+            Ok(())
+        }),
+    );
+    delete_review_data(
+        &test.store,
+        &TimeSeriesGenerationPoliciesLock::default(),
+        &PacketHoldOperations::default(),
+        1,
+        &ReviewDeletionTargets {
+            node_ids: Vec::new(),
+            host_fqdns: vec![hostname.to_owned()],
+        },
+    )
+    .unwrap();
+    drop(hook);
+    assert_eq!(
+        read_store(&test.store)
+            .unwrap()
+            .monitored_hosts_map()
+            .components(Some(hostname))
+            .unwrap()
+            .len(),
+        1
+    );
+}
