@@ -317,11 +317,14 @@ async fn versions_apply_rollback_discard_and_error_codes() {
         &format!("mutation {{applySignatureSourceVersion(id:\"{a}\")}}"),
     )
     .await;
-    data(
-        &schema,
-        &format!("mutation {{discardSignatureSourceVersion(id:\"{c}\")}}"),
-    )
-    .await;
+    assert_eq!(
+        data(
+            &schema,
+            &format!("mutation {{discardSignatureSourceVersion(id:\"{c}\")}}"),
+        )
+        .await,
+        json!({"discardSignatureSourceVersion":c.to_string()})
+    );
     assert_eq!(
         manager.pushes.lock().unwrap().as_slice(),
         &[Vec::<String>::new(), vec![], vec![]]
@@ -366,6 +369,123 @@ async fn versions_apply_rollback_discard_and_error_codes() {
         .await["signatureSourceVersion"],
         json!({"state":"FAILED","failureReason":"failed conversion"})
     );
+}
+
+#[tokio::test]
+async fn discard_converting_version_preserves_staged_version() {
+    for with_staged in [false, true] {
+        let (schema, manager) = fixture(false).await;
+        let staged = with_staged.then(|| stage(&schema.store(), 1));
+        let staged_query =
+            staged.map(|id| format!("{{signatureSourceVersion(id:\"{id}\"){{{VERSION_FIELDS}}}}}"));
+        let staged_before = if let Some(query) = &staged_query {
+            Some(data(&schema, query).await)
+        } else {
+            None
+        };
+        let converting = ingest(&schema.store(), 2);
+        let version_query = format!("{{signatureSourceVersion(id:\"{converting}\"){{id state}}}}");
+        assert_eq!(
+            data(&schema, &version_query).await,
+            json!({"signatureSourceVersion":{"id":converting.to_string(),"state":"CONVERTING"}})
+        );
+
+        assert_eq!(
+            data(
+                &schema,
+                &format!("mutation {{discardSignatureSourceVersion(id:\"{converting}\")}}"),
+            )
+            .await,
+            json!({"discardSignatureSourceVersion":converting.to_string()})
+        );
+        assert_eq!(
+            data(&schema, &version_query).await,
+            json!({"signatureSourceVersion":{"id":converting.to_string(),"state":"DISCARDED"}})
+        );
+        let sources = data(&schema, SOURCES).await;
+        let source = sources["signatureSources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|source| source["source"] == "ET_OPEN")
+            .unwrap();
+        assert_eq!(
+            source["staged"],
+            staged.map_or(Value::Null, |id| json!({"id":id.to_string()}))
+        );
+        if let Some(query) = &staged_query {
+            assert_eq!(Some(data(&schema, query).await), staged_before);
+        }
+        assert!(manager.pushes.lock().unwrap().is_empty());
+        assert_eq!(schema.store().signature_push_revision().unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn discard_refuses_other_states_without_changing_versions_or_source() {
+    let (schema, manager) = fixture(false).await;
+    let kept = stage(&schema.store(), 1);
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{kept}\")}}"),
+    )
+    .await;
+    let applied = stage(&schema.store(), 2);
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{applied}\")}}"),
+    )
+    .await;
+    let failed = ingest(&schema.store(), 3);
+    schema
+        .store()
+        .fail_signature_conversion(failed, "failed conversion")
+        .unwrap();
+    let discarded = ingest(&schema.store(), 4);
+    data(
+        &schema,
+        &format!("mutation {{discardSignatureSourceVersion(id:\"{discarded}\")}}"),
+    )
+    .await;
+    stage(&schema.store(), 5);
+    let sources_before = data(&schema, SOURCES).await;
+    let revision_before = schema.store().signature_push_revision().unwrap();
+    let pushes_before = manager.pushes.lock().unwrap().clone();
+
+    for (id, state) in [
+        (applied, "APPLIED"),
+        (kept, "KEPT"),
+        (failed, "FAILED"),
+        (discarded, "DISCARDED"),
+    ] {
+        let query = format!("{{signatureSourceVersion(id:\"{id}\"){{{VERSION_FIELDS}}}}}");
+        let version_before = data(&schema, &query).await;
+        assert_eq!(version_before["signatureSourceVersion"]["state"], state);
+        let response = schema
+            .execute_as_system_admin(&format!(
+                "mutation {{discardSignatureSourceVersion(id:\"{id}\")}}"
+            ))
+            .await;
+        assert_eq!(response.errors.len(), 1);
+        let extensions = response.errors[0].extensions.as_ref().unwrap();
+        for (key, value) in [
+            ("code", "INVALID_SIGNATURE_VERSION_STATE".to_owned()),
+            ("versionId", id.to_string()),
+            ("state", state.to_owned()),
+        ] {
+            assert_eq!(
+                extensions.get(key),
+                Some(&async_graphql::Value::from(value))
+            );
+        }
+        assert_eq!(data(&schema, &query).await, version_before);
+        assert_eq!(data(&schema, SOURCES).await, sources_before);
+        assert_eq!(
+            schema.store().signature_push_revision().unwrap(),
+            revision_before
+        );
+        assert_eq!(*manager.pushes.lock().unwrap(), pushes_before);
+    }
 }
 
 #[tokio::test]

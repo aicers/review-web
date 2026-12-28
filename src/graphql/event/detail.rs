@@ -2258,6 +2258,7 @@ impl ClusterInflowSurgeDetail<'_> {
 /// The detail of an `EmergingPattern` detection.
 pub(super) struct EmergingPatternDetail<'a>(&'a protocol::EmergingPatternDetail);
 
+/// The detail of an `EmergingPattern` detection.
 #[Object]
 impl EmergingPatternDetail<'_> {
     /// The records of the pattern in the target's window.
@@ -2303,6 +2304,9 @@ impl EmergingPatternDetail<'_> {
     }
 
     /// At most 5 destinations with the most records, ties going to the lower in string order.
+    ///
+    /// Destinations use `address` or `address:port`, with IPv6 addresses formatted
+    /// as `[address]:port` when a port is present.
     async fn top_destinations(&self) -> Vec<DestinationEventCount<'_>> {
         self.0
             .top_destinations
@@ -2354,6 +2358,7 @@ struct DestinationEventCount<'a> {
 /// One feature column describing an emerging pattern.
 struct PatternColumn<'a>(&'a protocol::PatternColumn);
 
+/// One feature column describing an emerging pattern.
 #[Object]
 impl PatternColumn<'_> {
     /// The column's name in the clustering format.

@@ -697,6 +697,14 @@ impl SignatureMutation {
         Ok(ID(version_id.to_string()))
     }
 
+    /// Discards a signature source version in `STAGED` or `CONVERTING`, returning its ID.
+    ///
+    /// Discarding a `CONVERTING` version leaves the staged version of its source unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a version in another state with `INVALID_SIGNATURE_VERSION_STATE`
+    /// and a missing version with `UNKNOWN_SIGNATURE_VERSION`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn discard_signature_source_version(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
         let version_id = version_id(&id)?;
