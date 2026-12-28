@@ -271,6 +271,96 @@ struct SignatureEngineStatus {
     /// The signature rule revision whose snapshot the engine has published
     /// and uses; null before it publishes its first one.
     applied_revision: Option<StringNumber<u64>>,
+    /// Kerberoasting counts since engine start; null while the model is disabled.
+    kerberoasting: Option<KerberoastingStatus>,
+    /// Listed-address logon counts since engine start; null while the model is disabled.
+    listed_address_logon: Option<ListedAddressLogonStatus>,
+    /// Roasted-account logon counts since engine start; null while the model is disabled.
+    roasted_account_logon: Option<RoastedAccountLogonStatus>,
+}
+
+/// Kerberoasting counts, cumulative since engine start.
+///
+/// Eviction counts cover entries forgotten because of a limit on their number,
+/// excluding expired entries.
+#[derive(SimpleObject)]
+struct KerberoastingStatus {
+    /// Reported (account, client, service) entries forgotten.
+    reported_services_evicted: StringNumber<u64>,
+}
+
+impl From<protocol::KerberoastingStatus> for KerberoastingStatus {
+    fn from(value: protocol::KerberoastingStatus) -> Self {
+        Self {
+            reported_services_evicted: StringNumber(value.reported_services_evicted),
+        }
+    }
+}
+
+/// Listed-address logon counts, cumulative since engine start.
+///
+/// Eviction counts cover entries forgotten because of a limit on their number,
+/// excluding expired entries.
+#[derive(SimpleObject)]
+struct ListedAddressLogonStatus {
+    /// Reported (endpoint, account, address) entries forgotten.
+    reported_sources_evicted: StringNumber<u64>,
+    /// Detections dropped because too many were waiting.
+    dropped_queue_full: StringNumber<u64>,
+    /// Detections dropped because they waited too long.
+    dropped_expired: StringNumber<u64>,
+}
+
+impl From<protocol::ListedAddressLogonStatus> for ListedAddressLogonStatus {
+    fn from(value: protocol::ListedAddressLogonStatus) -> Self {
+        Self {
+            reported_sources_evicted: StringNumber(value.reported_sources_evicted),
+            dropped_queue_full: StringNumber(value.dropped_queue_full),
+            dropped_expired: StringNumber(value.dropped_expired),
+        }
+    }
+}
+
+/// Roasted-account logon counts, cumulative since engine start.
+///
+/// Eviction counts cover entries forgotten because of a limit on their number,
+/// excluding expired entries.
+#[derive(SimpleObject)]
+struct RoastedAccountLogonStatus {
+    /// Addresses accounts log on from, forgotten.
+    addresses_evicted: StringNumber<u64>,
+    /// State kept per account apart from its addresses, forgotten.
+    account_marks_evicted: StringNumber<u64>,
+    /// Details kept of a new address, forgotten.
+    address_details_evicted: StringNumber<u64>,
+    /// Addresses already dealt with and no longer among an account's addresses, forgotten.
+    settled_addresses_evicted: StringNumber<u64>,
+    /// Accounts whose tickets were requested, forgotten.
+    watched_accounts_evicted: StringNumber<u64>,
+    /// Requesters of a watched account's ticket, forgotten.
+    ticket_requesters_evicted: StringNumber<u64>,
+    /// Logon records not used because no host name told whether the account is local.
+    logons_without_host_name: StringNumber<u64>,
+    /// Detections dropped because too many were waiting.
+    dropped_queue_full: StringNumber<u64>,
+    /// Detections dropped because they waited too long.
+    dropped_expired: StringNumber<u64>,
+}
+
+impl From<protocol::RoastedAccountLogonStatus> for RoastedAccountLogonStatus {
+    fn from(value: protocol::RoastedAccountLogonStatus) -> Self {
+        Self {
+            addresses_evicted: StringNumber(value.addresses_evicted),
+            account_marks_evicted: StringNumber(value.account_marks_evicted),
+            address_details_evicted: StringNumber(value.address_details_evicted),
+            settled_addresses_evicted: StringNumber(value.settled_addresses_evicted),
+            watched_accounts_evicted: StringNumber(value.watched_accounts_evicted),
+            ticket_requesters_evicted: StringNumber(value.ticket_requesters_evicted),
+            logons_without_host_name: StringNumber(value.logons_without_host_name),
+            dropped_queue_full: StringNumber(value.dropped_queue_full),
+            dropped_expired: StringNumber(value.dropped_expired),
+        }
+    }
 }
 
 /// The number of detection events of one model and one rule or indicator,
@@ -603,6 +693,9 @@ impl SignatureQuery {
                     .collect(),
                 truncated_overflow: StringNumber(status.report.truncated_overflow),
                 applied_revision: status.report.applied_revision.map(StringNumber),
+                kerberoasting: status.report.kerberoasting.map(Into::into),
+                listed_address_logon: status.report.listed_address_logon.map(Into::into),
+                roasted_account_logon: status.report.roasted_account_logon.map(Into::into),
             });
         }
         Ok(SignatureStatusOverview { reports })

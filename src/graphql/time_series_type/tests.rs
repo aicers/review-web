@@ -73,7 +73,7 @@ async fn every_time_series_type_equals_the_catalog() {
     let data = query(TYPES).await;
     let types = data["timeSeriesTypes"].as_array().unwrap();
     let catalog = database::time_series_types();
-    assert_eq!(types.len(), 22);
+    assert_eq!(types.len(), 23);
     assert_eq!(types.len(), catalog.len());
     for (entry, t) in types.iter().zip(catalog) {
         assert_eq!(entry["id"], t.id);
@@ -226,13 +226,16 @@ async fn network_types_follow_the_twelve_ip_types_and_have_only_time_of_week_dev
     for (index, t) in types.iter().enumerate() {
         if index < 12 {
             assert_eq!(t["groupByUnit"], "IP");
-        } else {
-            assert_eq!(t["id"], network_ids[index - 12]);
+        } else if let Some(network_id) = network_ids.get(index - 12) {
+            assert_eq!(t["id"], *network_id);
             assert_eq!(t["groupByUnit"], "OWNED_NETWORK");
             assert_eq!(t["version"], "1");
             assert_eq!(t["fixedValues"], json!([]));
             assert_eq!(t["operatorValues"], json!([]));
             assert_eq!(t["detectionModels"], json!(["TIME_OF_WEEK_DEVIATION"]));
+        } else {
+            assert_eq!(t["id"], "host_daily_external_sent_bytes");
+            assert_eq!(t["groupByUnit"], "IP");
         }
         assert_eq!(t["order"], index.to_string());
     }

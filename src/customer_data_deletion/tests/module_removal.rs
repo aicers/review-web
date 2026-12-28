@@ -1223,6 +1223,9 @@ fn engine_counts_are_removed_after_nodes_by_their_stored_customer_and_only_once(
                         indicator_lists: vec![],
                         applied_revision: None,
                         first_seen_binary: None,
+                        kerberoasting: None,
+                        listed_address_logon: None,
+                        roasted_account_logon: None,
                     },
                     time,
                 )

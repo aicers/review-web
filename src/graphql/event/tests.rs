@@ -2858,6 +2858,8 @@ mod detection_event {
             "PasswordSpray",
             "DefenderAlert",
             "Kerberoasting",
+            "ListedAddressLogon",
+            "RoastedAccountLogon",
             "HostStateChange",
             "EndpointTelemetryGap",
             "RepeatedOutlier",
@@ -8025,7 +8027,13 @@ mod endpoint_customer_scope {
                 dc_endpoint_ids: vec![uuid(ENDPOINT_B)],
                 account: "svc".to_string(),
                 services: 12,
-                service_sample: vec!["MSSQLSvc/db".to_string()],
+                services_requested: Vec::new(),
+                burst: review_protocol::types::ServiceBurst {
+                    start: 0,
+                    services: 0,
+                    new_services: 0,
+                },
+                history_since: 0,
                 encryption_types: vec!["0x17".to_string()],
                 truncated: 0,
             });
@@ -8608,34 +8616,445 @@ mod host_record_details {
 
     #[tokio::test]
     async fn kerberoasting_details_are_returned_exactly() {
-        let events = vec![subject(
+        use review_protocol::types::{RequestedService, ServiceBurst};
+
+        let mut detail = KerberoastingDetail {
+            dc_endpoint_ids: vec![uuid(ENDPOINT_2), uuid(ENDPOINT)],
+            account: "svc-scan".to_string(),
+            services: u64::MAX,
+            services_requested: vec![
+                RequestedService {
+                    name: "MSSQLSvc/db1".into(),
+                    first_time: i64::MAX,
+                    encryption_type: Some("0x17".into()),
+                    reported_before: false,
+                },
+                RequestedService {
+                    name: "HTTP/web1".into(),
+                    first_time: i64::MIN,
+                    encryption_type: None,
+                    reported_before: true,
+                },
+            ],
+            burst: ServiceBurst {
+                start: i64::MAX,
+                services: u64::MAX,
+                new_services: WIDE,
+            },
+            history_since: i64::MIN,
+            encryption_types: vec!["0x17".to_string(), "0x12".to_string()],
+            truncated: u64::MAX,
+        };
+        let full = subject(
             0,
             host_subject(),
             RawEventKind::WindowsEventLog,
-            Detail::Kerberoasting(KerberoastingDetail {
-                dc_endpoint_ids: vec![uuid(ENDPOINT), uuid(ENDPOINT_2)],
-                account: "svc-scan".to_string(),
-                services: WIDE,
-                service_sample: vec!["MSSQLSvc/db1".to_string(), "HTTP/web1".to_string()],
-                encryption_types: vec!["0x17".to_string()],
-                truncated: u64::MAX,
-            }),
-        )];
+            Detail::Kerberoasting(detail.clone()),
+        );
+        detail.services_requested.clear();
+        let empty = subject(
+            1,
+            host_subject(),
+            RawEventKind::WindowsEventLog,
+            Detail::Kerberoasting(detail),
+        );
         let fields = "... on KerberoastingDetail {
-            dcEndpointIds account services serviceSample encryptionTypes truncated
+            dcEndpointIds account services servicesRequested { name firstTime encryptionType reportedBefore }
+            burst { start services newServices } historySince encryptionTypes truncated
         }";
+        let expected = json!({ "detectionModel": "KERBEROASTING", "detail": {
+            "__typename": "KerberoastingDetail", "dcEndpointIds": [ENDPOINT_2, ENDPOINT],
+            "account": "svc-scan", "services": u64::MAX.to_string(),
+            "servicesRequested": [
+                {"name": "MSSQLSvc/db1", "firstTime": i64::MAX.to_string(), "encryptionType": "0x17", "reportedBefore": false},
+                {"name": "HTTP/web1", "firstTime": i64::MIN.to_string(), "encryptionType": null, "reportedBefore": true}
+            ],
+            "burst": {"start": i64::MAX.to_string(), "services": u64::MAX.to_string(), "newServices": WIDE.to_string()},
+            "historySince": i64::MIN.to_string(), "encryptionTypes": ["0x17", "0x12"], "truncated": u64::MAX.to_string()
+        }});
+        let mut expected_empty = expected.clone();
+        expected_empty["detail"]["servicesRequested"] = json!([]);
+        assert_eq!(
+            stored_details(vec![full, empty], fields).await,
+            [expected, expected_empty]
+        );
+    }
+
+    fn listed_logon(kind: review_protocol::types::LogonKind) -> Detail {
+        use review_protocol::types::{ListedAddressLogonDetail, ListedLogonSource};
+
+        Detail::ListedAddressLogon(ListedAddressLogonDetail {
+            account: "alice".into(),
+            logon_kind: kind,
+            sources: [
+                ("2001:db8::9", "2001:db8::/64", 0.4),
+                ("203.0.113.9", "203.0.113.0/24", 0.9),
+            ]
+            .into_iter()
+            .map(|(ip, indicator, list_score)| ListedLogonSource {
+                ip: ip.parse().unwrap(),
+                first_time: i64::MIN,
+                last_time: i64::MAX,
+                logons: u64::MAX,
+                list_id: format!("list-{ip}"),
+                list_name: format!("name-{ip}"),
+                list_score,
+                indicator: indicator.into(),
+            })
+            .collect(),
+            sources_total: u64::MAX,
+            truncated: u64::MAX,
+        })
+    }
+
+    fn roasted_logon() -> Detail {
+        use review_protocol::types::{
+            LogonCount, LogonsByKind, RoastedAccountLogonDetail, TicketRequester,
+        };
+
+        Detail::RoastedAccountLogon(RoastedAccountLogonDetail {
+            account: "svc".into(),
+            domains: vec!["Z.EXAMPLE".into(), "A.EXAMPLE".into()],
+            logons_by_kind: LogonsByKind {
+                windows: Some(LogonCount {
+                    count: u64::MAX,
+                    first_time: i64::MIN,
+                    last_time: i64::MAX,
+                }),
+                kerberos: Some(LogonCount {
+                    count: WIDE,
+                    first_time: i64::MIN + 1,
+                    last_time: i64::MAX - 1,
+                }),
+            },
+            endpoint_ids: vec![uuid(ENDPOINT_2), uuid(ENDPOINT)],
+            endpoints_total: u64::MAX,
+            first_time: i64::MIN,
+            last_time: i64::MAX,
+            requests: ["2001:db8::2", "203.0.113.2"]
+                .into_iter()
+                .map(|client| TicketRequester {
+                    account: format!("requester-{client}"),
+                    client: client.parse().unwrap(),
+                    first_time: i64::MIN,
+                    last_time: i64::MAX,
+                })
+                .collect(),
+            requests_truncated: true,
+            same_client: true,
+            truncated: u64::MAX,
+        })
+    }
+
+    #[tokio::test]
+    async fn listed_address_logon_details_are_returned_exactly() {
+        use review_protocol::types::LogonKind;
+
+        let events = [
+            (LogonKind::Windows, RawEventKind::WindowsEventLog),
+            (LogonKind::Ssh, RawEventKind::Journald),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, raw_kind))| {
+            subject(
+                i64::try_from(i).unwrap(),
+                endpoint_subject(),
+                raw_kind,
+                listed_logon(kind),
+            )
+        })
+        .collect();
+        let rows = stored_details(events, "... on ListedAddressLogonDetail { account logonKind sources { ip firstTime lastTime logons listId listName listScore indicator } sourcesTotal truncated }").await;
+        for (row, kind) in rows.iter().zip(["WINDOWS", "SSH"]) {
+            assert_eq!(
+                *row,
+                json!({ "detectionModel": "LISTED_ADDRESS_LOGON", "detail": {
+                    "__typename": "ListedAddressLogonDetail", "account": "alice", "logonKind": kind,
+                    "sources": ([ ("2001:db8::9", "2001:db8::/64", 0.4), ("203.0.113.9", "203.0.113.0/24", 0.9) ]
+                        .into_iter().map(|(ip, indicator, list_score)| json!({
+                            "ip": ip, "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string(),
+                            "logons": u64::MAX.to_string(), "listId": format!("list-{ip}"), "listName": format!("name-{ip}"),
+                            "listScore": list_score, "indicator": indicator,
+                        })).collect::<Vec<_>>()),
+                    "sourcesTotal": u64::MAX.to_string(), "truncated": u64::MAX.to_string(),
+                }})
+            );
+        }
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn roasted_account_logon_details_are_returned_exactly() {
+        let mut sparse = roasted_logon();
+        if let Detail::RoastedAccountLogon(detail) = &mut sparse {
+            detail.requests.clear();
+            detail.domains.clear();
+            detail.endpoint_ids.clear();
+            detail.logons_by_kind.windows = None;
+            detail.logons_by_kind.kerberos = None;
+            detail.requests_truncated = false;
+            detail.same_client = false;
+        }
+        let events = [roasted_logon(), sparse]
+            .into_iter()
+            .enumerate()
+            .map(|(i, detail)| {
+                subject(
+                    i64::try_from(i).unwrap(),
+                    host_subject(),
+                    RawEventKind::WindowsEventLog,
+                    detail,
+                )
+            })
+            .collect();
+        let fields = "... on RoastedAccountLogonDetail { account domains logonsByKind { windows {count firstTime lastTime} kerberos {count firstTime lastTime} } endpointIds endpointsTotal firstTime lastTime requests { account client firstTime lastTime } requestsTruncated sameClient truncated }";
+        let expected = json!({"detectionModel": "ROASTED_ACCOUNT_LOGON", "detail": {
+            "__typename": "RoastedAccountLogonDetail", "account": "svc", "domains": ["Z.EXAMPLE", "A.EXAMPLE"],
+            "logonsByKind": {
+                "windows": {"count": u64::MAX.to_string(), "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string()},
+                "kerberos": {"count": WIDE.to_string(), "firstTime": (i64::MIN + 1).to_string(), "lastTime": (i64::MAX - 1).to_string()},
+            },
+            "endpointIds": [ENDPOINT_2, ENDPOINT], "endpointsTotal": u64::MAX.to_string(),
+            "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string(),
+            "requests": (["2001:db8::2", "203.0.113.2"].into_iter().map(|client| json!({
+                "account": format!("requester-{client}"), "client": client, "firstTime": i64::MIN.to_string(), "lastTime": i64::MAX.to_string(),
+            })).collect::<Vec<_>>()),
+            "requestsTruncated": true, "sameClient": true, "truncated": u64::MAX.to_string(),
+        }});
+        let mut empty = expected.clone();
+        for field in ["requests", "domains", "endpointIds"] {
+            empty["detail"][field] = json!([]);
+        }
+        empty["detail"]["logonsByKind"] = json!({"windows": null, "kerberos": null});
+        for field in ["requestsTruncated", "sameClient"] {
+            empty["detail"][field] = json!(false);
+        }
+        assert_eq!(stored_details(events, fields).await, [expected, empty]);
+    }
+
+    #[tokio::test]
+    async fn roasted_account_logon_kinds_are_independently_optional() {
+        let events = [true, false]
+            .into_iter()
+            .enumerate()
+            .map(|(i, windows)| {
+                let mut detail = roasted_logon();
+                let Detail::RoastedAccountLogon(logon) = &mut detail else {
+                    unreachable!("roasted_logon constructs this detail");
+                };
+                if windows {
+                    logon.logons_by_kind.kerberos = None;
+                } else {
+                    logon.logons_by_kind.windows = None;
+                }
+                subject(
+                    i64::try_from(i).unwrap(),
+                    host_subject(),
+                    RawEventKind::WindowsEventLog,
+                    detail,
+                )
+            })
+            .collect();
+        let fields = "... on RoastedAccountLogonDetail { logonsByKind { windows { count } kerberos { count } } }";
         assert_eq!(
             stored_details(events, fields).await,
-            [json!({ "detectionModel": "KERBEROASTING", "detail": {
-                "__typename": "KerberoastingDetail",
-                "dcEndpointIds": [ENDPOINT, ENDPOINT_2],
-                "account": "svc-scan",
-                "services": WIDE.to_string(),
-                "serviceSample": ["MSSQLSvc/db1", "HTTP/web1"],
-                "encryptionTypes": ["0x17"],
-                "truncated": u64::MAX.to_string(),
-            } })]
+            [
+                json!({"detectionModel": "ROASTED_ACCOUNT_LOGON", "detail": {
+                    "__typename": "RoastedAccountLogonDetail", "logonsByKind": {
+                        "windows": {"count": u64::MAX.to_string()}, "kerberos": null,
+                    },
+                }}),
+                json!({"detectionModel": "ROASTED_ACCOUNT_LOGON", "detail": {
+                    "__typename": "RoastedAccountLogonDetail", "logonsByKind": {
+                        "windows": null, "kerberos": {"count": WIDE.to_string()},
+                    },
+                }}),
+            ]
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
+    async fn unsupported_dependency_details_return_an_explicit_error() {
+        use review_protocol::types::{
+            Destination, DestinationNameSource, OutboundTransferDetail, PeriodicConnectionsDetail,
+            RemoteAdminDetail, TransferBasis,
+        };
+
+        let destination = Destination {
+            name: "example.com".to_string(),
+            name_source: DestinationNameSource::Dns,
+            ports: vec![443],
+            internal_hosts: 1,
+            internal_share: 1.0,
+            first_seen: 0,
+        };
+        let periodic = PeriodicConnectionsDetail {
+            destination: destination.clone(),
+            port: 443,
+            proto: 6,
+            check_ins: 1,
+            median_interval_secs: 1.0,
+            dispersion: 0.0,
+            median_sent_bytes: 1,
+            sent_dispersion: 0.0,
+            active_hours: 1,
+            unanswered_share: 0.0,
+            other_hosts: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        let outbound = OutboundTransferDetail {
+            basis: TransferBasis::Day,
+            destination,
+            sent_bytes: 1,
+            received_bytes: 1,
+            daily_sent: Vec::new(),
+            previous_daily_max: 0,
+            host_daily_max: 0,
+            other_uploading_hosts: 0,
+            host_first_seen: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        let detail = RemoteAdminDetail {
+            channels: Vec::new(),
+            ports: Vec::new(),
+            operations: Vec::new(),
+            new_targets: 0,
+            usual_targets: 0,
+            previous_max: 0,
+            source_first_seen: 0,
+            target_limit_reached: false,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        for (detail, model) in [
+            (
+                Detail::PeriodicConnections(periodic),
+                "PERIODIC_CONNECTIONS",
+            ),
+            (
+                Detail::LargeOutboundTransfer(outbound.clone()),
+                "LARGE_OUTBOUND_TRANSFER",
+            ),
+            (
+                Detail::NewDestinationUpload(outbound),
+                "NEW_DESTINATION_UPLOAD",
+            ),
+            (
+                Detail::RemoteExecutionFirstSeen(detail.clone()),
+                "REMOTE_EXECUTION_FIRST_SEEN",
+            ),
+            (
+                Detail::RemoteAdminFirstSeen(detail.clone()),
+                "REMOTE_ADMIN_FIRST_SEEN",
+            ),
+            (Detail::RemoteAdminFanOut(detail), "REMOTE_ADMIN_FAN_OUT"),
+        ] {
+            let schema = TestSchema::new().await;
+            schema
+                .store()
+                .events()
+                .put_event(&subject(0, host_subject(), RawEventKind::Conn, detail))
+                .unwrap();
+            schema
+                .store()
+                .events()
+                .put_event(&subject(
+                    1,
+                    endpoint_subject(),
+                    RawEventKind::WindowsEventLog,
+                    listed_logon(review_protocol::types::LogonKind::Windows),
+                ))
+                .unwrap();
+            let metadata = schema
+                .execute_as_system_admin(
+                    "{ eventList(filter: {}) { edges { node { detectionModel } } } }",
+                )
+                .await;
+            assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+            assert_eq!(
+                metadata.data.into_json().unwrap(),
+                json!({"eventList": {"edges": [
+                    {"node": {"detectionModel": model}},
+                    {"node": {"detectionModel": "LISTED_ADDRESS_LOGON"}},
+                ]}})
+            );
+            let response = schema
+                .execute_as_system_admin(
+                    "{ eventList(filter: {}) { edges { node { detail { __typename } } } } }",
+                )
+                .await;
+            assert_eq!(response.errors.len(), 1, "{model}");
+            assert_eq!(
+                response.errors[0].message,
+                "this detection detail is not supported"
+            );
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"eventList": {"edges": [
+                    {"node": null},
+                    {"node": {"detail": {"__typename": "ListedAddressLogonDetail"}}},
+                ]}}),
+                "{model}",
+            );
+
+            // Raw-event lookups exclude these subject-targeted detections.
+            let by_raw_key = schema
+                .execute_as_system_admin(&format!(
+                    r#"{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: CONN, sensor: "{ENDPOINT}", time: "{}" }}]) {{ detail {{ __typename }} }} }}"#,
+                    at(0),
+                ))
+                .await;
+            assert!(by_raw_key.errors.is_empty(), "{:?}", by_raw_key.errors);
+            assert_eq!(
+                by_raw_key.data.into_json().unwrap(),
+                json!({"detectionEventsByRawEventKeys": [[]]}),
+                "{model}",
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn logon_models_filter_only_their_stored_events() {
+        let schema = TestSchema::new().await;
+        {
+            let store = schema.store();
+            for (second, primary, detail) in [
+                (
+                    0,
+                    endpoint_subject(),
+                    listed_logon(review_protocol::types::LogonKind::Windows),
+                ),
+                (1, host_subject(), roasted_logon()),
+                (2, host_subject(), Detail::DnsCovertChannel),
+            ] {
+                store
+                    .events()
+                    .put_event(&subject(
+                        second,
+                        primary,
+                        RawEventKind::WindowsEventLog,
+                        detail,
+                    ))
+                    .unwrap();
+            }
+        }
+        for model in ["LISTED_ADDRESS_LOGON", "ROASTED_ACCOUNT_LOGON"] {
+            let response = schema.execute_as_system_admin(&format!("{{ eventList(filter: {{ detectionModels: [{model}] }}) {{ totalCount edges {{ node {{ detectionModel }} }} }} }}")).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                json!({"eventList": {
+                    "totalCount": "1", "edges": [{"node": {"detectionModel": model}}]
+                }})
+            );
+        }
     }
 
     #[tokio::test]

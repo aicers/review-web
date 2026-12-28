@@ -8562,7 +8562,7 @@ type DestinationEventCount {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail
 
 type DetectionEvent {
 	"""
@@ -8829,6 +8829,20 @@ enum DetectionModel {
 	SCENARIO_MATCH
 	POLICY_SCENARIO_MATCH
 	EMERGING_PATTERN
+	PERIODIC_CONNECTIONS
+	LARGE_OUTBOUND_TRANSFER
+	NEW_DESTINATION_UPLOAD
+	REMOTE_EXECUTION_FIRST_SEEN
+	REMOTE_ADMIN_FIRST_SEEN
+	REMOTE_ADMIN_FAN_OUT
+	"""
+	A successful logon from an address on an indicator list.
+	"""
+	LISTED_ADDRESS_LOGON
+	"""
+	A logon from an address new for an account whose service ticket was requested.
+	"""
+	ROASTED_ACCOUNT_LOGON
 }
 
 type DetectionModelEventCounter {
@@ -13262,13 +13276,24 @@ type KerberoastingDetail {
 	"""
 	account: String!
 	"""
-	The number of distinct service names requested.
+	The number of distinct services requested in the window.
 	"""
 	services: StringNumber!
 	"""
-	Some of the service names requested.
+	At most 100 requested services; fewer than `services` if cut. New services
+	of `burst` come first, then the others in first-request order.
 	"""
-	serviceSample: [String!]!
+	servicesRequested: [RequestedService!]!
+	"""
+	The 60 consecutive seconds in which the most services not reported
+	before were first requested.
+	"""
+	burst: ServiceBurst!
+	"""
+	Since when the engine remembers what it reported, in nanoseconds since
+	the Unix epoch, UTC.
+	"""
+	historySince: StringNumber!
 	"""
 	The ticket encryption types seen.
 	"""
@@ -13278,6 +13303,19 @@ type KerberoastingDetail {
 	caps cut.
 	"""
 	truncated: StringNumber!
+}
+
+"""
+Kerberoasting counts, cumulative since engine start.
+
+Eviction counts cover entries forgotten because of a limit on their number,
+excluding expired entries.
+"""
+type KerberoastingStatus {
+	"""
+	Reported (account, client, service) entries forgotten.
+	"""
+	reportedServicesEvicted: StringNumber!
 }
 
 type KerberosBody {
@@ -13527,6 +13565,92 @@ type LineSegment {
 }
 
 """
+A successful logon to an endpoint from an address on an indicator list.
+"""
+type ListedAddressLogonDetail {
+	"""
+	The account that logged on.
+	"""
+	account: String!
+	"""
+	The kind of successful logon.
+	"""
+	logonKind: LogonKind!
+	"""
+	At most 16 source addresses, highest `listScore` first.
+	"""
+	sources: [ListedLogonSource!]!
+	"""
+	The number of sources, counted up to 64; 64 means 64 or more.
+	"""
+	sourcesTotal: StringNumber!
+	"""
+	The number of detections of this model dropped before sending since the previous
+	one sent.
+	"""
+	truncated: StringNumber!
+}
+
+"""
+Listed-address logon counts, cumulative since engine start.
+
+Eviction counts cover entries forgotten because of a limit on their number,
+excluding expired entries.
+"""
+type ListedAddressLogonStatus {
+	"""
+	Reported (endpoint, account, address) entries forgotten.
+	"""
+	reportedSourcesEvicted: StringNumber!
+	"""
+	Detections dropped because too many were waiting.
+	"""
+	droppedQueueFull: StringNumber!
+	"""
+	Detections dropped because they waited too long.
+	"""
+	droppedExpired: StringNumber!
+}
+
+"""
+A source address matched to an indicator list.
+"""
+type ListedLogonSource {
+	"""
+	The source IP address.
+	"""
+	ip: String!
+	"""
+	The first logon, in nanoseconds since the Unix epoch, UTC.
+	"""
+	firstTime: StringNumber!
+	"""
+	The last logon, in nanoseconds since the Unix epoch, UTC.
+	"""
+	lastTime: StringNumber!
+	"""
+	The number of logons.
+	"""
+	logons: StringNumber!
+	"""
+	The indicator list id.
+	"""
+	listId: String!
+	"""
+	The indicator list name.
+	"""
+	listName: String!
+	"""
+	The indicator's own score, otherwise the list's.
+	"""
+	listScore: Float!
+	"""
+	The normalized list value, not the observed address.
+	"""
+	indicator: String!
+}
+
+"""
 One indicator list an engine has loaded.
 """
 type LoadedIndicatorList {
@@ -13570,6 +13694,38 @@ type LockyRansomwareDetail {
 }
 
 """
+The count and time range of logons.
+"""
+type LogonCount {
+	"""
+	The number of logons.
+	"""
+	count: StringNumber!
+	"""
+	The first logon, in nanoseconds since the Unix epoch, UTC.
+	"""
+	firstTime: StringNumber!
+	"""
+	The last logon, in nanoseconds since the Unix epoch, UTC.
+	"""
+	lastTime: StringNumber!
+}
+
+"""
+The kind of a successful logon.
+"""
+enum LogonKind {
+	"""
+	A Windows logon.
+	"""
+	WINDOWS
+	"""
+	An SSH logon.
+	"""
+	SSH
+}
+
+"""
 A Windows `Status` and `SubStatus` pair of a failed logon.
 """
 type LogonStatus {
@@ -13581,6 +13737,20 @@ type LogonStatus {
 	The `SubStatus` code, as sent.
 	"""
 	subStatus: String!
+}
+
+"""
+Logon counts grouped by Windows record kind.
+"""
+type LogonsByKind {
+	"""
+	Windows event 4624 logons; null if none was seen.
+	"""
+	windows: LogonCount
+	"""
+	Windows event 4768 logons; null if none was seen.
+	"""
+	kerberos: LogonCount
 }
 
 type MacosEventBody {
@@ -20103,6 +20273,30 @@ type RequestKeyReused {
 	requestKey: String!
 }
 
+"""
+A service requested in a Kerberoasting window.
+"""
+type RequestedService {
+	"""
+	The service name.
+	"""
+	name: String!
+	"""
+	The first request in the window, in nanoseconds since the Unix epoch, UTC.
+	"""
+	firstTime: StringNumber!
+	"""
+	RC4 if any ticket in the window was RC4, otherwise the first encryption type; null
+	if no record had one.
+	"""
+	encryptionType: String
+	"""
+	Whether an earlier detection of the same account and client contained this
+	service; can be false for one reported long ago or before `historySince`.
+	"""
+	reportedBefore: Boolean!
+}
+
 input ResponseInput {
 	minimumScore: Float!
 	kind: ResponseKind!
@@ -20112,6 +20306,104 @@ enum ResponseKind {
 	MANUAL
 	WATCHLIST
 	EXCLUSION_LIST
+}
+
+"""
+A logon of an account whose service ticket had been requested, from an address new for
+that account.
+"""
+type RoastedAccountLogonDetail {
+	"""
+	The account in lower case, without domain.
+	"""
+	account: String!
+	"""
+	Domains seen with the name, at most 4.
+	"""
+	domains: [String!]!
+	"""
+	Logon counts grouped by record kind.
+	"""
+	logonsByKind: LogonsByKind!
+	"""
+	Endpoints whose records were counted, at most 16, as hyphenated UUIDs. For a
+	Kerberos record this is the domain controller, not the server logged on to.
+	"""
+	endpointIds: [String!]!
+	"""
+	The number of endpoints, counted up to 64; 64 means 64 or more.
+	"""
+	endpointsTotal: StringNumber!
+	"""
+	The first logon, in nanoseconds since the Unix epoch, UTC.
+	"""
+	firstTime: StringNumber!
+	"""
+	The last logon, in nanoseconds since the Unix epoch, UTC.
+	"""
+	lastTime: StringNumber!
+	"""
+	Who had requested the account's ticket, at most 32; can be empty.
+	"""
+	requests: [TicketRequester!]!
+	"""
+	Whether requesters may be missing from `requests`.
+	"""
+	requestsTruncated: Boolean!
+	"""
+	Whether the source is a client that had requested the account's ticket before.
+	"""
+	sameClient: Boolean!
+	"""
+	The number of detections of this model dropped before sending since the previous
+	one sent.
+	"""
+	truncated: StringNumber!
+}
+
+"""
+Roasted-account logon counts, cumulative since engine start.
+
+Eviction counts cover entries forgotten because of a limit on their number,
+excluding expired entries.
+"""
+type RoastedAccountLogonStatus {
+	"""
+	Addresses accounts log on from, forgotten.
+	"""
+	addressesEvicted: StringNumber!
+	"""
+	State kept per account apart from its addresses, forgotten.
+	"""
+	accountMarksEvicted: StringNumber!
+	"""
+	Details kept of a new address, forgotten.
+	"""
+	addressDetailsEvicted: StringNumber!
+	"""
+	Addresses already dealt with and no longer among an account's addresses, forgotten.
+	"""
+	settledAddressesEvicted: StringNumber!
+	"""
+	Accounts whose tickets were requested, forgotten.
+	"""
+	watchedAccountsEvicted: StringNumber!
+	"""
+	Requesters of a watched account's ticket, forgotten.
+	"""
+	ticketRequestersEvicted: StringNumber!
+	"""
+	Logon records not used because no host name told whether the account is local.
+	"""
+	logonsWithoutHostName: StringNumber!
+	"""
+	Detections dropped because too many were waiting.
+	"""
+	droppedQueueFull: StringNumber!
+	"""
+	Detections dropped because they waited too long.
+	"""
+	droppedExpired: StringNumber!
 }
 
 type RogueDhcpServerDetail {
@@ -21301,6 +21593,25 @@ type SentaEndpointUnenrollRequest {
 	receivedAt: DateTime!
 }
 
+"""
+The 60 consecutive seconds in which the most services not reported before were first
+requested.
+"""
+type ServiceBurst {
+	"""
+	The start of the burst, in nanoseconds since the Unix epoch, UTC.
+	"""
+	start: StringNumber!
+	"""
+	The number of services first requested in these seconds.
+	"""
+	services: StringNumber!
+	"""
+	The number of these services that were not reported before.
+	"""
+	newServices: StringNumber!
+}
+
 type SigmaSignatureDetail {
 	source: SignatureSource!
 	sourceVersion: String!
@@ -21340,6 +21651,18 @@ type SignatureEngineStatus {
 	and uses; null before it publishes its first one.
 	"""
 	appliedRevision: StringNumber
+	"""
+	Kerberoasting counts since engine start; null while the model is disabled.
+	"""
+	kerberoasting: KerberoastingStatus
+	"""
+	Listed-address logon counts since engine start; null while the model is disabled.
+	"""
+	listedAddressLogon: ListedAddressLogonStatus
+	"""
+	Roasted-account logon counts since engine start; null while the model is disabled.
+	"""
+	roastedAccountLogon: RoastedAccountLogonStatus
 }
 
 type SignatureReconversion {
@@ -22229,6 +22552,29 @@ enum ThreatRoleSourceKind {
 	The time-series type sets the role.
 	"""
 	TIME_SERIES_TYPE
+}
+
+"""
+A requester of an account's service ticket.
+"""
+type TicketRequester {
+	"""
+	The account that requested the ticket.
+	"""
+	account: String!
+	"""
+	The client IP address.
+	"""
+	client: String!
+	"""
+	The start of the remembered requests, in nanoseconds since the Unix epoch, UTC.
+	Can precede the first request, back to the start of its UTC day.
+	"""
+	firstTime: StringNumber!
+	"""
+	The end of the remembered requests, in nanoseconds since the Unix epoch, UTC.
+	"""
+	lastTime: StringNumber!
 }
 
 type TimeCount {
