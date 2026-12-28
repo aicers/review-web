@@ -33,8 +33,8 @@ pub(super) enum DataStoreNext {
 ///
 /// The targets are computed when the step runs: one per listed Data Store,
 /// with all of the job's sensor ownership periods, `reproduce.<host>` for
-/// each host FQDN of its Review result, its periodic time series IDs and its
-/// endpoint IDs. Sensor and log collector names with fewer than three
+/// each original node host saved in its `ModuleRemoval` results, its periodic
+/// time series IDs and its endpoint IDs. Sensor and log collector names with fewer than three
 /// non-empty labels are left out with a warning; the Data Store accepts no
 /// records under them. With no accepted name, periodic time series ID or
 /// endpoint ID, no Data Store is asked. The periods come only from the job,
@@ -149,7 +149,7 @@ pub(super) fn data_store_starts(
     sending: bool,
 ) -> anyhow::Result<Option<Vec<DataStoreStart>>> {
     let job = read_job(store, customer_id)?;
-    let reproduce_fqdns = data_store_reproduce_fqdns(review_hosts(&job));
+    let reproduce_fqdns = data_store_reproduce_fqdns(&deletion_node_hosts(&job));
     let sensor_periods: Vec<_> = job
         .sensor_periods
         .iter()

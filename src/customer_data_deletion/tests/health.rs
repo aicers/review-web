@@ -23,22 +23,27 @@ fn put_health_alert(store: &Store, customer: u32, host: &str) -> u64 {
 #[tokio::test]
 async fn alert_only_customer_is_accepted_and_host_metadata_is_removed() {
     let test = TestStore::new();
+    put_data_store(&test, "unrelated-store.example", 1);
     let (target, other) = {
         let store = read_store(&test.store).unwrap();
         store
             .monitored_hosts_map()
-            .record_unregistered("old-host", 1)
+            .record_unregistered("old-host.example.com", 1)
             .unwrap();
         store
             .monitored_hosts_map()
-            .record_component("old-host", "sensor", 1)
+            .record_component("old-host.example.com", "sensor", 1)
             .unwrap();
         (
-            put_health_alert(&store, 1, "old-host"),
+            put_health_alert(&store, 1, "old-host.example.com"),
             put_health_alert(&store, 2, "other-host"),
         )
     };
     assert_eq!(delete_customer_data(&test, 1).await, "ACCEPTED");
+    assert_eq!(
+        services(&job(&test.store, 1)),
+        [CustomerDataDeletionService::Review]
+    );
     let store = read_store(&test.store).unwrap();
     assert!(store.alerts_map().get(target).unwrap().is_none());
     assert!(store.alerts_map().get(other).unwrap().is_some());
@@ -46,7 +51,7 @@ async fn alert_only_customer_is_accepted_and_host_metadata_is_removed() {
     assert_eq!(
         store
             .monitored_hosts_map()
-            .components(Some("old-host"))
+            .components(Some("old-host.example.com"))
             .unwrap(),
         []
     );
@@ -401,6 +406,7 @@ fn health_cleanup_rechecks_a_hostname_claimed_after_candidate_selection() {
         &PacketHoldOperations::default(),
         1,
         &ReviewDeletionTargets {
+            node_hosts: Vec::new(),
             node_ids: Vec::new(),
             host_fqdns: vec![hostname.to_owned()],
         },
@@ -416,4 +422,135 @@ fn health_cleanup_rechecks_a_hostname_claimed_after_candidate_selection() {
             .len(),
         1
     );
+}
+
+#[tokio::test(start_paused = true)]
+#[allow(clippy::too_many_lines)] // Exercise the same persisted plan before and after reopening.
+async fn health_only_hosts_never_authorize_unbounded_deletion_after_a_move() {
+    let mut test = TestStore::new();
+    put_active_node(&test, 1, "own.example.com");
+    put_data_store(&test, "store.example.com", 1);
+    let moved_node = put_customer_node(&test, 2, "moved.example.com", vec![sensor_agent()]);
+    let now = {
+        let store = read_store(&test.store).unwrap();
+        let now = seed_dai(
+            &store,
+            2,
+            &["piglet.moved.example.com"],
+            Ipv4Addr::new(10, 0, 0, 2),
+        );
+        store.node_map().remove(moved_node).unwrap();
+        for (end, customer_id) in [(1, 1), (2, 2)] {
+            store
+                .metrics_map()
+                .store_polled_minutes(&[review_database::PolledMinute::Host {
+                    host: "moved.example.com".to_owned(),
+                    end,
+                    values: review_database::HostMinute {
+                        customer_id: Some(customer_id),
+                        ..Default::default()
+                    },
+                }])
+                .unwrap();
+        }
+        now
+    };
+    let before = dai_rows(
+        &read_store(&test.store).unwrap(),
+        2,
+        &["piglet.moved.example.com"],
+        Ipv4Addr::new(10, 0, 0, 2),
+        now,
+    );
+    let plan = collect_initial_plan(&test.store, 1).unwrap().unwrap();
+    let initial = initial_job(&plan, 1);
+    read_store(&test.store)
+        .unwrap()
+        .customer_data_deletion_map()
+        .put(&initial)
+        .unwrap();
+    for restart in [false, true] {
+        if restart {
+            let TestStore {
+                _db_dir: data_dir,
+                _backup_dir: backup_dir,
+                ..
+            } = &test;
+            let data = data_dir.path().to_path_buf();
+            let backup = backup_dir.path().to_path_buf();
+            drop(test.store);
+            test.store = Arc::new(RwLock::new(Store::new(&data, &backup, None).unwrap()));
+        }
+        let saved = job(&test.store, 1);
+        assert_eq!(
+            review_hosts(&saved),
+            ["moved.example.com", "own.example.com"]
+        );
+        assert_eq!(
+            data_store_reproduce_fqdns(&deletion_node_hosts(&saved)),
+            ["reproduce.own.example.com"]
+        );
+        let mut retry = saved.clone();
+        for result in &mut retry.service_results {
+            if result.service == CustomerDataDeletionService::DataStore {
+                result.status = CustomerDataDeletionStatus::Failed;
+            }
+        }
+        read_store(&test.store)
+            .unwrap()
+            .customer_data_deletion_map()
+            .put(&retry)
+            .unwrap();
+        let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+        let shared: SharedAgentManager = agent.clone();
+        let (_shutdown, mut receiver) = watch::channel(false);
+        assert_eq!(
+            data_store_step(&test.store, &shared, &mut receiver, 1).await,
+            DataStoreStepOutcome::Completed
+        );
+        let sent = agent.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.reproduce_fqdns(), ["reproduce.own.example.com"]);
+        drop(sent);
+        let targets = restore_review_targets(&test.store, 1, review_hosts(&saved)).unwrap();
+        assert_eq!(targets.node_hosts, ["own.example.com"]);
+        // Stop after DAI and node removal but before health rows disappear.
+        let hook = HookGuard::install(
+            &test.store,
+            Arc::new(|stage, _| {
+                if stage == Stage::HealthMetrics {
+                    anyhow::bail!("stop before health cleanup");
+                }
+                Ok(())
+            }),
+        );
+        assert!(
+            delete_review_data(
+                &test.store,
+                &TimeSeriesGenerationPoliciesLock::default(),
+                &PacketHoldOperations::default(),
+                1,
+                &targets
+            )
+            .is_err()
+        );
+        drop(hook);
+        let store = read_store(&test.store).unwrap();
+        assert!(
+            store
+                .dai_first_cursor_time("piglet.moved.example.com")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            dai_rows(
+                &store,
+                2,
+                &["piglet.moved.example.com"],
+                Ipv4Addr::new(10, 0, 0, 2),
+                now
+            ),
+            before
+        );
+    }
 }

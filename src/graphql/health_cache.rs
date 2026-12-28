@@ -26,7 +26,8 @@ struct Rates {
     minute_end: i64,
     received: i64,
     recent: Option<f64>,
-    channels: HashMap<review_protocol::types::PacketChannel, (u128, Duration)>,
+    channels: HashMap<review_protocol::types::PacketChannel, u128>,
+    channel_length: Duration,
     hours: Vec<HourWrite>,
     hours_read: Option<Instant>,
     hours_until: i64,
@@ -130,6 +131,7 @@ fn cached_rates(
         received: i64::MIN,
         recent: None,
         channels: HashMap::new(),
+        channel_length: Duration::ZERO,
         hours: Vec::new(),
         hours_read: None,
         hours_until: end,
@@ -139,6 +141,7 @@ fn cached_rates(
         let mut bytes = 0_u128;
         let mut length = Duration::ZERO;
         rates.channels.clear();
+        rates.channel_length = Duration::ZERO;
         loop {
             let rows = read_store(store)?
                 .metrics_map()
@@ -154,13 +157,15 @@ fn cached_rates(
                     continue;
                 };
                 if !crate::metrics::is_late(sensor.metrics.age) {
+                    rates.channel_length = rates
+                        .channel_length
+                        .checked_add(sensor.metrics.length)
+                        .ok_or_else(|| {
+                            async_graphql::Error::new("channel write duration overflow")
+                        })?;
                     for channel in &sensor.metrics.channels {
                         let counts = rates.channels.entry(channel.channel.clone()).or_default();
-                        counts.0 += u128::from(channel.stored_bytes);
-                        counts.1 =
-                            counts.1.checked_add(sensor.metrics.length).ok_or_else(|| {
-                                async_graphql::Error::new("channel write duration overflow")
-                            })?;
+                        *counts += u128::from(channel.stored_bytes);
                     }
                 }
                 let Some((written, measured)) =
@@ -186,8 +191,11 @@ fn cached_rates(
         let channels = rates
             .channels
             .iter()
-            .map(|(channel, (bytes, length))| {
-                (channel.clone(), crate::metrics::per_second(*bytes, *length))
+            .map(|(channel, bytes)| {
+                (
+                    channel.clone(),
+                    crate::metrics::per_second(*bytes, rates.channel_length),
+                )
             })
             .collect();
         *entry = Some(rates);
@@ -403,7 +411,7 @@ mod receipt_tests {
         let end = {
             let guard = read_store(&store).unwrap();
             guard.node_map().put(&node).unwrap();
-            guard.sensors_of_customer(1).unwrap()[0].registered.unwrap() + 1
+            guard.sensors_of_customer(1).unwrap()[0].registered.unwrap() + 600_000_000_000
         };
         let source = MetricSource {
             host: "rates".to_owned(),
@@ -412,16 +420,27 @@ mod receipt_tests {
         let mut minute = crate::graphql::health_api_tests::sensor_minute("Integrated", true);
         minute.metrics.end = end;
         minute.metrics.length = Duration::from_secs(60);
-        read_store(&store)
-            .unwrap()
-            .metrics_map()
-            .store_sensor_minute("rates", "sensor", end, &minute)
-            .unwrap();
+        let first_channel = minute.metrics.channels.first_mut().unwrap();
+        first_channel.stored_bytes = 90;
+        let channel = first_channel.channel.clone();
+        for index in 0..10 {
+            let mut row = minute.clone();
+            row.metrics.end = end - (9 - index) * 60_000_000_000;
+            if index < 9 {
+                row.metrics.channels.clear();
+            }
+            read_store(&store)
+                .unwrap()
+                .metrics_map()
+                .store_sensor_minute("rates", "sensor", row.metrics.end, &row)
+                .unwrap();
+        }
         for _ in 0..2 {
             assert_eq!(
                 {
                     let rates = cached_rates(&store, &source, Some(1), end, minute.received, false)
                         .unwrap();
+                    assert_eq!(rates.channels.get(&channel), Some(&Some(0.15)));
                     (rates.recent, rates.average)
                 },
                 (Some(1.0), None)

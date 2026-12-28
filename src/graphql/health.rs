@@ -147,7 +147,7 @@ impl HealthQuery {
         let selection = super::health_values::HealthSelection {
             latest: None,
             port_losses: HashMap::default(),
-            ports: input_ports,
+            ports: input_ports.map(|ports| std::sync::Arc::new(ports.into_iter().collect())),
             channels: channels.map(|channels| {
                 channels
                     .into_iter()
@@ -155,7 +155,8 @@ impl HealthQuery {
                         input_port: item.input_port,
                         channel_vlan: item.channel_vlan,
                     })
-                    .collect()
+                    .collect::<std::collections::HashSet<_>>()
+                    .into()
             }),
         };
         let source = MetricSource {
@@ -440,7 +441,8 @@ impl HealthHostQuery {
                 let selection = super::health_values::HealthSelection {
                     latest: None,
                     port_losses: HashMap::default(),
-                    ports: input_ports,
+                    ports: input_ports
+                        .map(|ports| std::sync::Arc::new(ports.into_iter().collect())),
                     channels: channels.map(|channels| {
                         channels
                             .into_iter()
@@ -448,7 +450,8 @@ impl HealthHostQuery {
                                 input_port: item.input_port,
                                 channel_vlan: item.channel_vlan,
                             })
-                            .collect()
+                            .collect::<std::collections::HashSet<_>>()
+                            .into()
                     }),
                 };
                 let scope = customer_access::users_customers(ctx)?;

@@ -133,8 +133,9 @@ pub(super) fn collect_initial_plan(
     }
     Ok(Some(CustomerDataDeletionExecutionPlan {
         customer_id,
-        module_hosts,
+        module_hosts: module_hosts.clone(),
         review_targets: Some(ReviewDeletionTargets {
+            node_hosts: module_hosts,
             node_ids,
             host_fqdns,
         }),
@@ -485,7 +486,25 @@ pub(super) fn restore_review_targets(
     sort_dedup(&mut node_ids);
     let mut host_fqdns = persisted_host_fqdns.to_vec();
     sort_dedup(&mut host_fqdns);
+    // Module-removal results preserve the initial node hosts after nodes disappear.
+    let mut node_hosts = store
+        .customer_data_deletion_map()
+        .get(customer_id)
+        .context("restoring customer deletion node hosts")?
+        .map_or_else(Vec::new, |job| deletion_node_hosts(&job));
+    for id in &node_ids {
+        if let Some((node, _, _)) = store
+            .node_map()
+            .get_by_id(*id)
+            .with_context(|| format!("restoring customer deletion node {id}"))?
+            && let Some(profile) = node.profile
+        {
+            node_hosts.push(profile.hostname);
+        }
+    }
+    sort_dedup(&mut node_hosts);
     Ok(ReviewDeletionTargets {
+        node_hosts,
         node_ids,
         host_fqdns,
     })

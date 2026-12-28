@@ -897,6 +897,7 @@ fn final_associated_record_failures_stop_before_the_next_node() {
         &PacketHoldOperations::default(),
         1,
         &ReviewDeletionTargets {
+            node_hosts: Vec::new(),
             node_ids: vec![first_node, second_node],
             host_fqdns: Vec::new(),
         },
@@ -1307,6 +1308,11 @@ async fn a_read_that_never_returns_counts_as_a_transport_error() {
         7,
         vec![
             pending_result(CustomerDataDeletionService::Review, &["a.example"]),
+            terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                "a.example",
+                CustomerDataDeletionStatus::Succeeded,
+            ),
             CustomerDataDeletionServiceResult {
                 requested_at: CLOCK_START - DATA_STORE_RESULT_DEADLINE_NANOS + 60 * SECOND,
                 ..pending_result(CustomerDataDeletionService::DataStore, &[DATA_STORE])

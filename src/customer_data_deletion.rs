@@ -498,6 +498,8 @@ impl CustomerDataDeletionTaskManager {
 
 #[derive(Debug)]
 struct ReviewDeletionTargets {
+    /// Node hosts only, persisted by the job's `ModuleRemoval` results.
+    node_hosts: Vec<String>,
     node_ids: Vec<u32>,
     host_fqdns: Vec<String>,
 }
@@ -630,6 +632,19 @@ impl GiveUp {
         }
         Ok(())
     }
+}
+
+/// Returns the original node hosts, even after node removal or giving up a host.
+/// Review hosts also include health-only hosts and must not authorize unbounded deletion.
+fn deletion_node_hosts(job: &CustomerDataDeletionJob) -> Vec<String> {
+    let mut hosts: Vec<_> = job
+        .service_results
+        .iter()
+        .filter(|result| result.service == CustomerDataDeletionService::ModuleRemoval)
+        .flat_map(|result| result.host_fqdns.iter().cloned())
+        .collect();
+    sort_dedup(&mut hosts);
+    hosts
 }
 
 /// Returns the host FQDNs of `job`'s Review result.

@@ -235,6 +235,11 @@ async fn a_retry_leaves_a_failed_data_store_failed_until_it_sends_again() {
         vec![
             review.clone(),
             terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                "a.example",
+                CustomerDataDeletionStatus::Succeeded,
+            ),
+            terminal_result(
                 CustomerDataDeletionService::DataStore,
                 DATA_STORE,
                 CustomerDataDeletionStatus::Failed,
@@ -298,6 +303,11 @@ async fn a_data_store_no_longer_listed_is_recorded_succeeded() {
                 CustomerDataDeletionStatus::Succeeded,
             ),
             terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                "a.example",
+                CustomerDataDeletionStatus::Succeeded,
+            ),
+            terminal_result(
                 CustomerDataDeletionService::DataStore,
                 GONE,
                 CustomerDataDeletionStatus::Failed,
@@ -352,6 +362,11 @@ async fn a_data_store_no_longer_listed_is_recorded_succeeded() {
         7,
         vec![
             pending_result(CustomerDataDeletionService::Review, &["a.example"]),
+            terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                "a.example",
+                CustomerDataDeletionStatus::Succeeded,
+            ),
             pending_result(CustomerDataDeletionService::DataStore, &[GONE]),
         ],
     );

@@ -11336,7 +11336,7 @@ type HealthChannelMetrics {
 	"""
 	receivedPacketsPerSecond: Float
 	"""
-	Stored bytes per second; latest values use non-late minutes in the last hour.
+	Stored bytes per second; latest values divide by the duration of all non-late minutes in the last hour.
 	Null without a measured duration or eligible recent rows.
 	"""
 	writeRate: Float
@@ -11423,11 +11423,11 @@ type HealthDataStoreHour {
 	"""
 	customerId: Int
 	"""
-	Minutes. Number of minutes.
+	Number of one-minute reports included in this hour.
 	"""
 	minutes: Int!
 	"""
-	Unanswered minutes. Minutes.
+	Number of included minutes in which the Data Store did not answer.
 	"""
 	unansweredMinutes: Int!
 }
@@ -11459,11 +11459,11 @@ type HealthFilesystemHour {
 	"""
 	usage: HealthHourPercent
 	"""
-	Total bytes. Bytes. Null when not reported.
+	Total file system capacity in bytes; null when not reported.
 	"""
 	totalBytes: StringNumber
 	"""
-	Used bytes. Bytes. Null when not reported.
+	Used file system space in bytes; null when not reported.
 	"""
 	usedBytes: StringNumber
 }
@@ -11495,11 +11495,11 @@ type HealthFilesystemUsage {
 	"""
 	device: StringNumber
 	"""
-	Total bytes. Bytes. Null when not reported.
+	Total file system capacity in bytes; null when not reported.
 	"""
 	totalBytes: StringNumber
 	"""
-	Used bytes. Bytes. Null when not reported.
+	Used file system space in bytes; null when not reported.
 	"""
 	usedBytes: StringNumber
 }
@@ -11591,11 +11591,11 @@ type HealthHostHour {
 	"""
 	customerId: Int
 	"""
-	Minutes. Number of minutes.
+	Number of one-minute reports included in this hour.
 	"""
 	minutes: Int!
 	"""
-	Cpu usage. Percent. Null when not reported.
+	CPU utilization in percent; null when not reported.
 	"""
 	cpuUsage: HealthHourPercent
 	"""
@@ -11603,11 +11603,11 @@ type HealthHostHour {
 	"""
 	memoryUsage: HealthHourPercent
 	"""
-	Total memory. Bytes. Null when not reported.
+	Total host memory in bytes; null when not reported.
 	"""
 	totalMemory: StringNumber
 	"""
-	Used memory. Bytes. Null when not reported.
+	Used host memory in bytes; null when not reported.
 	"""
 	usedMemory: StringNumber
 	"""
@@ -11637,15 +11637,15 @@ type HealthHostMinute {
 	"""
 	customerId: Int
 	"""
-	Cpu usage. Percent. Null when not reported.
+	CPU utilization in percent; null when not reported.
 	"""
 	cpuUsage: Float
 	"""
-	Total memory. Bytes. Null when not reported.
+	Total host memory in bytes; null when not reported.
 	"""
 	totalMemory: StringNumber
 	"""
-	Used memory. Bytes. Null when not reported.
+	Used host memory in bytes; null when not reported.
 	"""
 	usedMemory: StringNumber
 	"""
@@ -11667,11 +11667,11 @@ Stored hourly mean and maximum percentages. Absent measurements remain null.
 """
 type HealthHourPercent {
 	"""
-	Mean. Percent.
+	Arithmetic mean of the included usage measurements, in percent.
 	"""
 	mean: Float!
 	"""
-	Max. Percent.
+	Maximum of the included usage measurements, in percent.
 	"""
 	max: Float!
 }
@@ -11921,7 +11921,7 @@ type HealthRecordHour {
 	"""
 	gigantoName: String
 	"""
-	Disconnected minutes. Minutes.
+	Number of included minutes disconnected from the destination Data Store.
 	"""
 	disconnectedMinutes: Int!
 }
@@ -12009,7 +12009,7 @@ type HealthSensorHour {
 	"""
 	writeRate: Float
 	"""
-	Minutes. Number of minutes.
+	Number of one-minute reports included in this hour.
 	"""
 	minutes: Int!
 	"""
@@ -12051,15 +12051,15 @@ type HealthSensorMetrics {
 	"""
 	late: Boolean!
 	"""
-	Process start. Nanoseconds since the Unix epoch.
+	Sensor process start time, in nanoseconds since the Unix epoch.
 	"""
 	processStart: StringNumber!
 	"""
-	Start. Nanoseconds since the Unix epoch.
+	Start of the measurement interval, in nanoseconds since the Unix epoch.
 	"""
 	start: StringNumber!
 	"""
-	End. Nanoseconds since the Unix epoch.
+	End of the measurement interval, in nanoseconds since the Unix epoch.
 	"""
 	end: StringNumber!
 	"""
@@ -12169,15 +12169,15 @@ Hourly packet volume measurements and stored usage statistics. Absent measuremen
 """
 type HealthStorageHour {
 	"""
-	Minutes. Number of minutes.
+	Number of included minutes with storage measurements.
 	"""
 	minutes: Int!
 	"""
-	Total measured duration in nanoseconds.
+	Measured duration of only the minutes with storage, in nanoseconds.
 	"""
 	length: StringNumber!
 	"""
-	Written bytes. Bytes.
+	Packet bytes written during the measured duration.
 	"""
 	writtenBytes: StringNumber!
 	"""
@@ -12197,23 +12197,23 @@ type HealthStorageHour {
 	"""
 	device: StringNumber
 	"""
-	Total bytes. Bytes. Null when not reported.
+	Total file system capacity in bytes; null when not reported.
 	"""
 	totalBytes: StringNumber
 	"""
-	Used bytes. Bytes. Null when not reported.
+	Used packet volume space in bytes, including the reserve for root; null when not reported.
 	"""
 	usedBytes: StringNumber
 	"""
-	Packet bytes. Bytes. Null when not reported.
+	Bytes occupied by packet files; null when not reported.
 	"""
 	packetBytes: StringNumber
 	"""
-	Expired file bytes. Bytes. Null when not reported.
+	Bytes occupied by expired packet files; null when not reported.
 	"""
 	expiredFileBytes: StringNumber
 	"""
-	Held bytes. Bytes. Null when not reported.
+	Packet bytes protected by holds; null when not reported.
 	"""
 	heldBytes: StringNumber
 	"""
@@ -12259,27 +12259,27 @@ type HealthStorageMetrics {
 	"""
 	device: StringNumber
 	"""
-	Total bytes. Bytes. Null when not reported.
+	Total file system capacity in bytes; null when not reported.
 	"""
 	totalBytes: StringNumber
 	"""
-	Used bytes. Bytes. Null when not reported.
+	Used packet volume space in bytes, including the reserve for root; null when not reported.
 	"""
 	usedBytes: StringNumber
 	"""
-	Packet bytes. Bytes. Null when not reported.
+	Bytes occupied by packet files; null when not reported.
 	"""
 	packetBytes: StringNumber
 	"""
-	Expired file bytes. Bytes. Null when not reported.
+	Bytes occupied by expired packet files; null when not reported.
 	"""
 	expiredFileBytes: StringNumber
 	"""
-	Held bytes. Bytes. Null when not reported.
+	Packet bytes protected by holds; null when not reported.
 	"""
 	heldBytes: StringNumber
 	"""
-	Written bytes. Bytes.
+	Packet bytes written during the measured duration.
 	"""
 	writtenBytes: StringNumber!
 	"""

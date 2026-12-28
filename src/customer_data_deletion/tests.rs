@@ -2112,6 +2112,11 @@ async fn resume_after_a_failed_sensor(
             sensor,
             sent(DATA_STORE),
             sent(GONE),
+            terminal_result(
+                CustomerDataDeletionService::ModuleRemoval,
+                "a.example",
+                CustomerDataDeletionStatus::Succeeded,
+            ),
         ],
     );
     let manager = Arc::new(CustomerDataDeletionTaskManager::default());

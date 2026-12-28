@@ -102,7 +102,7 @@ pub(super) fn delete_review_data(
     // before the nodes are removed, and again on a retry, which changes
     // nothing once it succeeded.
     let dai_sensors: Vec<String> = targets
-        .host_fqdns
+        .node_hosts
         .iter()
         .map(|host_fqdn| service_fqdn("piglet", host_fqdn))
         .collect();
@@ -115,7 +115,7 @@ pub(super) fn delete_review_data(
         .with_context(|| {
             format!("deleting device identification data for customer {customer_id}")
         })?;
-    for host_fqdn in &targets.host_fqdns {
+    for host_fqdn in &targets.node_hosts {
         #[cfg(test)]
         tests::checkpoint(&store, tests::Stage::TrafficFilters, customer_id)?;
         store
