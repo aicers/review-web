@@ -8879,7 +8879,36 @@ mod host_record_details {
     async fn unsupported_dependency_details_return_an_explicit_error() {
         use review_protocol::types::{
             Destination, DestinationNameSource, OutboundTransferDetail, PeriodicConnectionsDetail,
-            RemoteAdminDetail, TransferBasis,
+            RemoteAdminDetail, SignatureMatchDetail, SignatureSource, TransferBasis,
+            YaraSignatureDetail,
+        };
+
+        let snort = SignatureMatchDetail {
+            source: SignatureSource::SnortCommunity,
+            source_version: "1".to_string(),
+            converter_version: "1".to_string(),
+            rule_id: "1".to_string(),
+            rule_revision: None,
+            rule_title: "title".to_string(),
+            classification: None,
+            techniques: Vec::new(),
+            severity: "Major".to_string(),
+            author: None,
+            matched_fields: Vec::new(),
+            home_net_fallback: false,
+            event_channel: None,
+            event_id: None,
+        };
+        let yara = YaraSignatureDetail {
+            source: SignatureSource::YaraForge,
+            source_version: "1".to_string(),
+            converter_version: "1".to_string(),
+            rules: Vec::new(),
+            other_rules: Vec::new(),
+            omitted_rules: 0,
+            scanned_bytes: 0,
+            truncated: false,
+            endpoint_cap_reached: false,
         };
 
         let destination = Destination {
@@ -8955,6 +8984,8 @@ mod host_record_details {
                 "REMOTE_ADMIN_FIRST_SEEN",
             ),
             (Detail::RemoteAdminFanOut(detail), "REMOTE_ADMIN_FAN_OUT"),
+            (Detail::SnortSignature(snort), "SNORT_SIGNATURE"),
+            (Detail::YaraSignature(yara), "YARA_SIGNATURE"),
         ] {
             let schema = TestSchema::new().await;
             schema

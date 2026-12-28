@@ -260,9 +260,13 @@ impl TryFrom<EndpointRuleSelectionInput> for EndpointRuleSelection {
 fn sigma_source(source: SignatureSource) -> Result<protocol::SignatureSource> {
     match source {
         SignatureSource::SigmaHq | SignatureSource::SigmaHqEmerging => Ok(source.into()),
-        SignatureSource::EtOpen | SignatureSource::AgenticAttackDetections => Err(
-            async_graphql::Error::new(format!("{} is not a Sigma source", source.to_value())),
-        ),
+        SignatureSource::EtOpen
+        | SignatureSource::AgenticAttackDetections
+        | SignatureSource::SnortCommunity
+        | SignatureSource::YaraForge => Err(async_graphql::Error::new(format!(
+            "{} is not a Sigma source",
+            source.to_value()
+        ))),
     }
 }
 

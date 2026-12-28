@@ -1009,7 +1009,10 @@ mod tests {
                 continue;
             }
             let mut expected_enabled = enabled.clone();
-            if entry["detectionModel"] == "ET_POLICY_SIGNATURE" {
+            if ["ET_POLICY_SIGNATURE", "YARA_SIGNATURE"]
+                .iter()
+                .any(|model| entry["detectionModel"] == *model)
+            {
                 expected_enabled["defaultValue"] = serde_json::json!("false");
             }
             assert_eq!(

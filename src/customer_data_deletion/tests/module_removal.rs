@@ -1226,6 +1226,9 @@ fn engine_counts_are_removed_after_nodes_by_their_stored_customer_and_only_once(
                         kerberoasting: None,
                         listed_address_logon: None,
                         roasted_account_logon: None,
+                        dropped_records: Vec::new(),
+                        script_content: None,
+                        yara: None,
                     },
                     time,
                 )

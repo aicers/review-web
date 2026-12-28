@@ -11,7 +11,7 @@ use review_protocol::types as protocol;
 use tracing::warn;
 
 use super::{
-    Role, RoleGuard, SharedAgentManager, customer_access,
+    Role, RoleGuard, SharedAgentManager, customer_access, dai,
     filter::{DetectionModel, IndicatorKind, RawEventKind},
     get_store, hex, indicator_list,
     timestamp::Timestamp,
@@ -31,9 +31,11 @@ pub(super) enum SignatureSource {
     /// The agentic attack detection rules, whose release also supplies the
     /// `agentic_attack_indicators` list.
     AgenticAttackDetections,
+    SnortCommunity,
+    YaraForge,
 }
 
-/// Every signature source, in source number order.
+/// The signature sources `signatureSources` lists, in source number order.
 const SOURCES: [protocol::SignatureSource; 4] = [
     protocol::SignatureSource::EtOpen,
     protocol::SignatureSource::SigmaHq,
@@ -277,6 +279,12 @@ struct SignatureEngineStatus {
     listed_address_logon: Option<ListedAddressLogonStatus>,
     /// Roasted-account logon counts since engine start; null while the model is disabled.
     roasted_account_logon: Option<RoastedAccountLogonStatus>,
+    /// The records the engine dropped because a queue was full, one entry per
+    /// queue that dropped any, in report order.
+    dropped_records: Vec<DroppedRecords>,
+    /// The script content that endpoints sent only in part or not at all;
+    /// null until the engine has counted its first AMSI record.
+    script_content: Option<ScriptContentStatus>,
 }
 
 /// Kerberoasting counts, cumulative since engine start.
@@ -359,6 +367,96 @@ impl From<protocol::RoastedAccountLogonStatus> for RoastedAccountLogonStatus {
             logons_without_host_name: StringNumber(value.logons_without_host_name),
             dropped_queue_full: StringNumber(value.dropped_queue_full),
             dropped_expired: StringNumber(value.dropped_expired),
+        }
+    }
+}
+
+/// The kind of records a queue of an engine holds.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+#[graphql(remote = "protocol::DroppedRecordOrigin")]
+enum DroppedRecordOrigin {
+    /// Records from endpoints.
+    Host,
+    /// Records from network sensors.
+    Network,
+}
+
+/// The records one queue of an engine dropped because it was full.
+#[derive(SimpleObject)]
+struct DroppedRecords {
+    /// Which records the queue holds.
+    origin: DroppedRecordOrigin,
+    /// The queue's name: the detection model that reads it or, for a queue
+    /// that holds one protocol's network records, the protocol.
+    queue: String,
+    /// The total number of records dropped since the engine started. A
+    /// smaller value than before means that the engine was restarted.
+    count: StringNumber<u64>,
+    /// When the last record was dropped.
+    last_dropped_at: Timestamp,
+}
+
+impl From<protocol::DroppedRecords> for DroppedRecords {
+    fn from(value: protocol::DroppedRecords) -> Self {
+        Self {
+            origin: value.origin.into(),
+            queue: value.queue,
+            count: StringNumber(value.count),
+            last_dropped_at: dai::timestamp(value.last_dropped_at),
+        }
+    }
+}
+
+/// The script content that endpoints sent only in part or not at all, as
+/// totals since the engine started. A smaller value than before means that
+/// the engine was restarted.
+#[derive(SimpleObject)]
+struct ScriptContentStatus {
+    /// The records sent as `rate_limited`, with the start of the text at most.
+    rate_limited: StringNumber<u64>,
+    /// The scans that `suppressed` records stand for, without content. Some
+    /// can be of content that was sent before or that the policy leaves out.
+    suppressed: StringNumber<u64>,
+    /// The scans the endpoints' AMSI providers reported as dropped. It may be
+    /// inaccurate.
+    provider_dropped: StringNumber<u64>,
+    /// The `full` records whose text was cut at its size limit.
+    cut_text: StringNumber<u64>,
+    /// The `full` records whose binary content was cut at its size limit.
+    /// This is normal for large files.
+    cut_binary: StringNumber<u64>,
+    /// The endpoints with the largest sums of `rateLimited`, `suppressed` and
+    /// `cutText`, the largest first, in report order.
+    endpoints: Vec<ScriptContentEndpoint>,
+}
+
+/// An endpoint that sent script content only in part or not at all.
+#[derive(SimpleObject)]
+struct ScriptContentEndpoint {
+    /// The endpoint id, a hyphenated UUID.
+    endpoint_id: ID,
+    /// The sum of the endpoint's `rateLimited`, `suppressed` and `cutText`
+    /// counts since the engine started. A smaller value than before means
+    /// that the engine was restarted.
+    count: StringNumber<u64>,
+}
+
+impl From<protocol::ScriptContentStatus> for ScriptContentStatus {
+    fn from(value: protocol::ScriptContentStatus) -> Self {
+        Self {
+            rate_limited: StringNumber(value.rate_limited),
+            suppressed: StringNumber(value.suppressed),
+            provider_dropped: StringNumber(value.provider_dropped),
+            cut_text: StringNumber(value.cut_text),
+            cut_binary: StringNumber(value.cut_binary),
+            endpoints: value
+                .endpoints
+                .into_iter()
+                .map(|(id, count)| ScriptContentEndpoint {
+                    endpoint_id: ID(id.hyphenated().to_string()),
+                    count: StringNumber(count),
+                })
+                .collect(),
         }
     }
 }
@@ -696,6 +794,13 @@ impl SignatureQuery {
                 kerberoasting: status.report.kerberoasting.map(Into::into),
                 listed_address_logon: status.report.listed_address_logon.map(Into::into),
                 roasted_account_logon: status.report.roasted_account_logon.map(Into::into),
+                dropped_records: status
+                    .report
+                    .dropped_records
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+                script_content: status.report.script_content.map(Into::into),
             });
         }
         Ok(SignatureStatusOverview { reports })

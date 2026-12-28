@@ -91,6 +91,8 @@ pub(super) enum DetectionModel {
     ListedAddressLogon,
     /// A logon from an address new for an account whose service ticket was requested.
     RoastedAccountLogon,
+    SnortSignature,
+    YaraSignature,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
