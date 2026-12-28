@@ -9601,6 +9601,9 @@ type ElementCount {
 	count: StringNumber!
 }
 
+"""
+The detail of an `EmergingPattern` detection.
+"""
 type EmergingPatternDetail {
 	"""
 	The records of the pattern in the target's window.
@@ -9632,6 +9635,9 @@ type EmergingPatternDetail {
 	topSources: [SourceEventCount!]!
 	"""
 	At most 5 destinations with the most records, ties going to the lower in string order.
+	
+	Destinations use `address` or `address:port`, with IPv6 addresses formatted
+	as `[address]:port` when a port is present.
 	"""
 	topDestinations: [DestinationEventCount!]!
 	"""
@@ -14379,6 +14385,16 @@ type Mutation {
 	"""
 	assignModel(name: String!, nodeId: ID!, agentKey: String!): String!
 	applySignatureSourceVersion(id: ID!): ID!
+	"""
+	Discards a signature source version in `STAGED` or `CONVERTING`, returning its ID.
+	
+	Discarding a `CONVERTING` version leaves the staged version of its source unchanged.
+	
+	# Errors
+	
+	Refuses a version in another state with `INVALID_SIGNATURE_VERSION_STATE`
+	and a missing version with `UNKNOWN_SIGNATURE_VERSION`.
+	"""
 	discardSignatureSourceVersion(id: ID!): ID!
 	setSignatureSourceEnabled(source: SignatureSource!, enabled: Boolean!): Boolean!
 	setSignatureRuleEnabled(source: SignatureSource!, ruleId: String!, enabled: Boolean!, account: String!): Boolean!
@@ -16499,6 +16515,9 @@ type PasswordSpraySuccess {
 	time: StringNumber!
 }
 
+"""
+One feature column describing an emerging pattern.
+"""
 type PatternColumn {
 	"""
 	The column's name in the clustering format.
