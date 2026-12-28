@@ -620,13 +620,9 @@ impl HealthHostQuery {
                             .field("keepsPackets")
                             .exists()
                     {
-                        values.1 = Some(packet_paths(
-                            ctx,
-                            &hostname,
-                            node.as_ref(),
-                            state,
-                            customer,
-                        )?);
+                        values.1 = Some(
+                            packet_paths(ctx, &hostname, node.as_ref(), state, customer).await?,
+                        );
                     }
                     let host = HealthHost {
                         manager: super::node::matches_manager_hostname(manager, &hostname),
@@ -809,7 +805,7 @@ impl HealthRow {
     }
 }
 
-fn packet_paths(
+async fn packet_paths(
     ctx: &Context<'_>,
     hostname: &str,
     node: Option<&review_database::Node>,
@@ -828,95 +824,86 @@ fn packet_paths(
     if let Some(live) = live {
         keys.extend(live.agents.keys().cloned());
     }
-    let store = get_store(ctx)?;
-    let map = store.metrics_map();
-    if node.is_none() {
-        let since = jiff::Timestamp::now().as_nanosecond() - i128::from(DAY);
-        for source in map
-            .minute_sources(Some(hostname))
-            .map_store_failure("cannot read recent host sensors")?
-        {
-            if let MetricSourceKind::Sensor(key) = &source.kind {
-                // Receipt time is independent of the sensor clock and insertion
-                // order. Any retained minute can establish recent reporting.
-                let mut cursor = i64::MIN;
-                loop {
-                    let rows = map
-                        .minutes(&source, cursor, i64::MAX, Direction::Forward, Some(BATCH))
-                        .map_store_failure("cannot read recent sensor reports")?;
-                    let count = rows.len();
-                    let recent = rows.iter().any(|row| {
-                        matches!(&row.values, MetricMinuteValues::Sensor(sensor)
-                            if i128::from(sensor.received) >= since)
-                    });
-                    if recent {
-                        keys.insert(key.clone());
-                        break;
-                    }
-                    if count < BATCH {
-                        break;
-                    }
-                    let Some(row) = rows.last() else {
-                        break;
-                    };
-                    cursor = row.end;
+    let store_lock = std::sync::Arc::clone(
+        ctx.data::<std::sync::Arc<std::sync::RwLock<review_database::Store>>>()?,
+    );
+    let hostname = hostname.to_owned();
+    let unregistered = node.is_none();
+    let worker = tokio::task::spawn_blocking(move || {
+        if unregistered {
+            let since = jiff::Timestamp::now().as_nanosecond() - i128::from(DAY);
+            let sources = super::health_cache::read_store(&store_lock)?
+                .metrics_map()
+                .minute_sources(Some(&hostname))
+                .map_store_failure("cannot read recent host sensors")?;
+            for source in sources {
+                if let MetricSourceKind::Sensor(key) = &source.kind
+                    && !keys.contains(key)
+                    && super::health_cache::recent_report(&store_lock, &source, since)?
+                {
+                    keys.insert(key.clone());
                 }
             }
         }
-    }
-    let mut paths = Vec::new();
-    for key in keys {
-        let source = MetricSource {
-            host: hostname.to_owned(),
-            kind: MetricSourceKind::Sensor(key),
-        };
-        if let Some(row) = map
-            .last_stored_minute(&source)
-            .map_store_failure("cannot read sensor packet volume")?
-        {
-            let owner = store
-                .sensor_customers_map()
-                .owners(
-                    &format!("piglet.{hostname}"),
-                    row.end..row.end.saturating_add(1),
-                )
-                .map_store_failure("cannot read packet volume ownership")?
-                .first()
-                .and_then(|part| part.customer_id);
-            if owner != customer {
-                continue;
-            }
-            if let MetricMinuteValues::Sensor(sensor) = row.values
-                && let Some(storage) = sensor.metrics.storage
+        let mut paths = Vec::new();
+        for key in keys {
+            let store = super::health_cache::read_store(&store_lock)?;
+            let map = store.metrics_map();
+            let source = MetricSource {
+                host: hostname.clone(),
+                kind: MetricSourceKind::Sensor(key),
+            };
+            if let Some(row) = map
+                .last_stored_minute(&source)
+                .map_store_failure("cannot read sensor packet volume")?
             {
-                paths.push((storage.path, storage.device));
-            }
-        } else if let Some(row) = map
-            .latest_hour(&source)
-            .map_store_failure("cannot read hourly packet volume")?
-        {
-            let owners = store
-                .sensor_customers_map()
-                .owners(
-                    &format!("piglet.{hostname}"),
-                    row.end.saturating_sub(HOUR)..row.end.saturating_add(1),
-                )
-                .map_store_failure("cannot read hourly packet volume ownership")?;
-            if owners.len() != 1
-                || owners
+                let owner = store
+                    .sensor_customers_map()
+                    .owners(
+                        &format!("piglet.{hostname}"),
+                        row.end..row.end.saturating_add(1),
+                    )
+                    .map_store_failure("cannot read packet volume ownership")?
                     .first()
-                    .is_none_or(|part| part.customer_id != customer)
+                    .and_then(|part| part.customer_id);
+                if owner != customer {
+                    continue;
+                }
+                if let MetricMinuteValues::Sensor(sensor) = row.values
+                    && let Some(storage) = sensor.metrics.storage
+                {
+                    paths.push((storage.path, storage.device));
+                }
+            } else if let Some(row) = map
+                .latest_hour(&source)
+                .map_store_failure("cannot read hourly packet volume")?
             {
-                continue;
-            }
-            if let MetricHourValues::Sensor(sensor) = row.values
-                && let Some(storage) = sensor.storage
-            {
-                paths.push((storage.path, storage.device));
+                let owners = store
+                    .sensor_customers_map()
+                    .owners(
+                        &format!("piglet.{hostname}"),
+                        row.end.saturating_sub(HOUR)..row.end.saturating_add(1),
+                    )
+                    .map_store_failure("cannot read hourly packet volume ownership")?;
+                if owners.len() != 1
+                    || owners
+                        .first()
+                        .is_none_or(|part| part.customer_id != customer)
+                {
+                    continue;
+                }
+                if let MetricHourValues::Sensor(sensor) = row.values
+                    && let Some(storage) = sensor.storage
+                {
+                    paths.push((storage.path, storage.device));
+                }
             }
         }
-    }
-    Ok(paths)
+        Ok(paths)
+    });
+    worker
+        .await
+        .map_err(|_| async_graphql::Error::new("packet filesystem worker failed"))?
 }
 
 #[derive(Default)]

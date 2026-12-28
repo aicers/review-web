@@ -6,6 +6,81 @@ use serde_json::json;
 use super::{Role, TestSchema};
 
 #[tokio::test]
+async fn data_store_periods_return_answered_and_unanswered_minutes_and_hours() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let schema = TestSchema::new().await;
+    for answered in [false, true] {
+        let key = answered.to_string();
+        {
+            let store = schema.store();
+            let table = store.metrics_map();
+            table
+                .store_polled_minutes(&[PolledMinute::DataStore {
+                    host: "data-store".to_owned(),
+                    key: key.clone(),
+                    end: HOUR,
+                    values: review_database::DataStoreMinute {
+                        customer_id: Some(1),
+                        answered,
+                    },
+                }])
+                .unwrap();
+            let marked = review_database::MarkedMetricHour {
+                source: review_database::MetricSource {
+                    host: "data-store".to_owned(),
+                    kind: review_database::MetricSourceKind::DataStore(key.clone()),
+                },
+                end: HOUR,
+            };
+            let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+            table
+                .settle_hour(
+                    &reading,
+                    Some(&review_database::MetricHourValues::DataStore(
+                        review_database::DataStoreHour {
+                            customer_id: Some(1),
+                            minutes: 1,
+                            unanswered_minutes: u32::from(!answered),
+                        },
+                    )),
+                )
+                .unwrap();
+        }
+        for (resolution, fields, expected) in [
+            (
+                "MINUTE",
+                "... on HealthDataStoreMinute{customerId answered}",
+                json!({"customerId":1,"answered":answered}),
+            ),
+            (
+                "HOUR",
+                "... on HealthDataStoreHour{customerId minutes unansweredMinutes}",
+                json!({"customerId":1,"minutes":1,"unansweredMinutes":u32::from(!answered)}),
+            ),
+        ] {
+            let query = format!(
+                r#"{{healthValues(hostname:"data-store",source:DATA_STORE,key:"{key}",resolution:{resolution},after:"0",until:"{HOUR}"){{end values{{{fields}}}}}}}"#
+            );
+            for customer in [1, 2] {
+                let response = schema
+                    .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                    .await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let rows = if customer == 1 {
+                    vec![json!({"end":HOUR.to_string(),"values":expected})]
+                } else {
+                    vec![]
+                };
+                assert_eq!(
+                    response.data.into_json().unwrap(),
+                    json!({"healthValues":rows})
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn unowned_host_rows_are_exact_and_visible_only_to_system_administrators() {
     let schema = TestSchema::new().await;
     {
@@ -253,7 +328,7 @@ async fn live_state_is_read_once_and_does_not_follow_enabled_status() {
     assert_eq!(manager.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-fn sensor_minute(role: &str, storage: bool) -> review_database::SensorMinute {
+pub(super) fn sensor_minute(role: &str, storage: bool) -> review_database::SensorMinute {
     serde_json::from_value(json!({
         "received": 123_456_789,
         "metrics": {
@@ -684,4 +759,160 @@ async fn minute_retention_discards_the_only_sensor_receipt_timestamp() {
             connected
         );
     }
+}
+
+/// Historical reads must follow the sensor-name history, including a move back.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sensor_history_boundaries_remain_scoped_after_moves_and_removal() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let schema = TestSchema::new().await;
+    let (registered, moved, returned) = {
+        let store = schema.store();
+        let node: review_database::Node = serde_json::from_value(json!({
+            "id":u32::MAX,"name":"history","name_draft":null,
+            "profile":{"customer_id":1,"description":"","hostname":"history"},
+            "profile_draft":null,"external_services":[],
+            "creation_time":jiff::Timestamp::now(),"host_address":null,
+            "agents":[{"node_id":u32::MAX,"key":"sensor","kind":"Sensor",
+                "status":"Enabled","config":null,"draft":null,
+                "installed_version":null,"installed_commit":null,"lifecycle":"Running",
+                "bound_addrs":[],"instance":null,"run_as_root":false,
+                "run_as_root_draft":null,"privilege_profile":null}]
+        }))
+        .unwrap();
+        let mut nodes = store.node_map();
+        let id = nodes.put(&node).unwrap();
+        let registered = store.sensors_of_customer(1).unwrap()[0].registered.unwrap();
+        for customer in [2, 1] {
+            let old = nodes.get_by_id(id).unwrap().unwrap().0;
+            let mut new = old.clone();
+            new.profile.as_mut().unwrap().customer_id = customer;
+            nodes.update(id, &old.into(), &new.into()).unwrap();
+        }
+        let owners = store
+            .sensor_customers_map()
+            .owners("piglet.history", registered..i64::MAX)
+            .unwrap();
+        let moved = owners[1].times.start;
+        let returned = owners[2].times.start;
+        nodes.remove(id).unwrap();
+        for end in [registered - 1, registered, moved, returned] {
+            let mut minute = sensor_minute("Integrated", true);
+            minute.metrics.end = end;
+            store
+                .metrics_map()
+                .store_sensor_minute("history", "sensor", end, &minute)
+                .unwrap();
+        }
+        (registered, moved, returned)
+    };
+    let query = format!(
+        r#"{{healthValues(hostname:"history",source:SENSOR,key:"sensor",resolution:MINUTE,after:"{}",until:"{returned}"){{end}}}}"#,
+        registered - 2
+    );
+    for (scope, expected) in [
+        (Some(vec![1]), vec![registered, returned]),
+        (Some(vec![2]), vec![moved]),
+        (Some(vec![1, 2]), vec![registered, moved, returned]),
+        (None, vec![registered, moved, returned]),
+    ] {
+        let response = schema
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, scope)
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|end| json!({"end":end.to_string()}))
+            .collect();
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"healthValues":expected})
+        );
+    }
+    let response = schema.execute_as_system_admin(&query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let expected: Vec<_> = [registered - 1, registered, moved, returned]
+        .into_iter()
+        .map(|end| json!({"end":end.to_string()}))
+        .collect();
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"healthValues":expected})
+    );
+    let registration_hour = (registered / HOUR + 1) * HOUR;
+    assert!(returned < registration_hour);
+    let hour_ends = [
+        registration_hour - HOUR,
+        registration_hour,
+        registration_hour + HOUR,
+    ];
+    {
+        let store = schema.store();
+        let table = store.metrics_map();
+        let mut minute = sensor_minute("Integrated", true);
+        let mut hour = serde_json::to_value(&minute.metrics).unwrap();
+        hour["minutes"] = json!(1);
+        hour["records"]["disconnected_minutes"] = json!(0);
+        hour["storage"]["minutes"] = json!(1);
+        hour["storage"]["length"] = serde_json::to_value(minute.metrics.length).unwrap();
+        hour["storage"]["usage"] = json!(null);
+        hour["storage"]["actual_retention"] = json!(null);
+        let hour: review_database::SensorHour = serde_json::from_value(hour).unwrap();
+        for end in hour_ends {
+            minute.metrics.end = end;
+            table
+                .store_sensor_minute("history", "sensor", end, &minute)
+                .unwrap();
+            let marked = review_database::MarkedMetricHour {
+                source: review_database::MetricSource {
+                    host: "history".to_owned(),
+                    kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+                },
+                end,
+            };
+            let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+            table
+                .settle_hour(
+                    &reading,
+                    Some(&review_database::MetricHourValues::Sensor(Box::new(
+                        hour.clone(),
+                    ))),
+                )
+                .unwrap();
+        }
+    }
+    let query = format!(
+        r#"{{healthValues(hostname:"history",source:SENSOR,key:"sensor",resolution:HOUR,after:"{}",until:"{}",channels:[]){{end}}}}"#,
+        hour_ends[0] - 1,
+        hour_ends[2]
+    );
+    for (scope, expected) in [
+        (Some(vec![1]), vec![hour_ends[2]]),
+        (Some(vec![2]), vec![]),
+        (None, vec![hour_ends[2]]),
+    ] {
+        let response = schema
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, scope)
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|end| json!({"end":end.to_string()}))
+            .collect();
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"healthValues":expected})
+        );
+    }
+    let response = schema.execute_as_system_admin(&query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let expected: Vec<_> = hour_ends
+        .into_iter()
+        .map(|end| json!({"end":end.to_string()}))
+        .collect();
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"healthValues":expected})
+    );
 }

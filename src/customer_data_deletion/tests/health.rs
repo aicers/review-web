@@ -53,13 +53,14 @@ async fn alert_only_customer_is_accepted_and_host_metadata_is_removed() {
 }
 
 #[test]
-fn health_steps_can_stop_after_node_removal_and_retry_the_persisted_plan() {
+#[allow(clippy::too_many_lines)] // Keep setup, failure, reopen and retry assertions together.
+fn health_steps_can_stop_after_node_removal_and_resume_the_persisted_plan() {
     for fail_stage in [
         Stage::HealthMetrics,
         Stage::HealthAlerts,
         Stage::HealthHosts,
     ] {
-        let test = TestStore::new();
+        let mut test = TestStore::new();
         put_active_node(&test, 1, "health-host");
         {
             let store = read_store(&test.store).unwrap();
@@ -116,6 +117,31 @@ fn health_steps_can_stop_after_node_removal_and_retry_the_persisted_plan() {
                 .is_none()
         );
         drop(hook);
+        // Reopen the database so the resume cannot rely on in-memory targets.
+        let TestStore {
+            _db_dir: db_dir,
+            _backup_dir: backup_dir,
+            ..
+        } = &test;
+        let data_path = db_dir.path().to_path_buf();
+        let backup_path = backup_dir.path().to_path_buf();
+        drop(test.store);
+        test.store = Arc::new(RwLock::new(
+            Store::new(&data_path, &backup_path, None).unwrap(),
+        ));
+        let job = read_store(&test.store)
+            .unwrap()
+            .customer_data_deletion_map()
+            .get(1)
+            .unwrap()
+            .unwrap();
+        let result = job
+            .service_results
+            .iter()
+            .find(|result| result.service == CustomerDataDeletionService::Review)
+            .unwrap();
+        let targets = restore_review_targets(&test.store, 1, &result.host_fqdns).unwrap();
+        assert_eq!(targets.node_ids, Vec::<u32>::new());
         for _ in 0..2 {
             delete_review_data(
                 &test.store,
@@ -137,4 +163,62 @@ fn health_steps_can_stop_after_node_removal_and_retry_the_persisted_plan() {
         );
         assert_eq!(store.monitored_hosts_map().unregistered().unwrap(), []);
     }
+}
+
+#[tokio::test]
+async fn hourly_host_only_customer_is_accepted_after_minute_retention() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let test = TestStore::new();
+    {
+        let store = read_store(&test.store).unwrap();
+        let table = store.metrics_map();
+        for customer_id in [1, 2] {
+            let host = format!("hour-only-{customer_id}");
+            table
+                .store_polled_minutes(&[review_database::PolledMinute::Host {
+                    host: host.clone(),
+                    end: HOUR,
+                    values: review_database::HostMinute {
+                        customer_id: Some(customer_id),
+                        ..Default::default()
+                    },
+                }])
+                .unwrap();
+            let marked = review_database::MarkedMetricHour {
+                source: review_database::MetricSource {
+                    host: host.clone(),
+                    kind: review_database::MetricSourceKind::Host,
+                },
+                end: HOUR,
+            };
+            let reading = table.read_marked_hour(&marked).unwrap().unwrap();
+            table
+                .settle_hour(
+                    &reading,
+                    Some(&review_database::MetricHourValues::Host(
+                        review_database::HostHour {
+                            customer_id: Some(customer_id),
+                            minutes: 1,
+                            ..Default::default()
+                        },
+                    )),
+                )
+                .unwrap();
+            store
+                .monitored_hosts_map()
+                .record_unregistered(&host, HOUR)
+                .unwrap();
+        }
+        let mut retention = review_database::MetricRetentionRun::new(HOUR + 1, 0);
+        while !table.retention_step(&mut retention).unwrap() {}
+        assert_eq!(table.minute_sources(None).unwrap(), []);
+        assert!(table.holds_customer(1).unwrap());
+    }
+    assert_eq!(delete_customer_data(&test, 1).await, "ACCEPTED");
+    let store = read_store(&test.store).unwrap();
+    assert!(!store.metrics_map().holds_customer(1).unwrap());
+    assert!(store.metrics_map().holds_customer(2).unwrap());
+    let hosts = store.monitored_hosts_map().unregistered().unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].host, "hour-only-2");
 }

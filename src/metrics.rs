@@ -300,6 +300,24 @@ mod seven_day_tests {
     use super::*;
 
     #[test]
+    fn lagging_hours_are_measured_against_the_latest_minute() {
+        const HOUR: i64 = 3_600_000_000_000;
+        let aligned = 9 * 24 * HOUR;
+        for offset in [0, HOUR / 2] {
+            let latest = aligned + offset;
+            for lag in [0, 3, 5, 168] {
+                let rows = (lag..200)
+                    .map(|back| (aligned - back * HOUR, 60, 7200, Duration::from_secs(3600)));
+                assert_eq!(
+                    seven_day_write_rate_parts(latest, rows),
+                    if lag <= 3 { Some(2.0) } else { None },
+                    "minute offset={offset}, hourly lag={lag}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn each_part_needs_1200_storage_minutes_and_older_hours_never_substitute() {
         const DAY: i64 = 86_400_000_000_000;
         let latest = 8 * DAY + 1_800_000_000_000;

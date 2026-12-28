@@ -1,4 +1,4 @@
-//! Owner-sensitive projections for the latest values' write rates.
+//! Shared projections for write rates and retained sensor receipt times.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -74,7 +74,7 @@ pub(super) async fn rates(
         .map_err(|_| async_graphql::Error::new("health rate calculation worker failed"))?
 }
 
-fn read_store(
+pub(super) fn read_store(
     store: &std::sync::RwLock<review_database::Store>,
 ) -> Result<std::sync::RwLockReadGuard<'_, review_database::Store>> {
     store
@@ -245,4 +245,284 @@ fn cached_rates(
     let recent = rates.recent;
     *entry = Some(rates);
     Ok((recent, average))
+}
+
+#[derive(Default)]
+struct Receipt {
+    // A negative result remains valid until another report is stored. A positive
+    // result keeps a witness, checked again because retention can delete it.
+    latest: Option<(i64, i64)>,
+    witness: Option<(i64, i64)>,
+    scanned: bool,
+}
+struct ReceiptEntry {
+    _store: std::sync::Weak<std::sync::RwLock<review_database::Store>>,
+    receipt: Mutex<Receipt>,
+}
+type ReceiptKey = (usize, MetricSource);
+type ReceiptCache = Mutex<HashMap<ReceiptKey, Arc<ReceiptEntry>>>;
+static RECEIPTS: OnceLock<ReceiptCache> = OnceLock::new();
+
+/// Checks retained receipt times without re-scanning history for every caller.
+/// Ownership is intentionally not cached here; packet paths check it separately.
+pub(super) fn recent_report(
+    store: &Arc<std::sync::RwLock<review_database::Store>>,
+    source: &MetricSource,
+    since: i128,
+) -> Result<bool> {
+    let latest = read_store(store)?
+        .metrics_map()
+        .last_stored_minute(source)
+        .map_store_failure("cannot read latest sensor receipt")?
+        .and_then(|row| match row.values {
+            MetricMinuteValues::Sensor(sensor) => Some((row.end, sensor.received)),
+            _ => None,
+        });
+    if latest.is_some_and(|(_, received)| i128::from(received) >= since) {
+        return Ok(true);
+    }
+    let key = (Arc::as_ptr(store).addr(), source.clone());
+    let entry = {
+        let mut cache = RECEIPTS
+            .get_or_init(Mutex::default)
+            .lock()
+            .map_err(|_| async_graphql::Error::new("sensor receipt cache is unavailable"))?;
+        if cache.len() >= CAPACITY && !cache.contains_key(&key) {
+            cache.retain(|_, entry| Arc::strong_count(entry) > 1);
+        }
+        Arc::clone(cache.entry(key).or_insert_with(|| {
+            Arc::new(ReceiptEntry {
+                _store: Arc::downgrade(store),
+                receipt: Mutex::new(Receipt::default()),
+            })
+        }))
+    };
+    let mut cached = entry
+        .receipt
+        .lock()
+        .map_err(|_| async_graphql::Error::new("sensor receipt entry is unavailable"))?;
+    // A deleted last-stored pointer can become None again after new writes.
+    // It cannot identify an unchanged history, so never cache a negative read
+    // under that marker.
+    if latest.is_some() && cached.scanned && cached.latest == latest {
+        if let Some((end, received)) = cached.witness {
+            if i128::from(received) < since {
+                // The witness has the maximum receipt time of the scanned rows.
+                return Ok(false);
+            }
+            let retained = read_store(store)?
+                .metrics_map()
+                .minutes(
+                    source,
+                    end.saturating_sub(1),
+                    end,
+                    Direction::Forward,
+                    Some(1),
+                )
+                .map_store_failure("cannot check retained sensor receipt")?;
+            if retained.iter().any(|row| {
+                matches!(&row.values,
+                MetricMinuteValues::Sensor(sensor) if sensor.received == received)
+            }) {
+                return Ok(true);
+            }
+        } else {
+            return Ok(false);
+        }
+    }
+    let witness = scan_receipts(|cursor| {
+        let rows = read_store(store)?
+            .metrics_map()
+            .minutes(source, cursor, i64::MAX, Direction::Forward, Some(BATCH))
+            .map_store_failure("cannot read recent sensor reports")?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| match row.values {
+                MetricMinuteValues::Sensor(sensor) => Some((row.end, sensor.received)),
+                _ => None,
+            })
+            .collect())
+    })?;
+    *cached = Receipt {
+        latest,
+        witness,
+        scanned: true,
+    };
+    Ok(witness.is_some_and(|(_, received)| i128::from(received) >= since))
+}
+
+fn scan_receipts(
+    mut read: impl FnMut(i64) -> Result<Vec<(i64, i64)>>,
+) -> Result<Option<(i64, i64)>> {
+    let mut cursor = i64::MIN;
+    let mut witness = None;
+    loop {
+        // Each read owns and releases its store guard, including on errors.
+        let rows = read(cursor)?;
+        for &(end, received) in &rows {
+            cursor = end;
+            if witness.is_none_or(|(_, maximum)| received > maximum) {
+                witness = Some((end, received));
+            }
+        }
+        if rows.len() < BATCH {
+            return Ok(witness);
+        }
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn rates_discard_cached_counts_when_ownership_is_forgotten() {
+        let data = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let store = Arc::new(std::sync::RwLock::new(
+            review_database::Store::new(data.path(), backup.path(), None).unwrap(),
+        ));
+        let node: review_database::Node = serde_json::from_value(serde_json::json!({
+            "id":u32::MAX,"name":"rates","name_draft":null,
+            "profile":{"customer_id":1,"description":"","hostname":"rates"},
+            "profile_draft":null,"external_services":[],
+            "creation_time":jiff::Timestamp::now(),"host_address":null,
+            "agents":[{"node_id":u32::MAX,"key":"sensor","kind":"Sensor",
+                "status":"Enabled","config":null,"draft":null,
+                "installed_version":null,"installed_commit":null,"lifecycle":"Running",
+                "bound_addrs":[],"instance":null,"run_as_root":false,
+                "run_as_root_draft":null,"privilege_profile":null}]
+        }))
+        .unwrap();
+        let end = {
+            let guard = read_store(&store).unwrap();
+            guard.node_map().put(&node).unwrap();
+            guard.sensors_of_customer(1).unwrap()[0].registered.unwrap() + 1
+        };
+        let source = MetricSource {
+            host: "rates".to_owned(),
+            kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+        };
+        let mut minute = crate::graphql::health_api_tests::sensor_minute("Integrated", true);
+        minute.metrics.end = end;
+        minute.metrics.length = Duration::from_secs(60);
+        read_store(&store)
+            .unwrap()
+            .metrics_map()
+            .store_sensor_minute("rates", "sensor", end, &minute)
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                cached_rates(&store, &source, Some(1), end, minute.received, false, None).unwrap(),
+                (Some(1.0), None)
+            );
+        }
+        // Keep the source, customer and latest row identical: only the owner
+        // history changes, so the previously cached positive rate must expire.
+        read_store(&store)
+            .unwrap()
+            .sensor_customers_map()
+            .forget_customer(1)
+            .unwrap();
+        assert_eq!(
+            cached_rates(&store, &source, Some(1), end, minute.received, false, None).unwrap(),
+            (None, None)
+        );
+        assert!(store.try_write().is_ok());
+    }
+
+    #[test]
+    fn receipt_scan_uses_bounded_pages_and_the_server_clock() {
+        let rows: Vec<_> = (1..=300_i64)
+            .map(|end| (end, if end == 3 { 999 } else { end }))
+            .collect();
+        let mut reads = 0;
+        let witness = scan_receipts(|cursor| {
+            reads += 1;
+            Ok(rows
+                .iter()
+                .copied()
+                .filter(|(end, _)| *end > cursor)
+                .take(BATCH)
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(reads, 3);
+        assert_eq!(witness, Some((3, 999)));
+        assert!(
+            scan_receipts(|_| Err(async_graphql::Error::new("injected read failure"))).is_err()
+        );
+    }
+
+    #[test]
+    fn receipts_refresh_after_insert_retention_and_expiry() {
+        let data = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let store = Arc::new(std::sync::RwLock::new(
+            review_database::Store::new(data.path(), backup.path(), None).unwrap(),
+        ));
+        let source = MetricSource {
+            host: "receipts".to_owned(),
+            kind: review_database::MetricSourceKind::Sensor("sensor".to_owned()),
+        };
+        let mut minute = crate::graphql::health_api_tests::sensor_minute("Integrated", true);
+        for (end, received) in [(1, 1000), (2, 10)] {
+            minute.metrics.end = end;
+            minute.received = received;
+            read_store(&store)
+                .unwrap()
+                .metrics_map()
+                .store_sensor_minute("receipts", "sensor", end, &minute)
+                .unwrap();
+        }
+        assert!(recent_report(&store, &source, 900).unwrap());
+        assert!(recent_report(&store, &source, 900).unwrap());
+        assert!(!recent_report(&store, &source, 1001).unwrap());
+        // Removing the witness must invalidate the positive cached result even
+        // though the last-stored row at end=2 has not changed.
+        let mut retention = review_database::MetricRetentionRun::new(2, 0);
+        while !read_store(&store)
+            .unwrap()
+            .metrics_map()
+            .retention_step(&mut retention)
+            .unwrap()
+        {}
+        assert!(!recent_report(&store, &source, 900).unwrap());
+        minute.metrics.end = 3;
+        minute.received = 2000;
+        read_store(&store)
+            .unwrap()
+            .metrics_map()
+            .store_sensor_minute("receipts", "sensor", 3, &minute)
+            .unwrap();
+        assert!(recent_report(&store, &source, 900).unwrap());
+        let mut retention = review_database::MetricRetentionRun::new(4, 0);
+        while !read_store(&store)
+            .unwrap()
+            .metrics_map()
+            .retention_step(&mut retention)
+            .unwrap()
+        {}
+        assert!(!recent_report(&store, &source, 900).unwrap());
+        // A missing last-stored pointer is not a generation: it can disappear
+        // again while a newly received row with a later end remains retained.
+        for (end, received) in [(5, 3000), (0, 10)] {
+            minute.metrics.end = end;
+            minute.received = received;
+            read_store(&store)
+                .unwrap()
+                .metrics_map()
+                .store_sensor_minute("receipts", "sensor", end, &minute)
+                .unwrap();
+        }
+        let mut retention = review_database::MetricRetentionRun::new(1, 0);
+        while !read_store(&store)
+            .unwrap()
+            .metrics_map()
+            .retention_step(&mut retention)
+            .unwrap()
+        {}
+        assert!(recent_report(&store, &source, 900).unwrap());
+        assert!(store.try_write().is_ok());
+    }
 }

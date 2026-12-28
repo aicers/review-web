@@ -30,6 +30,7 @@ pub(super) fn collect_initial_plan(
     customer_id: u32,
 ) -> anyhow::Result<Option<CustomerDataDeletionExecutionPlan>> {
     let health_hosts = health_customer_hosts(store, customer_id)?;
+    let has_health_hosts = !health_hosts.is_empty();
     let store = read_store(store)?;
     #[cfg(test)]
     tests::checkpoint(&store, tests::Stage::CollectNodes, customer_id)?;
@@ -109,10 +110,7 @@ pub(super) fn collect_initial_plan(
     // The events can be very many, so they are read only if nothing else of
     // the customer was found.
     if !holds_data
-        && !store
-            .metrics_map()
-            .holds_customer(customer_id)
-            .context("checking stored health metrics")?
+        && !has_health_hosts
         && store
             .alerts_map()
             .list(
