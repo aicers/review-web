@@ -1942,3 +1942,90 @@ async fn snort_versions_rules_and_enablement_use_only_signature_delivery() {
         }
     );
 }
+
+#[tokio::test]
+async fn snort_rule_list_preserves_metadata_and_accepts_each_filter_independently() {
+    #[derive(Default)]
+    struct SnortRulesManager {
+        filters: Mutex<Vec<SignatureRuleFilter>>,
+    }
+
+    impl_test_agent_manager! { SnortRulesManager {
+        async fn signature_rules(
+            &self,
+            filter: &SignatureRuleFilter,
+            _offset: usize,
+            _limit: usize,
+        ) -> anyhow::Result<SignatureRulePage> {
+            self.filters.lock().unwrap().push(filter.clone());
+            Ok(SignatureRulePage {
+                rules: vec![BackendRule {
+                    source: Source::SnortCommunity,
+                    detection_model: Model::SnortSignature,
+                    rule_id: "0001000001".into(),
+                    title: "Stored Snort title".into(),
+                    classification: Some("stored classification".into()),
+                    severity: "Informational".into(),
+                }],
+                total_count: 1,
+            })
+        }
+    } }
+
+    let manager = Arc::new(SnortRulesManager::default());
+    let schema = TestSchema::new_with_params(manager.clone(), None).await;
+    // An override for the same rule id in ET must not disable the Snort rule.
+    schema
+        .store()
+        .disable_signature_rule(
+            Source::EtOpen,
+            "0001000001",
+            "operator",
+            jiff::Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+    for disabled in [false, true] {
+        if disabled {
+            schema
+                .store()
+                .disable_signature_rule(
+                    Source::SnortCommunity,
+                    "0001000001",
+                    "operator",
+                    jiff::Timestamp::UNIX_EPOCH,
+                )
+                .unwrap();
+        }
+        for filter in ["sources:[SNORT_COMMUNITY]", "models:[SNORT_SIGNATURE]"] {
+            let result = data(&schema, &format!(
+                "{{signatureRules(filter:{{{filter}}}){{totalCount rules{{source detectionModel ruleId title classification severity disabled}}}}}}"
+            )).await;
+            assert_eq!(
+                result,
+                json!({"signatureRules": {
+                    "totalCount":"1", "rules":[{
+                        "source":"SNORT_COMMUNITY", "detectionModel":"SNORT_SIGNATURE",
+                        "ruleId":"0001000001", "title":"Stored Snort title",
+                        "classification":"stored classification", "severity":"Informational",
+                        "disabled":disabled,
+                    }],
+                }})
+            );
+        }
+    }
+    let expected = [
+        SignatureRuleFilter {
+            sources: vec![Source::SnortCommunity],
+            ..SignatureRuleFilter::default()
+        },
+        SignatureRuleFilter {
+            models: vec![Model::SnortSignature],
+            ..SignatureRuleFilter::default()
+        },
+    ];
+    let filters = manager.filters.lock().unwrap();
+    assert_eq!(filters.len(), 4);
+    for actual in filters.as_chunks::<2>().0 {
+        assert_eq!(actual, &expected);
+    }
+}
