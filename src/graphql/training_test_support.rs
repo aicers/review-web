@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use jiff::Timestamp;
 
-/// The `[csv]` table `http_url` version 3 fixes, as a definition writes it.
+/// The `[csv]` table `http_url` version 4 fixes, as a definition writes it.
 pub(crate) const HTTP_URL_CSV: &str = r#"[csv]
 reader = { delimiter = 9, quote = 0 }
 prefix_columns = [14, 15]
@@ -54,14 +54,15 @@ format = [
   { name = "accept_language", data_type = "utf8", weight = 0.0 },
   { name = "pragma", data_type = "utf8", weight = 0.0 },
   { name = "file_sha256", data_type = "utf8", weight = 0.0 },
+  { name = "omitted_files", data_type = "int64", weight = 0.0 },
   { name = "input_port", data_type = "utf8", weight = 0.0 },
   { name = "channel_vlan", data_type = "utf8", weight = 0.0 },
   { name = "vlan", data_type = "utf8", weight = 0.0 },
 ]
 "#;
 
-/// The `numbers_of_top_n` `http_url` version 3 fixes.
-const HTTP_URL_TOP_N: &str = "[30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]";
+/// The `numbers_of_top_n` `http_url` version 4 fixes.
+const HTTP_URL_TOP_N: &str = "[30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]";
 
 /// The window every test definition reads: the seven days from midnight UTC
 /// two weeks ago, fixed for the test binary so that texts built at different
@@ -115,7 +116,7 @@ fn source_list(sources: &[&str]) -> String {
     serde_json::to_string(sources).expect("a list of strings serializes")
 }
 
-/// Returns a complete `http_url` version 3 definition reading `sources` from
+/// Returns a complete `http_url` version 4 definition reading `sources` from
 /// the Data Store `server_name` at `address`, with the top-level lines of
 /// `extra` in place of those of their keys, or after the window.
 pub(crate) fn http_url_definition(
@@ -126,7 +127,7 @@ pub(crate) fn http_url_definition(
 ) -> String {
     let template = format!(
         r#"type = "http_url"
-type_version = 3
+type_version = 4
 raw_event_kind = "http"
 method = "multidimension"
 sources = {sources}
