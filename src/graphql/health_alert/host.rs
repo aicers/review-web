@@ -15,6 +15,10 @@
 //! data does. It then runs before or after such a mutation, never within it: a
 //! pause starts either before the node changed or after the mutation looked at
 //! the pause, and no node gets a hostname while its host is being removed.
+//!
+//! Reading a pause takes the exclusive guard too. Otherwise the new customer of a
+//! host could read the reason that was written for the earlier one, after the node
+//! changed and before the pause ended.
 
 use std::{
     collections::HashSet,
@@ -40,6 +44,14 @@ use super::super::{
     store_failure::StoreResultExt,
 };
 use crate::{error_with_caller, info_with_caller};
+
+#[cfg(test)]
+thread_local! {
+    /// Called by [`follow_changed_node`] when the node is written and the settings
+    /// of its hosts are still as they were.
+    pub(in super::super) static BEFORE_CLEANUP: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 const HOST_NOT_FOUND: &str = "HOST_NOT_FOUND";
 const HOST_HAS_NODE: &str = "HOST_HAS_NODE";
@@ -186,6 +198,12 @@ pub(in super::super) fn follow_changed_node(
     if earlier == new {
         return;
     }
+    #[cfg(test)]
+    BEFORE_CLEANUP.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
     if let Some((_, hostname)) = earlier
         && new.is_none_or(|(_, new)| new != hostname)
     {

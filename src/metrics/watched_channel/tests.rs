@@ -391,6 +391,89 @@ fn rows_of_a_clock_that_is_off_are_found_also_behind_a_late_row() {
     }
 }
 
+/// Stores a late row of the sensor on `HOST` that arrived `ago` before now.
+fn late_row(fixture: &Fixture, ago: i64, end: i64) {
+    fixture.row_ending(HOST, "sensor", ago, end, |row| {
+        row.metrics.age = Duration::from_mins(30);
+    });
+}
+
+#[test]
+fn a_row_is_found_wherever_a_corrected_clock_put_it() {
+    let fixture = Fixture::new();
+    // The clock was 24 hours fast, and then one hour.
+    for ago in [6, 5, 4] {
+        let end = fixture.now + DAY - ago * MINUTE;
+        fixture.row_ending(HOST, "sensor", ago * MINUTE, end, |_| {});
+    }
+    let end = fixture.now + DAY / 24 - MINUTE;
+    fixture.row_ending(HOST, "sensor", MINUTE, end, |_| {});
+    // A message from before the correction arrives late.
+    late_row(&fixture, SECOND, fixture.now + DAY - 30 * MINUTE);
+    assert_eq!(fixture.reasons(vec![member(HOST, Some(10))]), []);
+    let other = ChannelMember {
+        input_port: "p9".to_string(),
+        ..member(HOST, Some(10))
+    };
+    assert_eq!(
+        fixture.reasons(vec![other]),
+        [ChannelObstacleReason::NoValues]
+    );
+}
+
+#[test]
+fn a_row_is_found_among_many_others() {
+    let fixture = Fixture::new();
+    // More than are read at a time, with the row that counts among them.
+    let rows = i64::try_from(BATCH).unwrap() * 2 + 1;
+    // All of them end after the sensor was registered.
+    let latest = fixture.now + DAY;
+    for ago in (4..rows).rev() {
+        let end = latest - ago * MINUTE;
+        fixture.row_ending(HOST, "sensor", ago * MINUTE, end, |_| {});
+    }
+    for behind in [2, i64::try_from(BATCH).unwrap(), rows + 1] {
+        let end = latest - behind * MINUTE - SECOND;
+        fixture.row_ending(HOST, "sensor", MINUTE, end, |row| {
+            row.metrics.ports.first_mut().unwrap().input_port = format!("p{behind}");
+        });
+        late_row(&fixture, SECOND, end - SECOND);
+        let member = ChannelMember {
+            input_port: format!("p{behind}"),
+            ..member(HOST, None)
+        };
+        assert_eq!(
+            fixture.reasons(vec![member]),
+            [ChannelObstacleReason::NotCountedApart],
+            "{behind}"
+        );
+    }
+}
+
+#[test]
+fn a_port_that_the_row_stored_last_lacks_is_found_in_an_earlier_one() {
+    let fixture = Fixture::new();
+    fixture.row_ending(HOST, "sensor", 2 * MINUTE, fixture.now + DAY, |_| {});
+    fixture.row(HOST, "sensor", SECOND, |row| row.metrics.ports.clear());
+    assert_eq!(fixture.reasons(vec![member(HOST, Some(10))]), []);
+}
+
+#[test]
+fn a_row_is_found_also_if_the_one_stored_last_was_deleted() {
+    let fixture = Fixture::new();
+    fixture.row(HOST, "sensor", MINUTE, |_| {});
+    late_row(&fixture, SECOND, fixture.now - DAY);
+    let metrics = fixture.store.metrics_map();
+    let mut retention = review_database::MetricRetentionRun::new(fixture.now - DAY / 2, 0);
+    while !metrics.retention_step(&mut retention).unwrap() {}
+    let source = MetricSource {
+        host: HOST.to_string(),
+        kind: MetricSourceKind::Sensor("sensor".to_string()),
+    };
+    assert_eq!(metrics.last_stored_minute(&source).unwrap(), None);
+    assert_eq!(fixture.reasons(vec![member(HOST, Some(10))]), []);
+}
+
 #[test]
 fn a_row_counts_for_the_customer_that_had_the_sensor_at_its_end() {
     let fixture = Fixture::new();

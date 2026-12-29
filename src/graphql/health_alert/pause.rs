@@ -63,7 +63,9 @@ impl HealthAlertPauseQuery {
         ctx: &Context<'_>,
         hostnames: Vec<String>,
     ) -> Result<Vec<HostHealthAlertPause>> {
-        let store = get_store(ctx)?;
+        // The reason must not be read after the node of the host got another
+        // customer and before the pause has ended for that.
+        let store = host::exclusive_store(ctx)?;
         let now = host::now().map_store_failure("cannot read the time")?;
         let pauses = store.alert_pauses_map();
         host::visible_hosts(ctx, &store, hostnames)?

@@ -1,24 +1,24 @@
 //! The rule that tells whether a watched channel can be judged.
 
-use std::{collections::HashMap, ops::RangeInclusive, time::Duration};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+    time::Duration,
+};
 
 use review_database::{
-    AgentKind, Channel, ChannelMember, MetricMinuteValues, MetricSource, MetricSourceKind,
-    SensorMinute, Store, event::Direction,
+    AgentKind, Channel, ChannelMember, MetricMinute, MetricMinuteValues, MetricSource,
+    MetricSourceKind, SensorMinute, Store, event::Direction,
 };
-use review_protocol::types::LinkState;
+use review_protocol::types::{LinkState, PortMetrics};
 
 use super::is_late;
 
 const MINUTE: i64 = 60_000_000_000;
 /// How long ago a row may have arrived.
 const ARRIVED_WITHIN: i64 = 3 * MINUTE;
-/// How far from an anchor the end times of the rows that count are looked for.
-///
-/// A row that counts arrived at most three minutes ago and was at most two
-/// minutes old then, so its end is five minutes back by the server's clock.
-/// The rest is a margin for its way here and for a clock that is off.
-const SEARCHED: i64 = 10 * MINUTE;
+/// How many rows are read at a time.
+const BATCH: usize = 128;
 
 /// Why a watched channel cannot be judged.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -55,6 +55,22 @@ struct Row {
     values: Box<SensorMinute>,
 }
 
+/// A sensor on the host of a member, with what was read of its rows.
+struct Sensor {
+    source: MetricSource,
+    /// The row stored last, if it counts.
+    last: Option<Row>,
+    /// All rows that count, or `None` if they were not read yet.
+    counting: Option<Vec<Row>>,
+}
+
+/// The sensors on a host whose rows may count for a customer at a time.
+struct Host {
+    sensors: Vec<Sensor>,
+    /// The end times for which the sensors belonged to the customer.
+    owned: Vec<Range<i64>>,
+}
+
 /// Returns, for each of `channels` of customer `customer_id` in their order,
 /// what keeps it from being judged at `now`, in the order of its members.
 ///
@@ -62,6 +78,12 @@ struct Row {
 /// time in nanoseconds since the Unix epoch. Only stored rows are read; no host
 /// is asked. An alert for a watched channel without traffic may be opened only
 /// for a channel that can be judged.
+///
+/// The rows of a sensor have to be stored in the order in which they arrived. So
+/// the row stored last decides if it counts and contains the input port, and if it
+/// arrived too long ago, none counts. In every other case, such as after a late
+/// row, all rows that the sensor has for the customer are read, since a sensor's
+/// clock that is off can put a row at any end time.
 ///
 /// # Errors
 ///
@@ -72,7 +94,7 @@ pub fn channel_obstacles(
     channels: &[Channel],
     now: i64,
 ) -> anyhow::Result<Vec<Vec<ChannelObstacle>>> {
-    let mut hosts: HashMap<&str, Vec<Row>> = HashMap::new();
+    let mut hosts: HashMap<&str, Host> = HashMap::new();
     let mut all = Vec::with_capacity(channels.len());
     for channel in channels {
         if channel.members.is_empty() {
@@ -85,11 +107,11 @@ pub fn channel_obstacles(
         let mut obstacles = Vec::new();
         for member in &channel.members {
             let sensor = member.sensor.as_str();
-            if !hosts.contains_key(sensor) {
-                hosts.insert(sensor, counting_rows(store, customer_id, sensor, now)?);
-            }
-            let rows = hosts.get(sensor).map_or(&[][..], Vec::as_slice);
-            if let Some(reason) = member_obstacle(member, rows) {
+            let host = match hosts.entry(sensor) {
+                Entry::Occupied(host) => host.into_mut(),
+                Entry::Vacant(host) => host.insert(Host::read(store, customer_id, sensor, now)?),
+            };
+            if let Some(reason) = member_obstacle(store, member, host, now)? {
                 obstacles.push(ChannelObstacle {
                     member: Some(member.clone()),
                     reason,
@@ -101,113 +123,168 @@ pub fn channel_obstacles(
     Ok(all)
 }
 
-/// Returns why `member` cannot be judged from `rows`, those of its host that
-/// count, or `None` if it can.
-fn member_obstacle(member: &ChannelMember, rows: &[Row]) -> Option<ChannelObstacleReason> {
-    let latest = rows
-        .iter()
-        .filter_map(|row| {
-            let port = row
-                .values
-                .metrics
-                .ports
-                .iter()
-                .find(|port| port.input_port == member.input_port)?;
-            Some((row, port))
-        })
-        .max_by_key(|(row, _)| (row.values.received, row.end));
-    let Some((row, port)) = latest else {
-        return Some(ChannelObstacleReason::NoValues);
+/// Returns why `member` cannot be judged from the rows of `host`, its host, that
+/// count at `now`, or `None` if it can.
+fn member_obstacle(
+    store: &Store,
+    member: &ChannelMember,
+    host: &mut Host,
+    now: i64,
+) -> anyhow::Result<Option<ChannelObstacleReason>> {
+    let mut latest: Option<&Row> = None;
+    for sensor in &mut host.sensors {
+        let row = sensor.latest_with_port(store, &host.owned, &member.input_port, now)?;
+        latest = latest.into_iter().chain(row).max_by_key(|row| row.order());
+    }
+    let Some((row, port)) =
+        latest.and_then(|row| row.port(&member.input_port).map(|port| (row, port)))
+    else {
+        return Ok(Some(ChannelObstacleReason::NoValues));
     };
     if port.link == LinkState::Down || port.link_down.is_some_and(|down| down > Duration::ZERO) {
-        return Some(ChannelObstacleReason::LinkDown);
+        return Ok(Some(ChannelObstacleReason::LinkDown));
     }
     let counted = row.values.metrics.channels.iter().any(|entry| {
         entry.channel.input_port == member.input_port
             && entry.channel.channel_vlan == member.channel_vlan
     });
-    (!counted).then_some(ChannelObstacleReason::NotCountedApart)
+    Ok((!counted).then_some(ChannelObstacleReason::NotCountedApart))
 }
 
-/// Returns the rows of all sensors on the host of the sensor name `sensor` that
-/// belong to `customer_id`, arrived in the last three minutes and were not late.
+impl Row {
+    /// Returns `row` if it is that of a sensor, arrived in the last three minutes
+    /// before `now` and was not late.
+    fn on_time(row: MetricMinute, now: i64) -> Option<Self> {
+        let MetricMinuteValues::Sensor(values) = row.values else {
+            return None;
+        };
+        let arrived = now.saturating_sub(ARRIVED_WITHIN)..=now;
+        (arrived.contains(&values.received) && !is_late(values.metrics.age)).then_some(Self {
+            end: row.end,
+            values,
+        })
+    }
+
+    /// Returns what tells which of two rows arrived last.
+    fn order(&self) -> (i64, i64) {
+        (self.values.received, self.end)
+    }
+
+    /// Returns the values of the input port `name`.
+    fn port(&self, name: &str) -> Option<&PortMetrics> {
+        self.values
+            .metrics
+            .ports
+            .iter()
+            .find(|port| port.input_port == name)
+    }
+}
+
+impl Host {
+    /// Reads the sensors on the host of the sensor name `sensor`, without those of
+    /// which no row counts for `customer_id` at `now` because the last one arrived
+    /// too long ago.
+    fn read(store: &Store, customer_id: u32, sensor: &str, now: i64) -> anyhow::Result<Self> {
+        let mut read = Self {
+            sensors: Vec::new(),
+            owned: Vec::new(),
+        };
+        let Some(host) = AgentKind::Sensor
+            .package_id()
+            .and_then(|service| sensor.strip_prefix(service))
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            return Ok(read);
+        };
+        read.owned = store
+            .sensor_customers_map()
+            .owners(sensor, i64::MIN..i64::MAX)?
+            .into_iter()
+            .filter(|part| part.customer_id == Some(customer_id))
+            .map(|part| part.times)
+            .collect();
+        if read.owned.is_empty() {
+            return Ok(read);
+        }
+        let metrics = store.metrics_map();
+        for source in metrics.minute_sources(Some(host))? {
+            if !matches!(source.kind, MetricSourceKind::Sensor(_)) {
+                continue;
+            }
+            // There is none if the row stored last was deleted. Others can be left.
+            let last = metrics.last_stored_minute(&source)?;
+            if let Some(MetricMinuteValues::Sensor(values)) = last.as_ref().map(|row| &row.values)
+                && values.received < now.saturating_sub(ARRIVED_WITHIN)
+            {
+                continue;
+            }
+            read.sensors.push(Sensor {
+                source,
+                last: last
+                    .filter(|row| read.owned.iter().any(|times| times.contains(&row.end)))
+                    .and_then(|row| Row::on_time(row, now)),
+                counting: None,
+            });
+        }
+        Ok(read)
+    }
+}
+
+impl Sensor {
+    /// Returns, of the rows that count and contain the input port `port`, the one
+    /// that arrived last.
+    fn latest_with_port(
+        &mut self,
+        store: &Store,
+        owned: &[Range<i64>],
+        port: &str,
+        now: i64,
+    ) -> anyhow::Result<Option<&Row>> {
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|row| row.port(port).is_some())
+        {
+            return Ok(self.last.as_ref());
+        }
+        let counting = match &mut self.counting {
+            Some(counting) => counting,
+            none => none.insert(counting_rows(store, &self.source, owned, now)?),
+        };
+        Ok(counting
+            .iter()
+            .filter(|row| row.port(port).is_some())
+            .max_by_key(|row| row.order()))
+    }
+}
+
+/// Returns the rows of `source` that end in one of the times `owned`, arrived in
+/// the last three minutes before `now` and were not late.
 fn counting_rows(
     store: &Store,
-    customer_id: u32,
-    sensor: &str,
+    source: &MetricSource,
+    owned: &[Range<i64>],
     now: i64,
 ) -> anyhow::Result<Vec<Row>> {
-    let Some(host) = AgentKind::Sensor
-        .package_id()
-        .and_then(|service| sensor.strip_prefix(service))
-        .and_then(|rest| rest.strip_prefix('.'))
-    else {
-        return Ok(Vec::new());
-    };
-    let arrived = now.saturating_sub(ARRIVED_WITHIN)..=now;
     let metrics = store.metrics_map();
-    let owners = store.sensor_customers_map();
     let mut counting = Vec::new();
-    for source in metrics.minute_sources(Some(host))? {
-        if !matches!(source.kind, MetricSourceKind::Sensor(_)) {
-            continue;
-        }
-        for ends in searched_ends(store, &source, now)? {
-            // The range of the table excludes its start.
-            let after = ends.start().saturating_sub(1);
-            for row in metrics.minutes(&source, after, *ends.end(), Direction::Forward, None)? {
-                let MetricMinuteValues::Sensor(values) = row.values else {
-                    continue;
-                };
-                if !arrived.contains(&values.received) || is_late(values.metrics.age) {
-                    continue;
-                }
-                let owner = owners
-                    .owners(sensor, row.end..row.end.saturating_add(1))?
-                    .first()
-                    .and_then(|part| part.customer_id);
-                if owner == Some(customer_id) {
-                    counting.push(Row {
-                        end: row.end,
-                        values,
-                    });
-                }
+    for times in owned {
+        // The range of the table excludes its start and includes its end.
+        let mut after = times.start.saturating_sub(1);
+        let until = times.end.saturating_sub(1);
+        loop {
+            let rows = metrics.minutes(source, after, until, Direction::Forward, Some(BATCH))?;
+            let count = rows.len();
+            if let Some(row) = rows.last() {
+                after = row.end;
+            }
+            counting.extend(rows.into_iter().filter_map(|row| Row::on_time(row, now)));
+            if count < BATCH {
+                break;
             }
         }
     }
     Ok(counting)
-}
-
-/// Returns the end times among which the rows of `source` that arrived lately
-/// are, in order and without overlaps.
-///
-/// Rows are found by their end time, which can come from a sensor's clock that is
-/// off. So they are looked for around the server's time, and around the row stored
-/// last and the one with the latest end, which tell what the sensor's clock says.
-/// Only a clock that was set several times within minutes, by more than
-/// [`SEARCHED`] each, can keep a row from being found.
-fn searched_ends(
-    store: &Store,
-    source: &MetricSource,
-    now: i64,
-) -> anyhow::Result<Vec<RangeInclusive<i64>>> {
-    let metrics = store.metrics_map();
-    let mut anchors = vec![now];
-    anchors.extend(metrics.last_stored_minute(source)?.map(|row| row.end));
-    anchors.extend(metrics.latest_minute(source)?.map(|row| row.end));
-    anchors.sort_unstable();
-    let mut ranges: Vec<RangeInclusive<i64>> = Vec::with_capacity(anchors.len());
-    for anchor in anchors {
-        let (start, end) = (
-            anchor.saturating_sub(SEARCHED),
-            anchor.saturating_add(SEARCHED),
-        );
-        match ranges.last_mut() {
-            Some(last) if start <= *last.end() => *last = *last.start()..=end,
-            _ => ranges.push(start..=end),
-        }
-    }
-    Ok(ranges)
 }
 
 #[cfg(test)]

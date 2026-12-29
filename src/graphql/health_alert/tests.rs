@@ -7,7 +7,7 @@ mod pauses;
 mod thresholds;
 mod watched_channels;
 
-use review_database::{Node, NodeProfile, Store};
+use review_database::{Agent, Node, NodeProfile, Store};
 use serde_json::{Value, json};
 
 use crate::graphql::{Role, RoleGuard, TestSchema};
@@ -24,6 +24,10 @@ const FIRST: &str = "00000000000000000000000000000000";
 const SCOPED: Role = Role::SecurityMonitor;
 
 fn put_node(store: &Store, customer_id: u32, hostname: &str) -> u32 {
+    put_node_with(store, customer_id, hostname, vec![])
+}
+
+fn put_node_with(store: &Store, customer_id: u32, hostname: &str, agents: Vec<Agent>) -> u32 {
     store
         .node_map()
         .put(&Node {
@@ -37,7 +41,7 @@ fn put_node(store: &Store, customer_id: u32, hostname: &str) -> u32 {
                 hostname: hostname.to_string(),
             }),
             profile_draft: None,
-            agents: vec![],
+            agents,
             external_services: vec![],
             creation_time: jiff::Timestamp::now(),
         })

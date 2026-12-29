@@ -26,6 +26,8 @@ use review_database::{
     NoTrafficTarget, StoppedTarget, event::Direction,
 };
 
+#[cfg(test)]
+pub(super) use self::host::BEFORE_CLEANUP;
 pub(super) use self::host::{follow_changed_node, remove_host_of_deleted_node};
 use super::{
     Role, RoleGuard, customer_access, customer_network::stale_revision, dai::coded, get_store,

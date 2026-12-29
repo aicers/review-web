@@ -1,8 +1,8 @@
 //! Tests of what a caller gets, and what is logged, when a row cannot be decoded.
 
 use review_database::{
-    AlertCloseReason, AlertPause, AlertSensorPort, AlertSettingRevision, ChannelFields,
-    ChannelMember, ChannelSegment, HostAlertThresholds,
+    AgentKind, AgentStatus, AlertCloseReason, AlertPause, AlertSensorPort, AlertSettingRevision,
+    ChannelFields, ChannelMember, ChannelSegment, HostAlertThresholds, Lifecycle,
 };
 
 use super::*;
@@ -29,7 +29,23 @@ struct Filled {
 /// alert, an own set and a pause of host A and of the host without a node, and a
 /// watched channel with values.
 fn fill(store: &Store) -> Filled {
-    put_node(store, 1, HOST_A);
+    let sensor = Agent {
+        node_id: u32::MAX,
+        key: "sensor".to_string(),
+        kind: AgentKind::Sensor,
+        status: AgentStatus::Enabled,
+        config: None,
+        draft: None,
+        installed_version: None,
+        installed_commit: None,
+        lifecycle: Lifecycle::NotInstalled,
+        bound_addrs: vec![],
+        instance: None,
+        run_as_root: false,
+        run_as_root_draft: None,
+        privilege_profile: None,
+    };
+    put_node_with(store, 1, HOST_A, vec![sensor]);
     let hosts = store.monitored_hosts_map();
     hosts.record_unregistered(LONE, 1).unwrap();
 

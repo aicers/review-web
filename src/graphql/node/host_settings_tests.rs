@@ -8,8 +8,9 @@ use review_database::{
 
 use super::test_support::{node_input, stored_node};
 use crate::graphql::{
-    TestSchema,
+    CustomerIds, Role, RoleGuard, TestSchema,
     customer_deletion_guard::test_support::{assert_locked, put_running_job, put_stopped_job},
+    health_alert::BEFORE_CLEANUP,
     logging_test_support::{CapturedEvents, FacadeLogs},
     store_failure::test_support::damage_rows,
 };
@@ -286,6 +287,57 @@ async fn a_new_customer_or_a_first_node_ends_the_pause_and_nothing_else() {
             }
             assert_ok(&apply(&schema, mutation, id).await);
             assert_eq!(left(&schema.store(), HOST_A), ALL, "{mutation}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_new_customer_never_reads_the_pause_of_the_earlier_one() {
+    let query = format!(
+        "{{ hostHealthAlertPauses(hostnames: [{HOST_A:?}]) {{ hostname pause {{ reason }} }} }}"
+    );
+    for mutation in APPLIES {
+        for applied in [Some(profile(1, HOST_A)), None] {
+            let schema = TestSchema::new().await;
+            let id = {
+                let store = schema.store();
+                pause(&store, HOST_A, now() - HOUR / 2);
+                put(&store, "a", applied, Some(profile(2, HOST_A)))
+            };
+            let (answer, answers) = std::sync::mpsc::channel();
+            let (executor, store) = (schema.schema.clone(), std::sync::Arc::clone(&schema.store));
+            let request = schema.request_with_context(
+                query.as_str().into(),
+                RoleGuard::Role(Role::SecurityMonitor),
+                Some(CustomerIds(Some(vec![2]))),
+            );
+            let mut request = Some(request);
+            // The node has its new customer, and the pause is still active.
+            BEFORE_CLEANUP.set(Some(Box::new(move || {
+                let (executor, answer) = (executor.clone(), answer.clone());
+                let request = request.take().expect("one apply changes the customer");
+                let reader = std::thread::spawn(move || {
+                    let response = futures::executor::block_on(executor.execute(request));
+                    answer.send(response).unwrap();
+                });
+                // Goes on once the query has either answered or waits for the
+                // store, which then lets no other reader in.
+                while !reader.is_finished() && store.try_read().is_ok() {
+                    std::thread::yield_now();
+                }
+            })));
+            let response = apply(&schema, mutation, id).await;
+            BEFORE_CLEANUP.set(None);
+            assert_ok(&response);
+            let response = answers.recv().unwrap();
+            assert_ok(&response);
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                serde_json::json!({
+                    "hostHealthAlertPauses": [{"hostname": HOST_A, "pause": null}]
+                }),
+                "{mutation}"
+            );
         }
     }
 }
