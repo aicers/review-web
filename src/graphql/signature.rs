@@ -31,16 +31,18 @@ pub(super) enum SignatureSource {
     /// The agentic attack detection rules, whose release also supplies the
     /// `agentic_attack_indicators` list.
     AgenticAttackDetections,
+    /// The Snort Community rules, from the bundle for Snort 3.
     SnortCommunity,
     YaraForge,
 }
 
 /// The signature sources `signatureSources` lists, in source number order.
-const SOURCES: [protocol::SignatureSource; 4] = [
+const SOURCES: [protocol::SignatureSource; 5] = [
     protocol::SignatureSource::EtOpen,
     protocol::SignatureSource::SigmaHq,
     protocol::SignatureSource::SigmaHqEmerging,
     protocol::SignatureSource::AgenticAttackDetections,
+    protocol::SignatureSource::SnortCommunity,
 ];
 
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]

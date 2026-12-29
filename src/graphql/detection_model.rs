@@ -966,6 +966,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snort_properties_match_et_with_http_as_the_only_raw_kind() {
+        let response = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let entries = data["detectionModelProperties"].as_array().unwrap();
+        let snort = entries
+            .iter()
+            .find(|entry| entry["detectionModel"] == "SNORT_SIGNATURE")
+            .unwrap();
+        let mut et = entries
+            .iter()
+            .find(|entry| entry["detectionModel"] == "ET_SIGNATURE")
+            .unwrap()
+            .clone();
+        assert_eq!(snort["family"], serde_json::json!("KNOWN_THREAT"));
+        assert_eq!(snort["rawEventKinds"], serde_json::json!(["HTTP"]));
+        assert_eq!(
+            snort["operatorValues"],
+            serde_json::json!([{
+                "name":"enabled", "valueType":"BOOLEAN", "defaultValue":"true",
+                "min":null, "max":null, "minExclusive":false, "cells":null,
+            }])
+        );
+        et["detectionModel"] = serde_json::json!("SNORT_SIGNATURE");
+        et["rawEventKinds"] = serde_json::json!(["HTTP"]);
+        assert_eq!(*snort, et);
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn models_have_their_expected_operator_values_and_raw_kinds() {
         let res = schema()

@@ -1423,6 +1423,7 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "RemoteAdminFanOutDetail",
             "ListedAddressLogonDetail",
             "RoastedAccountLogonDetail",
+            "SnortSignatureDetail",
         ]
     );
 }
@@ -3107,4 +3108,28 @@ fn description(sdl: &str, name: &str, field: &str) -> String {
         }
     }
     panic!("{name} has no field {field}");
+}
+
+/// Snort's detail shares ET's fields and types while explaining Snort's rule metadata.
+#[test]
+fn snort_signature_detail_has_the_signature_shape_and_descriptions() {
+    let sdl = rendered_sdl();
+    assert_eq!(
+        members(&sdl, "type SnortSignatureDetail {"),
+        members(&sdl, "type EtSignatureDetail {")
+    );
+    assert!(sdl.contains("A Snort Community rule matched an HTTP raw event."));
+    assert!(sdl.contains("The Snort Community rules, from the bundle for Snort 3."));
+    assert_eq!(
+        description(&sdl, "SnortSignatureDetail", "ruleId: String!"),
+        "The rule's `sid`."
+    );
+    assert_eq!(
+        description(&sdl, "SnortSignatureDetail", "ruleRevision: String"),
+        "The rule's `rev`."
+    );
+    assert_eq!(
+        description(&sdl, "SnortSignatureDetail", "severity: String!"),
+        "Major, Minor or Informational, derived from the rule's priority because Snort rules have no severity of their own."
+    );
 }

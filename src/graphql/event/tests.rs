@@ -2847,6 +2847,7 @@ mod detection_event {
             "EtSignature",
             "EtPolicySignature",
             "SigmaSignature",
+            "SnortSignature",
             "ArpDhcpMismatch",
             "RogueDhcpServer",
             "ThreatFeedMatch",
@@ -4106,6 +4107,129 @@ mod detection_event {
         );
         let expected: Vec<_> = [("ET_SIGNATURE","EtSignatureDetail"),("ET_POLICY_SIGNATURE","EtPolicySignatureDetail"),("SIGMA_SIGNATURE","SigmaSignatureDetail")].into_iter().map(|(model,name)| json!({"detectionModel":model,"detail":{"__typename":name,"source":"SIGMA_HQ","sourceVersion":"release","converterVersion":"converter","ruleId":"rule","ruleRevision":"3","ruleTitle":"Title","classification":"class","techniques":["T1059.001"],"severity":"high","author":"Author","matchedFields":["CommandLine"],"homeNetFallback":true,"eventChannel":"Security","eventId":u32::MAX.to_string()}})).collect();
         assert_eq!(nodes(&schema, &query).await, expected);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Full and nullable details, filtering and counts share stored events.
+    async fn snort_details_preserve_fields_and_filter_and_count_the_model() {
+        use review_protocol::types::{SignatureMatchDetail, SignatureSource};
+
+        let schema = TestSchema::new().await;
+        let full = SignatureMatchDetail {
+            source: SignatureSource::SnortCommunity,
+            source_version: "release".into(),
+            converter_version: "converter".into(),
+            rule_id: "1000001".into(),
+            rule_revision: Some("7".into()),
+            rule_title: "Title".into(),
+            classification: Some("class".into()),
+            techniques: vec!["T1190".into()],
+            severity: "Major".into(),
+            author: Some("Author".into()),
+            matched_fields: vec!["http.uri".into()],
+            home_net_fallback: true,
+            event_channel: Some("channel".into()),
+            event_id: Some(u32::MAX),
+        };
+        let empty = SignatureMatchDetail {
+            rule_revision: None,
+            classification: None,
+            author: None,
+            event_channel: None,
+            event_id: None,
+            severity: "Minor".into(),
+            techniques: Vec::new(),
+            matched_fields: Vec::new(),
+            home_net_fallback: false,
+            ..full.clone()
+        };
+        for (second, detail) in [
+            Detail::SnortSignature(full.clone()),
+            Detail::SnortSignature(empty),
+            Detail::EtSignature(SignatureMatchDetail {
+                source: SignatureSource::EtOpen,
+                ..full.clone()
+            }),
+            Detail::EtPolicySignature(SignatureMatchDetail {
+                source: SignatureSource::EtOpen,
+                ..full.clone()
+            }),
+            Detail::SigmaSignature(SignatureMatchDetail {
+                source: SignatureSource::SigmaHq,
+                ..full.clone()
+            }),
+            Detail::AgenticAttackSignature(SignatureMatchDetail {
+                source: SignatureSource::AgenticAttackDetections,
+                ..full
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = raw_event(
+                at(i64::try_from(second).unwrap()),
+                "sensor1",
+                RawEventKind::Http,
+                RawEventBody::Http(zero_body()),
+                detail,
+            );
+            event.validate().unwrap();
+            schema.store().events().put_event(&event).unwrap();
+        }
+        let fields = "source sourceVersion converterVersion ruleId ruleRevision ruleTitle classification techniques severity author matchedFields homeNetFallback eventChannel eventId";
+        let query = format!(
+            "{{eventList(filter:{{detectionModels:[SNORT_SIGNATURE]}}){{totalCount edges{{node{{detectionModel detail{{__typename ... on SnortSignatureDetail{{{fields}}}}}}}}}}}}}"
+        );
+        let result = data(&schema, &query).await;
+        assert_eq!(
+            result,
+            json!({"eventList":{"totalCount":"2","edges":[
+                {"node":{"detectionModel":"SNORT_SIGNATURE","detail":{
+                    "__typename":"SnortSignatureDetail","source":"SNORT_COMMUNITY","sourceVersion":"release","converterVersion":"converter",
+                    "ruleId":"1000001","ruleRevision":"7","ruleTitle":"Title","classification":"class","techniques":["T1190"],"severity":"Major",
+                    "author":"Author","matchedFields":["http.uri"],"homeNetFallback":true,"eventChannel":"channel","eventId":u32::MAX.to_string(),
+                }}},
+                {"node":{"detectionModel":"SNORT_SIGNATURE","detail":{
+                    "__typename":"SnortSignatureDetail","source":"SNORT_COMMUNITY","sourceVersion":"release","converterVersion":"converter",
+                    "ruleId":"1000001","ruleRevision":null,"ruleTitle":"Title","classification":null,"techniques":[],"severity":"Minor",
+                    "author":null,"matchedFields":[],"homeNetFallback":false,"eventChannel":null,"eventId":null,
+                }}},
+            ]}})
+        );
+        let result = data(
+            &schema,
+            "{eventCountsByDetectionModel(filter:{},first:10){values counts}}",
+        )
+        .await;
+        let counts = &result["eventCountsByDetectionModel"];
+        let actual: std::collections::BTreeMap<_, _> = counts["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .zip(
+                counts["counts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.as_u64().unwrap()),
+            )
+            .collect();
+        assert_eq!(
+            actual,
+            std::collections::BTreeMap::from([
+                ("SNORT_SIGNATURE", 2),
+                ("ET_SIGNATURE", 1),
+                ("ET_POLICY_SIGNATURE", 1),
+                ("SIGMA_SIGNATURE", 1),
+                ("AGENTIC_ATTACK_SIGNATURE", 1),
+            ])
+        );
+        let filtered = data(&schema, "{eventCountsByDetectionModel(filter:{detectionModels:[SNORT_SIGNATURE]},first:10){values counts}}").await;
+        assert_eq!(
+            filtered,
+            json!({"eventCountsByDetectionModel":{"values":["SNORT_SIGNATURE"],"counts":[2]}})
+        );
     }
 
     #[tokio::test]
@@ -8884,24 +9008,8 @@ mod host_record_details {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
     async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::{SignatureMatchDetail, SignatureSource, YaraSignatureDetail};
+        use review_protocol::types::{SignatureSource, YaraSignatureDetail};
 
-        let snort = SignatureMatchDetail {
-            source: SignatureSource::SnortCommunity,
-            source_version: "1".to_string(),
-            converter_version: "1".to_string(),
-            rule_id: "1".to_string(),
-            rule_revision: None,
-            rule_title: "title".to_string(),
-            classification: None,
-            techniques: Vec::new(),
-            severity: "Major".to_string(),
-            author: None,
-            matched_fields: Vec::new(),
-            home_net_fallback: false,
-            event_channel: None,
-            event_id: None,
-        };
         let yara = YaraSignatureDetail {
             source: SignatureSource::YaraForge,
             source_version: "1".to_string(),
@@ -8913,10 +9021,9 @@ mod host_record_details {
             truncated: false,
             endpoint_cap_reached: false,
         };
-        for (detail, model) in [
-            (Detail::SnortSignature(snort), "SNORT_SIGNATURE"),
-            (Detail::YaraSignature(yara), "YARA_SIGNATURE"),
-        ] {
+        {
+            let detail = Detail::YaraSignature(yara);
+            let model = "YARA_SIGNATURE";
             let schema = TestSchema::new().await;
             schema
                 .store()
