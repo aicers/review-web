@@ -16,13 +16,15 @@
 //! pause starts either before the node changed or after the mutation looked at
 //! the pause, and no node gets a hostname while its host is being removed.
 //!
-//! Reading a pause takes the exclusive guard too. Otherwise the new customer of a
-//! host could read the reason that was written for the earlier one, after the node
-//! changed and before the pause ended.
+//! Reading pauses takes the shared guard, so that it neither waits for other
+//! readers nor makes them wait. The [`PauseReasonsLock`] keeps it apart from the
+//! same mutations: otherwise the new customer of a host could read the reason that
+//! was written for the earlier one, after the node changed and before the pause
+//! ended.
 
 use std::{
     collections::HashSet,
-    sync::{Arc, RwLock, RwLockWriteGuard},
+    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use anyhow::Context as _;
@@ -55,6 +57,108 @@ thread_local! {
 
 const HOST_NOT_FOUND: &str = "HOST_NOT_FOUND";
 const HOST_HAS_NODE: &str = "HOST_HAS_NODE";
+
+/// The lock that keeps a query of pauses from running between the write of a node
+/// and the end of the pause, or the removal of the host, that follows it. There is
+/// one per schema.
+///
+/// The node mutations hold it alone, from before they write a node until its hosts
+/// are cleaned up. The queries of pauses share it while they read which customer
+/// has a host and its pause. Nobody else needs it.
+///
+/// Take it while holding the guard of the store, and take no guard of the store
+/// while holding it. It must not be held across an await.
+#[derive(Default)]
+pub(crate) struct PauseReasonsLock {
+    lock: RwLock<()>,
+    /// How many queries hold or wait for the lock.
+    #[cfg(test)]
+    readers: std::sync::atomic::AtomicUsize,
+}
+
+impl PauseReasonsLock {
+    /// Returns how many queries hold or wait for the lock.
+    #[cfg(test)]
+    pub(in super::super) fn readers(&self) -> usize {
+        self.readers.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns whether a write of a node holds the lock.
+    #[cfg(test)]
+    pub(in super::super) fn held_for_a_write(&self) -> bool {
+        matches!(
+            self.lock.try_read(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+}
+
+/// The shared guard of a [`PauseReasonsLock`].
+pub(super) struct PauseReasonsReadGuard<'a> {
+    _guard: RwLockReadGuard<'a, ()>,
+    #[cfg(test)]
+    _reader: Reader<'a>,
+}
+
+/// Counts a query among the readers of a [`PauseReasonsLock`] from before it waits
+/// for the lock until it releases it.
+#[cfg(test)]
+struct Reader<'a>(&'a std::sync::atomic::AtomicUsize);
+
+#[cfg(test)]
+impl<'a> Reader<'a> {
+    fn new(readers: &'a std::sync::atomic::AtomicUsize) -> Self {
+        readers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(readers)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Keeps queries from reading pauses until the guard is dropped, for a write of a
+/// node and the cleanup of its hosts.
+///
+/// The caller holds the guard of the store.
+///
+/// # Errors
+///
+/// Returns an error if the schema holds no [`PauseReasonsLock`].
+pub(in super::super) fn lock_pause_reasons<'a>(
+    ctx: &Context<'a>,
+) -> Result<RwLockWriteGuard<'a, ()>> {
+    Ok(ctx
+        .data::<Arc<PauseReasonsLock>>()?
+        .lock
+        .write()
+        .unwrap_or_else(|e| panic!("RwLock poisoned: {e}")))
+}
+
+/// Keeps the node mutations from writing a node until the guard is dropped, for
+/// reading pauses and the customers of their hosts.
+///
+/// The caller holds the guard of the store.
+///
+/// # Errors
+///
+/// Returns an error if the schema holds no [`PauseReasonsLock`].
+pub(super) fn share_pause_reasons<'a>(ctx: &Context<'a>) -> Result<PauseReasonsReadGuard<'a>> {
+    let lock = ctx.data::<Arc<PauseReasonsLock>>()?;
+    #[cfg(test)]
+    let reader = Reader::new(&lock.readers);
+    Ok(PauseReasonsReadGuard {
+        _guard: lock
+            .lock
+            .read()
+            .unwrap_or_else(|e| panic!("RwLock poisoned: {e}")),
+        #[cfg(test)]
+        _reader: reader,
+    })
+}
 
 /// Returns the server's time, in nanoseconds since the Unix epoch.
 pub(super) fn now() -> anyhow::Result<i64> {
@@ -171,7 +275,8 @@ impl HostMutation {
 /// Removes the host of `node`, which was just deleted. A failure is logged, since
 /// the node is gone already.
 ///
-/// The caller has held the guard of `store` since before the deletion.
+/// The caller has held the guard of `store` and that of [`lock_pause_reasons`]
+/// since before the deletion.
 pub(in super::super) fn remove_host_of_deleted_node(ctx: &Context<'_>, store: &Store, node: &Node) {
     if let Some((_, hostname)) = applied_customer_and_hostname(node) {
         remove_unused_host(ctx, store, hostname);
@@ -186,7 +291,8 @@ pub(in super::super) fn remove_host_of_deleted_node(ctx: &Context<'_>, store: &S
 /// ends, because its reason was written when the host had another customer or
 /// none.
 ///
-/// The caller has held the guard of `store` since before the write.
+/// The caller has held the guard of `store` and that of [`lock_pause_reasons`]
+/// since before the write.
 pub(in super::super) fn follow_changed_node(
     ctx: &Context<'_>,
     store: &Store,

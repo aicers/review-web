@@ -1144,6 +1144,8 @@ fn store_applied_node(
     )?;
     let data_store_changes =
         time_series_generation::check_data_store_changes(&store, i, &stored, &new)?;
+    // Held until the pause of the host has ended, so that the new customer cannot read its reason.
+    let pause_reasons = health_alert::lock_pause_reasons(ctx)?;
     let updated = map
         .update_with_engine_documents(
             i,
@@ -1163,6 +1165,7 @@ fn store_applied_node(
         Some(&updated),
     );
     health_alert::follow_changed_node(ctx, &store, &stored, &updated);
+    drop(pause_reasons);
     let completed_drafts = completed_empty_drafts(input, &stored, &updated);
 
     // Still under the lock: an assignment checks the policy's uses.

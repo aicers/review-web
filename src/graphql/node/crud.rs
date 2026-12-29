@@ -411,6 +411,8 @@ impl NodeMutation {
             let removed = nodes
                 .iter()
                 .map(|(node, _, _)| {
+                    // Held until the host of the node is removed.
+                    let pause_reasons = health_alert::lock_pause_reasons(ctx)?;
                     let (key, _invalid_agents, _invalid_external_services) = map
                         .remove(node.id)
                         .map_store_write("cannot remove a node", EntryKind::Node)?;
@@ -422,6 +424,7 @@ impl NodeMutation {
                         None,
                     ));
                     health_alert::remove_host_of_deleted_node(ctx, &store, node);
+                    drop(pause_reasons);
 
                     let name = match String::from_utf8(key) {
                         Ok(key) => key,

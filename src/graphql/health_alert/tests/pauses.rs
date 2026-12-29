@@ -40,6 +40,28 @@ fn code(error: &async_graphql::Error) -> String {
 }
 
 #[tokio::test]
+async fn a_query_of_pauses_shares_the_store_with_other_readers() {
+    let schema = three_hosts().await;
+    let request = schema.request_with_guard(
+        query(&[HOST_A]).as_str().into(),
+        RoleGuard::Role(Role::SystemAdministrator),
+    );
+    let executor = schema.schema.clone();
+    let (answer, answers) = std::sync::mpsc::channel();
+    // Another reader keeps the store until the query has answered.
+    let reading = schema.store();
+    let reader = std::thread::spawn(move || {
+        let response = futures::executor::block_on(executor.execute(request));
+        answer.send(response).unwrap();
+    });
+    let response = answers.recv_timeout(std::time::Duration::from_secs(60));
+    drop(reading);
+    reader.join().unwrap();
+    let answer = data(response.expect("the query does not wait for the other reader"));
+    assert_eq!(answer["hostHealthAlertPauses"][0]["hostname"], HOST_A);
+}
+
+#[tokio::test]
 async fn a_pause_starts_now_is_replaced_and_ends_early() {
     let schema = three_hosts().await;
     assert_eq!(

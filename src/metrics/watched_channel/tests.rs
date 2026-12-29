@@ -9,7 +9,8 @@ const HOST: &str = "a.example.com";
 const OTHER_HOST: &str = "b.example.com";
 const PORT: &str = "0000:3b:00.0";
 const SECOND: i64 = 1_000_000_000;
-const DAY: i64 = 24 * 60 * MINUTE;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
 const CUSTOMER: u32 = 1;
 
 struct Fixture {
@@ -377,17 +378,25 @@ fn the_time_of_arrival_decides_and_not_the_end_of_the_row() {
 }
 
 #[test]
-fn rows_of_a_clock_that_is_off_are_found_also_behind_a_late_row() {
-    for off in [DAY, -DAY / 24] {
+fn behind_a_late_row_a_clock_may_be_off_by_an_hour() {
+    for (off, expected) in [
+        (HOUR, vec![]),
+        (-HOUR, vec![]),
+        (HOUR + 1, vec![ChannelObstacleReason::NoValues]),
+        (-HOUR - 1, vec![ChannelObstacleReason::NoValues]),
+        (DAY, vec![ChannelObstacleReason::NoValues]),
+    ] {
         let fixture = Fixture::new();
         fixture.row_ending(HOST, "sensor", MINUTE, fixture.now + off, |_| {});
+        // The row stored last decides, wherever it ends.
         assert_eq!(fixture.reasons(vec![member(HOST, Some(10))]), [], "{off}");
         // A message of a while ago is sent again and stored last.
-        let end = fixture.now + off - 30 * MINUTE;
-        fixture.row_ending(HOST, "sensor", SECOND, end, |row| {
-            row.metrics.age = Duration::from_mins(30);
-        });
-        assert_eq!(fixture.reasons(vec![member(HOST, Some(10))]), [], "{off}");
+        late_row(&fixture, SECOND, fixture.now + off - 30 * MINUTE);
+        assert_eq!(
+            fixture.reasons(vec![member(HOST, Some(10))]),
+            expected,
+            "{off}"
+        );
     }
 }
 
@@ -399,14 +408,14 @@ fn late_row(fixture: &Fixture, ago: i64, end: i64) {
 }
 
 #[test]
-fn a_row_is_found_wherever_a_corrected_clock_put_it() {
+fn a_row_is_found_after_a_clock_was_corrected_to_an_hour_off() {
     let fixture = Fixture::new();
     // The clock was 24 hours fast, and then one hour.
     for ago in [6, 5, 4] {
         let end = fixture.now + DAY - ago * MINUTE;
         fixture.row_ending(HOST, "sensor", ago * MINUTE, end, |_| {});
     }
-    let end = fixture.now + DAY / 24 - MINUTE;
+    let end = fixture.now + HOUR - MINUTE;
     fixture.row_ending(HOST, "sensor", MINUTE, end, |_| {});
     // A message from before the correction arrives late.
     late_row(&fixture, SECOND, fixture.now + DAY - 30 * MINUTE);
@@ -422,40 +431,108 @@ fn a_row_is_found_wherever_a_corrected_clock_put_it() {
 }
 
 #[test]
-fn a_row_is_found_among_many_others() {
-    let fixture = Fixture::new();
-    // More than are read at a time, with the row that counts among them.
-    let rows = i64::try_from(BATCH).unwrap() * 2 + 1;
-    // All of them end after the sensor was registered.
-    let latest = fixture.now + DAY;
-    for ago in (4..rows).rev() {
-        let end = latest - ago * MINUTE;
-        fixture.row_ending(HOST, "sensor", ago * MINUTE, end, |_| {});
-    }
-    for behind in [2, i64::try_from(BATCH).unwrap(), rows + 1] {
-        let end = latest - behind * MINUTE - SECOND;
-        fixture.row_ending(HOST, "sensor", MINUTE, end, |row| {
-            row.metrics.ports.first_mut().unwrap().input_port = format!("p{behind}");
+fn a_port_that_the_row_stored_last_lacks_is_found_ten_minutes_back() {
+    for (before, expected) in [
+        (MINUTE, vec![]),
+        (10 * MINUTE - 1, vec![]),
+        (10 * MINUTE, vec![ChannelObstacleReason::NoValues]),
+        // The clock was set back by a day between the two rows.
+        (-DAY, vec![ChannelObstacleReason::NoValues]),
+    ] {
+        let fixture = Fixture::new();
+        let last = fixture.now - SECOND;
+        fixture.row_ending(HOST, "sensor", 2 * MINUTE, last - before, |_| {});
+        fixture.row_ending(HOST, "sensor", SECOND, last, |row| {
+            row.metrics.ports.clear();
         });
-        late_row(&fixture, SECOND, end - SECOND);
-        let member = ChannelMember {
-            input_port: format!("p{behind}"),
-            ..member(HOST, None)
-        };
         assert_eq!(
-            fixture.reasons(vec![member]),
-            [ChannelObstacleReason::NotCountedApart],
-            "{behind}"
+            fixture.reasons(vec![member(HOST, Some(10))]),
+            expected,
+            "{before}"
         );
     }
 }
 
+/// How many minutes of rows [`history`] stores: two days.
+const HISTORY: i64 = 2 * DAY / MINUTE;
+
+/// Returns a store in which each of `sensors` on `HOST` has a row for every minute
+/// of the last two days, all of them the customer's, with only the port given.
+fn history(sensors: &[(&str, &str)]) -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.now += 2 * DAY;
+    for (sensor, port) in sensors {
+        for ago in (1..=HISTORY).rev() {
+            fixture.row(HOST, sensor, ago * MINUTE, |row| {
+                row.metrics.ports.first_mut().unwrap().input_port = (*port).to_string();
+                for entry in &mut row.metrics.channels {
+                    entry.channel.input_port = (*port).to_string();
+                }
+            });
+        }
+    }
+    fixture
+}
+
+/// Returns the reasons for `members`, and how many rows were read besides those
+/// stored last.
+fn reasons_and_reads(
+    fixture: &Fixture,
+    members: Vec<ChannelMember>,
+) -> (Vec<ChannelObstacleReason>, usize) {
+    ROWS_READ.set(0);
+    let reasons = fixture.reasons(members);
+    (reasons, ROWS_READ.get())
+}
+
+fn member_of_port(port: &str) -> ChannelMember {
+    ChannelMember {
+        input_port: port.to_string(),
+        ..member(HOST, Some(10))
+    }
+}
+
 #[test]
-fn a_port_that_the_row_stored_last_lacks_is_found_in_an_earlier_one() {
-    let fixture = Fixture::new();
-    fixture.row_ending(HOST, "sensor", 2 * MINUTE, fixture.now + DAY, |_| {});
-    fixture.row(HOST, "sensor", SECOND, |row| row.metrics.ports.clear());
-    assert_eq!(fixture.reasons(vec![member(HOST, Some(10))]), []);
+fn of_a_long_history_only_ten_minutes_are_read_for_a_port_the_last_row_lacks() {
+    let fixture = history(&[("one", "p1"), ("two", "p2")]);
+    // Of each sensor whose last row lacks the port, ten rows are read, once.
+    for (ports, expected) in [
+        (vec!["p1"], (vec![], 10)),
+        (vec!["p2"], (vec![], 10)),
+        (vec!["p1", "p2", "p1"], (vec![], 20)),
+        (vec!["p9"], (vec![ChannelObstacleReason::NoValues], 20)),
+        (
+            vec!["p9", "p1", "p8"],
+            (vec![ChannelObstacleReason::NoValues; 2], 20),
+        ),
+    ] {
+        let members = ports.iter().copied().map(member_of_port).collect();
+        assert_eq!(reasons_and_reads(&fixture, members), expected, "{ports:?}");
+    }
+}
+
+#[test]
+fn of_a_long_history_only_an_hour_around_now_is_read_behind_a_late_backlog() {
+    let fixture = history(&[("sensor", "p1")]);
+    // Messages of a day ago arrive between the current ones.
+    for behind in (1..=30).rev() {
+        late_row(
+            &fixture,
+            behind * SECOND,
+            fixture.now - DAY - behind * SECOND,
+        );
+    }
+    // One row for each of the last 60 minutes.
+    for (port, expected) in [
+        ("p1", vec![]),
+        ("p9", vec![ChannelObstacleReason::NoValues]),
+    ] {
+        assert_eq!(
+            reasons_and_reads(&fixture, vec![member_of_port(port)]),
+            (expected, 60),
+            "{port}"
+        );
+    }
 }
 
 #[test]

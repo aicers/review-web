@@ -17,8 +17,18 @@ use super::is_late;
 const MINUTE: i64 = 60_000_000_000;
 /// How long ago a row may have arrived.
 const ARRIVED_WITHIN: i64 = 3 * MINUTE;
-/// How many rows are read at a time.
-const BATCH: usize = 128;
+/// How long before the end of an on-time row stored last a row may end that is
+/// looked for because the one stored last lacks the input port.
+const BEFORE_LAST: i64 = 10 * MINUTE;
+/// How far from now a row may end that is looked for because the one stored last
+/// is late or missing.
+const AROUND_NOW: i64 = 60 * MINUTE;
+
+#[cfg(test)]
+thread_local! {
+    /// How many rows [`counting_rows`] has read on this thread.
+    static ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Why a watched channel cannot be judged.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -60,7 +70,10 @@ struct Sensor {
     source: MetricSource,
     /// The row stored last, if it counts.
     last: Option<Row>,
-    /// All rows that count, or `None` if they were not read yet.
+    /// The end times of the other rows that are looked at, without the first time
+    /// and with the last.
+    window: (i64, i64),
+    /// The rows in the window that count, or `None` if they were not read yet.
     counting: Option<Vec<Row>>,
 }
 
@@ -81,9 +94,21 @@ struct Host {
 ///
 /// The rows of a sensor have to be stored in the order in which they arrived. So
 /// the row stored last decides if it counts and contains the input port, and if it
-/// arrived too long ago, none counts. In every other case, such as after a late
-/// row, all rows that the sensor has for the customer are read, since a sensor's
-/// clock that is off can put a row at any end time.
+/// arrived too long ago, none counts. In every other case only a part of the rows
+/// is read, however many the sensor has:
+///
+/// - If the row stored last was on time, but lacks the port or does not belong to
+///   the customer, those that end in the ten minutes up to its end. This is so all
+///   the time for a port of another sensor on the host.
+/// - If the row stored last was late, or was deleted, those that end at most one
+///   hour before or after `now`.
+///
+/// So a row that would count is missed if it ends elsewhere: after a late row, if
+/// the sensor's clock is off by more than an hour, and before a row without the
+/// port, if the clock was changed between the two. The member then has
+/// [`ChannelObstacleReason::NoValues`], and no alert opens for the channel, until
+/// a row that counts and contains the port is stored last or ends where rows are
+/// read.
 ///
 /// # Errors
 ///
@@ -218,8 +243,18 @@ impl Host {
             {
                 continue;
             }
+            let window = match last.as_ref().map(|row| (row.end, &row.values)) {
+                Some((end, MetricMinuteValues::Sensor(values))) if !is_late(values.metrics.age) => {
+                    (end.saturating_sub(BEFORE_LAST), end)
+                }
+                _ => (
+                    now.saturating_sub(AROUND_NOW).saturating_sub(1),
+                    now.saturating_add(AROUND_NOW),
+                ),
+            };
             read.sensors.push(Sensor {
                 source,
+                window,
                 last: last
                     .filter(|row| read.owned.iter().any(|times| times.contains(&row.end)))
                     .and_then(|row| Row::on_time(row, now)),
@@ -249,7 +284,7 @@ impl Sensor {
         }
         let counting = match &mut self.counting {
             Some(counting) => counting,
-            none => none.insert(counting_rows(store, &self.source, owned, now)?),
+            none => none.insert(counting_rows(store, &self.source, self.window, owned, now)?),
         };
         Ok(counting
             .iter()
@@ -258,11 +293,13 @@ impl Sensor {
     }
 }
 
-/// Returns the rows of `source` that end in one of the times `owned`, arrived in
-/// the last three minutes before `now` and were not late.
+/// Returns the rows of `source` that end after the first time of `window` and not
+/// after its last, and in one of the times `owned`, arrived in the last three
+/// minutes before `now` and were not late.
 fn counting_rows(
     store: &Store,
     source: &MetricSource,
+    window: (i64, i64),
     owned: &[Range<i64>],
     now: i64,
 ) -> anyhow::Result<Vec<Row>> {
@@ -270,19 +307,15 @@ fn counting_rows(
     let mut counting = Vec::new();
     for times in owned {
         // The range of the table excludes its start and includes its end.
-        let mut after = times.start.saturating_sub(1);
-        let until = times.end.saturating_sub(1);
-        loop {
-            let rows = metrics.minutes(source, after, until, Direction::Forward, Some(BATCH))?;
-            let count = rows.len();
-            if let Some(row) = rows.last() {
-                after = row.end;
-            }
-            counting.extend(rows.into_iter().filter_map(|row| Row::on_time(row, now)));
-            if count < BATCH {
-                break;
-            }
+        let after = times.start.saturating_sub(1).max(window.0);
+        let until = times.end.saturating_sub(1).min(window.1);
+        if after >= until {
+            continue;
         }
+        let rows = metrics.minutes(source, after, until, Direction::Forward, None)?;
+        #[cfg(test)]
+        ROWS_READ.set(ROWS_READ.get() + rows.len());
+        counting.extend(rows.into_iter().filter_map(|row| Row::on_time(row, now)));
     }
     Ok(counting)
 }

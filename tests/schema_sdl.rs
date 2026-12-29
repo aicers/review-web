@@ -3139,3 +3139,18 @@ fn snort_signature_detail_has_the_signature_shape_and_descriptions() {
         "Major, Minor or Informational, derived from the rule's priority because Snort rules have no severity of their own."
     );
 }
+
+/// The store numbers the events of all alerts together, so the number of an event
+/// would tell of the alerts of other customers.
+#[test]
+fn a_health_alert_event_has_no_number() {
+    assert_eq!(
+        members(&rendered_sdl(), "type HealthAlertEvent {"),
+        [
+            "time: StringNumber!",
+            "kind: HealthAlertEventKind!",
+            "level: HealthAlertLevel!",
+            "reason: HealthAlertCloseReason",
+        ]
+    );
+}

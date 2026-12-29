@@ -305,7 +305,9 @@ async fn the_new_customer_never_reads_the_pause_of_the_earlier_one() {
                 put(&store, "a", applied, Some(profile(2, HOST_A)))
             };
             let (answer, answers) = std::sync::mpsc::channel();
-            let (executor, store) = (schema.schema.clone(), std::sync::Arc::clone(&schema.store));
+            let executor = schema.schema.clone();
+            let store = std::sync::Arc::clone(&schema.store);
+            let pause_reasons = std::sync::Arc::clone(&schema.pause_reasons_lock);
             let request = schema.request_with_context(
                 query.as_str().into(),
                 RoleGuard::Role(Role::SecurityMonitor),
@@ -320,11 +322,14 @@ async fn the_new_customer_never_reads_the_pause_of_the_earlier_one() {
                     let response = futures::executor::block_on(executor.execute(request));
                     answer.send(response).unwrap();
                 });
-                // Goes on once the query has either answered or waits for the
-                // store, which then lets no other reader in.
-                while !reader.is_finished() && store.try_read().is_ok() {
+                while !reader.is_finished() && pause_reasons.readers() == 0 {
                     std::thread::yield_now();
                 }
+                // The query cannot answer before the cleanup is done, and while it
+                // waits, the store lets other readers in.
+                assert!(pause_reasons.held_for_a_write());
+                assert!(!reader.is_finished());
+                assert!(store.try_read().is_ok());
             })));
             let response = apply(&schema, mutation, id).await;
             BEFORE_CLEANUP.set(None);

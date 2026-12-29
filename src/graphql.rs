@@ -207,6 +207,7 @@ where
         Arc::new(network_list::NetworkListsLock::default()),
         Arc::new(engine_config::EngineConfigLock::default()),
         Arc::new(traffic_filter::TrafficFiltersLock::default()),
+        Arc::new(health_alert::PauseReasonsLock::default()),
         Arc::new(dai::DaiWritesLock::default()),
     )
 }
@@ -234,6 +235,7 @@ fn build_schema(
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
     traffic_filters_lock: Arc<traffic_filter::TrafficFiltersLock>,
+    pause_reasons_lock: Arc<health_alert::PauseReasonsLock>,
     dai_writes_lock: Arc<dai::DaiWritesLock>,
 ) -> Schema {
     let mut builder = Schema::build(
@@ -261,6 +263,7 @@ fn build_schema(
     .data(network_lists_lock)
     .data(engine_config_lock)
     .data(traffic_filters_lock)
+    .data(pause_reasons_lock)
     .data(dai_writes_lock)
     .data(dai::ProductVersion(product_version))
     .extension(health::LiveStateExtension)
@@ -1717,6 +1720,7 @@ struct TestSchema {
     network_lists_lock: Arc<network_list::NetworkListsLock>,
     engine_config_lock: Arc<engine_config::EngineConfigLock>,
     traffic_filters_lock: Arc<traffic_filter::TrafficFiltersLock>,
+    pause_reasons_lock: Arc<health_alert::PauseReasonsLock>,
     dai_writes_lock: Arc<dai::DaiWritesLock>,
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     time_series_generation_policies_lock:
@@ -1847,6 +1851,7 @@ impl TestSchema {
         let network_lists_lock = Arc::new(network_list::NetworkListsLock::default());
         let engine_config_lock = Arc::new(engine_config::EngineConfigLock::default());
         let traffic_filters_lock = Arc::new(traffic_filter::TrafficFiltersLock::default());
+        let pause_reasons_lock = Arc::new(health_alert::PauseReasonsLock::default());
         let dai_writes_lock = Arc::new(dai::DaiWritesLock::default());
         let active_query_send_gate = crate::active_query::ActiveQuerySendGate::default();
         let customer_data_deletion_manager = Arc::new(CustomerDataDeletionTaskManager::default());
@@ -1878,6 +1883,7 @@ impl TestSchema {
             Arc::clone(&network_lists_lock),
             Arc::clone(&engine_config_lock),
             Arc::clone(&traffic_filters_lock),
+            Arc::clone(&pause_reasons_lock),
             Arc::clone(&dai_writes_lock),
         );
 
@@ -1892,6 +1898,7 @@ impl TestSchema {
             network_lists_lock,
             engine_config_lock,
             traffic_filters_lock,
+            pause_reasons_lock,
             dai_writes_lock,
             active_query_send_gate,
             time_series_generation_policies_lock,

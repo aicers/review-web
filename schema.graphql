@@ -11755,11 +11755,6 @@ An event of an alert: its opening, a change of its level, or its closing.
 """
 type HealthAlertEvent {
 	"""
-	The number of the event, ascending over the events of all alerts, so
-	those of one alert have gaps.
-	"""
-	number: StringNumber!
-	"""
 	When it happened by the server's clock, in exact nanoseconds since the
 	Unix epoch.
 	"""

@@ -28,7 +28,9 @@ use review_database::{
 
 #[cfg(test)]
 pub(super) use self::host::BEFORE_CLEANUP;
-pub(super) use self::host::{follow_changed_node, remove_host_of_deleted_node};
+pub(super) use self::host::{
+    PauseReasonsLock, follow_changed_node, lock_pause_reasons, remove_host_of_deleted_node,
+};
 use super::{
     Role, RoleGuard, customer_access, customer_network::stale_revision, dai::coded, get_store,
     query_with_constraints, store_failure::StoreResultExt,
@@ -636,9 +638,6 @@ enum HealthAlertEventKind {
 /// An event of an alert: its opening, a change of its level, or its closing.
 #[derive(SimpleObject)]
 struct HealthAlertEvent {
-    /// The number of the event, ascending over the events of all alerts, so
-    /// those of one alert have gaps.
-    number: StringNumber<u64>,
     /// When it happened by the server's clock, in exact nanoseconds since the
     /// Unix epoch.
     time: StringNumber<i64>,
@@ -661,7 +660,6 @@ impl From<database::AlertEvent> for HealthAlertEvent {
             }
         };
         Self {
-            number: StringNumber(event.number),
             time: StringNumber(event.time),
             kind,
             level: event.level.into(),
