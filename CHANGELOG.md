@@ -4,6 +4,16 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.92.1](https://github.com/aicers/review-web/compare/0.92.0...0.92.1) - 2026-12-29
+
+### Upgrading
+
+This release takes review-database 0.107.1 and nothing else. An application that depends on review-database directly has to move to 0.107.1 with it.
+
+### Changed
+
+- `clusteringModelTypes` and `customTrainingDefaults` return the column `omitted_files` for the built-in HTTP types, before `input_port`, as Giganto 0.46.0 sends it. `http_url` is version 4, and `http_request`, `http_user_agent` and `http_url_profile` are version 3. A training from a definition of an earlier version is refused, so the definition has to be made again.
+
 ## [0.92.0](https://github.com/aicers/review-web/compare/0.91.0...0.92.0) - 2026-12-27
 
 ### Added
