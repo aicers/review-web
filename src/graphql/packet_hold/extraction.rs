@@ -95,8 +95,6 @@ impl PacketExtractionMutation {
                 }),
         )
         .await;
-        check_access(ctx, customer, &sensors)?;
-        check_times(ctx, customer, &sensors, &job_ids, &requests)?;
         Ok(sensors
             .into_iter()
             .zip(job_ids)
@@ -133,7 +131,7 @@ impl PacketExtractionMutation {
     ) -> Result<PacketExtractionReply> {
         let id = job_id(&job.id, "job.id")?;
         let sensors = [job.sensor.clone()];
-        let customer = access(ctx, &customer_id, &sensors)?;
+        access(ctx, &customer_id, &sensors)?;
         let request = protocol::PacketUploadRequest {
             job_id: id,
             store: store_name,
@@ -163,7 +161,6 @@ impl PacketExtractionMutation {
             }
             other => other,
         });
-        check_access(ctx, customer, &sensors)?;
         Ok(PacketExtractionReply::new(job.sensor, job.id, answer))
     }
 
@@ -192,7 +189,7 @@ impl PacketExtractionMutation {
     ) -> Result<Vec<PacketExtractionReply>> {
         let uuids = ids(jobs.iter().map(|j| &j.id), "jobs")?;
         let sensors: Vec<_> = jobs.iter().map(|j| j.sensor.clone()).collect();
-        let customer = access(ctx, &customer_id, &sensors)?;
+        access(ctx, &customer_id, &sensors)?;
         let manager = ctx.data::<SharedAgentManager>()?;
         let answers = join_all(jobs.iter().zip(uuids).map(async |(job, id)| {
             timeout(
@@ -203,7 +200,6 @@ impl PacketExtractionMutation {
             .unwrap_or(Err(PacketStorageFailure::NoAnswer))
         }))
         .await;
-        check_access(ctx, customer, &sensors)?;
         Ok(jobs
             .into_iter()
             .zip(answers)
@@ -231,8 +227,10 @@ impl PacketExtractionQuery {
     /// `CUSTOMER_DELETION_IN_PROGRESS` for an unfinished or stopped deletion.
     /// `PACKET_EXTRACTION_INVALID` names `field` and `id` for duplicate UUIDs;
     /// a malformed UUID omits `id`. Wrong GraphQL types get ordinary errors.
-    /// Refusals reject the whole query before any request. A sensor's earlier
-    /// customer cannot read even a job it started before the move.
+    /// Access is checked before requests and again after the sensors answer.
+    /// If a sensor moves or a deletion starts while awaiting replies, the whole
+    /// query is refused with the same codes. Other refusals prevent all requests.
+    /// A sensor's earlier customer cannot read even a job it started before the move.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))

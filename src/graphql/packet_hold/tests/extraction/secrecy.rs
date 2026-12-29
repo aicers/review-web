@@ -478,11 +478,9 @@ async fn unselected_operations_do_not_log_the_selected_upload_variables() {
             .query
             .push_str(" query Other($parts: String!) { __type(name: $parts) { name } }");
         request.operation_name = Some("Upload".into());
-        data(test.run(copy_request(&request)).await);
-        let ExtractionCall::Upload(_, call) = test.manager.calls().remove(0) else {
-            panic!()
-        };
-        assert_eq!(call.parts[0].url.expose(), URL);
+        let answer = test.run(copy_request(&request)).await;
+        assert_message(&answer, "part URL variables require a secret argument");
+        assert!(test.manager.calls().is_empty());
         let (answer, logs) = capture(schema.execute(request)).await;
         assert_secret(&format!("{answer:?}"));
         assert_secret(&logs);
@@ -759,4 +757,40 @@ async fn nested_part_defaults_validate_lists_nulls_and_input_objects_without_log
         assert_secret(&format!("{answer:?}"));
         assert_secret(&logs);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unrelated_parser_errors_keep_the_original_diagnostics() {
+    let schema = Schema::build(
+        Query::default(),
+        Mutation::default(),
+        Subscription::default(),
+    )
+    .extension(LogRequest)
+    .extension(crate::graphql::secret_document_errors::SecretDocumentErrors)
+    .finish();
+    let query = "query { nodeList( { x } }";
+    let expected = async_graphql::parser::parse_query(query).unwrap_err();
+    let (answer, logs) = capture(schema.execute(query)).await;
+    assert_eq!(answer.errors.len(), 1);
+    assert_eq!(answer.errors[0].message, expected.to_string());
+    assert!(!answer.errors[0].locations.is_empty(), "{answer:?}");
+    assert!(logs.contains("expected"), "{logs}");
+}
+
+#[tokio::test]
+async fn upload_validation_errors_keep_caller_variable_names() {
+    let test = ExtractionFixture::new().await;
+    let mut request = upload(job(A, ID1), parts());
+    request.query = request.query.replace("job: $job", "job: $jb");
+    let answer = test.run(request).await;
+    assert!(
+        answer
+            .errors
+            .iter()
+            .any(|error| error.message.contains("$jb")),
+        "{answer:?}"
+    );
+    assert!(!format!("{answer:?}").contains("__packet_extraction_"));
+    assert!(test.manager.calls().is_empty());
 }

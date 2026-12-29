@@ -18212,6 +18212,10 @@ A list of objects with exactly `number` (a positive integer fitting an
 unsigned 32-bit request part number) and `url` (a signed URL string).
 URLs are forwarded character for character, including percent encoding.
 They authorize uploading and are never returned or included in diagnostics.
+Variables used in `parts`, or declared with this scalar type, may only be
+used in `parts` throughout the document, including unselected operations.
+Reuse in another argument or a directive gives an ordinary GraphQL error
+before any sensor request, to prevent disclosure through request logging.
 """
 scalar PacketPartUrlsInput
 
@@ -19725,8 +19729,10 @@ type Query {
 	`CUSTOMER_DELETION_IN_PROGRESS` for an unfinished or stopped deletion.
 	`PACKET_EXTRACTION_INVALID` names `field` and `id` for duplicate UUIDs;
 	a malformed UUID omits `id`. Wrong GraphQL types get ordinary errors.
-	Refusals reject the whole query before any request. A sensor's earlier
-	customer cannot read even a job it started before the move.
+	Access is checked before requests and again after the sensors answer.
+	If a sensor moves or a deletion starts while awaiting replies, the whole
+	query is refused with the same codes. Other refusals prevent all requests.
+	A sensor's earlier customer cannot read even a job it started before the move.
 	"""
 	packetExtractionStatuses(customerId: ID!, jobs: [PacketExtractionJobInput!]!): [SensorPacketExtraction!]!
 	"""
@@ -21976,8 +21982,10 @@ type SensorPacketExtraction {
 	"""
 	status: PacketExtractionStatus
 	"""
-	Why no status was read; null on success. After `NO_ANSWER` a request
-	may have been accepted nevertheless; it can be repeated with the same ID.
+	Why no status was read; null on success. A sensor part number above
+	GraphQL Int (2147483647) gives this job `ERROR` without affecting others.
+	After `NO_ANSWER` a request may have been accepted nevertheless; it can
+	be repeated with the same ID.
 	"""
 	failure: PacketStorageFailure
 }

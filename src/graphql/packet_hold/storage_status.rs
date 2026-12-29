@@ -355,23 +355,10 @@ impl PacketStorageSegment {
         if start >= end {
             return None;
         }
-        let (coverage, channels) = match &segment.state {
-            protocol::PacketSegmentState::Stored {
-                other_channels,
-                channels,
-            } => (
-                Some((*other_channels).into()),
-                channels.iter().map(Into::into).collect(),
-            ),
-            protocol::PacketSegmentState::Stopped => (None, Vec::new()),
-        };
-        Some(Self {
-            start: from_nanos(start).into(),
-            end: from_nanos(end).into(),
-            stopped: coverage.is_none(),
-            coverage,
-            channels,
-        })
+        let mut narrowed = Self::from(segment);
+        narrowed.start = from_nanos(start).into();
+        narrowed.end = from_nanos(end).into();
+        Some(narrowed)
     }
 }
 

@@ -1,9 +1,6 @@
 //! Signed URL protection before GraphQL argument secrecy can apply.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use async_graphql::{
     Name, Positioned, Request, ServerError, ServerResult, Value, Variables,
@@ -11,22 +8,20 @@ use async_graphql::{
         Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextPrepareRequest,
     },
     parser::types::{
-        BaseType, Directive, DocumentOperations, ExecutableDocument, FragmentDefinition,
-        OperationDefinition, OperationType, Selection, SelectionSet, Type, TypeCondition,
-        VariableDefinition,
+        BaseType, Directive, DocumentOperations, ExecutableDocument, OperationDefinition,
+        OperationType, Selection, SelectionSet, Type, TypeCondition, VariableDefinition,
     },
     registry::{MetaType, MetaTypeName, Registry},
 };
 use async_graphql_value::Value as ExecutableValue;
 
 const PART_URLS_TYPE: &str = "PacketPartUrlsInput";
-type Fragments = HashMap<Name, Positioned<FragmentDefinition>>;
 
 /// Protects signed URLs in documents and parser errors before logging.
 ///
 /// Register last, nearest the parser. Defaults are checked before logging;
-/// variables and fragments are isolated by operation so a logger cannot
-/// substitute one operation's credentials into another operation's arguments.
+/// part variables cannot be used in public arguments anywhere in the document,
+/// so a logger cannot substitute credentials across operations.
 /// Conditionless inline fragments retain their enclosing type's secret metadata.
 pub(super) struct SecretDocumentErrors;
 
@@ -50,7 +45,7 @@ impl Extension for SecretDocumentErrors {
             && needs_protection(document)
         {
             let mut document = document.clone();
-            isolate_operations(
+            protect_document(
                 &mut document,
                 &mut request.variables,
                 request.operation_name.as_deref(),
@@ -68,7 +63,16 @@ impl Extension for SecretDocumentErrors {
         variables: &Variables,
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
-        let mut document = next.run(ctx, query, variables).await.map_err(sanitize)?;
+        let mut document = next.run(ctx, query, variables).await.map_err(|error| {
+            if query.contains("uploadPacketExtraction") || query.contains(PART_URLS_TYPE) {
+                sanitize(error)
+            } else {
+                error
+            }
+        })?;
+        if !needs_protection(&document) {
+            return Ok(document);
+        }
         let registry = &ctx.schema_env.registry;
         for fragment in document.fragments.values_mut() {
             protect_fragments(
@@ -129,140 +133,103 @@ fn has_upload(selection: &SelectionSet) -> bool {
     })
 }
 
-fn isolate_operations(
+fn protect_document(
     document: &mut ExecutableDocument,
     variables: &mut Variables,
     selected_name: Option<&str>,
     registry: &Registry,
 ) -> ServerResult<()> {
-    let original_variables = std::mem::take(variables);
-    let original_fragments = std::mem::take(&mut document.fragments);
-    let mut used_fragments = HashSet::new();
-    // Prefix every definition and reference, and discard original bindings.
-    // Distinct prefixes ending in an underscore cannot overlap across scopes.
+    let mut part_variables = HashSet::new();
+    let mut whole_part_variables = HashSet::new();
+    for selection in document
+        .operations
+        .iter()
+        .map(|(_, op)| &op.node.selection_set.node)
+        .chain(
+            document
+                .fragments
+                .values()
+                .map(|f| &f.node.selection_set.node),
+        )
+    {
+        collect_parts(selection, &mut part_variables, &mut whole_part_variables);
+    }
+    // Logging substitutes request variables into every operation, including
+    // unselected operations and shared fragments. Check names document-wide.
+    for (_, operation) in document.operations.iter() {
+        for definition in &operation.node.variable_definitions {
+            let mut leaf = &definition.node.var_type.node;
+            while let BaseType::List(inner) = &leaf.base {
+                leaf = inner;
+            }
+            if matches!(&leaf.base, BaseType::Named(name) if name == PART_URLS_TYPE) {
+                part_variables.insert(definition.node.name.node.clone());
+            }
+        }
+    }
+    for (_, operation) in document.operations.iter() {
+        check_variable_uses(&operation.node.selection_set.node, &part_variables)?;
+        check_directives(&operation.node.directives, &part_variables)?;
+    }
+    for fragment in document.fragments.values() {
+        check_variable_uses(&fragment.node.selection_set.node, &part_variables)?;
+        check_directives(&fragment.node.directives, &part_variables)?;
+    }
+    check_used_fragments(document)?;
     let only = document.operations.iter().len() == 1;
     match &mut document.operations {
         DocumentOperations::Single(operation) => {
-            prepare_operation(
+            prepare_defaults(
                 &mut operation.node,
-                "__packet_extraction_0_",
                 true,
-                &original_variables,
                 variables,
-                &original_fragments,
-                &mut document.fragments,
-                &mut used_fragments,
+                &whole_part_variables,
+                &part_variables,
                 registry,
             )?;
         }
         DocumentOperations::Multiple(operations) => {
-            for (index, (name, operation)) in operations.iter_mut().enumerate() {
+            for (name, operation) in operations {
                 let selected = selected_name.map_or(only, |selected| selected == name.as_str());
-                prepare_operation(
+                prepare_defaults(
                     &mut operation.node,
-                    &format!("__packet_extraction_{index}_"),
                     selected,
-                    &original_variables,
                     variables,
-                    &original_fragments,
-                    &mut document.fragments,
-                    &mut used_fragments,
+                    &whole_part_variables,
+                    &part_variables,
                     registry,
                 )?;
             }
         }
     }
-    if original_fragments
-        .keys()
-        .any(|name| !used_fragments.contains(name))
-    {
-        return Err(ServerError::new("unused GraphQL fragment", None));
-    }
-
     Ok(())
 }
 
-// Keeping scope preparation together makes selection and default precedence explicit.
-#[allow(clippy::too_many_arguments)]
-fn prepare_operation(
+fn prepare_defaults(
     operation: &mut OperationDefinition,
-    prefix: &str,
     selected: bool,
-    original_variables: &Variables,
     variables: &mut Variables,
-    original_fragments: &Fragments,
-    fragments: &mut Fragments,
-    used_fragments: &mut HashSet<Name>,
+    whole_part_variables: &HashSet<Name>,
+    part_variables: &HashSet<Name>,
     registry: &Registry,
 ) -> ServerResult<()> {
-    let mut scoped_fragments = HashMap::new();
-    clone_fragments(
-        &operation.selection_set.node,
-        original_fragments,
-        &mut scoped_fragments,
-    );
-    used_fragments.extend(scoped_fragments.keys().cloned());
-    let mut part_variables = HashSet::new();
-    let mut whole_part_variables = HashSet::new();
-    collect_parts(
-        &operation.selection_set.node,
-        &mut part_variables,
-        &mut whole_part_variables,
-    );
-    for fragment in scoped_fragments.values() {
-        collect_parts(
-            &fragment.node.selection_set.node,
-            &mut part_variables,
-            &mut whole_part_variables,
-        );
-    }
-    // A malformed document may use a credential-typed variable only in a
-    // nonsecret argument. Protect it even without an upload field.
-    for definition in &operation.variable_definitions {
-        let mut leaf = &definition.node.var_type.node;
-        while let BaseType::List(inner) = &leaf.base {
-            leaf = inner;
-        }
-        if matches!(&leaf.base, BaseType::Named(name) if name == PART_URLS_TYPE) {
-            part_variables.insert(definition.node.name.node.clone());
-        }
-    }
-    check_variable_uses(&operation.selection_set.node, &part_variables)?;
-    check_directives(&operation.directives, &part_variables)?;
-    for fragment in scoped_fragments.values() {
-        check_variable_uses(&fragment.node.selection_set.node, &part_variables)?;
-        check_directives(&fragment.node.directives, &part_variables)?;
-    }
     for definition in &mut operation.variable_definitions {
         let definition = &mut definition.node;
-        let original_name = definition.name.node.clone();
-        let name = scoped_name(prefix, &original_name);
+        let name = &definition.name.node;
         // Directive evaluation reads request variables before resolver defaults.
-        // Bind defaults in the selected scope, with explicit null still winning.
+        // Explicit values, including null, take precedence over defaults.
         if selected
-            && let Some(value) = original_variables.get(&original_name).or_else(|| {
-                definition
-                    .default_value
-                    .as_ref()
-                    .map(|default| &default.node)
-            })
+            && !variables.contains_key(name)
+            && let Some(default) = &definition.default_value
         {
-            variables.insert(name.clone(), value.clone());
+            variables.insert(name.clone(), default.node.clone());
         }
         protect_variable_default(
             definition,
-            whole_part_variables.contains(&original_name),
-            part_variables.contains(&original_name),
+            whole_part_variables.contains(&definition.name.node),
+            part_variables.contains(&definition.name.node),
             registry,
         )?;
-        definition.name.node = name;
-    }
-    rename_directives(&mut operation.directives, prefix);
-    rename_selection(&mut operation.selection_set.node, prefix);
-    for (name, mut fragment) in scoped_fragments {
-        rename_directives(&mut fragment.node.directives, prefix);
-        rename_selection(&mut fragment.node.selection_set.node, prefix);
-        fragments.insert(scoped_name(prefix, &name), fragment);
     }
     Ok(())
 }
@@ -307,21 +274,25 @@ fn protect_variable_default(
     Ok(())
 }
 
-fn scoped_name(prefix: &str, name: &Name) -> Name {
-    Name::new(format!("{prefix}{name}"))
-}
-
-fn clone_fragments(selection: &SelectionSet, original: &Fragments, fragments: &mut Fragments) {
+// Check reachability once for the whole document, without copying fragments.
+// Unused fragments are rejected before their unrelated defaults can be logged.
+fn check_used_fragments(document: &ExecutableDocument) -> ServerResult<()> {
     let mut pending = Vec::new();
-    collect_spreads(selection, &mut pending);
+    for (_, operation) in document.operations.iter() {
+        collect_spreads(&operation.node.selection_set.node, &mut pending);
+    }
+    let mut used = HashSet::new();
     while let Some(name) = pending.pop() {
-        if !fragments.contains_key(&name)
-            && let Some(fragment) = original.get(&name)
+        if used.insert(name.clone())
+            && let Some(fragment) = document.fragments.get(&name)
         {
             collect_spreads(&fragment.node.selection_set.node, &mut pending);
-            fragments.insert(name, fragment.clone());
         }
     }
+    if document.fragments.keys().any(|name| !used.contains(name)) {
+        return Err(ServerError::new("unused GraphQL fragment", None));
+    }
+    Ok(())
 }
 
 fn collect_spreads(selection: &SelectionSet, names: &mut Vec<Name>) {
@@ -448,54 +419,6 @@ fn check_variable_uses(selection: &SelectionSet, secrets: &HashSet<Name>) -> Ser
     Ok(())
 }
 
-fn rename_value(value: &mut ExecutableValue, prefix: &str) {
-    match value {
-        ExecutableValue::Variable(name) => *name = scoped_name(prefix, name),
-        ExecutableValue::List(values) => {
-            for value in values {
-                rename_value(value, prefix);
-            }
-        }
-        ExecutableValue::Object(values) => {
-            for value in values.values_mut() {
-                rename_value(value, prefix);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn rename_directives(directives: &mut [Positioned<Directive>], prefix: &str) {
-    for directive in directives {
-        for (_, value) in &mut directive.node.arguments {
-            rename_value(&mut value.node, prefix);
-        }
-    }
-}
-
-fn rename_selection(selection: &mut SelectionSet, prefix: &str) {
-    for item in &mut selection.items {
-        match &mut item.node {
-            Selection::Field(field) => {
-                for (_, value) in &mut field.node.arguments {
-                    rename_value(&mut value.node, prefix);
-                }
-                rename_directives(&mut field.node.directives, prefix);
-                rename_selection(&mut field.node.selection_set.node, prefix);
-            }
-            Selection::InlineFragment(fragment) => {
-                rename_directives(&mut fragment.node.directives, prefix);
-                rename_selection(&mut fragment.node.selection_set.node, prefix);
-            }
-            Selection::FragmentSpread(spread) => {
-                spread.node.fragment_name.node =
-                    scoped_name(prefix, &spread.node.fragment_name.node);
-                rename_directives(&mut spread.node.directives, prefix);
-            }
-        }
-    }
-}
-
 fn valid_default(ty: &Type, value: &Value) -> bool {
     if matches!(value, Value::Null) {
         return ty.nullable;
@@ -586,4 +509,44 @@ fn protect_fragments(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_fragments_and_variable_names_are_preserved() {
+        let mut document = async_graphql::parser::parse_query(
+            r#"mutation First($parts: PacketPartUrlsInput = [{number: 1, url: "first"}]) {
+                ...Upload
+            }
+            mutation Second($parts: PacketPartUrlsInput = [{number: 2, url: "second"}]) {
+                ...Upload
+            }
+            fragment Upload on Mutation { uploadPacketExtraction(parts: $parts) { id } }"#,
+        )
+        .unwrap();
+        let mut variables = Variables::default();
+        protect_document(
+            &mut document,
+            &mut variables,
+            Some("Second"),
+            &Registry::default(),
+        )
+        .unwrap();
+        assert_eq!(document.fragments.len(), 1);
+        assert!(document.fragments.contains_key("Upload"));
+        assert_eq!(variables.len(), 1);
+        assert_eq!(
+            variables.get("parts"),
+            Some(&async_graphql::value!([{"number": 2, "url": "second"}]))
+        );
+        for (_, operation) in document.operations.iter() {
+            assert_eq!(
+                operation.node.variable_definitions[0].node.name.node,
+                "parts"
+            );
+        }
+    }
 }

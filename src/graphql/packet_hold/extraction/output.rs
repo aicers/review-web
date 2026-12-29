@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use anyhow::Context as _;
 use async_graphql::{Enum, ID, SimpleObject, StringNumber};
 use review_protocol::types as protocol;
 
@@ -48,8 +49,10 @@ pub(super) struct SensorPacketExtraction {
     id: ID,
     /// The unchanged sensor status, or null on request failure.
     status: Option<PacketExtractionStatus>,
-    /// Why no status was read; null on success. After `NO_ANSWER` a request
-    /// may have been accepted nevertheless; it can be repeated with the same ID.
+    /// Why no status was read; null on success. A sensor part number above
+    /// GraphQL Int (2147483647) gives this job `ERROR` without affecting others.
+    /// After `NO_ANSWER` a request may have been accepted nevertheless; it can
+    /// be repeated with the same ID.
     failure: Option<PacketStorageFailure>,
 }
 
@@ -88,7 +91,7 @@ struct PacketExtractionStatus {
     /// Set only for `FILE_READY`, `UPLOADING` and `FINISHED`: the extraction result.
     result: Option<PacketExtractionResult>,
     /// Set only for UPLOADING: remaining part numbers, counted from 1.
-    remaining_parts: Option<Vec<u32>>,
+    remaining_parts: Option<Vec<i32>>,
     /// Set only for UPLOADING: whether new signed URLs are needed.
     part_urls_needed: Option<bool>,
     /// Set only for FAILED: why the job failed.
@@ -141,7 +144,16 @@ impl TryFrom<protocol::PacketJobStatus> for PacketExtractionStatus {
                 needs_urls,
             } => {
                 out.result = Some(result.try_into()?);
-                out.remaining_parts = Some(remaining_parts);
+                out.remaining_parts = Some(
+                    remaining_parts
+                        .into_iter()
+                        .map(|number| {
+                            i32::try_from(number).with_context(|| {
+                                format!("converting sensor remaining part number {number} to GraphQL Int")
+                            })
+                        })
+                        .collect::<anyhow::Result<_>>()?,
+                );
                 out.part_urls_needed = Some(needs_urls);
                 PacketExtractionState::Uploading
             }
@@ -236,7 +248,7 @@ impl TryFrom<protocol::PacketFile> for PacketExtractionFile {
             .into_iter()
             .enumerate()
             .map(|(i, part)| {
-                let number = u32::try_from(i + 1).map_err(|e| {
+                let number = i32::try_from(i + 1).map_err(|e| {
                     backend::PacketStorageFailure::Other(
                         anyhow::Error::new(e).context("numbering sensor upload parts"),
                     )
@@ -267,7 +279,7 @@ fn hex(bytes: &[u8; 32]) -> String {
 #[derive(SimpleObject)]
 struct PacketExtractionPart {
     /// The part number, counted from 1.
-    number: u32,
+    number: i32,
     /// The part size, in bytes.
     bytes: StringNumber<u64>,
     /// The part's SHA-256, as 64 lowercase hexadecimal characters.

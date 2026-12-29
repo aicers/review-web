@@ -153,6 +153,10 @@ pub(super) struct PacketPartUrlsInput(pub(super) Vec<protocol::PacketPartUrl>);
 /// unsigned 32-bit request part number) and `url` (a signed URL string).
 /// URLs are forwarded character for character, including percent encoding.
 /// They authorize uploading and are never returned or included in diagnostics.
+/// Variables used in `parts`, or declared with this scalar type, may only be
+/// used in `parts` throughout the document, including unselected operations.
+/// Reuse in another argument or a directive gives an ordinary GraphQL error
+/// before any sensor request, to prevent disclosure through request logging.
 #[Scalar]
 impl ScalarType for PacketPartUrlsInput {
     fn parse(value: Value) -> InputValueResult<Self> {

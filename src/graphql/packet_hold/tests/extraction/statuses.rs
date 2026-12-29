@@ -134,14 +134,14 @@ async fn every_state_has_only_its_fields_and_preserves_sensor_values() {
                     "FILE_READY" => p::PacketJobStatus::FileReady(r),
                     "UPLOADING" => p::PacketJobStatus::Uploading {
                         result: r,
-                        remaining_parts: vec![3, u32::MAX, 1],
+                        remaining_parts: vec![3, 2_147_483_647, 1],
                         needs_urls: true,
                     },
                     _ => p::PacketJobStatus::Finished(r),
                 };
                 let mut fields = json!({"result": expected_result(file, times)});
                 if state == "UPLOADING" {
-                    fields["remainingParts"] = json!([3, u32::MAX, 1]);
+                    fields["remainingParts"] = json!([3, i32::MAX, 1]);
                     fields["partUrlsNeeded"] = json!(true);
                 }
                 cases.push((protocol, state, fields));
@@ -233,5 +233,26 @@ async fn every_new_schema_item_and_operation_is_described() {
                 .unwrap()
                 .contains("PACKET_EXTRACTION_INVALID")
         );
+    }
+}
+
+#[tokio::test]
+async fn remaining_part_numbers_outside_graphql_int_fail_only_their_job() {
+    let test = ExtractionFixture::new().await;
+    for number in [2_147_483_648, u32::MAX] {
+        test.manager.replies.lock().unwrap().insert(
+            A.into(),
+            Reply::Status(p::PacketJobStatus::Uploading {
+                result: result(true, true),
+                remaining_parts: vec![1, number],
+                needs_urls: false,
+            }),
+        );
+        let answer = data(test.run(statuses(json!([job(A, ID1), job(B, ID2)]))).await);
+        let jobs = answer["packetExtractionStatuses"].as_array().unwrap();
+        assert_eq!(jobs[0]["failure"]["reason"], "ERROR");
+        assert!(jobs[0]["status"].is_null());
+        assert_eq!(jobs[1]["status"]["state"], "UNKNOWN");
+        assert!(jobs[1]["failure"].is_null());
     }
 }

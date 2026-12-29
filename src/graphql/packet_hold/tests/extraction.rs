@@ -496,9 +496,15 @@ async fn whole_operation_access_deletion_and_role_guards() {
 }
 
 #[tokio::test]
-async fn access_is_checked_again_after_the_sensor_answers() {
+async fn access_changes_hide_statuses_but_preserve_mutation_replies() {
     for change in 0..3 {
-        for request in requests(&[A]) {
+        for request in requests(&[A, B]).into_iter().take(4) {
+            let query = request.query.starts_with("query");
+            let count = if request.query.contains("uploadPacketExtraction") {
+                1
+            } else {
+                2
+            };
             let test = ExtractionFixture::new().await;
             let gate = Arc::new(Semaphore::new(0));
             test.manager
@@ -509,7 +515,7 @@ async fn access_is_checked_again_after_the_sensor_answers() {
             let response = test.run(request);
             tokio::pin!(response);
             assert!(futures::poll!(response.as_mut()).is_pending());
-            assert_eq!(test.manager.calls().len(), 1);
+            assert_eq!(test.manager.calls().len(), count);
             match change {
                 0 => move_node(&test.schema.store(), test.node_a, 2),
                 1 => put_running_job(&test.schema.store(), 1, &["a.example.com"]),
@@ -517,7 +523,18 @@ async fn access_is_checked_again_after_the_sensor_answers() {
             }
             gate.add_permits(1);
             let answer = response.await;
-            if change == 0 {
+            if !query {
+                let result = data(answer);
+                let result = result.as_object().unwrap().values().next().unwrap();
+                let replies = result
+                    .as_array()
+                    .map_or_else(|| vec![result], |rows| rows.iter().collect());
+                assert_eq!(replies.len(), count);
+                for reply in replies {
+                    assert!(reply["failure"].is_null(), "{reply}");
+                    assert!(reply["id"] == ID1 || reply["id"] == ID2);
+                }
+            } else if change == 0 {
                 assert_eq!(
                     refusal(&answer),
                     json!({"code": "PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER", "sensor": A})
