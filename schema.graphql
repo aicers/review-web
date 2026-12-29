@@ -8633,7 +8633,7 @@ enum DestinationNameSource {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail | SnortSignatureDetail
 
 type DetectionEvent {
 	"""
@@ -22920,6 +22920,9 @@ enum SignatureSource {
 	`agentic_attack_indicators` list.
 	"""
 	AGENTIC_ATTACK_DETECTIONS
+	"""
+	The Snort Community rules, from the bundle for Snort 3.
+	"""
 	SNORT_COMMUNITY
 	YARA_FORGE
 }
@@ -23238,6 +23241,35 @@ type SmtpBody {
 	The VLAN ID of the original network. Null when untagged.
 	"""
 	vlan: Int
+}
+
+"""
+A Snort Community rule matched an HTTP raw event.
+"""
+type SnortSignatureDetail {
+	source: SignatureSource!
+	sourceVersion: String!
+	converterVersion: String!
+	"""
+	The rule's `sid`.
+	"""
+	ruleId: String!
+	"""
+	The rule's `rev`.
+	"""
+	ruleRevision: String
+	ruleTitle: String!
+	classification: String
+	techniques: [String!]!
+	"""
+	Major, Minor or Informational, derived from the rule's priority because Snort rules have no severity of their own.
+	"""
+	severity: String!
+	author: String
+	matchedFields: [String!]!
+	homeNetFallback: Boolean!
+	eventChannel: String
+	eventId: StringNumber
 }
 
 """

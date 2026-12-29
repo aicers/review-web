@@ -16,6 +16,7 @@ struct Manager {
     committed_revision: Mutex<Option<u64>>,
     pushes: Mutex<Vec<Vec<String>>>,
     listings: Mutex<Vec<(SignatureRuleFilter, usize, usize)>>,
+    indicator_pushes: Mutex<usize>,
     fail: bool,
     reject_mutation: bool,
 }
@@ -58,6 +59,10 @@ impl_test_agent_manager! { Manager {
         if self.fail {
             anyhow::bail!("push failed");
         }
+        Ok(Vec::new())
+    }
+    async fn send_indicator_lists(&self, _keys: &[String]) -> anyhow::Result<Vec<String>> {
+        *self.indicator_pushes.lock().unwrap() += 1;
         Ok(Vec::new())
     }
     async fn signature_rules(
@@ -150,9 +155,13 @@ fn unrelated_store_errors_return_fixed_text_without_signature_codes() {
 }
 
 fn ingest(store: &Store, number: u8) -> u64 {
+    ingest_source(store, Source::EtOpen, number)
+}
+
+fn ingest_source(store: &Store, source: Source, number: u8) -> u64 {
     store
         .ingest_signature_version(&NewSignatureVersion {
-            source: Source::EtOpen,
+            source,
             source_version: &number.to_string(),
             order_key: SignatureOrderKey {
                 date: "2026-01-01".parse().unwrap(),
@@ -185,7 +194,7 @@ async fn empty_sources_and_all_role_guards() {
     let (schema, manager) = fixture(false).await;
     assert_eq!(
         data(&schema, SOURCES).await,
-        json!({"signatureSources": (["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING", "AGENTIC_ATTACK_DETECTIONS"].map(|source| json!({"source":source,"enabled":false,"applied":null,"staged":null,"kept":[],"versions":[],"lastReconversion":null})))})
+        json!({"signatureSources": (["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING", "AGENTIC_ATTACK_DETECTIONS", "SNORT_COMMUNITY"].map(|source| json!({"source":source,"enabled":false,"applied":null,"staged":null,"kept":[],"versions":[],"lastReconversion":null})))})
     );
     for role in [
         Role::SystemAdministrator,
@@ -975,16 +984,34 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
             .set_signature_status_report(
                 &instance,
                 &SignatureStatusReport {
-                    loaded: vec![Loaded {
-                        source: Source::EtOpen,
-                        source_version: "release".into(),
-                        converter_version: "converter".into(),
-                        rules: u64::MAX,
-                        failed_compile: 2,
-                        load_error: Some("load error".into()),
-                    }],
+                    loaded: vec![
+                        Loaded {
+                            source: Source::EtOpen,
+                            source_version: "release".into(),
+                            converter_version: "converter".into(),
+                            rules: u64::MAX,
+                            failed_compile: 2,
+                            load_error: Some("load error".into()),
+                        },
+                        Loaded {
+                            source: Source::SnortCommunity,
+                            source_version: "snort-release".into(),
+                            converter_version: "snort-converter".into(),
+                            rules: 17,
+                            failed_compile: 0,
+                            load_error: None,
+                        },
+                    ],
                     truncated: [
                         (Model::EtSignature, rule_key("one"), 7),
+                        (
+                            Model::SnortSignature,
+                            protocol::TruncationKey::Rule {
+                                source: Source::SnortCommunity,
+                                rule_id: "sid".into(),
+                            },
+                            11,
+                        ),
                         (Model::EtSignature, rule_key("big"), u64::MAX),
                         (
                             Model::ThreatFeedMatch,
@@ -1037,6 +1064,15 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
             .unwrap();
         instances.push(instance);
     }
+    let truncations = data(&schema, "{signatureStatus{reports{truncated{detectionModel key{... on RuleTruncationKey{source ruleId}}}}}}").await;
+    for report in truncations["signatureStatus"]["reports"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(report["truncated"].as_array().unwrap().contains(&json!({
+            "detectionModel":"SNORT_SIGNATURE", "key":{"source":"SNORT_COMMUNITY","ruleId":"sid"},
+        })));
+    }
     let query = "{signatureStatus {reports {nodeId agentKey receivedAt loaded {source sourceVersion converterVersion rules failedCompile loadError} indicatorLists {listId versionId indicators loadError} osGatedSkipped {rawEventKind count} homeNetFallback truncatedOverflow appliedRevision} truncationDailySums(date:\"2023-11-14\"){detectionModel count key {__typename ... on RuleTruncationKey {source ruleId} ... on IndicatorTruncationKey {listId indicatorKind indicator}}}}}";
     for (role, customers, expected) in [
         (Role::SystemAdministrator, None, 2),
@@ -1062,7 +1098,7 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
             row.as_object_mut().unwrap().remove("appliedRevision");
             assert_eq!(
                 row,
-                json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"}],"indicatorLists":[{"listId":"feed","versionId":u64::MAX.to_string(),"indicators":u64::MAX.to_string(),"loadError":null},{"listId":"broken","versionId":"9","indicators":"0","loadError":"unreadable bundle"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
+                json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"},{"source":"SNORT_COMMUNITY","sourceVersion":"snort-release","converterVersion":"snort-converter","rules":"17","failedCompile":"0","loadError":null}],"indicatorLists":[{"listId":"feed","versionId":u64::MAX.to_string(),"indicators":u64::MAX.to_string(),"loadError":null},{"listId":"broken","versionId":"9","indicators":"0","loadError":"unreadable bundle"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
             );
         }
         let mut sums = result["signatureStatus"]["truncationDailySums"]
@@ -1074,6 +1110,7 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
             vec![]
         } else {
             vec![
+                json!({"detectionModel":"SNORT_SIGNATURE","count":(11 * expected).to_string(),"key":{"__typename":"RuleTruncationKey","source":"SNORT_COMMUNITY","ruleId":"sid"}}),
                 json!({"detectionModel":"ET_SIGNATURE","count":(7 * expected).to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"one"}}),
                 json!({"detectionModel":"ET_SIGNATURE","count":u64::MAX.to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"big"}}),
                 // The same list and text in two kinds stay two keys.
@@ -1534,7 +1571,12 @@ async fn agentic_source_refusals_map_codes_and_deliver_nothing() {
 async fn earlier_sources_keep_the_signature_mutation_path() {
     let manager = Arc::new(AgenticManager::default());
     let schema = TestSchema::new_with_params(manager.clone(), None).await;
-    for source in ["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING"] {
+    for source in [
+        "ET_OPEN",
+        "SIGMA_HQ",
+        "SIGMA_HQ_EMERGING",
+        "SNORT_COMMUNITY",
+    ] {
         data(
             &schema,
             &format!("mutation {{setSignatureSourceEnabled(source:{source},enabled:true)}}"),
@@ -1543,7 +1585,13 @@ async fn earlier_sources_keep_the_signature_mutation_path() {
     }
     assert_eq!(
         *manager.signature_mutations.lock().unwrap(),
-        [Source::EtOpen, Source::SigmaHq, Source::SigmaHqEmerging].map(|source| format!(
+        [
+            Source::EtOpen,
+            Source::SigmaHq,
+            Source::SigmaHqEmerging,
+            Source::SnortCommunity
+        ]
+        .map(|source| format!(
             "{:?}",
             SignatureSnapshotMutation::SetSourceEnabled {
                 source,
@@ -1552,7 +1600,7 @@ async fn earlier_sources_keep_the_signature_mutation_path() {
         ))
     );
     assert!(manager.enabled_calls.lock().unwrap().is_empty());
-    assert_eq!(manager.signature_pushes.lock().unwrap().len(), 3);
+    assert_eq!(manager.signature_pushes.lock().unwrap().len(), 4);
     assert!(manager.indicator_pushes.lock().unwrap().is_empty());
 }
 
@@ -1737,4 +1785,160 @@ async fn logon_status_counts_preserve_optional_blocks_values_and_customer_scope(
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "Forbidden");
     }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // A lifecycle checks isolation and delivery after every mutation.
+async fn snort_versions_rules_and_enablement_use_only_signature_delivery() {
+    let (schema, manager) = fixture(false).await;
+    let other = stage(&schema.store(), 9);
+    schema
+        .store()
+        .apply_signature_version(other, jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    schema
+        .store()
+        .set_signature_source_enabled(Source::EtOpen, true)
+        .unwrap();
+    schema
+        .store()
+        .disable_signature_rule(Source::EtOpen, "r", "other", jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    let before: Vec<_> = data(&schema, SOURCES).await["signatureSources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(4)
+        .cloned()
+        .collect();
+    let indicator_revision = schema.store().indicator_push_revision().unwrap();
+    let stage_snort = |number| {
+        let id = ingest_source(&schema.store(), Source::SnortCommunity, number);
+        schema
+            .store()
+            .complete_signature_conversion(id, "converter", b"rules", "summary", None)
+            .unwrap();
+        id
+    };
+    let a = stage_snort(1);
+    let version = data(
+        &schema,
+        &format!("{{signatureSourceVersion(id:\"{a}\"){{source state}}}}"),
+    )
+    .await;
+    assert_eq!(
+        version,
+        json!({"signatureSourceVersion":{"source":"SNORT_COMMUNITY","state":"STAGED"}})
+    );
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{a}\")}}"),
+    )
+    .await;
+    assert_eq!(manager.pushes.lock().unwrap().len(), 1);
+    let b = stage_snort(2);
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{b}\")}}"),
+    )
+    .await;
+    assert_eq!(manager.pushes.lock().unwrap().len(), 2);
+    let c = stage_snort(3);
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{a}\")}}"),
+    )
+    .await;
+    assert_eq!(manager.pushes.lock().unwrap().len(), 3);
+    let row = data(&schema, SOURCES).await["signatureSources"][4].clone();
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["applied"]["id"], a.to_string());
+    assert_eq!(row["kept"], json!([{"id":b.to_string()}]));
+    assert_eq!(row["staged"]["id"], c.to_string());
+    assert_eq!(
+        row["versions"],
+        json!([
+            {"id":c.to_string(),"state":"STAGED"},
+            {"id":b.to_string(),"state":"KEPT"},
+            {"id":a.to_string(),"state":"APPLIED"},
+        ])
+    );
+    data(
+        &schema,
+        &format!("mutation {{discardSignatureSourceVersion(id:\"{c}\")}}"),
+    )
+    .await;
+    assert_eq!(
+        schema.store().signature_version(c).unwrap().unwrap().state,
+        database::SignatureVersionState::Discarded
+    );
+    assert_eq!(manager.pushes.lock().unwrap().len(), 3);
+    for (enabled, changed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let pushes = manager.pushes.lock().unwrap().len();
+        assert_eq!(data(&schema, &format!("mutation {{setSignatureSourceEnabled(source:SNORT_COMMUNITY,enabled:{enabled})}}")).await,
+            json!({"setSignatureSourceEnabled":changed}));
+        assert_eq!(
+            schema
+                .store()
+                .signature_source(Source::SnortCommunity)
+                .unwrap()
+                .enabled,
+            enabled
+        );
+        assert_eq!(
+            manager.pushes.lock().unwrap().len(),
+            pushes + usize::from(changed)
+        );
+    }
+    for (enabled, changed) in [(false, true), (false, false), (true, true), (true, false)] {
+        let pushes = manager.pushes.lock().unwrap().len();
+        assert_eq!(data(&schema, &format!("mutation {{setSignatureRuleEnabled(source:SNORT_COMMUNITY,ruleId:\"r\",enabled:{enabled},account:\"operator\")}}")).await,
+            json!({"setSignatureRuleEnabled":changed}));
+        assert_eq!(
+            schema
+                .store()
+                .signature_disabled_rules()
+                .unwrap()
+                .contains(&(Source::SnortCommunity, "r".to_owned())),
+            !enabled
+        );
+        assert_eq!(
+            manager.pushes.lock().unwrap().len(),
+            pushes + usize::from(changed)
+        );
+    }
+    assert_eq!(manager.pushes.lock().unwrap().len(), 7);
+    assert_eq!(*manager.indicator_pushes.lock().unwrap(), 0);
+    assert_eq!(
+        schema.store().indicator_push_revision().unwrap(),
+        indicator_revision
+    );
+    assert_eq!(
+        data(&schema, SOURCES).await["signatureSources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert_eq!(
+        schema.store().signature_disabled_rules().unwrap(),
+        [(Source::EtOpen, "r".to_owned())]
+    );
+    data(
+        &schema,
+        "{signatureRules(filter:{sources:[SNORT_COMMUNITY],models:[SNORT_SIGNATURE]}){totalCount}}",
+    )
+    .await;
+    assert_eq!(
+        manager.listings.lock().unwrap().first().unwrap().0,
+        SignatureRuleFilter {
+            sources: vec![Source::SnortCommunity],
+            models: vec![Model::SnortSignature],
+            rule_id: None,
+            text: None,
+        }
+    );
 }

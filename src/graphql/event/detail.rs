@@ -77,6 +77,7 @@ pub(super) enum Detail<'a> {
     RemoteAdminFanOut(RemoteAdminFanOutDetail<'a>),
     ListedAddressLogon(ListedAddressLogonDetail<'a>),
     RoastedAccountLogon(RoastedAccountLogonDetail<'a>),
+    SnortSignature(SnortSignatureDetail<'a>),
 }
 
 impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
@@ -238,8 +239,11 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::RoastedAccountLogon(detail) => {
                 Self::RoastedAccountLogon(RoastedAccountLogonDetail(detail))
             }
-            // These dependency models do not yet have GraphQL details.
-            protocol::Detail::SnortSignature(_) | protocol::Detail::YaraSignature(_) => {
+            protocol::Detail::SnortSignature(detail) => {
+                Self::SnortSignature(SnortSignatureDetail(detail))
+            }
+            // This dependency model does not yet have a GraphQL detail.
+            protocol::Detail::YaraSignature(_) => {
                 return Err(async_graphql::Error::new(
                     "this detection detail is not supported",
                 ));
@@ -1304,12 +1308,14 @@ impl TimeSeriesFirstSeenDetail<'_> {
     }
 }
 
-// The union needs distinct object names for the four models even though the
+// The union needs distinct object names for the signature models even though the
 // protocol shares their payload. Borrow the event just like the other details.
 macro_rules! signature_detail {
-    ($name:ident) => {
+    ($name:ident $(, $description:literal, $rule_id:literal, $revision:literal, $severity:literal)?) => {
+        $(#[doc = $description])?
         pub(super) struct $name<'a>(&'a protocol::SignatureMatchDetail);
 
+        $(#[doc = $description])?
         #[Object]
         impl $name<'_> {
             async fn source(&self) -> crate::graphql::signature::SignatureSource {
@@ -1321,9 +1327,11 @@ macro_rules! signature_detail {
             async fn converter_version(&self) -> &str {
                 &self.0.converter_version
             }
+            $(#[doc = $rule_id])?
             async fn rule_id(&self) -> &str {
                 &self.0.rule_id
             }
+            $(#[doc = $revision])?
             async fn rule_revision(&self) -> Option<&str> {
                 self.0.rule_revision.as_deref()
             }
@@ -1336,6 +1344,7 @@ macro_rules! signature_detail {
             async fn techniques(&self) -> &[String] {
                 &self.0.techniques
             }
+            $(#[doc = $severity])?
             async fn severity(&self) -> &str {
                 &self.0.severity
             }
@@ -1362,6 +1371,13 @@ signature_detail!(EtSignatureDetail);
 signature_detail!(EtPolicySignatureDetail);
 signature_detail!(SigmaSignatureDetail);
 signature_detail!(AgenticAttackSignatureDetail);
+signature_detail!(
+    SnortSignatureDetail,
+    "A Snort Community rule matched an HTTP raw event.",
+    "The rule's `sid`.",
+    "The rule's `rev`.",
+    "Major, Minor or Informational, derived from the rule's priority because Snort rules have no severity of their own."
+);
 
 // As with the signature details, the two indicator models share a payload but
 // need distinct object names in the union.

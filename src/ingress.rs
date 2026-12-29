@@ -806,6 +806,7 @@ fn signature_parameters(
                     "sigma_hq" => SignatureSource::SigmaHq,
                     "sigma_hq_emerging" => SignatureSource::SigmaHqEmerging,
                     "agentic_attack_detections" => SignatureSource::AgenticAttackDetections,
+                    "snort_community" => SignatureSource::SnortCommunity,
                     _ => return None,
                 });
             }
