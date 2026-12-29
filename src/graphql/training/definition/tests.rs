@@ -21,14 +21,14 @@ use crate::graphql::{
 
 const SERVER_NAME: &str = "001.giganto.store.example.com";
 
-/// A complete `http_url` version 3 definition.
+/// A complete `http_url` version 4 definition.
 static VALID: LazyLock<String> =
     LazyLock::new(|| http_url_definition(&["piglet.a.example.com"], SERVER_NAME, OWN_ADDRESS, ""));
 
 /// A complete custom `multidimension` definition.
 static CUSTOM: LazyLock<String> = LazyLock::new(|| {
     VALID.replace(
-        "type = \"http_url\"\ntype_version = 3\n",
+        "type = \"http_url\"\ntype_version = 4\n",
         "type = \"custom\"\n",
     )
 });
@@ -121,8 +121,8 @@ fn complete_definitions_are_checked_and_name_their_type() {
     assert_eq!(document.method, Method::Multidimension);
     assert_eq!(document.sources, ["piglet.a.example.com"]);
     assert_eq!(document.model_type.as_deref(), Some("http_url"));
-    assert_eq!(document.type_version, Some(3));
-    assert_eq!(model_type, http_url(3));
+    assert_eq!(document.type_version, Some(4));
+    assert_eq!(model_type, http_url(4));
     for text in [&*CUSTOM, &*PREFIX, &*TIMESERIES] {
         let (_, model_type) = TrainingDocument::check(text).expect(text);
         assert_eq!(model_type, ClusteringModelTypeRef::Custom, "{text}");
@@ -208,10 +208,10 @@ fn a_serialization_keeps_the_type_and_the_window_text_and_drops_comments() {
     let (document, _) = TrainingDocument::check(&VALID).unwrap();
     let serialized = document.to_text().unwrap();
     assert!(
-        serialized.starts_with("type = \"http_url\"\ntype_version = 3\n"),
+        serialized.starts_with("type = \"http_url\"\ntype_version = 4\n"),
         "{serialized}"
     );
-    assert_eq!(check_type(&serialized).unwrap(), http_url(3));
+    assert_eq!(check_type(&serialized).unwrap(), http_url(4));
 }
 
 #[test]
@@ -1683,13 +1683,13 @@ fn host_definition_contract_preserves_structured_refusals() {
 fn catalog_definitions_of_the_new_types_are_checked_and_kept() {
     use crate::graphql::training_test_support::catalog_definition;
 
-    for id in [
-        "tls_sni",
-        "http_user_agent",
-        "http_url_profile",
-        "dns_query",
-        "conn_shape",
-        "http_request",
+    for (id, version) in [
+        ("tls_sni", 2),
+        ("http_user_agent", 3),
+        ("http_url_profile", 3),
+        ("dns_query", 2),
+        ("conn_shape", 2),
+        ("http_request", 3),
     ] {
         let text = catalog_definition(id, &["piglet.a.example.com"], SERVER_NAME, OWN_ADDRESS);
         let (document, model_type) = TrainingDocument::check(&text).expect(id);
@@ -1697,10 +1697,10 @@ fn catalog_definitions_of_the_new_types_are_checked_and_kept() {
             model_type,
             ClusteringModelTypeRef::Catalog {
                 id: id.into(),
-                version: 2
+                version
             }
         );
-        assert_eq!(document.type_version, Some(2));
+        assert_eq!(document.type_version, Some(version.into()));
         let rewritten: toml::Table = document.to_text().unwrap().parse().unwrap();
         let original: toml::Table = text.parse().unwrap();
         assert_eq!(rewritten["csv"], original["csv"], "{id}");
