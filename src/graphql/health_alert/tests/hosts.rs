@@ -3,7 +3,7 @@ use review_database::{MetricSource, MetricSourceKind};
 use super::{pauses::now, *};
 use crate::graphql::{
     customer_deletion_guard::test_support::{put_running_job, put_stopped_job},
-    logging_test_support::{CapturedEvents, identity},
+    logging_test_support::{CapturedEvents, FacadeLogs, identity},
 };
 
 const HOUR: i64 = 3_600_000_000_000;
@@ -206,23 +206,32 @@ async fn an_unfinished_data_deletion_refuses_none_of_the_changes() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn every_change_is_logged_with_its_caller() {
-    if CapturedEvents::run_isolated(module_path!(), "every_change_is_logged_with_its_caller") {
-        return;
-    }
-    let schema = three_hosts().await;
-    let channel = {
-        let store = schema.store();
-        let fields = review_database::ChannelFields {
-            name: "one".to_string(),
-            segment: review_database::ChannelSegment::Unspecified,
-            members: vec![],
-            store_all: None,
-        };
-        store.channels_map().add(1, &fields).unwrap().to_string()
+/// The caller of [`make_every_change`], as the log names it.
+const CALLER: &str = "001.web-app.node-01.customer.internal";
+/// What the changes of [`make_every_change`] log.
+const CHANGES: [&str; 6] = [
+    "The alert thresholds of the installation have been changed",
+    "The alert thresholds of host a.example.com have been changed",
+    "Watching channel",
+    "The alerts of host a.example.com have been paused until",
+    "The alert pause of host a.example.com has been ended",
+    "Host lone.example.com has been removed",
+];
+
+/// Adds a channel of customer 1 to `schema`, and returns its ID.
+fn add_channel(schema: &TestSchema) -> String {
+    let fields = review_database::ChannelFields {
+        name: "one".to_string(),
+        segment: review_database::ChannelSegment::Unspecified,
+        members: vec![],
+        store_all: None,
     };
-    let (events, _guard) = CapturedEvents::start();
+    let id = schema.store().channels_map().add(1, &fields);
+    id.unwrap().to_string()
+}
+
+/// Makes each change of the settings once, and removes a host.
+async fn make_every_change(schema: &TestSchema, channel: &str) {
     let run = async |query: String| {
         data(
             schema
@@ -232,23 +241,40 @@ async fn every_change_is_logged_with_its_caller() {
     };
     run(thresholds::change(&thresholds::defaults(), FIRST)).await;
     run(thresholds::change_host(HOST_A, "", FIRST)).await;
-    run(watched_channels::change("1", &channel, true, FIRST)).await;
+    run(watched_channels::change("1", channel, true, FIRST)).await;
     let paused = run(pauses::pause(HOST_A, now() + HOUR, "reason", FIRST)).await;
     let revision = paused["pauseHostHealthAlerts"].as_str().unwrap();
     run(pauses::end(HOST_A, revision)).await;
     run(remove(LONE)).await;
-    for message in [
-        "The alert thresholds of the installation have been changed",
-        "The alert thresholds of host a.example.com have been changed",
-        "Watching channel",
-        "The alerts of host a.example.com have been paused until",
-        "The alert pause of host a.example.com has been ended",
-        "Host lone.example.com has been removed",
-    ] {
-        events.assert_fields(
-            message,
-            "001.web-app.node-01.customer.internal",
-            Some("SystemAdministrator"),
-        );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_change_is_logged_with_its_caller() {
+    if CapturedEvents::run_isolated(module_path!(), "every_change_is_logged_with_its_caller") {
+        return;
+    }
+    let schema = three_hosts().await;
+    let channel = add_channel(&schema);
+    let (events, _guard) = CapturedEvents::start();
+    make_every_change(&schema, &channel).await;
+    for message in CHANGES {
+        events.assert_fields(message, CALLER, Some("SystemAdministrator"));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_change_is_logged_without_a_tracing_subscriber() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "every_change_is_logged_without_a_tracing_subscriber",
+    ) {
+        return;
+    }
+    let schema = three_hosts().await;
+    let channel = add_channel(&schema);
+    let logs = FacadeLogs::install();
+    make_every_change(&schema, &channel).await;
+    for message in CHANGES {
+        logs.assert_logged(message, CALLER);
     }
 }

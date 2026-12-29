@@ -282,6 +282,28 @@ fn a_row_without_the_port_does_not_count() {
 }
 
 #[test]
+fn values_of_the_host_itself_are_no_values_of_its_sensor() {
+    let fixture = Fixture::new();
+    let host_row = review_database::PolledMinute::Host {
+        host: HOST.to_string(),
+        end: fixture.now - SECOND,
+        values: review_database::HostMinute::default(),
+    };
+    fixture
+        .store
+        .metrics_map()
+        .store_polled_minutes(&[host_row])
+        .unwrap();
+    let members = || vec![member(HOST, Some(10))];
+    assert_eq!(
+        fixture.reasons(members()),
+        [ChannelObstacleReason::NoValues]
+    );
+    fixture.row(HOST, "sensor", SECOND, |_| {});
+    assert_eq!(fixture.reasons(members()), []);
+}
+
+#[test]
 fn the_link_is_down_at_the_end_or_for_a_part_of_the_minute() {
     for (link, link_down, expected) in [
         (LinkState::Up, Some(Duration::ZERO), None),

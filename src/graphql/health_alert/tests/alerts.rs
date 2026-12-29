@@ -530,7 +530,7 @@ async fn pages(
         };
         let query = format!(
             "{{ healthAlertList(filter: {{{filter}}}, {arguments}) {{ \
-             edges {{ cursor node {{ number }} }} \
+             nodes {{ number }} edges {{ cursor node {{ number }} }} \
              pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"
         );
         let page = match customers {
@@ -544,6 +544,11 @@ async fn pages(
             .iter()
             .map(|edge| edge["node"]["number"].as_str().unwrap().to_string())
             .collect();
+        let nodes: Vec<_> = found
+            .iter()
+            .map(|number| json!({"number": number}))
+            .collect();
+        assert_eq!(page["nodes"], json!(nodes));
         let info = &page["pageInfo"];
         let more = if forward {
             all.append(&mut found);
@@ -663,10 +668,12 @@ async fn a_list_refuses_an_empty_period_and_a_cursor_it_did_not_give() {
         );
         assert_refused(&schema, &query, "HEALTH_ALERT_INVALID_PERIOD").await;
     }
-    let response = schema
-        .execute_as_system_admin(r#"{ healthAlertList(after: "AAAA") { edges { cursor } } }"#)
-        .await;
-    assert_eq!(response.errors.len(), 1);
+    // The second is a cursor in its encoding, `[1]`, but of one byte.
+    for cursor in ["AAAA", "WzFd"] {
+        let query = format!("{{ healthAlertList(after: \"{cursor}\") {{ edges {{ cursor }} }} }}");
+        let response = schema.execute_as_system_admin(&query).await;
+        assert_eq!(response.errors.len(), 1, "{cursor}: {response:?}");
+    }
 }
 
 #[tokio::test]

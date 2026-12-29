@@ -10,7 +10,8 @@ use super::test_support::{node_input, stored_node};
 use crate::graphql::{
     TestSchema,
     customer_deletion_guard::test_support::{assert_locked, put_running_job, put_stopped_job},
-    logging_test_support::CapturedEvents,
+    logging_test_support::{CapturedEvents, FacadeLogs},
+    store_failure::test_support::damage_rows,
 };
 
 const HOST_A: &str = "a.example.com";
@@ -350,25 +351,7 @@ fn undecodable_pause(hostname: &str) -> tempfile::TempDir {
         let store = Store::new(dir.path(), backup.path(), None).unwrap();
         pause(&store, hostname, now() - HOUR / 2);
     }
-    let path = dir.path().join("states.db");
-    let options = rocksdb::Options::default();
-    let families =
-        rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::list_cf(&options, &path)
-            .unwrap();
-    let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_cf(
-        &options, &path, families,
-    )
-    .unwrap();
-    let pauses = db.cf_handle("alert pauses").unwrap();
-    let keys: Vec<_> = db
-        .iterator_cf(pauses, rocksdb::IteratorMode::Start)
-        .map(|row| row.unwrap().0)
-        .collect();
-    assert_eq!(keys.len(), 1);
-    for key in keys {
-        db.put_cf(pauses, key, [0xff]).unwrap();
-    }
-    drop(db);
+    assert_eq!(damage_rows(dir.path(), "alert pauses"), 1);
     dir
 }
 
@@ -420,5 +403,92 @@ async fn a_store_that_fails_fails_no_node_write_and_is_logged() {
             1,
             "{write}: {errors:?}"
         );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn what_became_of_a_host_is_logged() {
+    const REMOVED: &str =
+        "Host a.example.com has been removed because its node no longer has the hostname";
+    const ENDED: &str = "The alert pause of host a.example.com has been ended because the customer of the host changed";
+
+    if CapturedEvents::run_isolated(module_path!(), "what_became_of_a_host_is_logged") {
+        return;
+    }
+    for (write, draft, message, expected) in [
+        ("removeNodes", profile(1, HOST_A), REMOVED, NOTHING),
+        ("applyNode", profile(1, HOST_B), REMOVED, NOTHING),
+        ("applyNodeDraft", profile(1, HOST_B), REMOVED, NOTHING),
+        ("applyNode", profile(2, HOST_A), ENDED, PAUSE_ENDED),
+        ("applyNodeDraft", profile(2, HOST_A), ENDED, PAUSE_ENDED),
+    ] {
+        let schema = TestSchema::new().await;
+        let id = {
+            let store = schema.store();
+            fill(&store, HOST_A);
+            put(&store, "a", Some(profile(1, HOST_A)), Some(draft))
+        };
+        let (events, _guard) = CapturedEvents::start();
+        let response = if write == "removeNodes" {
+            remove(&schema, &[id]).await
+        } else {
+            apply(&schema, write, id).await
+        };
+        assert_ok(&response);
+        assert_eq!(left(&schema.store(), HOST_A), expected, "{write}");
+        let messages = events.messages();
+        let about_the_host: Vec<_> = messages
+            .iter()
+            .filter(|logged| [REMOVED, ENDED].contains(&logged.as_str()))
+            .collect();
+        assert_eq!(about_the_host, [message], "{write}: {messages:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn what_became_of_a_host_is_logged_without_a_tracing_subscriber() {
+    const CALLER: &str = "an unauthenticated caller";
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "what_became_of_a_host_is_logged_without_a_tracing_subscriber",
+    ) {
+        return;
+    }
+    let logs = FacadeLogs::install();
+    let manager = std::sync::Arc::new(super::test_support::MockAgentManager {
+        online_apps_by_host_id: std::collections::HashMap::new(),
+    });
+    let schema = TestSchema::new_in(manager, undecodable_pause(HOST_A)).await;
+    let ids = {
+        let store = schema.store();
+        pause(&store, HOST_C, now() - HOUR / 2);
+        [
+            // Its pause cannot be read, so neither can it be ended nor removed.
+            put(
+                &store,
+                "a",
+                Some(profile(1, HOST_A)),
+                Some(profile(2, HOST_A)),
+            ),
+            put(
+                &store,
+                "c",
+                Some(profile(1, HOST_C)),
+                Some(profile(2, HOST_C)),
+            ),
+        ]
+    };
+    for id in ids {
+        assert_ok(&apply(&schema, "applyNode", id).await);
+    }
+    assert_ok(&remove(&schema, &ids).await);
+    for message in [
+        "Failed to end the alert pause of host a.example.com after its customer changed",
+        "Failed to remove host a.example.com after its node changed",
+        "The alert pause of host c.example.com has been ended because the customer of the host changed",
+        "Host c.example.com has been removed because its node no longer has the hostname",
+    ] {
+        logs.assert_logged(message, CALLER);
     }
 }

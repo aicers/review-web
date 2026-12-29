@@ -1,6 +1,7 @@
 //! Tests of the alerts and their settings through the schema.
 
 mod alerts;
+mod failing_store;
 mod hosts;
 mod pauses;
 mod thresholds;

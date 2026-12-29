@@ -37,6 +37,27 @@ pub(crate) mod test_support {
     use super::STORE_FAILURE;
     use crate::graphql::logging_test_support::CapturedEvents;
 
+    /// Overwrites the value of every row in the column family `family` of the
+    /// closed store in `dir` with one that cannot be decoded, and returns how
+    /// many rows it has.
+    pub(crate) fn damage_rows(dir: &std::path::Path, family: &str) -> usize {
+        type Db = rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>;
+
+        let path = dir.join("states.db");
+        let options = rocksdb::Options::default();
+        let families = Db::list_cf(&options, &path).unwrap();
+        let db = Db::open_cf(&options, &path, families).unwrap();
+        let rows = db.cf_handle(family).unwrap();
+        let keys: Vec<_> = db
+            .iterator_cf(rows, rocksdb::IteratorMode::Start)
+            .map(|row| row.unwrap().0)
+            .collect();
+        for key in &keys {
+            db.put_cf(rows, key, [0xff]).unwrap();
+        }
+        keys.len()
+    }
+
     /// Asserts that `errors` is one error with the fixed text and nothing
     /// else, and that `events` holds one event at the level `error`, which
     /// says `operation` and then the cause.
