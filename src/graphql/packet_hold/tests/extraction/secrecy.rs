@@ -665,3 +665,98 @@ async fn invalid_nested_variable_defaults_are_refused_even_with_valid_overrides(
         assert!(test.manager.calls().is_empty());
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn misplaced_part_variables_cannot_be_logged() {
+    let test = ExtractionFixture::new().await;
+    let schema = Schema::build(
+        Query::default(),
+        Mutation::default(),
+        Subscription::default(),
+    )
+    .extension(LogRequest)
+    .extension(crate::graphql::secret_document_errors::SecretDocumentErrors)
+    .finish();
+    for (operation, argument, message) in [
+        (
+            "mutation",
+            "[$parts]",
+            "part URL variables require a secret argument",
+        ),
+        (
+            "mutation",
+            "{nested: [$parts]}",
+            "part URL variables require a secret argument",
+        ),
+        (
+            "query",
+            "\"store.example.com:443\"",
+            "invalid packet extraction operation",
+        ),
+    ] {
+        let mut request = with_default(&parts(), None, false);
+        request.query = request
+            .query
+            .replace("mutation Upload", &format!("{operation} Upload"))
+            .replace(
+                "storeName: \"store.example.com:443\"",
+                &format!("storeName: {argument}"),
+            );
+        let answer = test.run(copy_request(&request)).await;
+        assert_eq!(answer.errors.len(), 1);
+        assert_eq!(answer.errors[0].message, message);
+        assert!(test.manager.calls().is_empty());
+        let (answer, logs) = capture(schema.execute(request)).await;
+        assert!(!answer.errors.is_empty(), "{answer:?}");
+        assert_secret(&format!("{answer:?}"));
+        assert_secret(&logs);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn nested_part_defaults_validate_lists_nulls_and_input_objects_without_logging_urls() {
+    let test = ExtractionFixture::new().await;
+    let schema = Schema::build(
+        Query::default(),
+        Mutation::default(),
+        Subscription::default(),
+    )
+    .extension(LogRequest)
+    .extension(crate::graphql::secret_document_errors::SecretDocumentErrors)
+    .finish();
+    for (ty, default) in [
+        ("[String!]", json!([URL])),
+        ("[String!]", json!(URL)),
+        ("[String!]", Value::Null),
+        ("[String!]!", Value::Null),
+        ("[String!]!", json!([URL, null])),
+        ("PacketVlanInput", json!({"vlan": URL})),
+    ] {
+        let mut request = upload(job(A, ID1), parts());
+        request.query = request
+            .query
+            .replace(
+                "$parts: PacketPartUrlsInput!",
+                &format!("$url: {ty} = {}", inputs::literal(&default)),
+            )
+            .replace("parts: $parts", "parts: [{number: 1, url: $url}]");
+        request.variables.remove("parts");
+        // A valid override must not let a malformed default reach a logger.
+        let override_value = if ty == "PacketVlanInput" {
+            json!({})
+        } else {
+            json!([URL])
+        };
+        request
+            .variables
+            .append(&mut variables([("url", override_value)]));
+        let answer = test.run(copy_request(&request)).await;
+        assert!(!answer.errors.is_empty(), "{answer:?}");
+        assert!(answer.errors.iter().all(|error| error.extensions.is_none()));
+        assert!(test.manager.calls().is_empty());
+        let (answer, logs) = capture(schema.execute(request)).await;
+        assert!(!answer.errors.is_empty(), "{answer:?}");
+        assert_secret(&format!("{answer:?}"));
+        assert_secret(&logs);
+    }
+}
