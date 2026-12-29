@@ -568,10 +568,37 @@ async fn smb_file_evidence_fields_return_distinct_largest_and_unknown_values() {
         (u64::MAX, u64::MAX, true, u32::MAX, u32::MAX, u32::MAX),
         (u64::MAX, u64::MAX, false, 0, 0, 0),
     ];
-    let returned = bodies(records.map(|(min_write_offset,set_file_size,rename_replaces,create_options,file_attributes,server_flags)|
-        (RawEventKind::Smb,RawEventBody::Smb(raw_event::Smb {min_write_offset,set_file_size,rename_replaces,create_options,file_attributes,server_flags,..zero_body()}))),
-        "... on SmbBody { minWriteOffset setFileSize renameReplaces createOptions fileAttributes serverFlags }").await;
-    assert_eq!(returned,records.map(|(offset,size,replaces,options,attributes,flags)|json!({"minWriteOffset":offset.to_string(),"setFileSize":size.to_string(),"renameReplaces":replaces,"createOptions":options.to_string(),"fileAttributes":attributes.to_string(),"serverFlags":flags.to_string()})));
+    let returned = bodies(
+        records.map(
+            |(min_write_offset, set_file_size, rename_replaces, create_options, file_attributes, server_flags)| {
+                (
+                    RawEventKind::Smb,
+                    RawEventBody::Smb(raw_event::Smb {
+                        min_write_offset,
+                        set_file_size,
+                        rename_replaces,
+                        create_options,
+                        file_attributes,
+                        server_flags,
+                        ..zero_body()
+                    }),
+                )
+            },
+        ),
+        "... on SmbBody { minWriteOffset setFileSize renameReplaces createOptions fileAttributes serverFlags }",
+    )
+    .await;
+    let expected = records.map(|(offset, size, replaces, options, attributes, flags)| {
+        json!({
+            "minWriteOffset": offset.to_string(),
+            "setFileSize": size.to_string(),
+            "renameReplaces": replaces,
+            "createOptions": options.to_string(),
+            "fileAttributes": attributes.to_string(),
+            "serverFlags": flags.to_string(),
+        })
+    });
+    assert_eq!(returned, expected);
 }
 
 #[tokio::test]
@@ -597,5 +624,13 @@ async fn dce_rpc_pipe_evidence_returns_stored_values_including_unseen_open_and_t
         "... on DceRpcBody {pipe sessionId fid serverGuid}",
     )
     .await;
-    assert_eq!(returned,records.map(|(pipe,session,fid,guid)|json!({"pipe":pipe,"sessionId":session.to_string(),"fid":crate::graphql::hex(&fid),"serverGuid":crate::graphql::hex(&guid)})));
+    let expected = records.map(|(pipe, session, fid, guid)| {
+        json!({
+            "pipe": pipe,
+            "sessionId": session.to_string(),
+            "fid": crate::graphql::hex(&fid),
+            "serverGuid": crate::graphql::hex(&guid),
+        })
+    });
+    assert_eq!(returned, expected);
 }

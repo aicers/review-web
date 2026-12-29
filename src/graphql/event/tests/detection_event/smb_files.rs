@@ -42,7 +42,17 @@ fn account() -> protocol::AuthAccount {
     }
 }
 fn account_json() -> Value {
-    json!({"name":"a", "form":"SAM", "domain":"D", "last":"2023-11-14T22:13:20.123456789Z", "wrongPassword":"0", "locked":"0", "unknown":"0", "correctCredentialAt":null, "possiblyCorrect":false})
+    json!({
+        "name": "a",
+        "form": "SAM",
+        "domain": "D",
+        "last": "2023-11-14T22:13:20.123456789Z",
+        "wrongPassword": "0",
+        "locked": "0",
+        "unknown": "0",
+        "correctCredentialAt": null,
+        "possiblyCorrect": false,
+    })
 }
 fn servers(present: bool) -> Vec<protocol::SmbServer> {
     (0..if present { 64 } else { 0 })
@@ -58,7 +68,15 @@ fn servers(present: bool) -> Vec<protocol::SmbServer> {
         .collect()
 }
 fn servers_json(present: bool) -> Vec<Value> {
-    (0..if present {64} else {0}).map(|i| json!({"address":if i % 2 == 0 {"192.0.2.1"} else {"2001:db8::2"}, "files":(if i == 0 { u64::MAX } else { i }).to_string(), "sensor":format!("sensor-{i}")})).collect()
+    (0..if present { 64 } else { 0 })
+        .map(|i| {
+            json!({
+                "address": if i % 2 == 0 { "192.0.2.1" } else { "2001:db8::2" },
+                "files": (if i == 0 { u64::MAX } else { i }).to_string(),
+                "sensor": format!("sensor-{i}"),
+            })
+        })
+        .collect()
 }
 fn names(present: bool) -> Vec<String> {
     (0..if present { 16 } else { 0 })
@@ -112,15 +130,53 @@ fn encryption(basis: protocol::RemoteFileEncryptionBasis, present: bool) -> (Det
         suppressed_detections: u64::MAX - 5,
         truncated_related_ips: u64::MAX - 6,
     };
-    let expected = json!({"__typename":"RemoteFileEncryptionDetail", "bases":[BASES.iter().find(|(b,_)| *b==basis).unwrap().1],
-        "lostFiles":u64::MAX.to_string(), "counts":counts.iter().map(|(_,b)|json!({"basis":b,"count":u64::MAX.to_string()})).collect::<Vec<_>>(),
-        "writtenFiles":(u64::MAX-1).to_string(), "servers":servers_json(present),
-        "sources":names(present).iter().enumerate().map(|(i,_)|if i%2==0 {"192.0.2.3"} else {"2001:db8::4"}).collect::<Vec<_>>(),
-        "shares":names(present), "newSuffix":present.then_some(".locked"),
-        "examples":names(present).iter().enumerate().map(|(i,name)|json!({"share":format!("share-{i}"),"name":name,"newName":(i%2==0).then(||format!("{name}.locked"))})).collect::<Vec<_>>(),
-        "readBytes":(u64::MAX-2).to_string(), "writtenBytes":(u64::MAX-3).to_string(), "usualLevel":present.then(||u64::MAX.to_string()), "historyDays":u32::MAX.to_string(),
-        "account":present.then(account_json), "truncatedServers":(u64::MAX-4).to_string(), "repeated":present,
-        "suppressedDetections":(u64::MAX-5).to_string(), "truncatedRelatedIps":(u64::MAX-6).to_string()});
+    let expected_counts: Vec<_> = counts
+        .iter()
+        .map(|(_, basis)| json!({ "basis": basis, "count": u64::MAX.to_string() }))
+        .collect();
+    let expected_sources: Vec<_> = names(present)
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            if i % 2 == 0 {
+                "192.0.2.3"
+            } else {
+                "2001:db8::4"
+            }
+        })
+        .collect();
+    let expected_examples: Vec<_> = names(present)
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            json!({
+                "share": format!("share-{i}"),
+                "name": name,
+                "newName": (i % 2 == 0).then(|| format!("{name}.locked")),
+            })
+        })
+        .collect();
+    let expected = json!({
+        "__typename": "RemoteFileEncryptionDetail",
+        "bases": [BASES.get(index).unwrap().1],
+        "lostFiles": u64::MAX.to_string(),
+        "counts": expected_counts,
+        "writtenFiles": (u64::MAX - 1).to_string(),
+        "servers": servers_json(present),
+        "sources": expected_sources,
+        "shares": names(present),
+        "newSuffix": present.then_some(".locked"),
+        "examples": expected_examples,
+        "readBytes": (u64::MAX - 2).to_string(),
+        "writtenBytes": (u64::MAX - 3).to_string(),
+        "usualLevel": present.then(|| u64::MAX.to_string()),
+        "historyDays": u32::MAX.to_string(),
+        "account": present.then(account_json),
+        "truncatedServers": (u64::MAX - 4).to_string(),
+        "repeated": present,
+        "suppressedDetections": (u64::MAX - 5).to_string(),
+        "truncatedRelatedIps": (u64::MAX - 6).to_string(),
+    });
     (Detail::RemoteFileEncryption(detail), expected)
 }
 fn credential(present: bool) -> (Detail, Value) {
@@ -143,9 +199,21 @@ fn credential(present: bool) -> (Detail, Value) {
             suppressed_detections: u64::MAX - 3,
             truncated_related_ips: u64::MAX - 4,
         }),
-        json!({"__typename":"CredentialStoreReadDetail", "servers":servers_json(present),"share":if present {"share"} else {""},"files":names(present),"registrySave":present,
-        "readBytes":u64::MAX.to_string(),"writtenBytes":(u64::MAX-1).to_string(),"account":present.then(account_json),"previousDays":u32::MAX.to_string(),
-        "truncatedServers":(u64::MAX-2).to_string(),"repeated":present,"suppressedDetections":(u64::MAX-3).to_string(),"truncatedRelatedIps":(u64::MAX-4).to_string()}),
+        json!({
+            "__typename": "CredentialStoreReadDetail",
+            "servers": servers_json(present),
+            "share": if present { "share" } else { "" },
+            "files": names(present),
+            "registrySave": present,
+            "readBytes": u64::MAX.to_string(),
+            "writtenBytes": (u64::MAX - 1).to_string(),
+            "account": present.then(account_json),
+            "previousDays": u32::MAX.to_string(),
+            "truncatedServers": (u64::MAX - 2).to_string(),
+            "repeated": present,
+            "suppressedDetections": (u64::MAX - 3).to_string(),
+            "truncatedRelatedIps": (u64::MAX - 4).to_string(),
+        }),
     )
 }
 #[tokio::test]
@@ -208,10 +276,29 @@ async fn smb_file_details_preserve_all_fields_and_stored_order_and_select_their_
         ("CREDENTIAL_STORE_READ", 4),
         ("TOR_EXIT_NODE", 1),
     ] {
-        let result=data(&schema,&format!("{{eventList(filter:{{detectionModels:[{model}]}}){{totalCount edges{{node{{detectionModel}}}}}} eventCountsByDetectionModel(filter:{{detectionModels:[{model}]}},first:10){{values counts}}}}" )).await;
+        let result = data(
+            &schema,
+            &format!(
+                "{{
+                    eventList(filter: {{ detectionModels: [{model}] }}) {{
+                        totalCount edges {{ node {{ detectionModel }} }}
+                    }}
+                    eventCountsByDetectionModel(
+                        filter: {{ detectionModels: [{model}] }}, first: 10
+                    ) {{ values counts }}
+                }}"
+            ),
+        )
+        .await;
         assert_eq!(
             result,
-            json!({"eventList":{"totalCount":count.to_string(),"edges":vec![json!({"node":{"detectionModel":model}});count]},"eventCountsByDetectionModel":{"values":[model],"counts":[count]}})
+            json!({
+                "eventList": {
+                    "totalCount": count.to_string(),
+                    "edges": vec![json!({ "node": { "detectionModel": model } }); count],
+                },
+                "eventCountsByDetectionModel": { "values": [model], "counts": [count] },
+            })
         );
     }
     let result = data(
