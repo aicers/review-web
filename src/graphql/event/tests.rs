@@ -2867,6 +2867,12 @@ mod detection_event {
             "ClusterNovelty",
             "ClusterInflowSurge",
             "EmergingPattern",
+            "PeriodicConnections",
+            "LargeOutboundTransfer",
+            "NewDestinationUpload",
+            "RemoteExecutionFirstSeen",
+            "RemoteAdminFirstSeen",
+            "RemoteAdminFanOut",
             "EndpointVerdict",
             "CustomerFirstSeenBinary",
             "WindowClusterNovelty",
@@ -6069,6 +6075,7 @@ mod detection_event {
         );
     }
 
+    mod connection_transfer_admin;
     mod emerging_pattern;
     mod endpoint_verdict;
     mod macos;
@@ -8877,11 +8884,7 @@ mod host_record_details {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
     async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::{
-            Destination, DestinationNameSource, OutboundTransferDetail, PeriodicConnectionsDetail,
-            RemoteAdminDetail, SignatureMatchDetail, SignatureSource, TransferBasis,
-            YaraSignatureDetail,
-        };
+        use review_protocol::types::{SignatureMatchDetail, SignatureSource, YaraSignatureDetail};
 
         let snort = SignatureMatchDetail {
             source: SignatureSource::SnortCommunity,
@@ -8910,80 +8913,7 @@ mod host_record_details {
             truncated: false,
             endpoint_cap_reached: false,
         };
-
-        let destination = Destination {
-            name: "example.com".to_string(),
-            name_source: DestinationNameSource::Dns,
-            ports: vec![443],
-            internal_hosts: 1,
-            internal_share: 1.0,
-            first_seen: 0,
-        };
-        let periodic = PeriodicConnectionsDetail {
-            destination: destination.clone(),
-            port: 443,
-            proto: 6,
-            check_ins: 1,
-            median_interval_secs: 1.0,
-            dispersion: 0.0,
-            median_sent_bytes: 1,
-            sent_dispersion: 0.0,
-            active_hours: 1,
-            unanswered_share: 0.0,
-            other_hosts: 0,
-            repeated: false,
-            suppressed_detections: 0,
-            truncated_related_ips: 0,
-        };
-        let outbound = OutboundTransferDetail {
-            basis: TransferBasis::Day,
-            destination,
-            sent_bytes: 1,
-            received_bytes: 1,
-            daily_sent: Vec::new(),
-            previous_daily_max: 0,
-            host_daily_max: 0,
-            other_uploading_hosts: 0,
-            host_first_seen: 0,
-            repeated: false,
-            suppressed_detections: 0,
-            truncated_related_ips: 0,
-        };
-        let detail = RemoteAdminDetail {
-            channels: Vec::new(),
-            ports: Vec::new(),
-            operations: Vec::new(),
-            new_targets: 0,
-            usual_targets: 0,
-            previous_max: 0,
-            source_first_seen: 0,
-            target_limit_reached: false,
-            repeated: false,
-            suppressed_detections: 0,
-            truncated_related_ips: 0,
-        };
         for (detail, model) in [
-            (
-                Detail::PeriodicConnections(periodic),
-                "PERIODIC_CONNECTIONS",
-            ),
-            (
-                Detail::LargeOutboundTransfer(outbound.clone()),
-                "LARGE_OUTBOUND_TRANSFER",
-            ),
-            (
-                Detail::NewDestinationUpload(outbound),
-                "NEW_DESTINATION_UPLOAD",
-            ),
-            (
-                Detail::RemoteExecutionFirstSeen(detail.clone()),
-                "REMOTE_EXECUTION_FIRST_SEEN",
-            ),
-            (
-                Detail::RemoteAdminFirstSeen(detail.clone()),
-                "REMOTE_ADMIN_FIRST_SEEN",
-            ),
-            (Detail::RemoteAdminFanOut(detail), "REMOTE_ADMIN_FAN_OUT"),
             (Detail::SnortSignature(snort), "SNORT_SIGNATURE"),
             (Detail::YaraSignature(yara), "YARA_SIGNATURE"),
         ] {

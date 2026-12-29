@@ -699,6 +699,46 @@ async fn documents_are_stored_completed_as_revision_1() {
     }
 }
 
+/// A document without the sections of the periodic connection, outbound
+/// transfer and remote administration models is stored with them, enabled; a
+/// section turned off stays off.
+#[tokio::test]
+async fn the_connection_transfer_and_admin_sections_are_completed() {
+    const SECTIONS: [&str; 6] = [
+        "periodic_connections",
+        "large_outbound_transfer",
+        "new_destination_upload",
+        "remote_execution_first_seen",
+        "remote_admin_first_seen",
+        "remote_admin_fan_out",
+    ];
+
+    for mutation in MUTATIONS {
+        for disabled in std::iter::once(None).chain(SECTIONS.map(Some)) {
+            let draft = disabled.map_or_else(
+                || PARTIAL.to_string(),
+                |section| format!("[detection_models.{section}]\nenabled = false\n"),
+            );
+            let f = Fixture::new(&[(FIRST, None)]).await;
+            let node = f.stage_drafts(&[(FIRST, &draft)]).await;
+            let res = f.apply(mutation, &node).await;
+            assert!(res.errors.is_empty(), "{mutation}: {:?}", res.errors);
+            let stored: toml::Table = f
+                .config(FIRST)
+                .expect("an applied document")
+                .parse()
+                .expect("valid TOML");
+            for section in SECTIONS {
+                assert_eq!(
+                    stored["detection_models"][section]["enabled"],
+                    toml::Value::Boolean(disabled != Some(section)),
+                    "{mutation}: {section} with {disabled:?} off"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_empty_draft_is_notified_only_when_its_completed_config_changes() {
     for mutation in MUTATIONS {

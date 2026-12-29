@@ -8337,6 +8337,20 @@ enum DaiVerdict {
 }
 
 """
+The bytes a host sent to a destination on one day.
+"""
+type DailySentBytes {
+	"""
+	The start of the UTC day.
+	"""
+	day: DateTime!
+	"""
+	The bytes sent on that day.
+	"""
+	sentBytes: StringNumber!
+}
+
+"""
 The endpoint at which `REview` reaches one installed Data Store (Giganto)
 instance.
 """
@@ -8552,6 +8566,41 @@ enum DeployDisposition {
 }
 
 """
+An external destination, grouped by name.
+"""
+type Destination {
+	"""
+	The group, usually the lowercase registrable domain; a network in CIDR
+	notation, with `nameSource` `NONE`, when the engine has no name. The
+	peer chooses a TLS, HTTP or DNS name and can forge it, so display
+	`nameSource` and the addresses in the event's related IPs beside it.
+	"""
+	name: String!
+	"""
+	Where the name came from.
+	"""
+	nameSource: DestinationNameSource!
+	"""
+	The destination ports, at most 8.
+	"""
+	ports: [Int!]!
+	"""
+	The number of internal hosts that recently connected to it, this host
+	included.
+	"""
+	internalHosts: StringNumber!
+	"""
+	The share of `internalHosts` in the internal hosts that recently
+	connected to any external destination, 0 to 1.
+	"""
+	internalShare: Float!
+	"""
+	When this host first connected to it, as far as the engine remembers.
+	"""
+	firstSeen: DateTime!
+}
+
+"""
 A destination and its raw event count.
 """
 type DestinationEventCount {
@@ -8560,9 +8609,31 @@ type DestinationEventCount {
 }
 
 """
+Where the name of a destination came from.
+"""
+enum DestinationNameSource {
+	"""
+	A TLS name.
+	"""
+	TLS
+	"""
+	An HTTP name.
+	"""
+	HTTP
+	"""
+	A DNS name.
+	"""
+	DNS
+	"""
+	No name; the destination is a network.
+	"""
+	NONE
+}
+
+"""
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail
 
 type DetectionEvent {
 	"""
@@ -13490,6 +13561,74 @@ enum LabelDbRuleKind {
 	AGENT_SOFTWARE
 }
 
+"""
+The detail of a `LargeOutboundTransfer` detection event: a host sent a
+large amount to one external destination, at once or over several days.
+"""
+type LargeOutboundTransferDetail {
+	"""
+	The span the amount was judged over; always `DAY` for
+	`NewDestinationUpload`.
+	"""
+	basis: TransferBasis!
+	"""
+	The external destination.
+	"""
+	destination: Destination!
+	"""
+	The bytes sent to this destination in the span of `basis`; for
+	`WEEK` only on the days counted, without the days already
+	reported on their own.
+	"""
+	sentBytes: StringNumber!
+	"""
+	The bytes received from this destination over the same span and
+	counted days.
+	"""
+	receivedBytes: StringNumber!
+	"""
+	Each counted day and the bytes sent on it, oldest first, at
+	most 7; empty unless `basis` is `WEEK`.
+	"""
+	dailySent: [DailySentBytes!]!
+	"""
+	The most bytes this host sent to this destination in one
+	earlier day.
+	"""
+	previousDailyMax: StringNumber!
+	"""
+	The most bytes this host sent to any one external destination
+	in one earlier day; for display only.
+	"""
+	hostDailyMax: StringNumber!
+	"""
+	The number of other internal hosts that uploaded to this
+	destination around the same days; an estimate when large.
+	"""
+	otherUploadingHosts: StringNumber!
+	"""
+	When the engine first saw this host.
+	"""
+	hostFirstSeen: DateTime!
+	"""
+	Whether this reports again something already reported, because
+	it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	The number of detections of this model at this site that the
+	engine's output limit dropped since the last one it sent for
+	them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	The number of addresses left out of the event's related IPs
+	because of the model's maximum. An address left out more than
+	once can count more than once.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
 type LdapBody {
 	origAddr: String!
 	origPort: Int!
@@ -16684,6 +16823,75 @@ input NetworkUpdateInput {
 	networks: HostNetworkGroupInput
 }
 
+"""
+The detail of a `NewDestinationUpload` detection event: a host sent a
+large amount to an external destination that is new or unusual for it
+and that few other hosts had uploaded to before.
+"""
+type NewDestinationUploadDetail {
+	"""
+	The span the amount was judged over; always `DAY` for
+	`NewDestinationUpload`.
+	"""
+	basis: TransferBasis!
+	"""
+	The external destination.
+	"""
+	destination: Destination!
+	"""
+	The bytes sent to this destination in the span of `basis`; for
+	`WEEK` only on the days counted, without the days already
+	reported on their own.
+	"""
+	sentBytes: StringNumber!
+	"""
+	The bytes received from this destination over the same span and
+	counted days.
+	"""
+	receivedBytes: StringNumber!
+	"""
+	Each counted day and the bytes sent on it, oldest first, at
+	most 7; empty unless `basis` is `WEEK`.
+	"""
+	dailySent: [DailySentBytes!]!
+	"""
+	The most bytes this host sent to this destination in one
+	earlier day.
+	"""
+	previousDailyMax: StringNumber!
+	"""
+	The most bytes this host sent to any one external destination
+	in one earlier day; for display only.
+	"""
+	hostDailyMax: StringNumber!
+	"""
+	The number of other internal hosts that uploaded to this
+	destination around the same days; an estimate when large.
+	"""
+	otherUploadingHosts: StringNumber!
+	"""
+	When the engine first saw this host.
+	"""
+	hostFirstSeen: DateTime!
+	"""
+	Whether this reports again something already reported, because
+	it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	The number of detections of this model at this site that the
+	engine's output limit dropped since the last one it sent for
+	them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	The number of addresses left out of the event's related IPs
+	because of the model's maximum. An address left out more than
+	once can count more than once.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
 type NfsBody {
 	origAddr: String!
 	origPort: Int!
@@ -17875,6 +18083,78 @@ type PatternSame {
 A shared category or network, or a numeric range of an emerging pattern.
 """
 union PatternValue = PatternSame | PatternRange
+
+"""
+The detail of a `PeriodicConnections` detection event: a host connects
+repeatedly to one external destination at regular intervals.
+"""
+type PeriodicConnectionsDetail {
+	"""
+	The external destination.
+	"""
+	destination: Destination!
+	"""
+	The destination port.
+	"""
+	port: Int!
+	"""
+	The IP protocol number.
+	"""
+	proto: Int!
+	"""
+	The number of check-ins counted; connections started close together
+	count as one.
+	"""
+	checkIns: StringNumber!
+	"""
+	The median seconds between the starts of check-ins.
+	"""
+	medianIntervalSecs: Float!
+	"""
+	How much the intervals scatter for their usual length, as the engine
+	measures it; 0 is perfectly regular. It cannot be computed from the
+	other fields.
+	"""
+	dispersion: Float!
+	"""
+	The median bytes sent per check-in.
+	"""
+	medianSentBytes: StringNumber!
+	"""
+	How much the bytes sent per check-in scatter relative to their median;
+	0 when that median is 0.
+	"""
+	sentDispersion: Float!
+	"""
+	The number of hours of the last 24 with a check-in.
+	"""
+	activeHours: Int!
+	"""
+	The share of check-ins without an answer, 0 to 1.
+	"""
+	unansweredShare: Float!
+	"""
+	The number of other hosts that recently did the same to this
+	destination and port and were not reported.
+	"""
+	otherHosts: StringNumber!
+	"""
+	Whether this reports again something already reported, because it grew
+	or went on.
+	"""
+	repeated: Boolean!
+	"""
+	The number of detections of this model at this site that the engine's
+	output limit dropped since the last one it sent for them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	The number of addresses left out of the event's related IPs because of
+	the model's maximum. An address left out more than once can count more
+	than once.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
 
 type PipeEventBody {
 	agentName: String!
@@ -20206,6 +20486,287 @@ type RelatedIp {
 	The side of the traffic the address was observed on.
 	"""
 	role: EndpointRole!
+}
+
+"""
+What a remote execution operation does.
+"""
+enum RemoteAction {
+	"""
+	Creates a resource.
+	"""
+	CREATE
+	"""
+	Starts a resource.
+	"""
+	START
+	"""
+	Changes a resource.
+	"""
+	CHANGE
+	"""
+	Executes an operation.
+	"""
+	EXECUTE
+}
+
+"""
+A remote administration channel.
+"""
+enum RemoteAdminChannel {
+	"""
+	Windows Remote Management.
+	"""
+	WIN_RM
+	"""
+	Remote Desktop Protocol.
+	"""
+	RDP
+	"""
+	Secure Shell.
+	"""
+	SSH
+	"""
+	A remote execution interface.
+	"""
+	REMOTE_EXECUTION
+}
+
+"""
+The detail of a `RemoteAdminFanOut` detection event: in a short time, a
+host administered more internal hosts new to it than its own past
+baseline. Earlier observations extend only as far as the engine
+remembers.
+"""
+type RemoteAdminFanOutDetail {
+	"""
+	Each channel used, once.
+	"""
+	channels: [RemoteAdminChannel!]!
+	"""
+	The destination ports, at most 8.
+	"""
+	ports: [Int!]!
+	"""
+	The operations, at most 16; only for the channel
+	`REMOTE_EXECUTION`.
+	"""
+	operations: [RemoteOperation!]!
+	"""
+	The number of distinct internal hosts the source had not administered
+	over any channel before, all channels taken together, as far as the
+	engine remembers.
+	"""
+	newTargets: StringNumber!
+	"""
+	The number of hosts the source administered in the period
+	before.
+	"""
+	usualTargets: StringNumber!
+	"""
+	The source's past baseline of new targets that
+	`RemoteAdminFanOut` compares with. It is not necessarily the
+	source's highest past count.
+	"""
+	previousMax: StringNumber!
+	"""
+	When the engine first saw the source.
+	"""
+	sourceFirstSeen: DateTime!
+	"""
+	Whether the engine could not remember every target: whether a
+	target is new is then uncertain, or `newTargets` is an
+	estimate.
+	"""
+	targetLimitReached: Boolean!
+	"""
+	Whether this reports again something already reported, because
+	it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	The number of detections of this model at this site that the
+	engine's output limit dropped since the last one it sent for
+	them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	The number of addresses left out of the event's related IPs
+	because of the model's maximum.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
+The detail of a `RemoteAdminFirstSeen` detection event: a host used a
+remote administration channel it had not used to any internal host
+before. Earlier observations extend only as far as the engine
+remembers.
+"""
+type RemoteAdminFirstSeenDetail {
+	"""
+	Each channel used, once.
+	"""
+	channels: [RemoteAdminChannel!]!
+	"""
+	The destination ports, at most 8.
+	"""
+	ports: [Int!]!
+	"""
+	The operations, at most 16; only for the channel
+	`REMOTE_EXECUTION`.
+	"""
+	operations: [RemoteOperation!]!
+	"""
+	The number of distinct internal hosts the source reached over the newly
+	used channel, up to when the detection was made, as far as the engine
+	remembers. The source may have administered them already over another
+	channel.
+	"""
+	newTargets: StringNumber!
+	"""
+	The number of hosts the source administered in the period
+	before.
+	"""
+	usualTargets: StringNumber!
+	"""
+	The source's past baseline of new targets that
+	`RemoteAdminFanOut` compares with. It is not necessarily the
+	source's highest past count.
+	"""
+	previousMax: StringNumber!
+	"""
+	When the engine first saw the source.
+	"""
+	sourceFirstSeen: DateTime!
+	"""
+	Whether the engine could not remember every target: whether a
+	target is new is then uncertain, or `newTargets` is an
+	estimate.
+	"""
+	targetLimitReached: Boolean!
+	"""
+	Whether this reports again something already reported, because
+	it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	The number of detections of this model at this site that the
+	engine's output limit dropped since the last one it sent for
+	them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	The number of addresses left out of the event's related IPs
+	because of the model's maximum.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
+The detail of a `RemoteExecutionFirstSeen` detection event: a host used
+service control, task scheduler or WMI on an internal host it had not
+used that interface on before. Earlier observations extend only as far
+as the engine remembers.
+"""
+type RemoteExecutionFirstSeenDetail {
+	"""
+	Each channel used, once.
+	"""
+	channels: [RemoteAdminChannel!]!
+	"""
+	The destination ports, at most 8.
+	"""
+	ports: [Int!]!
+	"""
+	The operations, at most 16; only for the channel
+	`REMOTE_EXECUTION`.
+	"""
+	operations: [RemoteOperation!]!
+	"""
+	The number of distinct internal hosts the source had not used this
+	remote execution interface on before, as far as the engine remembers.
+	The source may have administered them already, over another channel or
+	interface.
+	"""
+	newTargets: StringNumber!
+	"""
+	The number of hosts the source administered in the period
+	before.
+	"""
+	usualTargets: StringNumber!
+	"""
+	The source's past baseline of new targets that
+	`RemoteAdminFanOut` compares with. It is not necessarily the
+	source's highest past count.
+	"""
+	previousMax: StringNumber!
+	"""
+	When the engine first saw the source.
+	"""
+	sourceFirstSeen: DateTime!
+	"""
+	Whether the engine could not remember every target: whether a
+	target is new is then uncertain, or `newTargets` is an
+	estimate.
+	"""
+	targetLimitReached: Boolean!
+	"""
+	Whether this reports again something already reported, because
+	it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	The number of detections of this model at this site that the
+	engine's output limit dropped since the last one it sent for
+	them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	The number of addresses left out of the event's related IPs
+	because of the model's maximum.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
+A remote execution interface.
+"""
+enum RemoteInterface {
+	"""
+	Service control.
+	"""
+	SERVICE_CONTROL
+	"""
+	Task scheduler.
+	"""
+	TASK_SCHEDULER
+	"""
+	Windows Management Instrumentation.
+	"""
+	WMI
+}
+
+"""
+A remote execution operation.
+"""
+type RemoteOperation {
+	"""
+	The remote execution interface.
+	"""
+	interface: RemoteInterface!
+	"""
+	The DCE-RPC operation number.
+	"""
+	opnum: Int!
+	"""
+	What the operation does.
+	"""
+	action: RemoteAction!
+	"""
+	The MITRE ATT&CK technique ID, such as `T1569.002`.
+	"""
+	technique: String!
 }
 
 """
@@ -23756,6 +24317,24 @@ enum TrainingValueType {
 	A list of tables.
 	"""
 	TABLE_LIST
+}
+
+"""
+The span over which an outbound amount was judged.
+"""
+enum TransferBasis {
+	"""
+	An hour.
+	"""
+	HOUR
+	"""
+	A day.
+	"""
+	DAY
+	"""
+	A week.
+	"""
+	WEEK
 }
 
 """
