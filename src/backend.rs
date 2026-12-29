@@ -1708,6 +1708,78 @@ pub trait AgentManager: Send + Sync {
     ) -> Result<PacketStorageStatus, PacketStorageFailure> {
         Err(PacketStorageFailure::Unsupported)
     }
+
+    /// Starts one sensor job with the caller's UUID and unchanged conditions.
+    ///
+    /// Repeating an existing ID starts nothing new. The caller waits 10 seconds
+    /// and may drop the future without knowing whether the sensor accepted it.
+    /// Implementations must not log part URLs, including in errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the sensor did not accept the request. The default returns
+    /// [`PacketStorageFailure::Unsupported`].
+    async fn start_packet_extraction(
+        &self,
+        _sensor: &str,
+        _request: &review_protocol::types::PacketExtractionRequest,
+    ) -> Result<(), PacketStorageFailure> {
+        Err(PacketStorageFailure::Unsupported)
+    }
+
+    /// Reads one sensor job's status without storing or retrying it.
+    ///
+    /// The caller waits 10 seconds and may drop the future. Implementations
+    /// must not log part URLs or include them in error messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no status could be read. The default returns
+    /// [`PacketStorageFailure::Unsupported`]. Unknown jobs return `Unknown`.
+    async fn packet_extraction_status(
+        &self,
+        _sensor: &str,
+        _id: Uuid,
+    ) -> Result<review_protocol::types::PacketJobStatus, PacketStorageFailure> {
+        Err(PacketStorageFailure::Unsupported)
+    }
+
+    /// Requests an upload with the store, addresses and URLs unchanged.
+    ///
+    /// Implementations must never log part URLs, including on failure, or
+    /// include them in error messages. The caller waits 10 seconds and may
+    /// drop the future; the sensor may have accepted the request nevertheless.
+    /// Repeating the request replaces the URLs for the remaining parts.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the upload was not accepted. The default returns
+    /// [`PacketStorageFailure::Unsupported`].
+    async fn upload_packet_extraction(
+        &self,
+        _sensor: &str,
+        _request: &review_protocol::types::PacketUploadRequest,
+    ) -> Result<(), PacketStorageFailure> {
+        Err(PacketStorageFailure::Unsupported)
+    }
+
+    /// Cancels and discards one sensor job, succeeding also for an unknown ID.
+    ///
+    /// The caller waits 10 seconds and may drop the future. Requests may be
+    /// repeated with the same ID. Implementations must not log part URLs,
+    /// including in errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the cancellation was not accepted. The default returns
+    /// [`PacketStorageFailure::Unsupported`].
+    async fn cancel_packet_extraction(
+        &self,
+        _sensor: &str,
+        _id: Uuid,
+    ) -> Result<(), PacketStorageFailure> {
+        Err(PacketStorageFailure::Unsupported)
+    }
 }
 
 /// A range of time of the packets a sensor stores.

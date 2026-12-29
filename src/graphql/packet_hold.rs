@@ -39,10 +39,13 @@ use crate::backend::{self, AcceptedPacketHold, PacketHoldFailure, SharedAgentMan
 use crate::maintenance::MutationAdmission;
 
 mod closed_times;
+mod extraction;
 mod operations;
 mod storage_status;
 
 pub(super) use closed_times::{PacketClosedTimeQuery, UnreadableTime, unreadable_times};
+pub(super) use extraction::part_urls_default_is_valid;
+pub(super) use extraction::{PacketExtractionMutation, PacketExtractionQuery};
 pub(crate) use operations::PacketHoldOperations;
 pub(super) use storage_status::PacketStorageStatusQuery;
 

@@ -8,6 +8,8 @@ publish = false
 anyhow = "1"
 async-graphql = { version = "7", features = ["string_number"] }
 async-graphql-axum = "7"
+# Inspect executable values to prevent signed URL variables in public arguments.
+async-graphql-value = "7"
 async-trait = "0.1"
 aws-lc-rs = "1.19"
 axum = { version = "0.8", features = ["macros", "tokio", "ws"] }
