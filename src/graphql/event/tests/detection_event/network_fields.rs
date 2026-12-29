@@ -560,3 +560,42 @@ async fn the_origin_of_an_event_is_the_stored_one() {
         ]
     );
 }
+
+#[tokio::test]
+async fn smb_file_evidence_fields_return_distinct_largest_and_unknown_values() {
+    let records = [
+        (17, 19, true, 23, 29, 31),
+        (u64::MAX, u64::MAX, true, u32::MAX, u32::MAX, u32::MAX),
+        (u64::MAX, u64::MAX, false, 0, 0, 0),
+    ];
+    let returned = bodies(records.map(|(min_write_offset,set_file_size,rename_replaces,create_options,file_attributes,server_flags)|
+        (RawEventKind::Smb,RawEventBody::Smb(raw_event::Smb {min_write_offset,set_file_size,rename_replaces,create_options,file_attributes,server_flags,..zero_body()}))),
+        "... on SmbBody { minWriteOffset setFileSize renameReplaces createOptions fileAttributes serverFlags }").await;
+    assert_eq!(returned,records.map(|(offset,size,replaces,options,attributes,flags)|json!({"minWriteOffset":offset.to_string(),"setFileSize":size.to_string(),"renameReplaces":replaces,"createOptions":options.to_string(),"fileAttributes":attributes.to_string(),"serverFlags":flags.to_string()})));
+}
+
+#[tokio::test]
+async fn dce_rpc_pipe_evidence_returns_stored_values_including_unseen_open_and_tcp() {
+    let records = [
+        (r"\host\pipe\winreg", 123, [0x12; 16], [0x34; 16]),
+        ("", u64::MAX, [0xff; 16], [0xff; 16]),
+        ("", 0, [0; 16], [0; 16]),
+    ];
+    let returned = bodies(
+        records.map(|(pipe, session_id, fid, server_guid)| {
+            (
+                RawEventKind::DceRpc,
+                RawEventBody::DceRpc(raw_event::DceRpc {
+                    pipe: pipe.into(),
+                    session_id,
+                    fid,
+                    server_guid,
+                    ..zero_body()
+                }),
+            )
+        }),
+        "... on DceRpcBody {pipe sessionId fid serverGuid}",
+    )
+    .await;
+    assert_eq!(returned,records.map(|(pipe,session,fid,guid)|json!({"pipe":pipe,"sessionId":session.to_string(),"fid":crate::graphql::hex(&fid),"serverGuid":crate::graphql::hex(&guid)})));
+}

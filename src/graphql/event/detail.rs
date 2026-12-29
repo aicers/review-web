@@ -19,12 +19,14 @@ use crate::graphql::{
 };
 
 mod account_ipv6;
+mod smb_files;
 
 use account_ipv6::{
     AccountEnumerationDetail, AsRepRoastingDetail, Ipv6AddressConflictDetail,
     NetworkKerberoastingDetail, NetworkPasswordGuessingDetail, NetworkPasswordSprayDetail,
     RogueIpv6RouterDetail,
 };
+use smb_files::{CredentialStoreReadDetail, RemoteFileEncryptionDetail};
 
 /// What a detection model found, as its own detail.
 #[derive(Union)]
@@ -92,6 +94,8 @@ pub(super) enum Detail<'a> {
     AsRepRoasting(AsRepRoastingDetail<'a>),
     RogueIpv6Router(RogueIpv6RouterDetail<'a>),
     Ipv6AddressConflict(Ipv6AddressConflictDetail<'a>),
+    RemoteFileEncryption(RemoteFileEncryptionDetail<'a>),
+    CredentialStoreRead(CredentialStoreReadDetail<'a>),
 }
 
 impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
@@ -274,10 +278,14 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::Ipv6AddressConflict(detail) => {
                 Self::Ipv6AddressConflict(Ipv6AddressConflictDetail(detail))
             }
-            // These dependency models do not yet have GraphQL details.
-            protocol::Detail::YaraSignature(_)
-            | protocol::Detail::RemoteFileEncryption(_)
-            | protocol::Detail::CredentialStoreRead(_) => {
+            protocol::Detail::RemoteFileEncryption(detail) => {
+                Self::RemoteFileEncryption(RemoteFileEncryptionDetail(detail))
+            }
+            protocol::Detail::CredentialStoreRead(detail) => {
+                Self::CredentialStoreRead(CredentialStoreReadDetail(detail))
+            }
+            // YaraSignature does not yet have a GraphQL detail.
+            protocol::Detail::YaraSignature(_) => {
                 return Err(async_graphql::Error::new(
                     "this detection detail is not supported",
                 ));
@@ -3556,6 +3564,13 @@ macro_rules! remote_admin_detail {
                 self.0.target_limit_reached
             }
 
+            /// The latest executable or other new file seen being written by the source
+            /// to an administrative share of the target shortly before the operation.
+            /// Supporting evidence; null does not mean nothing was uploaded.
+            async fn uploaded_file(&self) -> Option<&str> {
+                self.0.uploaded_file.as_deref()
+            }
+
             /// Whether this reports again something already reported, because
             /// it grew or went on.
             async fn repeated(&self) -> bool {
@@ -3595,6 +3610,7 @@ remote_admin_detail!(
     /// remote administration channel it had not used to any internal host
     /// before. Earlier observations extend only as far as the engine
     /// remembers.
+    /// `uploadedFile` is always null here.
     RemoteAdminFirstSeenDetail,
     /// The number of distinct internal hosts the source reached over the newly
     /// used channel, up to when the detection was made, as far as the engine
@@ -3607,6 +3623,7 @@ remote_admin_detail!(
     /// host administered more internal hosts new to it than its own past
     /// baseline. Earlier observations extend only as far as the engine
     /// remembers.
+    /// `uploadedFile` is always null here.
     RemoteAdminFanOutDetail,
     /// The number of distinct internal hosts the source had not administered
     /// over any channel before, all channels taken together, as far as the

@@ -544,3 +544,35 @@ async fn the_conditions_keep_the_customer_scope() {
         );
     }
 }
+
+#[tokio::test]
+async fn pipe_substrings_are_keywords_but_not_hostnames_or_user_names() {
+    let schema = TestSchema::new().await;
+    let body = raw_event::DceRpc {
+        pipe: r"\host\pipe\UniquePipeName".into(),
+        ..zero_body()
+    };
+    schema
+        .store()
+        .events()
+        .put_event(&raw_event(
+            at(0),
+            SENSOR1_EVENT_SENSOR,
+            RawEventKind::DceRpc,
+            RawEventBody::DceRpc(body),
+            Detail::NonBrowser,
+        ))
+        .unwrap();
+    for (condition, count) in [("keywords", "1"), ("hostnames", "0"), ("userNames", "0")] {
+        let response = schema
+            .execute_as_system_admin(&format!(
+                "{{eventList(filter:{{{condition}:[\"iquepipe\"]}}){{totalCount}}}}"
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["eventList"]["totalCount"],
+            count
+        );
+    }
+}

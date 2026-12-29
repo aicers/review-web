@@ -1633,4 +1633,71 @@ mod tests {
             "CREDENTIAL_STORE_READ"
         );
     }
+    #[tokio::test]
+    async fn smb_file_models_have_the_target_release_properties_and_smb_kinds() {
+        let response = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let entries = data["detectionModelProperties"].as_array().unwrap();
+        let first = entries
+            .iter()
+            .position(|row| row["detectionModel"] == "REMOTE_FILE_ENCRYPTION")
+            .unwrap();
+        assert_eq!(
+            entries[first - 1]["detectionModel"],
+            "IPV6_ADDRESS_CONFLICT"
+        );
+        let enabled = serde_json::json!([{"name":"enabled","valueType":"BOOLEAN","defaultValue":"true","min":null,"max":null,"minExclusive":false,"cells":null}]);
+        for (offset, model, category, kinds, role) in [
+            (
+                0,
+                "REMOTE_FILE_ENCRYPTION",
+                "IMPACT",
+                vec!["SMB"],
+                serde_json::json!({"kind":"PER_EVENT","role":null}),
+            ),
+            (
+                1,
+                "CREDENTIAL_STORE_READ",
+                "CREDENTIAL_ACCESS",
+                vec!["SMB", "DCE_RPC"],
+                serde_json::json!({"kind":"FIXED","role":"ACTOR"}),
+            ),
+        ] {
+            assert_eq!(
+                entries[first + offset],
+                serde_json::json!({
+                    "detectionModel":model,"family":"BEHAVIOR_THRESHOLD","categories":[category],"learningMethod":"SEMI_SUPERVISED","rawEventKinds":kinds,
+                    "primarySubject":{"kind":"HOST","roleSource":role},"scoreMeaning":"From 0 to 1; higher is more suspicious.",
+                    "requiresDeviceAccountIdentification":false,"usedInTriage":true,"countedPerScenario":false,"operatorValues":enabled,
+                })
+            );
+        }
+        for (model, kinds) in [
+            (
+                "REMOTE_ADMIN_FIRST_SEEN",
+                vec!["HTTP", "CONN", "DCE_RPC", "SMB"],
+            ),
+            (
+                "REMOTE_ADMIN_FAN_OUT",
+                vec!["HTTP", "CONN", "DCE_RPC", "SMB"],
+            ),
+            (
+                "NETWORK_PASSWORD_SPRAY",
+                vec!["KERBEROS", "LDAP", "NTLM", "SMB"],
+            ),
+            (
+                "NETWORK_PASSWORD_GUESSING",
+                vec!["KERBEROS", "LDAP", "NTLM", "SMB"],
+            ),
+        ] {
+            let row = entries
+                .iter()
+                .find(|row| row["detectionModel"] == model)
+                .unwrap();
+            assert_eq!(row["rawEventKinds"], serde_json::json!(kinds), "{model}");
+        }
+    }
 }

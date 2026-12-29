@@ -176,7 +176,15 @@ fn network_bodies_describe_their_part_and_omitted_entries() {
             .map(|name| (*name, "StringNumber!", true))
             .collect();
         assert_eq!(new, expected, "{body}: {REGENERATE}");
-        assert_eq!(rest[0].0, "inputPort", "{body}: {REGENERATE}");
+        assert_eq!(
+            rest[0].0,
+            if body == "DceRpc" {
+                "pipe"
+            } else {
+                "inputPort"
+            },
+            "{body}: {REGENERATE}"
+        );
     }
 }
 
@@ -1447,6 +1455,8 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "AsRepRoastingDetail",
             "RogueIpv6RouterDetail",
             "Ipv6AddressConflictDetail",
+            "RemoteFileEncryptionDetail",
+            "CredentialStoreReadDetail",
         ]
     );
 }
@@ -2982,6 +2992,7 @@ fn connection_transfer_and_admin_details_have_their_shapes() {
         "previousMax: StringNumber!",
         "sourceFirstSeen: DateTime!",
         "targetLimitReached: Boolean!",
+        "uploadedFile: String",
         "repeated: Boolean!",
         "suppressedDetections: StringNumber!",
         "truncatedRelatedIps: StringNumber!",
@@ -3339,8 +3350,366 @@ fn account_and_ipv6_evidence_has_its_pinned_shapes_and_descriptions() {
         .lines()
         .find(|line| line.starts_with("union Detail ="))
         .unwrap();
-    assert!(union.ends_with("SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail"));
+    assert!(union.ends_with("SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail | RemoteFileEncryptionDetail | CredentialStoreReadDetail"));
     let kinds = definition(&sdl, "enum RawEventKind {");
     assert!(kinds.find("\n\tDHCPV6\n").unwrap() > kinds.find("\n\tMACOS_EVENT\n").unwrap());
     assert!(kinds.find("\n\tNDP\n").unwrap() > kinds.find("\n\tDHCPV6\n").unwrap());
+}
+
+/// The SMB file evidence types keep their field names, nullability and descriptions.
+#[test]
+#[allow(clippy::too_many_lines)] // Pins both details, shared types and the two bodies together.
+fn smb_file_detection_types_have_their_pinned_shapes_and_descriptions() {
+    let sdl = rendered_sdl();
+    for (name, fields) in [
+        (
+            "RemoteFileEncryptionDetail",
+            &[
+                "bases: [RemoteFileEncryptionBasis!]!",
+                "lostFiles: StringNumber!",
+                "counts: [RemoteFileEncryptionCount!]!",
+                "writtenFiles: StringNumber!",
+                "servers: [SmbServer!]!",
+                "sources: [String!]!",
+                "shares: [String!]!",
+                "newSuffix: String",
+                "examples: [RenamedFile!]!",
+                "readBytes: StringNumber!",
+                "writtenBytes: StringNumber!",
+                "usualLevel: StringNumber",
+                "historyDays: StringNumber!",
+                "account: AuthAccount",
+                "truncatedServers: StringNumber!",
+                "repeated: Boolean!",
+                "suppressedDetections: StringNumber!",
+                "truncatedRelatedIps: StringNumber!",
+            ][..],
+        ),
+        (
+            "CredentialStoreReadDetail",
+            &[
+                "servers: [SmbServer!]!",
+                "share: String!",
+                "files: [String!]!",
+                "registrySave: Boolean!",
+                "readBytes: StringNumber!",
+                "writtenBytes: StringNumber!",
+                "account: AuthAccount",
+                "previousDays: StringNumber!",
+                "truncatedServers: StringNumber!",
+                "repeated: Boolean!",
+                "suppressedDetections: StringNumber!",
+                "truncatedRelatedIps: StringNumber!",
+            ][..],
+        ),
+        (
+            "RemoteFileEncryptionCount",
+            &["basis: RemoteFileEncryptionBasis!", "count: StringNumber!"][..],
+        ),
+        (
+            "SmbServer",
+            &[
+                "address: String!",
+                "files: StringNumber!",
+                "sensor: String!",
+            ][..],
+        ),
+        (
+            "RenamedFile",
+            &["share: String!", "name: String!", "newName: String"][..],
+        ),
+    ] {
+        let header = format!("type {name} {{");
+        assert_eq!(members(&sdl, &header), fields, "{name}");
+        assert!(sdl.contains(&format!("\"\"\"\n{header}")));
+        for field in fields {
+            assert!(!description(&sdl, name, field).is_empty(), "{name} {field}");
+        }
+    }
+    let values = [
+        "BURST",
+        "HOUR",
+        "DAY",
+        "MASS",
+        "SAME_NEW_SUFFIX",
+        "SERVER",
+        "HUGE_FILES",
+        "HIGH_BASELINE",
+    ];
+    assert_eq!(enum_values(&sdl, "RemoteFileEncryptionBasis"), values);
+    let body = definition(&sdl, "enum RemoteFileEncryptionBasis {");
+    for value in values {
+        assert!(body.contains(&format!("\"\"\"\n\t{value}\n")), "{value}");
+    }
+    for (name, previous, fields) in [
+        (
+            "SmbBody",
+            "serverGuid: String!",
+            &[
+                "minWriteOffset: StringNumber!",
+                "setFileSize: StringNumber!",
+                "renameReplaces: Boolean!",
+                "createOptions: StringNumber!",
+                "fileAttributes: StringNumber!",
+                "serverFlags: StringNumber!",
+            ][..],
+        ),
+        (
+            "DceRpcBody",
+            "omittedRequests: StringNumber!",
+            &[
+                "pipe: String!",
+                "sessionId: StringNumber!",
+                "fid: String!",
+                "serverGuid: String!",
+            ][..],
+        ),
+    ] {
+        let header = format!("type {name} {{");
+        let all = members(&sdl, &header);
+        let start = all.iter().position(|field| *field == previous).unwrap() + 1;
+        assert_eq!(&all[start..start + fields.len()], fields);
+        assert_eq!(all[start + fields.len()], "inputPort: String!");
+        for field in fields {
+            assert!(!description(&sdl, name, field).is_empty(), "{name} {field}");
+        }
+    }
+    let union = sdl
+        .lines()
+        .find(|line| line.starts_with("union Detail ="))
+        .unwrap();
+    assert!(union.ends_with(" | RemoteFileEncryptionDetail | CredentialStoreReadDetail"));
+    assert!(enum_values(&sdl, "DetectionModel").ends_with(&[
+        "REMOTE_FILE_ENCRYPTION".to_string(),
+        "CREDENTIAL_STORE_READ".to_string()
+    ]));
+}
+
+/// Descriptions distinguish observed SMB evidence from unknown or ambiguous values.
+#[test]
+#[allow(clippy::too_many_lines)] // One table pins the related evidence and unknown-value meanings.
+fn smb_file_evidence_describes_unknowns_and_ambiguous_evidence() {
+    let sdl = rendered_sdl();
+    for (name, field, phrases) in [
+        (
+            "SmbBody",
+            "fileName: String!",
+            &["`#`", "lowercase hexadecimal"][..],
+        ),
+        (
+            "SmbBody",
+            "fileSize: StringNumber!",
+            &["open was not seen", "4294967295"],
+        ),
+        (
+            "SmbBody",
+            "resourceType: Int!",
+            &[
+                "open was not seen",
+                "4294967295",
+                "0 for a disk",
+                "2 for a pipe",
+                "3 for a printer",
+            ],
+        ),
+        (
+            "SmbBody",
+            "dialect: Int!",
+            &[
+                "767 (0x02ff)",
+                "SMB2 or SMB3",
+                "0 when not even that is known",
+            ],
+        ),
+        (
+            "SmbBody",
+            "readBytes: StringNumber!",
+            &["success", "server"],
+        ),
+        (
+            "SmbBody",
+            "writeBytes: StringNumber!",
+            &["success", "server"],
+        ),
+        (
+            "SmbBody",
+            "minWriteOffset: StringNumber!",
+            &[
+                "without appending writes",
+                "success",
+                "server",
+                "18446744073709551615",
+                "below `fileSize`",
+                "overwritten",
+            ],
+        ),
+        (
+            "SmbBody",
+            "setFileSize: StringNumber!",
+            &[
+                "smallest file length",
+                "success",
+                "server",
+                "18446744073709551615",
+            ],
+        ),
+        (
+            "SmbBody",
+            "renameReplaces: Boolean!",
+            &["success", "server", "does not say that such a file existed"],
+        ),
+        (
+            "SmbBody",
+            "newFileName: String!",
+            &["last new name", "hard link", "replace an existing file"],
+        ),
+        (
+            "SmbBody",
+            "encrypted: Boolean!",
+            &["compression covers the command", "content cannot be read"],
+        ),
+        (
+            "SmbBody",
+            "continued: Boolean!",
+            &[
+                "later record",
+                "open was not seen",
+                "not a new successful logon",
+                "refused setup is an attempt of its own",
+            ],
+        ),
+        (
+            "SmbBody",
+            "createOptions: StringNumber!",
+            &["bit mask", "0 when unknown"],
+        ),
+        (
+            "SmbBody",
+            "fileAttributes: StringNumber!",
+            &["open response", "bit mask", "0 when unknown"],
+        ),
+        (
+            "SmbBody",
+            "serverFlags: StringNumber!",
+            &[
+                "SessionFlags",
+                "ShareFlags",
+                "`command`",
+                "0 in every other record",
+                "also a real value",
+            ],
+        ),
+        (
+            "DceRpcBody",
+            "pipe: String!",
+            &[
+                "open request",
+                "host name",
+                "Empty over TCP",
+                "open was not seen",
+            ],
+        ),
+        (
+            "DceRpcBody",
+            "sessionId: StringNumber!",
+            &["opened the pipe", "0 when unknown or over TCP"],
+        ),
+        (
+            "DceRpcBody",
+            "fid: String!",
+            &["SmbBody.fid", "All 0 over TCP", "even when `pipe` is empty"],
+        ),
+        (
+            "DceRpcBody",
+            "serverGuid: String!",
+            &["SmbBody.serverGuid", "All 0 over TCP or when unknown"],
+        ),
+        (
+            "DceRpcBody",
+            "context: [DceRpcContext!]!",
+            &[
+                "Later records",
+                "accepted contexts",
+                "response was not seen",
+            ],
+        ),
+        (
+            "DceRpcContext",
+            "acceptance: Int!",
+            &[
+                "0 both for an accepted context",
+                "response was not seen",
+                "`transferSyntax` is 0",
+                "over TCP",
+            ],
+        ),
+        (
+            "RemoteFileEncryptionDetail",
+            "counts: [RemoteFileEncryptionCount!]!",
+            &[
+                "same order",
+                "HIGH_BASELINE",
+                "without the usual level",
+                "`usualLevel` belongs to the first",
+                "time span",
+                "smaller than `lostFiles`",
+                "Which files count depends on the basis",
+            ],
+        ),
+        (
+            "SmbServer",
+            "files: StringNumber!",
+            &[
+                "lost files",
+                "RemoteFileEncryptionDetail",
+                "files read or written",
+                "CredentialStoreReadDetail",
+            ],
+        ),
+        (
+            "CredentialStoreReadDetail",
+            "registrySave: Boolean!",
+            &[
+                "Saving registry keys was requested",
+                "neither which key nor",
+                "request was accepted",
+            ],
+        ),
+    ] {
+        let doc = description(&sdl, name, field);
+        for phrase in phrases {
+            assert!(doc.contains(phrase), "{name}.{field} needs {phrase}: {doc}");
+        }
+    }
+    for name in ["RemoteFileEncryptionDetail", "CredentialStoreReadDetail"] {
+        let doc = description(&sdl, name, "account: AuthAccount");
+        for phrase in [
+            "Only `name`, `form`, `domain` and `last`",
+            "Counts are 0",
+            "`correctCredentialAt`",
+            "null",
+            "`possiblyCorrect` is false",
+            "account's logons",
+        ] {
+            assert!(doc.contains(phrase), "{name}.account needs {phrase}: {doc}");
+        }
+    }
+    let basis = definition(&sdl, "enum RemoteFileEncryptionBasis {");
+    for phrase in [
+        "moving or deleting",
+        "say that they were encrypted",
+        "something",
+        "to check, not an attack",
+        "Stands alone in `bases`",
+    ] {
+        assert!(basis.contains(phrase), "{phrase}");
+    }
+    for name in [
+        "RemoteExecutionFirstSeenDetail",
+        "RemoteAdminFirstSeenDetail",
+        "RemoteAdminFanOutDetail",
+    ] {
+        let doc = description(&sdl, name, "uploadedFile: String");
+        assert!(doc.contains("Supporting evidence; null does not mean nothing was uploaded."));
+    }
 }

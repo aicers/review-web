@@ -1929,6 +1929,67 @@ type CreateRemoteThreadBody {
 	endpoint: SentaEndpointHeader
 }
 
+"""
+The detail of a `CredentialStoreRead` detection. File and byte counts cover the event's window;
+list limits are producer obligations. Here and in `servers`, most files first counts files read
+or written.
+"""
+type CredentialStoreReadDetail {
+	"""
+	Servers, most files first, at most 64.
+	"""
+	servers: [SmbServer!]!
+	"""
+	The share path of the latest file counted; empty if unknown or no file was counted.
+	"""
+	share: String!
+	"""
+	Names with paths inside the share, at most 16; empty for a registry save alone.
+	"""
+	files: [String!]!
+	"""
+	Saving registry keys was requested; records show neither which key nor
+	whether the request was accepted.
+	"""
+	registrySave: Boolean!
+	"""
+	Bytes read from the files counted.
+	"""
+	readBytes: StringNumber!
+	"""
+	Bytes written to the files counted.
+	"""
+	writtenBytes: StringNumber!
+	"""
+	The account of the latest record counted; null when the records show
+	none. Only `name`, `form`, `domain` and `last` (when last seen) are filled.
+	Counts are 0, `correctCredentialAt` is null and `possiblyCorrect` is false.
+	None of these values says anything about the account's logons.
+	"""
+	account: AuthAccount
+	"""
+	Earlier days on which the engine saw this source do the same with this server.
+	"""
+	previousDays: StringNumber!
+	"""
+	Servers left out of `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	This reports again something already reported, because it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model at this site that the engine's output limit
+	dropped since the last one it sent for them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Addresses left out of `relatedIps` because of its limit.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
 type CryptocurrencyMiningPoolDetail {
 	coins: [String!]!
 }
@@ -8707,6 +8768,11 @@ type DayTotal {
 	score: Float
 }
 
+"""
+The `DceRpc` raw event body. Inside an SMB pipe, a record covers one open pipe,
+not a connection, and a pipe can have several records. Addresses and ports are
+those of the SMB connection; all four packet and byte counts are 0.
+"""
 type DceRpcBody {
 	origAddr: String!
 	origPort: Int!
@@ -8719,6 +8785,9 @@ type DceRpcBody {
 	respPkts: StringNumber!
 	origL2Bytes: StringNumber!
 	respL2Bytes: StringNumber!
+	"""
+	Later records of a pipe repeat accepted contexts and those whose response was not seen.
+	"""
 	context: [DceRpcContext!]!
 	request: [String!]!
 	"""
@@ -8729,6 +8798,24 @@ type DceRpcBody {
 	The number of entries left out at the end of `request`. 0 when none was.
 	"""
 	omittedRequests: StringNumber!
+	"""
+	The SMB named pipe name as in the open request; it can contain a host name. Empty over TCP
+	or when the pipe open was not seen.
+	"""
+	pipe: String!
+	"""
+	The SMB session that opened the pipe. 0 when unknown or over TCP.
+	"""
+	sessionId: StringNumber!
+	"""
+	The SMB2 file ID, written as `SmbBody.fid`. All 0 over TCP. Any other value means the record
+	was inside a pipe, even when `pipe` is empty.
+	"""
+	fid: String!
+	"""
+	The SMB server GUID, written as `SmbBody.serverGuid`. All 0 over TCP or when unknown.
+	"""
+	serverGuid: String!
 	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
@@ -8745,14 +8832,26 @@ type DceRpcBody {
 	vlan: Int
 }
 
+"""
+A presentation context of a DCE/RPC raw event. Inside SMB, a record covers
+one open pipe, which can have several records, rather than a connection;
+addresses and ports are the SMB connection's and the packet and byte counts are 0.
+"""
 type DceRpcContext {
 	id: Int!
 	abstractSyntax: StringNumber!
 	abstractMajor: Int!
 	abstractMinor: Int!
+	"""
+	0 when the context response was not seen, over TCP as well as SMB.
+	"""
 	transferSyntax: StringNumber!
 	transferMajor: Int!
 	transferMinor: Int!
+	"""
+	0 both for an accepted context and one whose response was not seen;
+	for the latter `transferSyntax` is 0. This also holds over TCP.
+	"""
 	acceptance: Int!
 	reason: Int!
 }
@@ -8909,7 +9008,7 @@ enum DestinationNameSource {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail | SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail | SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail | RemoteFileEncryptionDetail | CredentialStoreReadDetail
 
 type DetectionEvent {
 	"""
@@ -23378,6 +23477,7 @@ The detail of a `RemoteAdminFanOut` detection event: in a short time, a
 host administered more internal hosts new to it than its own past
 baseline. Earlier observations extend only as far as the engine
 remembers.
+`uploadedFile` is always null here.
 """
 type RemoteAdminFanOutDetail {
 	"""
@@ -23421,6 +23521,12 @@ type RemoteAdminFanOutDetail {
 	"""
 	targetLimitReached: Boolean!
 	"""
+	The latest executable or other new file seen being written by the source
+	to an administrative share of the target shortly before the operation.
+	Supporting evidence; null does not mean nothing was uploaded.
+	"""
+	uploadedFile: String
+	"""
 	Whether this reports again something already reported, because
 	it grew or went on.
 	"""
@@ -23443,6 +23549,7 @@ The detail of a `RemoteAdminFirstSeen` detection event: a host used a
 remote administration channel it had not used to any internal host
 before. Earlier observations extend only as far as the engine
 remembers.
+`uploadedFile` is always null here.
 """
 type RemoteAdminFirstSeenDetail {
 	"""
@@ -23486,6 +23593,12 @@ type RemoteAdminFirstSeenDetail {
 	estimate.
 	"""
 	targetLimitReached: Boolean!
+	"""
+	The latest executable or other new file seen being written by the source
+	to an administrative share of the target shortly before the operation.
+	Supporting evidence; null does not mean nothing was uploaded.
+	"""
+	uploadedFile: String
 	"""
 	Whether this reports again something already reported, because
 	it grew or went on.
@@ -23553,6 +23666,12 @@ type RemoteExecutionFirstSeenDetail {
 	"""
 	targetLimitReached: Boolean!
 	"""
+	The latest executable or other new file seen being written by the source
+	to an administrative share of the target shortly before the operation.
+	Supporting evidence; null does not mean nothing was uploaded.
+	"""
+	uploadedFile: String
+	"""
 	Whether this reports again something already reported, because
 	it grew or went on.
 	"""
@@ -23566,6 +23685,157 @@ type RemoteExecutionFirstSeenDetail {
 	"""
 	The number of addresses left out of the event's related IPs
 	because of the model's maximum.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
+The basis of a `RemoteFileEncryptionDetail`. A file is rewritten when its content was
+overwritten or cut off, or it is gone and another file was newly written. Each value says what
+its count counts.
+"""
+enum RemoteFileEncryptionBasis {
+	"""
+	One source rewrote many files within minutes; counts rewritten files.
+	"""
+	BURST
+	"""
+	One source rewrote many files within an hour; counts rewritten files.
+	"""
+	HOUR
+	"""
+	One source rewrote many files within a day; counts rewritten files.
+	"""
+	DAY
+	"""
+	One source made many files disappear or change within a day, rewritten
+	or not; counts lost files. This can be moving or deleting and does not
+	say that they were encrypted.
+	"""
+	MASS
+	"""
+	Many files got the same new suffix; counts files with it.
+	"""
+	SAME_NEW_SUFFIX
+	"""
+	Several sources together rewrote many files of one share; counts rewritten files.
+	"""
+	SERVER
+	"""
+	One source read and overwrote several very large files; counts those files.
+	"""
+	HUGE_FILES
+	"""
+	Many files, but not more than usual for this source and share; something
+	to check, not an attack. Stands alone in `bases`; `counts` instead lists
+	the bases that would have been met without the usual level, in enum
+	order, and `usualLevel` belongs to the first of those.
+	"""
+	HIGH_BASELINE
+}
+
+"""
+One basis and its stored count.
+"""
+type RemoteFileEncryptionCount {
+	"""
+	The basis whose files were counted.
+	"""
+	basis: RemoteFileEncryptionBasis!
+	"""
+	The number of files counted for this basis over its time span.
+	"""
+	count: StringNumber!
+}
+
+"""
+The detail of a `RemoteFileEncryption` detection. File and byte counts cover the event's window;
+list limits and field relationships are producer obligations. Here and in `servers`, most files
+first counts lost files.
+"""
+type RemoteFileEncryptionDetail {
+	"""
+	Every basis met, each once, in enum order. `HIGH_BASELINE` always stands alone.
+	"""
+	bases: [RemoteFileEncryptionBasis!]!
+	"""
+	Distinct files that were there before and were renamed, deleted or had
+	content overwritten or cut off.
+	"""
+	lostFiles: StringNumber!
+	"""
+	The number judged for each of `bases`, in the same order. With
+	`HIGH_BASELINE`, instead names the bases that would have been met without
+	the usual level, in enum order; `usualLevel` belongs to the first of those.
+	A count covers its basis's time span and can be smaller than `lostFiles`, which covers the
+	event's window. Which files count depends on the basis.
+	"""
+	counts: [RemoteFileEncryptionCount!]!
+	"""
+	Files newly created and still there.
+	"""
+	writtenFiles: StringNumber!
+	"""
+	Servers, most files first, at most 64.
+	"""
+	servers: [SmbServer!]!
+	"""
+	Sources, most files first, at most 16.
+	"""
+	sources: [String!]!
+	"""
+	Share paths as in the record, most files first, at most 16.
+	"""
+	shares: [String!]!
+	"""
+	`SAME_NEW_SUFFIX` only: the suffix the files got, as one of them has it.
+	"""
+	newSuffix: String
+	"""
+	Some of the files, at most 16.
+	"""
+	examples: [RenamedFile!]!
+	"""
+	Bytes the sources read from files of the shares.
+	"""
+	readBytes: StringNumber!
+	"""
+	Bytes the sources wrote to files of the shares.
+	"""
+	writtenBytes: StringNumber!
+	"""
+	The highest count the engine takes as usual here, for the first of
+	`bases`; for `HIGH_BASELINE`, for the first basis in `counts`. Null
+	when the engine has no usual level.
+	"""
+	usualLevel: StringNumber
+	"""
+	Days on which `usualLevel` rests.
+	"""
+	historyDays: StringNumber!
+	"""
+	The account with most lost files, counted as in `lostFiles`; null
+	when the records show none. Only `name`, `form`, `domain` and `last`
+	(when last seen) are filled. Counts are 0, `correctCredentialAt` is
+	null and `possiblyCorrect` is false.
+	None of these values says anything about the account's logons.
+	"""
+	account: AuthAccount
+	"""
+	Servers left out of `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	This reports again something already reported, because it grew or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model at this site that the engine's output limit
+	dropped since the last one it sent for them.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Addresses left out of `relatedIps` because of its limit.
 	"""
 	truncatedRelatedIps: StringNumber!
 }
@@ -23636,6 +23906,25 @@ type RemoveServiceSuccess {
 	The attempt's durable identity.
 	"""
 	operationId: String!
+}
+
+"""
+A file used as an example in a `RemoteFileEncryptionDetail`.
+"""
+type RenamedFile {
+	"""
+	The share path, as in `RemoteFileEncryptionDetail.shares`.
+	"""
+	share: String!
+	"""
+	The name with its path inside the share, as in the record.
+	"""
+	name: String!
+	"""
+	The new name, or that of the file written in its place; null if the
+	name stayed or no new name is known.
+	"""
+	newName: String
 }
 
 type RepeatedHttpSessionsDetail {
@@ -25622,8 +25911,21 @@ type SmbBody {
 	command: Int!
 	path: String!
 	service: String!
+	"""
+	A file opened by number instead of name reads as `#` followed by lowercase hexadecimal
+	digits.
+	"""
 	fileName: String!
+	"""
+	The file size. 0 also when the open was not seen; `status` and `createAction` are then both
+	4294967295.
+	"""
 	fileSize: StringNumber!
+	"""
+	The resource type. 0 also when the open was not seen; `status` and `createAction` are then
+	both 4294967295. In SMB2 and SMB3: 0 for a disk or when unknown, 2 for a pipe, 3 for a
+	printer.
+	"""
 	resourceType: Int!
 	"""
 	The file ID: the 16 bytes in order, as 32 lowercase hexadecimal
@@ -25636,7 +25938,8 @@ type SmbBody {
 	writeTime: StringNumber!
 	changeTime: StringNumber!
 	"""
-	The negotiated dialect: 1 for SMB1, 0 when unknown.
+	The negotiated dialect: 1 for SMB1; 767 (0x02ff) when known to be SMB2 or SMB3 but the
+	version is unknown; 0 when not even that is known.
 	"""
 	dialect: Int!
 	"""
@@ -25675,15 +25978,18 @@ type SmbBody {
 	"""
 	createAction: StringNumber!
 	"""
-	The bytes read from the file during this record. 0 when unknown.
+	The bytes read from the file during this record, only as answered with success by the
+	server. 0 when unknown.
 	"""
 	readBytes: StringNumber!
 	"""
-	The bytes written to the file during this record. 0 when unknown.
+	The bytes written to the file during this record, only as answered with success by the
+	server. 0 when unknown.
 	"""
 	writeBytes: StringNumber!
 	"""
-	The new name, if the server accepted a rename. Empty otherwise.
+	The last new name if the server accepted one or several renames. Empty otherwise. A hard
+	link made with a request to replace an existing file reads like a rename.
 	"""
 	newFileName: String!
 	"""
@@ -25692,12 +25998,14 @@ type SmbBody {
 	"""
 	deleted: Boolean!
 	"""
-	Whether SMB3 encryption hides the content. False when unknown.
+	Whether SMB3 encryption hides the content, also true when compression covers the command
+	header so the content cannot be read. False when unknown.
 	"""
 	encrypted: Boolean!
 	"""
-	Whether this record does not start something new. When true, it is not
-	a newly opened file or a new logon. False when unknown.
+	Whether this is a later record of a file before it is closed; true for every record of a
+	file whose open was not seen. In session setup, true means not a new successful logon; a
+	refused setup is an attempt of its own whatever the value.
 	"""
 	continued: Boolean!
 	"""
@@ -25710,6 +26018,35 @@ type SmbBody {
 	hexadecimal digits. All 0 when unknown.
 	"""
 	serverGuid: String!
+	"""
+	The lowest file offset written during this record, without appending writes, only as
+	answered with success by the server. 18446744073709551615 when none. When the file open was
+	seen, a value below `fileSize` means existing content was overwritten.
+	"""
+	minWriteOffset: StringNumber!
+	"""
+	The smallest file length set during this record, only as answered with success by the
+	server. 18446744073709551615 when none was set.
+	"""
+	setFileSize: StringNumber!
+	"""
+	Whether the rename in `newFileName`, answered with success by the server, asked to replace a
+	file already having the new name. It does not say that such a file existed.
+	"""
+	renameReplaces: Boolean!
+	"""
+	The create options requested by the open, as a bit mask. 0 when unknown.
+	"""
+	createOptions: StringNumber!
+	"""
+	The file attributes reported by the open response, as a bit mask. 0 when unknown.
+	"""
+	fileAttributes: StringNumber!
+	"""
+	The response `SessionFlags` in session setup, or `ShareFlags` in tree connect; `command`
+	tells which. 0 in every other record, and also a real value.
+	"""
+	serverFlags: StringNumber!
 	"""
 	The device name of the sensor's input port, such as `0000:3b:00.0`.
 	Empty when there is none.
@@ -25724,6 +26061,25 @@ type SmbBody {
 	The VLAN ID of the original network. Null when untagged.
 	"""
 	vlan: Int
+}
+
+"""
+One entry per SMB server address.
+"""
+type SmbServer {
+	"""
+	The server address.
+	"""
+	address: String!
+	"""
+	Of the files counted, those at this server: lost files in
+	`RemoteFileEncryptionDetail`, files read or written in `CredentialStoreReadDetail`.
+	"""
+	files: StringNumber!
+	"""
+	The sensor of the latest record counted at this server.
+	"""
+	sensor: String!
 }
 
 type SmtpBody {
