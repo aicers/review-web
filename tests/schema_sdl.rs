@@ -1448,6 +1448,7 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "ListedAddressLogonDetail",
             "RoastedAccountLogonDetail",
             "SnortSignatureDetail",
+            "YaraSignatureDetail",
             "NetworkPasswordSprayDetail",
             "NetworkPasswordGuessingDetail",
             "AccountEnumerationDetail",
@@ -3350,7 +3351,7 @@ fn account_and_ipv6_evidence_has_its_pinned_shapes_and_descriptions() {
         .lines()
         .find(|line| line.starts_with("union Detail ="))
         .unwrap();
-    assert!(union.ends_with("SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail | RemoteFileEncryptionDetail | CredentialStoreReadDetail"));
+    assert!(union.ends_with("SnortSignatureDetail | YaraSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail | RemoteFileEncryptionDetail | CredentialStoreReadDetail"));
     let kinds = definition(&sdl, "enum RawEventKind {");
     assert!(kinds.find("\n\tDHCPV6\n").unwrap() > kinds.find("\n\tMACOS_EVENT\n").unwrap());
     assert!(kinds.find("\n\tNDP\n").unwrap() > kinds.find("\n\tDHCPV6\n").unwrap());
@@ -3712,4 +3713,116 @@ fn smb_file_evidence_describes_unknowns_and_ambiguous_evidence() {
         let doc = description(&sdl, name, "uploadedFile: String");
         assert!(doc.contains("Supporting evidence; null does not mean nothing was uploaded."));
     }
+}
+
+/// YARA detail and scan status expose stored attribution and exact wide counts.
+#[test]
+fn yara_details_and_scan_status_have_pinned_shapes() {
+    let sdl = rendered_sdl();
+    for (name, expected) in [
+        (
+            "YaraSignatureDetail",
+            vec![
+                "source: SignatureSource!",
+                "sourceVersion: String!",
+                "converterVersion: String!",
+                "rules: [YaraMatchedRule!]!",
+                "otherRules: [YaraRulesByAuthor!]!",
+                "omittedRules: StringNumber!",
+                "scannedBytes: StringNumber!",
+                "truncated: Boolean!",
+                "endpointCapReached: Boolean!",
+            ],
+        ),
+        (
+            "YaraMatchedRule",
+            vec![
+                "ruleId: String!",
+                "title: String!",
+                "author: String!",
+                "severity: String!",
+                "score: Int",
+                "reference: String",
+                "licenseUrl: String!",
+                "strings: [YaraMatchedString!]!",
+            ],
+        ),
+        (
+            "YaraMatchedString",
+            vec![
+                "name: String!",
+                "offset: StringNumber!",
+                "length: StringNumber!",
+            ],
+        ),
+        (
+            "YaraRulesByAuthor",
+            vec!["author: String!", "ruleIds: [String!]!"],
+        ),
+        (
+            "YaraScanStatus",
+            vec![
+                "scanned: StringNumber!",
+                "droppedQueueFull: StringNumber!",
+                "droppedTimeout: StringNumber!",
+                "droppedReload: StringNumber!",
+                "droppedError: StringNumber!",
+                "detectionsOverCap: StringNumber!",
+                "affected: [YaraAffectedEndpoint!]!",
+                "affectedOthers: YaraAffectedOthers!",
+            ],
+        ),
+        (
+            "YaraAffectedEndpoint",
+            vec!["endpointId: ID!", "count: StringNumber!"],
+        ),
+        (
+            "YaraAffectedOthers",
+            vec!["endpoints: StringNumber!", "count: StringNumber!"],
+        ),
+    ] {
+        let header = format!("type {name} {{");
+        assert_eq!(members(&sdl, &header), expected, "{name}");
+        assert!(
+            sdl.contains(&format!("\"\"\"\n{header}")),
+            "{name} needs a description"
+        );
+        for field in expected {
+            assert!(!description(&sdl, name, field).is_empty(), "{name} {field}");
+        }
+    }
+    assert!(members(&sdl, "type SignatureEngineStatus {").contains(&"yara: YaraScanStatus"));
+}
+
+/// Descriptions explain attribution duties, scan totals and endpoint accounting.
+#[test]
+fn yara_descriptions_explain_attribution_counts_and_source() {
+    let sdl = rendered_sdl();
+    assert!(
+        description(&sdl, "SignatureEngineStatus", "yara: YaraScanStatus")
+            .contains("smaller count means the engine restarted")
+    );
+    assert!(sdl.contains("The YARA rules of the YARA-Forge `core` package."));
+    assert!(sdl.contains("There is one detection per script content, however many rules matched."));
+    for name in ["YaraMatchedRule", "YaraRulesByAuthor"] {
+        let author = description(&sdl, name, "author: String!");
+        assert!(author.contains("licenses require the author"));
+        assert!(author.contains("show its author with it"));
+    }
+    assert_eq!(
+        description(&sdl, "YaraMatchedRule", "ruleId: String!"),
+        "The rule's name in the package."
+    );
+    assert_eq!(
+        description(&sdl, "YaraRulesByAuthor", "ruleIds: [String!]!"),
+        "The rules' names in the package."
+    );
+    assert!(
+        description(&sdl, "YaraAffectedOthers", "endpoints: StringNumber!")
+            .contains("still keeps a sum")
+    );
+    assert!(
+        description(&sdl, "YaraAffectedOthers", "count: StringNumber!")
+            .contains("all other endpoints")
+    );
 }

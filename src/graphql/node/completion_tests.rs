@@ -774,6 +774,28 @@ async fn the_snort_signature_section_is_completed() {
     }
 }
 
+/// Applying a node completes the YARA section as off without overriding an explicit on.
+#[tokio::test]
+async fn the_yara_signature_section_is_completed() {
+    for mutation in MUTATIONS {
+        for (draft, enabled) in [
+            (PARTIAL, false),
+            ("[detection_models.yara_signature]\nenabled = true\n", true),
+        ] {
+            let f = Fixture::new(&[(FIRST, None)]).await;
+            let node = f.stage_drafts(&[(FIRST, draft)]).await;
+            let res = f.apply(mutation, &node).await;
+            assert!(res.errors.is_empty(), "{mutation}: {:?}", res.errors);
+            let stored: toml::Table = f.config(FIRST).unwrap().parse().unwrap();
+            assert_eq!(
+                stored["detection_models"]["yara_signature"]["enabled"],
+                toml::Value::Boolean(enabled),
+                "{mutation}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_empty_draft_is_notified_only_when_its_completed_config_changes() {
     for mutation in MUTATIONS {

@@ -87,6 +87,7 @@ pub(super) enum Detail<'a> {
     ListedAddressLogon(ListedAddressLogonDetail<'a>),
     RoastedAccountLogon(RoastedAccountLogonDetail<'a>),
     SnortSignature(SnortSignatureDetail<'a>),
+    YaraSignature(YaraSignatureDetail<'a>),
     NetworkPasswordSpray(NetworkPasswordSprayDetail<'a>),
     NetworkPasswordGuessing(NetworkPasswordGuessingDetail<'a>),
     AccountEnumeration(AccountEnumerationDetail<'a>),
@@ -284,13 +285,153 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::CredentialStoreRead(detail) => {
                 Self::CredentialStoreRead(CredentialStoreReadDetail(detail))
             }
-            // YaraSignature does not yet have a GraphQL detail.
-            protocol::Detail::YaraSignature(_) => {
-                return Err(async_graphql::Error::new(
-                    "this detection detail is not supported",
-                ));
+            protocol::Detail::YaraSignature(detail) => {
+                Self::YaraSignature(YaraSignatureDetail(detail))
             }
         })
+    }
+}
+
+/// YARA rules matched the content of a script that ran, an AMSI raw event.
+/// There is one detection per script content, however many rules matched.
+pub(super) struct YaraSignatureDetail<'a>(&'a protocol::YaraSignatureDetail);
+
+/// YARA rules matched the content of a script that ran, an AMSI raw event.
+/// There is one detection per script content, however many rules matched.
+#[Object]
+impl YaraSignatureDetail<'_> {
+    /// The source of the rules.
+    async fn source(&self) -> crate::graphql::signature::SignatureSource {
+        self.0.source.into()
+    }
+
+    /// The source package version.
+    async fn source_version(&self) -> &str {
+        &self.0.source_version
+    }
+
+    /// The converter version.
+    async fn converter_version(&self) -> &str {
+        &self.0.converter_version
+    }
+
+    /// At most 16 matched rules, the highest score first, then by id.
+    async fn rules(&self) -> Vec<YaraMatchedRule<'_>> {
+        self.0.rules.iter().map(YaraMatchedRule).collect()
+    }
+
+    /// Further matched rules, grouped by author.
+    async fn other_rules(&self) -> Vec<YaraRulesByAuthor<'_>> {
+        self.0.other_rules.iter().map(YaraRulesByAuthor).collect()
+    }
+
+    /// The number of matched rules in neither list.
+    async fn omitted_rules(&self) -> StringNumber<u64> {
+        StringNumber(self.0.omitted_rules)
+    }
+
+    /// The bytes of content scanned.
+    async fn scanned_bytes(&self) -> StringNumber<u64> {
+        StringNumber(self.0.scanned_bytes)
+    }
+
+    /// The raw event's own `truncated`, which can be true for text that is complete.
+    async fn truncated(&self) -> bool {
+        self.0.truncated
+    }
+
+    /// This detection reached the engine's limit for the endpoint. Further detections
+    /// of this model for the endpoint may be withheld for a while; `detectionsOverCap` counts them.
+    async fn endpoint_cap_reached(&self) -> bool {
+        self.0.endpoint_cap_reached
+    }
+}
+
+/// A matched YARA rule and its attribution.
+pub(super) struct YaraMatchedRule<'a>(&'a protocol::YaraMatchedRule);
+
+/// A matched YARA rule and its attribution.
+#[Object]
+impl YaraMatchedRule<'_> {
+    /// The rule's name in the package.
+    async fn rule_id(&self) -> &str {
+        &self.0.id
+    }
+
+    /// The rule's title.
+    async fn title(&self) -> &str {
+        &self.0.title
+    }
+
+    /// Some rule licenses require the author to be named: a client that shows or
+    /// exports a rule's id or title has to show its author with it.
+    async fn author(&self) -> &str {
+        &self.0.author
+    }
+
+    /// Major, Minor or Informational, derived from the score.
+    async fn severity(&self) -> &str {
+        &self.0.severity
+    }
+
+    /// The rule's score from 0 to 100; null if it has none.
+    async fn score(&self) -> Option<u8> {
+        self.0.score
+    }
+
+    /// The rule's reference, if any.
+    async fn reference(&self) -> Option<&str> {
+        self.0.reference.as_deref()
+    }
+
+    /// The rule's license URL.
+    async fn license_url(&self) -> &str {
+        &self.0.license_url
+    }
+
+    /// At most 8 matched strings.
+    async fn strings(&self) -> Vec<YaraMatchedString<'_>> {
+        self.0.strings.iter().map(YaraMatchedString).collect()
+    }
+}
+
+/// A matched string's location in the scanned content.
+pub(super) struct YaraMatchedString<'a>(&'a protocol::YaraMatchedString);
+
+/// A matched string's location in the scanned content.
+#[Object]
+impl YaraMatchedString<'_> {
+    /// The string's name in the rule, never its value.
+    async fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// The offset of its first match in bytes of the scanned content, not characters.
+    async fn offset(&self) -> StringNumber<u64> {
+        StringNumber(self.0.offset)
+    }
+
+    /// The length of its first match in bytes of the scanned content, not characters.
+    async fn length(&self) -> StringNumber<u64> {
+        StringNumber(self.0.length)
+    }
+}
+
+/// Further matched YARA rules with their author.
+pub(super) struct YaraRulesByAuthor<'a>(&'a protocol::YaraRulesByAuthor);
+
+/// Further matched YARA rules with their author.
+#[Object]
+impl YaraRulesByAuthor<'_> {
+    /// Some rule licenses require the author to be named: a client that shows or
+    /// exports a rule's id or title has to show its author with it.
+    async fn author(&self) -> &str {
+        &self.0.author
+    }
+
+    /// The rules' names in the package.
+    async fn rule_ids(&self) -> &[String] {
+        &self.0.ids
     }
 }
 

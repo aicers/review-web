@@ -254,6 +254,7 @@ async fn parameter_bounds_and_all_sources_are_accepted() {
         "sigma_hq_emerging",
         "agentic_attack_detections",
         "snort_community",
+        "yara_forge",
     ] {
         for (label, url) in [
             ("v".to_owned(), "u".to_owned()),
@@ -508,6 +509,53 @@ async fn snort_upload_and_fetch_preserve_source_and_origin() {
             observed.uploads,
             [SignatureSourceUpload {
                 source: SignatureSource::SnortCommunity,
+                origin,
+                fetch_label: label.map(str::to_owned),
+                fetched_url: url.map(str::to_owned),
+            }]
+        );
+    }
+}
+
+#[tokio::test]
+async fn yara_upload_and_fetch_preserve_source_and_origin() {
+    use review_database::SignatureOrigin;
+    use review_protocol::types::SignatureSource;
+
+    for (parameters, origin, label, url) in [
+        ("origin=upload", SignatureOrigin::Upload, None, None),
+        (
+            "origin=fetch&fetched_url=https%3A%2F%2Fexample.com%2Frules",
+            SignatureOrigin::Fetch,
+            None,
+            Some("https://example.com/rules"),
+        ),
+        (
+            "origin=fetch&fetched_url=https%3A%2F%2Fexample.com%2Frules&source_version=release%20one",
+            SignatureOrigin::Fetch,
+            Some("release one"),
+            Some("https://example.com/rules"),
+        ),
+    ] {
+        let manager = Arc::new(Manager {
+            record_bytes: true,
+            ..Manager::default()
+        });
+        let sent = send_signature(
+            &Caller::Role(Role::SystemAdministrator),
+            &format!("source=yara_forge&{parameters}"),
+            Body::from("archive"),
+            manager.clone(),
+            CAP,
+        )
+        .await;
+        assert_eq!(sent.status, StatusCode::ACCEPTED, "{}", sent.raw);
+        let observed = manager.observed.lock().unwrap();
+        assert_eq!(observed.bytes, b"archive");
+        assert_eq!(
+            observed.uploads,
+            [SignatureSourceUpload {
+                source: SignatureSource::YaraForge,
                 origin,
                 fetch_label: label.map(str::to_owned),
                 fetched_url: url.map(str::to_owned),

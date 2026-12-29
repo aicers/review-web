@@ -1396,20 +1396,22 @@ mod tests {
             assert!(manager.calls().is_empty(), "{query}");
         }
 
-        for selection in [
-            selection("SNORT_COMMUNITY", "", ""),
-            selection("SIGMA_HQ", &rule("SNORT_COMMUNITY", "r"), ""),
-            selection("SIGMA_HQ", "", &rule("SNORT_COMMUNITY", "r")),
-        ] {
-            let manager = Arc::new(FakeEndpointManager::default());
-            let response =
-                execute_as_system_admin(&schema, &build("7", &selection), &manager).await;
-            assert_eq!(response.errors.len(), 1, "{response:?}");
-            assert_eq!(
-                response.errors[0].message,
-                "SNORT_COMMUNITY is not a Sigma source"
-            );
-            assert_eq!(manager.calls(), Vec::<Call>::new());
+        for source in ["SNORT_COMMUNITY", "YARA_FORGE"] {
+            for selection in [
+                selection(source, "", ""),
+                selection("SIGMA_HQ", &rule(source, "r"), ""),
+                selection("SIGMA_HQ", "", &rule(source, "r")),
+            ] {
+                let manager = Arc::new(FakeEndpointManager::default());
+                let response =
+                    execute_as_system_admin(&schema, &build("7", &selection), &manager).await;
+                assert_eq!(response.errors.len(), 1, "{response:?}");
+                assert_eq!(
+                    response.errors[0].message,
+                    format!("{source} is not a Sigma source")
+                );
+                assert_eq!(manager.calls(), Vec::<Call>::new());
+            }
         }
 
         // A non-Sigma source is named as the GraphQL value the caller sent.

@@ -997,6 +997,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn yara_properties_are_execution_on_amsi_and_disabled_by_default() {
+        let response = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let entry = data["detectionModelProperties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["detectionModel"] == "YARA_SIGNATURE")
+            .unwrap();
+        assert_eq!(entry["family"], serde_json::json!("KNOWN_THREAT"));
+        assert_eq!(entry["categories"], serde_json::json!(["EXECUTION"]));
+        assert_eq!(entry["rawEventKinds"], serde_json::json!(["AMSI"]));
+        assert_eq!(
+            entry["operatorValues"],
+            serde_json::json!([{
+                "name":"enabled", "valueType":"BOOLEAN", "defaultValue":"false",
+                "min":null, "max":null, "minExclusive":false, "cells":null,
+            }])
+        );
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn models_have_their_expected_operator_values_and_raw_kinds() {
         let res = schema()

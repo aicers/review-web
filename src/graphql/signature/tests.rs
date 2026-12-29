@@ -191,10 +191,14 @@ const VERSION_FIELDS: &str = "id source sourceVersion fetchLabel converterVersio
 
 #[tokio::test]
 async fn empty_sources_and_all_role_guards() {
+    let protocol_sources: Vec<_> = (0_u32..)
+        .map_while(|number| Source::try_from(number).ok())
+        .collect();
+    assert_eq!(super::SOURCES.as_slice(), protocol_sources);
     let (schema, manager) = fixture(false).await;
     assert_eq!(
         data(&schema, SOURCES).await,
-        json!({"signatureSources": (["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING", "AGENTIC_ATTACK_DETECTIONS", "SNORT_COMMUNITY"].map(|source| json!({"source":source,"enabled":false,"applied":null,"staged":null,"kept":[],"versions":[],"lastReconversion":null})))})
+        json!({"signatureSources": (["ET_OPEN", "SIGMA_HQ", "SIGMA_HQ_EMERGING", "AGENTIC_ATTACK_DETECTIONS", "SNORT_COMMUNITY", "YARA_FORGE"].map(|source| json!({"source":source,"enabled":false,"applied":null,"staged":null,"kept":[],"versions":[],"lastReconversion":null})))})
     );
     for role in [
         Role::SystemAdministrator,
@@ -994,6 +998,14 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
                             load_error: Some("load error".into()),
                         },
                         Loaded {
+                            source: Source::YaraForge,
+                            source_version: "yara-release".into(),
+                            converter_version: "yara-converter".into(),
+                            rules: 19,
+                            failed_compile: 1,
+                            load_error: None,
+                        },
+                        Loaded {
                             source: Source::SnortCommunity,
                             source_version: "snort-release".into(),
                             converter_version: "snort-converter".into(),
@@ -1011,6 +1023,14 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
                                 rule_id: "sid".into(),
                             },
                             11,
+                        ),
+                        (
+                            Model::YaraSignature,
+                            protocol::TruncationKey::Rule {
+                                source: Source::YaraForge,
+                                rule_id: "invented_rule".into(),
+                            },
+                            13,
                         ),
                         (Model::EtSignature, rule_key("big"), u64::MAX),
                         (
@@ -1069,9 +1089,14 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
         .as_array()
         .unwrap()
     {
-        assert!(report["truncated"].as_array().unwrap().contains(&json!({
-            "detectionModel":"SNORT_SIGNATURE", "key":{"source":"SNORT_COMMUNITY","ruleId":"sid"},
-        })));
+        for (model, source, rule_id) in [
+            ("SNORT_SIGNATURE", "SNORT_COMMUNITY", "sid"),
+            ("YARA_SIGNATURE", "YARA_FORGE", "invented_rule"),
+        ] {
+            assert!(report["truncated"].as_array().unwrap().contains(&json!({
+                "detectionModel":model, "key":{"source":source,"ruleId":rule_id},
+            })));
+        }
     }
     let query = "{signatureStatus {reports {nodeId agentKey receivedAt loaded {source sourceVersion converterVersion rules failedCompile loadError} indicatorLists {listId versionId indicators loadError} osGatedSkipped {rawEventKind count} homeNetFallback truncatedOverflow appliedRevision} truncationDailySums(date:\"2023-11-14\"){detectionModel count key {__typename ... on RuleTruncationKey {source ruleId} ... on IndicatorTruncationKey {listId indicatorKind indicator}}}}}";
     for (role, customers, expected) in [
@@ -1098,7 +1123,7 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
             row.as_object_mut().unwrap().remove("appliedRevision");
             assert_eq!(
                 row,
-                json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"},{"source":"SNORT_COMMUNITY","sourceVersion":"snort-release","converterVersion":"snort-converter","rules":"17","failedCompile":"0","loadError":null}],"indicatorLists":[{"listId":"feed","versionId":u64::MAX.to_string(),"indicators":u64::MAX.to_string(),"loadError":null},{"listId":"broken","versionId":"9","indicators":"0","loadError":"unreadable bundle"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
+                json!({"nodeId":instance.node_id.to_string(),"agentKey":instance.agent_key,"receivedAt":time.to_string(),"loaded":[{"source":"ET_OPEN","sourceVersion":"release","converterVersion":"converter","rules":u64::MAX.to_string(),"failedCompile":"2","loadError":"load error"},{"source":"YARA_FORGE","sourceVersion":"yara-release","converterVersion":"yara-converter","rules":"19","failedCompile":"1","loadError":null},{"source":"SNORT_COMMUNITY","sourceVersion":"snort-release","converterVersion":"snort-converter","rules":"17","failedCompile":"0","loadError":null}],"indicatorLists":[{"listId":"feed","versionId":u64::MAX.to_string(),"indicators":u64::MAX.to_string(),"loadError":null},{"listId":"broken","versionId":"9","indicators":"0","loadError":"unreadable bundle"}],"osGatedSkipped":[{"rawEventKind":"WINDOWS_EVENT_LOG","count":"3"}],"homeNetFallback":true,"truncatedOverflow":"42"})
             );
         }
         let mut sums = result["signatureStatus"]["truncationDailySums"]
@@ -1110,6 +1135,7 @@ async fn status_reports_and_daily_sums_respect_customer_scope() {
             vec![]
         } else {
             vec![
+                json!({"detectionModel":"YARA_SIGNATURE","count":(13 * expected).to_string(),"key":{"__typename":"RuleTruncationKey","source":"YARA_FORGE","ruleId":"invented_rule"}}),
                 json!({"detectionModel":"SNORT_SIGNATURE","count":(11 * expected).to_string(),"key":{"__typename":"RuleTruncationKey","source":"SNORT_COMMUNITY","ruleId":"sid"}}),
                 json!({"detectionModel":"ET_SIGNATURE","count":(7 * expected).to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"one"}}),
                 json!({"detectionModel":"ET_SIGNATURE","count":u64::MAX.to_string(),"key":{"__typename":"RuleTruncationKey","source":"ET_OPEN","ruleId":"big"}}),
@@ -1576,6 +1602,7 @@ async fn earlier_sources_keep_the_signature_mutation_path() {
         "SIGMA_HQ",
         "SIGMA_HQ_EMERGING",
         "SNORT_COMMUNITY",
+        "YARA_FORGE",
     ] {
         data(
             &schema,
@@ -1589,7 +1616,8 @@ async fn earlier_sources_keep_the_signature_mutation_path() {
             Source::EtOpen,
             Source::SigmaHq,
             Source::SigmaHqEmerging,
-            Source::SnortCommunity
+            Source::SnortCommunity,
+            Source::YaraForge
         ]
         .map(|source| format!(
             "{:?}",
@@ -1600,7 +1628,7 @@ async fn earlier_sources_keep_the_signature_mutation_path() {
         ))
     );
     assert!(manager.enabled_calls.lock().unwrap().is_empty());
-    assert_eq!(manager.signature_pushes.lock().unwrap().len(), 4);
+    assert_eq!(manager.signature_pushes.lock().unwrap().len(), 5);
     assert!(manager.indicator_pushes.lock().unwrap().is_empty());
 }
 
@@ -2027,5 +2055,365 @@ async fn snort_rule_list_preserves_metadata_and_accepts_each_filter_independentl
     assert_eq!(filters.len(), 4);
     for actual in filters.as_chunks::<2>().0 {
         assert_eq!(actual, &expected);
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // A lifecycle checks isolation and delivery after every mutation.
+async fn yara_versions_rules_and_enablement_use_only_signature_delivery() {
+    let (schema, manager) = fixture(false).await;
+    let other = stage(&schema.store(), 9);
+    schema
+        .store()
+        .apply_signature_version(other, jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    schema
+        .store()
+        .set_signature_source_enabled(Source::EtOpen, true)
+        .unwrap();
+    schema
+        .store()
+        .disable_signature_rule(Source::EtOpen, "r", "other", jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    let before: Vec<_> = data(&schema, SOURCES).await["signatureSources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(5)
+        .cloned()
+        .collect();
+    let indicator_revision = schema.store().indicator_push_revision().unwrap();
+    let stage_yara = |number| {
+        let id = ingest_source(&schema.store(), Source::YaraForge, number);
+        schema
+            .store()
+            .complete_signature_conversion(id, "converter", b"rules", "summary", None)
+            .unwrap();
+        id
+    };
+    let a = stage_yara(1);
+    let version = data(
+        &schema,
+        &format!("{{signatureSourceVersion(id:\"{a}\"){{source state}}}}"),
+    )
+    .await;
+    assert_eq!(
+        version,
+        json!({"signatureSourceVersion":{"source":"YARA_FORGE","state":"STAGED"}})
+    );
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{a}\")}}"),
+    )
+    .await;
+    assert_eq!(manager.pushes.lock().unwrap().len(), 1);
+    let b = stage_yara(2);
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{b}\")}}"),
+    )
+    .await;
+    assert_eq!(manager.pushes.lock().unwrap().len(), 2);
+    let c = stage_yara(3);
+    data(
+        &schema,
+        &format!("mutation {{applySignatureSourceVersion(id:\"{a}\")}}"),
+    )
+    .await;
+    assert_eq!(manager.pushes.lock().unwrap().len(), 3);
+    let row = data(&schema, SOURCES).await["signatureSources"][5].clone();
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["applied"]["id"], a.to_string());
+    assert_eq!(row["kept"], json!([{"id":b.to_string()}]));
+    assert_eq!(row["staged"]["id"], c.to_string());
+    assert_eq!(
+        row["versions"],
+        json!([
+            {"id":c.to_string(),"state":"STAGED"},
+            {"id":b.to_string(),"state":"KEPT"},
+            {"id":a.to_string(),"state":"APPLIED"},
+        ])
+    );
+    data(
+        &schema,
+        &format!("mutation {{discardSignatureSourceVersion(id:\"{c}\")}}"),
+    )
+    .await;
+    assert_eq!(
+        schema.store().signature_version(c).unwrap().unwrap().state,
+        database::SignatureVersionState::Discarded
+    );
+    assert_eq!(manager.pushes.lock().unwrap().len(), 3);
+    for (enabled, changed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let pushes = manager.pushes.lock().unwrap().len();
+        assert_eq!(
+            data(
+                &schema,
+                &format!(
+                    "mutation {{setSignatureSourceEnabled(source:YARA_FORGE,enabled:{enabled})}}"
+                )
+            )
+            .await,
+            json!({"setSignatureSourceEnabled":changed})
+        );
+        assert_eq!(
+            schema
+                .store()
+                .signature_source(Source::YaraForge)
+                .unwrap()
+                .enabled,
+            enabled
+        );
+        assert_eq!(
+            manager.pushes.lock().unwrap().len(),
+            pushes + usize::from(changed)
+        );
+    }
+    for (enabled, changed) in [(false, true), (false, false), (true, true), (true, false)] {
+        let pushes = manager.pushes.lock().unwrap().len();
+        assert_eq!(data(&schema, &format!("mutation {{setSignatureRuleEnabled(source:YARA_FORGE,ruleId:\"r\",enabled:{enabled},account:\"operator\")}}")).await,
+            json!({"setSignatureRuleEnabled":changed}));
+        assert_eq!(
+            schema
+                .store()
+                .signature_disabled_rules()
+                .unwrap()
+                .contains(&(Source::YaraForge, "r".to_owned())),
+            !enabled
+        );
+        assert_eq!(
+            manager.pushes.lock().unwrap().len(),
+            pushes + usize::from(changed)
+        );
+    }
+    assert_eq!(manager.pushes.lock().unwrap().len(), 7);
+    assert_eq!(*manager.indicator_pushes.lock().unwrap(), 0);
+    assert_eq!(
+        schema.store().indicator_push_revision().unwrap(),
+        indicator_revision
+    );
+    assert_eq!(
+        data(&schema, SOURCES).await["signatureSources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert_eq!(
+        schema.store().signature_disabled_rules().unwrap(),
+        [(Source::EtOpen, "r".to_owned())]
+    );
+    data(
+        &schema,
+        "{signatureRules(filter:{sources:[YARA_FORGE],models:[YARA_SIGNATURE]}){totalCount}}",
+    )
+    .await;
+    assert_eq!(
+        manager.listings.lock().unwrap().first().unwrap().0,
+        SignatureRuleFilter {
+            sources: vec![Source::YaraForge],
+            models: vec![Model::YaraSignature],
+            rule_id: None,
+            text: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn yara_rule_list_preserves_metadata_and_accepts_each_filter_independently() {
+    #[derive(Default)]
+    struct YaraRulesManager {
+        filters: Mutex<Vec<SignatureRuleFilter>>,
+    }
+
+    impl_test_agent_manager! { YaraRulesManager {
+        async fn signature_rules(
+            &self,
+            filter: &SignatureRuleFilter,
+            _offset: usize,
+            _limit: usize,
+        ) -> anyhow::Result<SignatureRulePage> {
+            self.filters.lock().unwrap().push(filter.clone());
+            Ok(SignatureRulePage {
+                rules: vec![BackendRule {
+                    source: Source::YaraForge,
+                    detection_model: Model::YaraSignature,
+                    rule_id: "0001000001".into(),
+                    title: "Stored Yara title".into(),
+                    classification: Some("stored classification".into()),
+                    severity: "Informational".into(),
+                }],
+                total_count: 1,
+            })
+        }
+    } }
+
+    let manager = Arc::new(YaraRulesManager::default());
+    let schema = TestSchema::new_with_params(manager.clone(), None).await;
+    // An override for the same rule id in ET must not disable the Yara rule.
+    schema
+        .store()
+        .disable_signature_rule(
+            Source::EtOpen,
+            "0001000001",
+            "operator",
+            jiff::Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+    for disabled in [false, true] {
+        if disabled {
+            schema
+                .store()
+                .disable_signature_rule(
+                    Source::YaraForge,
+                    "0001000001",
+                    "operator",
+                    jiff::Timestamp::UNIX_EPOCH,
+                )
+                .unwrap();
+        }
+        for filter in ["sources:[YARA_FORGE]", "models:[YARA_SIGNATURE]"] {
+            let result = data(&schema, &format!(
+                "{{signatureRules(filter:{{{filter}}}){{totalCount rules{{source detectionModel ruleId title classification severity disabled}}}}}}"
+            )).await;
+            assert_eq!(
+                result,
+                json!({"signatureRules": {
+                    "totalCount":"1", "rules":[{
+                        "source":"YARA_FORGE", "detectionModel":"YARA_SIGNATURE",
+                        "ruleId":"0001000001", "title":"Stored Yara title",
+                        "classification":"stored classification", "severity":"Informational",
+                        "disabled":disabled,
+                    }],
+                }})
+            );
+        }
+    }
+    let expected = [
+        SignatureRuleFilter {
+            sources: vec![Source::YaraForge],
+            ..SignatureRuleFilter::default()
+        },
+        SignatureRuleFilter {
+            models: vec![Model::YaraSignature],
+            ..SignatureRuleFilter::default()
+        },
+    ];
+    let filters = manager.filters.lock().unwrap();
+    assert_eq!(filters.len(), 4);
+    for actual in filters.as_chunks::<2>().0 {
+        assert_eq!(actual, &expected);
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Exact counts, ordering, nullability and access share three reports.
+async fn yara_scan_status_preserves_counts_order_and_customer_scope() {
+    use crate::graphql::time_series_generation_test_support::insert_generator_node;
+
+    let (schema, _) = fixture(false).await;
+    let full = protocol::YaraScanStatus {
+        scanned: u64::MAX,
+        dropped_queue_full: (1 << 53) + 1,
+        dropped_timeout: u64::MAX,
+        dropped_reload: u64::MAX,
+        dropped_error: u64::MAX,
+        detections_over_cap: u64::MAX,
+        // Deliberately keep the report order, including counts out of order.
+        affected: (1..=16)
+            .map(|id| (uuid::Uuid::from_u128(id), u64::try_from(id).unwrap()))
+            .collect(),
+        affected_others: (u64::MAX, (1 << 53) + 1),
+    };
+    let zero = protocol::YaraScanStatus {
+        scanned: 0,
+        dropped_queue_full: 0,
+        dropped_timeout: 0,
+        dropped_reload: 0,
+        dropped_error: 0,
+        detections_over_cap: 0,
+        affected: Vec::new(),
+        affected_others: (0, 0),
+    };
+    for (host, customer, yara) in [
+        ("full.example.com", 7, Some(full)),
+        ("zero.example.com", 8, Some(zero)),
+        ("missing.example.com", 9, None),
+    ] {
+        let store = schema.store();
+        let instance = insert_generator_node(&store, host, customer);
+        let mut map = store.node_map();
+        let (mut node, _, _) = map.get_by_id(instance.node_id).unwrap().unwrap();
+        let old = database::NodeUpdate::from(node.clone());
+        for agent in &mut node.agents {
+            if agent.key == instance.agent_key {
+                agent.kind = database::AgentKind::SemiSupervised;
+            }
+        }
+        map.update(instance.node_id, &old, &database::NodeUpdate::from(node))
+            .unwrap();
+        store
+            .set_signature_status_report(
+                &instance,
+                &protocol::SignatureStatusReport {
+                    loaded: Vec::new(),
+                    truncated: Vec::new(),
+                    truncated_overflow: 0,
+                    os_gated_skipped: Vec::new(),
+                    home_net_fallback: false,
+                    indicator_lists: Vec::new(),
+                    applied_revision: None,
+                    first_seen_binary: None,
+                    kerberoasting: None,
+                    listed_address_logon: None,
+                    roasted_account_logon: None,
+                    dropped_records: Vec::new(),
+                    script_content: None,
+                    yara,
+                },
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+            .unwrap();
+    }
+    let full = json!({"yara":{
+        "scanned":u64::MAX.to_string(), "droppedQueueFull":"9007199254740993",
+        "droppedTimeout":u64::MAX.to_string(), "droppedReload":u64::MAX.to_string(), "droppedError":u64::MAX.to_string(), "detectionsOverCap":u64::MAX.to_string(),
+        "affected":(1..=16).map(|id| json!({"endpointId":uuid::Uuid::from_u128(id).to_string(),"count":id.to_string()})).collect::<Vec<_>>(),
+        "affectedOthers":{"endpoints":u64::MAX.to_string(),"count":"9007199254740993"},
+    }});
+    let zero = json!({"yara":{
+        "scanned":"0", "droppedQueueFull":"0", "droppedTimeout":"0", "droppedReload":"0",
+        "droppedError":"0", "detectionsOverCap":"0", "affected":[],
+        "affectedOthers":{"endpoints":"0","count":"0"},
+    }});
+    let missing = json!({"yara":null});
+    let query = "{signatureStatus{reports{yara{scanned droppedQueueFull droppedTimeout droppedReload droppedError detectionsOverCap affected{endpointId count} affectedOthers{endpoints count}}}}}";
+    for (customers, expected) in [
+        (None, json!([full, zero, missing])),
+        (Some(vec![7]), json!([full])),
+        (Some(vec![8]), json!([zero])),
+        (Some(vec![9]), json!([missing])),
+        (Some(vec![]), json!([])),
+        (Some(vec![10]), json!([])),
+    ] {
+        let response = schema
+            .execute_as_scoped_user(query, Role::SecurityAdministrator, customers)
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["signatureStatus"]["reports"],
+            expected
+        );
+    }
+    assert_eq!(
+        data(&schema, query).await["signatureStatus"]["reports"],
+        json!([full, zero, missing])
+    );
+    for role in [Role::SecurityManager, Role::SecurityMonitor] {
+        let response = schema.execute_as_scoped_user(query, role, None).await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
     }
 }
