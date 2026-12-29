@@ -42,7 +42,6 @@ pub(super) enum DetectionModel {
     ExternalDdos,
     RdpBruteForce,
     FtpBruteForce,
-    LdapBruteForce,
     RepeatedHttpSessions,
     FtpPlainText,
     LdapPlainText,
@@ -93,6 +92,26 @@ pub(super) enum DetectionModel {
     RoastedAccountLogon,
     SnortSignature,
     YaraSignature,
+    /// One source tried wrong passwords on many accounts.
+    NetworkPasswordSpray,
+    /// Wrong passwords were tried again and again on one account.
+    NetworkPasswordGuessing,
+    /// One source probed which accounts exist.
+    AccountEnumeration,
+    /// One account collected Kerberos service tickets.
+    NetworkKerberoasting,
+    /// A source received Kerberos AS replies without pre-authentication.
+    AsRepRoasting,
+    /// An unknown or changed IPv6 router or `DHCPv6` server.
+    #[graphql(name = "ROGUE_IPV6_ROUTER")]
+    RogueIpv6Router,
+    /// A device claims an IPv6 address that another device uses.
+    #[graphql(name = "IPV6_ADDRESS_CONFLICT")]
+    Ipv6AddressConflict,
+    /// Many files on SMB shares were rewritten, renamed or deleted, as when a host encrypts them over the network.
+    RemoteFileEncryption,
+    /// A host copied Windows credential stores over SMB, from or to a server, or asked a server to save registry keys remotely.
+    CredentialStoreRead,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
@@ -178,6 +197,11 @@ pub(super) enum RawEventKind {
     MacosFile,
     MacosNetwork,
     MacosEvent,
+    /// `DHCPv6` traffic; this kind has no raw event body.
+    #[graphql(name = "DHCPV6")]
+    Dhcpv6,
+    /// IPv6 Neighbor Discovery traffic; this kind has no raw event body.
+    Ndp,
 }
 
 #[cfg(test)]
@@ -410,6 +434,8 @@ mod tests {
             (protocol::RawEventKind::MacosFile, 89, "MACOS_FILE"),
             (protocol::RawEventKind::MacosNetwork, 90, "MACOS_NETWORK"),
             (protocol::RawEventKind::MacosEvent, 91, "MACOS_EVENT"),
+            (protocol::RawEventKind::Dhcpv6, 75, "DHCPV6"),
+            (protocol::RawEventKind::Ndp, 77, "NDP"),
         ] {
             assert_eq!(u32::from(kind), number);
             let graphql = RawEventKind::from(kind);

@@ -457,6 +457,7 @@ fn keywords_search_every_text_field_except_credentials_enums_and_the_capture_ori
     // Nested records, the endpoint header and DNS record data are sampled.
     for field in [
         "Conn.service",
+        "DceRpc.pipe",
         "FtpCommand.file",
         "FtpCommand.file_sha256",
         "FtpCommand.user",

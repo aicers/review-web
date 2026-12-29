@@ -1026,6 +1026,8 @@ mod tests {
                 "LABEL_DB_MATCH",
                 "ARP_DHCP_MISMATCH",
                 "ROGUE_DHCP_SERVER",
+                "ROGUE_IPV6_ROUTER",
+                "IPV6_ADDRESS_CONFLICT",
                 "WINDOW_OUTLIER",
                 "WINDOW_CLUSTER_NOVELTY",
                 "WINDOW_CLUSTER_SHIFT",
@@ -1302,13 +1304,13 @@ mod tests {
                 "REMOTE_ADMIN_FIRST_SEEN",
                 "BASELINE_DEVIATION",
                 "LATERAL_MOVEMENT",
-                vec!["HTTP", "CONN", "DCE_RPC"],
+                vec!["HTTP", "CONN", "DCE_RPC", "SMB"],
             ),
             (
                 "REMOTE_ADMIN_FAN_OUT",
                 "BASELINE_DEVIATION",
                 "LATERAL_MOVEMENT",
-                vec!["HTTP", "CONN", "DCE_RPC"],
+                vec!["HTTP", "CONN", "DCE_RPC", "SMB"],
             ),
         ]
         .into_iter()
@@ -1585,5 +1587,50 @@ mod tests {
         }
         let res = schema.schema.execute(Request::new(QUERY)).await;
         assert_eq!(res.errors.first().unwrap().message, "Forbidden");
+    }
+    #[tokio::test]
+    async fn account_and_ipv6_models_have_the_target_release_property_rows() {
+        let res = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        let entries = data["detectionModelProperties"].as_array().unwrap();
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry["detectionModel"] == "LDAP_BRUTE_FORCE")
+        );
+        let first = entries
+            .iter()
+            .position(|entry| entry["detectionModel"] == "NETWORK_PASSWORD_SPRAY")
+            .unwrap();
+        assert_eq!(entries[first - 1]["detectionModel"], "YARA_SIGNATURE");
+        let enabled = serde_json::json!({"name":"enabled", "valueType":"BOOLEAN", "defaultValue":"true", "min":null, "max":null, "minExclusive":false, "cells":null});
+        let list = |name| serde_json::json!({"name":name, "valueType":"STRING_LIST", "defaultValue":"[]", "min":null, "max":null, "minExclusive":false, "cells":null});
+        let expected: Vec<_> = [
+            ("NETWORK_PASSWORD_SPRAY", "BEHAVIOR_THRESHOLD", "CREDENTIAL_ACCESS", vec!["KERBEROS", "LDAP", "NTLM", "SMB"], "ACTOR", vec![enabled.clone()]),
+            ("NETWORK_PASSWORD_GUESSING", "BEHAVIOR_THRESHOLD", "CREDENTIAL_ACCESS", vec!["KERBEROS", "LDAP", "NTLM", "SMB"], "ACTOR", vec![enabled.clone()]),
+            ("ACCOUNT_ENUMERATION", "BEHAVIOR_THRESHOLD", "DISCOVERY", vec!["KERBEROS", "LDAP", "NTLM"], "ACTOR", vec![enabled.clone()]),
+            ("NETWORK_KERBEROASTING", "BEHAVIOR_THRESHOLD", "CREDENTIAL_ACCESS", vec!["KERBEROS"], "ACTOR", vec![enabled.clone()]),
+            ("AS_REP_ROASTING", "BEHAVIOR_THRESHOLD", "CREDENTIAL_ACCESS", vec!["KERBEROS"], "ACTOR", vec![enabled.clone()]),
+            ("ROGUE_IPV6_ROUTER", "BASELINE_DEVIATION", "CREDENTIAL_ACCESS", vec!["NDP", "DHCPV6"], "ACTOR", vec![enabled.clone(), list("allowed_routers"), list("allowed_dhcpv6_servers"), list("allowed_dns_servers"), serde_json::json!({"name":"allowed_only", "valueType":"BOOLEAN", "defaultValue":"false", "min":null, "max":null, "minExclusive":false, "cells":null})]),
+            ("IPV6_ADDRESS_CONFLICT", "BASELINE_DEVIATION", "CREDENTIAL_ACCESS", vec!["NDP"], "TARGET", vec![enabled, list("allowed_address_macs")]),
+        ].into_iter().map(|(model, family, category, kinds, role, values)| {
+            serde_json::json!({
+                "detectionModel":model, "family":family, "categories":[category], "learningMethod":"SEMI_SUPERVISED", "rawEventKinds":kinds,
+                "primarySubject":{"kind":"HOST", "roleSource":{"kind":"FIXED", "role":role}},
+                "scoreMeaning":"From 0 to 1; higher is more suspicious.", "requiresDeviceAccountIdentification":false, "usedInTriage":true, "countedPerScenario":false, "operatorValues":values,
+            })
+        }).collect();
+        assert_eq!(entries[first..first + 7], expected);
+        assert_eq!(
+            entries[first + 7]["detectionModel"],
+            "REMOTE_FILE_ENCRYPTION"
+        );
+        assert_eq!(
+            entries[first + 8]["detectionModel"],
+            "CREDENTIAL_STORE_READ"
+        );
     }
 }

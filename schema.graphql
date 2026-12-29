@@ -1,4 +1,106 @@
 """
+The reason for a `AccountEnumerationDetail` detection.
+"""
+enum AccountEnumerationBasis {
+	"""
+	Names within an hour.
+	"""
+	HOUR
+	"""
+	Names within a day.
+	"""
+	DAY
+	"""
+	Addresses of one IPv6 /64 counted together.
+	"""
+	PREFIX
+	"""
+	Many names, but not more than usual for this source; something to check, not an attack.
+	"""
+	HIGH_BASELINE
+}
+
+"""
+The detail of a `AccountEnumeration` detection.
+"""
+type AccountEnumerationDetail {
+	"""
+	Distinct names counted.
+	"""
+	names: StringNumber!
+	"""
+	Of them, those answered with "no such account".
+	"""
+	unknownNames: StringNumber!
+	"""
+	Of them, those whose answer shows that the account exists, without a logon after it.
+	"""
+	existingNames: StringNumber!
+	"""
+	Accounts, at most 64; those with `correctCredentialAt` first, then those with the most failures.
+	"""
+	accountList: [AuthAccount!]!
+	"""
+	Servers, at most 64; one entry per address, port and protocol, ordered by most failures.
+	"""
+	servers: [AuthServer!]!
+	"""
+	The source's own usual value of the number judged; null if not used.
+	"""
+	usualLevel: Float
+	"""
+	Days that `usualLevel` rests on.
+	"""
+	historyDays: StringNumber!
+	"""
+	For `Prefix`, the first address of the IPv6 /64; otherwise null.
+	"""
+	prefix: String
+	"""
+	Accounts omitted from `accountList`.
+	"""
+	truncatedAccounts: StringNumber!
+	"""
+	Servers omitted from `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: AccountEnumerationBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
+How a record wrote an account name.
+"""
+enum AccountForm {
+	"""
+	A name with or without a domain, such as `DOMAIN\name`, or a Kerberos name and realm.
+	"""
+	SAM
+	"""
+	A name in `name@domain` form.
+	"""
+	UPN
+	"""
+	An LDAP distinguished name, whole in `name`; `domain` is null.
+	"""
+	DN
+}
+
+"""
 A network record's originator address.
 """
 type AddrTruncationOrigin {
@@ -546,6 +648,82 @@ type ArpDhcpMismatchDetail {
 	closedEarly: Boolean!
 }
 
+"""
+The reason for a `AsRepRoastingDetail` detection.
+"""
+enum AsRepRoastingBasis {
+	"""
+	One account.
+	"""
+	ACCOUNT
+	"""
+	Several accounts from one source.
+	"""
+	SEVERAL
+	"""
+	A realm that seems not to require pre-authentication, reported once instead of each account; something to check, not an attack.
+	"""
+	WHOLE_REALM
+}
+
+"""
+The detail of a `AsRepRoasting` detection.
+"""
+type AsRepRoastingDetail {
+	"""
+	The Kerberos realm, if present.
+	"""
+	realm: String
+	"""
+	Distinct accounts with such a reply.
+	"""
+	accounts: StringNumber!
+	"""
+	Accounts, at most 64; those with `correctCredentialAt` first, then those with the most failures.
+	"""
+	accountList: [AuthAccount!]!
+	"""
+	The encryption types of the replies' encrypted part, each once, as Kerberos numbers them.
+	"""
+	encryptionTypes: [Int!]!
+	"""
+	The ticket servers, at most 64; one entry per address, port and protocol, with `failures` set to 0.
+	"""
+	servers: [AuthServer!]!
+	"""
+	Accounts of the realm that the engine saw receive a ticket.
+	"""
+	realmAccounts: StringNumber!
+	"""
+	Of them, those that received one without pre-authentication.
+	"""
+	realmWithoutPreauth: StringNumber!
+	"""
+	Accounts omitted from `accountList`.
+	"""
+	truncatedAccounts: StringNumber!
+	"""
+	Servers omitted from `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: AsRepRoastingBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
 enum AttrCmpKind {
 	LESS
 	EQUAL
@@ -569,6 +747,104 @@ type AuditdBody {
 	serial: StringNumber
 	records: [SentaEndpointAuditRecord!]
 	endpoint: SentaEndpointHeader!
+}
+
+"""
+An account as written in a record; different name forms are different accounts, even if they may belong to one person.
+"""
+type AuthAccount {
+	"""
+	The account name as in the record, at most 256 bytes.
+	"""
+	name: String!
+	"""
+	How the record wrote the name.
+	"""
+	form: AccountForm!
+	"""
+	The domain or realm, if present; null for a distinguished name.
+	"""
+	domain: String
+	"""
+	Attempts answered with "wrong password".
+	"""
+	wrongPassword: StringNumber!
+	"""
+	Attempts answered with "account locked".
+	"""
+	locked: StringNumber!
+	"""
+	Attempts answered with "no such account".
+	"""
+	unknown: StringNumber!
+	"""
+	The latest attempt counted. Returned as an RFC 3339 time in UTC with nanosecond precision.
+	"""
+	last: DateTime!
+	"""
+	When a logon with valid credentials was seen; these can be a certificate, not only a password. Returned as an RFC 3339 time in UTC with nanosecond precision.
+	"""
+	correctCredentialAt: DateTime
+	"""
+	An answer was seen that some servers give only for valid credentials.
+	"""
+	possiblyCorrect: Boolean!
+}
+
+"""
+The authentication protocol of a network record.
+"""
+enum AuthProtocol {
+	"""
+	Kerberos authentication.
+	"""
+	KERBEROS
+	"""
+	`LdapSimple` authentication.
+	"""
+	LDAP_SIMPLE
+	"""
+	`LdapNtlm` authentication.
+	"""
+	LDAP_NTLM
+	"""
+	`HttpNtlm` authentication.
+	"""
+	HTTP_NTLM
+	"""
+	NTLM authentication over any SMB version.
+	"""
+	SMB_NTLM
+}
+
+"""
+One entry per address, port and authentication protocol.
+"""
+type AuthServer {
+	"""
+	The server address.
+	"""
+	ip: String!
+	"""
+	The server port.
+	"""
+	port: Int!
+	"""
+	The authentication protocol.
+	"""
+	protocol: AuthProtocol!
+	"""
+	Everything counted at this server came over UDP. A sender can write another device's address, so an address is no proof of who sent it.
+	"""
+	udp: Boolean!
+	"""
+	The sensor of the latest record counted at this server.
+	"""
+	sensor: String!
+	"""
+	Of the counted failures, those at this server.
+	"""
+	failures: StringNumber!
 }
 
 """
@@ -8633,7 +8909,7 @@ enum DestinationNameSource {
 """
 What a detection model found, as its own detail.
 """
-union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | LdapBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail | SnortSignatureDetail
+union Detail = WatchlistMatchDetail | CryptocurrencyMiningPoolDetail | LockyRansomwareDetail | SuspiciousTlsTrafficDetail | PortScanDetail | MultiHostPortScanDetail | ExternalDdosDetail | RdpBruteForceDetail | FtpBruteForceDetail | RepeatedHttpSessionsDetail | FtpPlainTextDetail | LdapPlainTextDetail | NonBrowserDetail | TorExitNodeDetail | DomainGenerationAlgorithmDetail | DnsCovertChannelDetail | UnusualDestinationPatternDetail | LabelDbMatchDetail | FarOutlierDetail | WindowOutlierDetail | EtSignatureDetail | EtPolicySignatureDetail | SigmaSignatureDetail | ArpDhcpMismatchDetail | RogueDhcpServerDetail | ThreatFeedMatchDetail | ScenarioMatchDetail | PolicyScenarioMatchDetail | AgenticAttackSignatureDetail | AgenticAttackIndicatorDetail | HostLogonBruteForceDetail | PasswordSprayDetail | DefenderAlertDetail | KerberoastingDetail | HostStateChangeDetail | EndpointTelemetryGapDetail | RepeatedOutlierDetail | SourceConcentratedOutlierDetail | ClusterNoveltyDetail | ClusterInflowSurgeDetail | EndpointVerdictDetail | CustomerFirstSeenBinaryDetail | WindowClusterNoveltyDetail | WindowClusterShiftDetail | TimeOfWeekDeviationDetail | TimeSeriesFirstSeenDetail | EmergingPatternDetail | PeriodicConnectionsDetail | LargeOutboundTransferDetail | NewDestinationUploadDetail | RemoteExecutionFirstSeenDetail | RemoteAdminFirstSeenDetail | RemoteAdminFanOutDetail | ListedAddressLogonDetail | RoastedAccountLogonDetail | SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail
 
 type DetectionEvent {
 	"""
@@ -8861,7 +9137,6 @@ enum DetectionModel {
 	EXTERNAL_DDOS
 	RDP_BRUTE_FORCE
 	FTP_BRUTE_FORCE
-	LDAP_BRUTE_FORCE
 	REPEATED_HTTP_SESSIONS
 	FTP_PLAIN_TEXT
 	LDAP_PLAIN_TEXT
@@ -8916,6 +9191,42 @@ enum DetectionModel {
 	ROASTED_ACCOUNT_LOGON
 	SNORT_SIGNATURE
 	YARA_SIGNATURE
+	"""
+	One source tried wrong passwords on many accounts.
+	"""
+	NETWORK_PASSWORD_SPRAY
+	"""
+	Wrong passwords were tried again and again on one account.
+	"""
+	NETWORK_PASSWORD_GUESSING
+	"""
+	One source probed which accounts exist.
+	"""
+	ACCOUNT_ENUMERATION
+	"""
+	One account collected Kerberos service tickets.
+	"""
+	NETWORK_KERBEROASTING
+	"""
+	A source received Kerberos AS replies without pre-authentication.
+	"""
+	AS_REP_ROASTING
+	"""
+	An unknown or changed IPv6 router or `DHCPv6` server.
+	"""
+	ROGUE_IPV6_ROUTER
+	"""
+	A device claims an IPv6 address that another device uses.
+	"""
+	IPV6_ADDRESS_CONFLICT
+	"""
+	Many files on SMB shares were rewritten, renamed or deleted, as when a host encrypts them over the network.
+	"""
+	REMOTE_FILE_ENCRYPTION
+	"""
+	A host copied Windows credential stores over SMB, from or to a server, or asked a server to save registry keys remotely.
+	"""
+	CREDENTIAL_STORE_READ
 }
 
 type DetectionModelEventCounter {
@@ -14725,6 +15036,110 @@ input IpRangeInput {
 }
 
 """
+The reason for a `Ipv6AddressConflictDetail` detection.
+"""
+enum Ipv6AddressConflictBasis {
+	"""
+	Another device keeps claiming the address while the owner claims it too.
+	"""
+	CONTESTED
+	"""
+	Two devices claimed it in turn.
+	"""
+	ALTERNATING
+	"""
+	The address of a router or DNS server moved to another device.
+	"""
+	TAKEN
+	"""
+	Many MACs claimed one address.
+	"""
+	MANY_CLAIMANTS
+	"""
+	Checks whether an address is free were answered or repeated by another device, so that hosts give the address up.
+	"""
+	ADDRESS_DENIAL
+}
+
+"""
+The detail of a `Ipv6AddressConflict` detection.
+A sender can write another device's address, so an address is no proof of who sent it.
+"""
+type Ipv6AddressConflictDetail {
+	"""
+	The claimed address.
+	"""
+	address: String!
+	"""
+	The MAC that used it before, if one.
+	Lowercase hexadecimal octets separated by colons.
+	"""
+	ownerMac: String
+	"""
+	The claiming MAC; for `ManyClaimants` and `AddressDenial`, the last one that claimed.
+	Lowercase hexadecimal octets separated by colons.
+	"""
+	claimingMac: String!
+	"""
+	All addresses the detection covers, at most 64.
+	"""
+	addresses: [String!]!
+	"""
+	The total number of covered addresses.
+	"""
+	addressesTotal: StringNumber!
+	"""
+	Claims counted against the owner.
+	"""
+	claims: StringNumber!
+	"""
+	The owner's claims after the first of them.
+	"""
+	ownerClaimsAfter: StringNumber!
+	"""
+	The address is that of a known router.
+	"""
+	isRouter: Boolean!
+	"""
+	The address is that of a known DNS server.
+	"""
+	isDnsServer: Boolean!
+	"""
+	A counted advertisement had the Override flag.
+	"""
+	overrideSeen: Boolean!
+	"""
+	The claiming MAC is in a range reserved for VRRP or HSRP.
+	Lowercase hexadecimal octets separated by colons.
+	"""
+	virtualMac: Boolean!
+	"""
+	Several networks look like one segment, as when a mirror removes VLAN tags.
+	"""
+	mixedSegment: Boolean!
+	"""
+	The network link as seen by the sensor.
+	"""
+	segment: SegmentRef!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: Ipv6AddressConflictBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
 A scalar that can represent any JSON value.
 """
 scalar JSON
@@ -15037,31 +15452,43 @@ type LdapBody {
 	vlan: Int
 }
 
-type LdapBruteForceDetail {
-	respPort: Int!
-	proto: Int!
-	userPwList: [LdapCredential!]!
-}
-
-"""
-A user name and password an LDAP brute-force attempt used.
-"""
-type LdapCredential {
-	"""
-	The user name.
-	"""
-	user: String!
-	"""
-	The password.
-	"""
-	password: String!
-}
-
 type LdapPlainTextDetail {
 	"""
 	The detection model, always `LDAP_PLAIN_TEXT`.
 	"""
 	detectionModel: DetectionModel!
+}
+
+"""
+A router or `DHCPv6` server learned on a network link.
+"""
+type LearnedRouter {
+	"""
+	The router or `DHCPv6` server role.
+	"""
+	role: RouterRole!
+	"""
+	The IPv6 address, if known.
+	"""
+	address: String
+	"""
+	The Ethernet MAC address, if known.
+	Lowercase hexadecimal octets separated by colons.
+	"""
+	mac: String
+	"""
+	The `DHCPv6` server identifier, if known.
+	Lowercase hexadecimal digits without separators, including leading zero bytes.
+	"""
+	duid: String
+	"""
+	The advertised or handed-out DNS servers.
+	"""
+	dnsServers: [String!]!
+	"""
+	The network link as seen by the sensor.
+	"""
+	segment: SegmentRef!
 }
 
 """
@@ -18318,6 +18745,94 @@ type NetworkEdge {
 	cursor: String!
 }
 
+"""
+The reason for a `NetworkKerberoastingDetail` detection.
+"""
+enum NetworkKerberoastingBasis {
+	"""
+	RC4 tickets for services new to the account.
+	"""
+	WEAK_TICKETS
+	"""
+	Tickets for many services new to the account.
+	"""
+	NEW_SERVICES
+	"""
+	Tickets for many web and database services new to the account, counted apart.
+	"""
+	NEW_WEB_AND_SQL_SERVICES
+	"""
+	Tickets requested by account name instead of service name.
+	"""
+	ACCOUNT_NAMES
+	"""
+	A service ticket issued directly in an AS exchange.
+	"""
+	TICKET_WITHOUT_TGT
+	"""
+	One RC4 ticket for a service whose other tickets use AES.
+	"""
+	SINGLE_WEAK_TICKET
+}
+
+"""
+The detail of a `NetworkKerberoasting` detection.
+"""
+type NetworkKerberoastingDetail {
+	"""
+	The account name as in the record.
+	"""
+	account: String!
+	"""
+	The Kerberos realm, if present.
+	"""
+	realm: String
+	"""
+	Distinct services counted.
+	"""
+	services: StringNumber!
+	"""
+	The requested service tickets, at most 64.
+	"""
+	serviceList: [RequestedServiceTicket!]!
+	"""
+	Of `services`, those with an RC4 ticket.
+	"""
+	weakServices: StringNumber!
+	"""
+	Services left out of `serviceList`.
+	"""
+	truncatedServices: StringNumber!
+	"""
+	The source addresses that received the tickets, at most 64.
+	"""
+	sources: [String!]!
+	"""
+	The ticket servers, at most 64; one entry per address, port and protocol, with `failures` set to 0.
+	"""
+	servers: [AuthServer!]!
+	"""
+	Servers omitted from `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: NetworkKerberoastingBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
 type NetworkListEntry {
 	"""
 	The writer's ID of the entry, unique within its list, as it was given.
@@ -18365,6 +18880,198 @@ type NetworkListSet {
 	The time when this set was last written.
 	"""
 	updatedAt: DateTime!
+}
+
+"""
+The reason for a `NetworkPasswordGuessingDetail` detection.
+"""
+enum NetworkPasswordGuessingBasis {
+	"""
+	Failures within an hour.
+	"""
+	HOUR
+	"""
+	Failures within a day.
+	"""
+	DAY
+	"""
+	Names beginning alike but differing in form or domain, counted together; this does not say they are one person.
+	"""
+	NAME_FORMS
+	"""
+	One account, from all sources together.
+	"""
+	ALL_SOURCES
+	"""
+	Further accounts of a source, reported as one.
+	"""
+	GROUPED
+}
+
+"""
+The detail of a `NetworkPasswordGuessing` detection.
+"""
+type NetworkPasswordGuessingDetail {
+	"""
+	More than 1 only for `NameForms` and `Grouped`.
+	"""
+	accounts: StringNumber!
+	"""
+	Accounts, at most 64; those with `correctCredentialAt` first, then those with the most failures.
+	"""
+	accountList: [AuthAccount!]!
+	"""
+	Servers, at most 64; one entry per address, port and protocol, ordered by most failures.
+	"""
+	servers: [AuthServer!]!
+	"""
+	Attempts answered with "wrong password" or "account locked".
+	"""
+	failures: StringNumber!
+	"""
+	Distinct sources of the failures.
+	"""
+	sources: StringNumber!
+	"""
+	The first "account locked" answer. Returned as an RFC 3339 time in UTC with nanosecond precision.
+	"""
+	lockedAt: DateTime
+	"""
+	Looks like a client that keeps sending an old password.
+	"""
+	stale: Boolean!
+	"""
+	Whether all attempts sent one password; null if the records do not show it.
+	"""
+	samePassword: Boolean
+	"""
+	The last successful logon before the failures that the engine remembers. Returned as an RFC 3339 time in UTC with nanosecond precision.
+	"""
+	lastSuccessBefore: DateTime
+	"""
+	Failures per hour.
+	"""
+	perHour: Float!
+	"""
+	Accounts omitted from `accountList`.
+	"""
+	truncatedAccounts: StringNumber!
+	"""
+	Servers omitted from `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: NetworkPasswordGuessingBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
+}
+
+"""
+The reason for a `NetworkPasswordSprayDetail` detection.
+"""
+enum NetworkPasswordSprayBasis {
+	"""
+	Many accounts within minutes.
+	"""
+	BURST
+	"""
+	Many accounts within an hour.
+	"""
+	HOUR
+	"""
+	Many accounts within a day.
+	"""
+	DAY
+	"""
+	Addresses of one IPv6 /64 counted together.
+	"""
+	PREFIX
+	"""
+	Many failures without a known account.
+	"""
+	UNATTRIBUTED
+	"""
+	Many accounts, but not more than usual for this source; something to check, not an attack.
+	"""
+	HIGH_BASELINE
+}
+
+"""
+The detail of a `NetworkPasswordSpray` detection.
+"""
+type NetworkPasswordSprayDetail {
+	"""
+	Distinct accounts with a failure.
+	"""
+	accounts: StringNumber!
+	"""
+	Accounts, at most 64; those with `correctCredentialAt` first, then those with the most failures.
+	"""
+	accountList: [AuthAccount!]!
+	"""
+	Servers, at most 64; one entry per address, port and protocol, ordered by most failures.
+	"""
+	servers: [AuthServer!]!
+	"""
+	Attempts answered with "wrong password" or "account locked".
+	"""
+	failures: StringNumber!
+	"""
+	Failures whose account the records do not show.
+	"""
+	unattributedFailures: StringNumber!
+	"""
+	The source's own usual value of the number judged; null if not used.
+	"""
+	usualLevel: Float
+	"""
+	Days that `usualLevel` rests on.
+	"""
+	historyDays: StringNumber!
+	"""
+	Share of the accounts that failed only a few times each, 0 to 1.
+	"""
+	lowPerAccountShare: Float!
+	"""
+	For `Prefix`, the first address of the IPv6 /64; otherwise null.
+	"""
+	prefix: String
+	"""
+	Accounts omitted from `accountList`.
+	"""
+	truncatedAccounts: StringNumber!
+	"""
+	Servers omitted from `servers`.
+	"""
+	truncatedServers: StringNumber!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: NetworkPasswordSprayBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
 }
 
 """
@@ -22499,6 +23206,14 @@ enum RawEventKind {
 	MACOS_FILE
 	MACOS_NETWORK
 	MACOS_EVENT
+	"""
+	`DHCPv6` traffic; this kind has no raw event body.
+	"""
+	DHCPV6
+	"""
+	IPv6 Neighbor Discovery traffic; this kind has no raw event body.
+	"""
+	NDP
 }
 
 type RawEventTarget {
@@ -22649,6 +23364,14 @@ enum RemoteAdminChannel {
 	A remote execution interface.
 	"""
 	REMOTE_EXECUTION
+	"""
+	An accepted connection to `ADMIN$` or a drive administrative share such as `C$`.
+	"""
+	ADMIN_SHARE
+	"""
+	An SMB session encrypted although the server did not require it; `RemoteAdminFanOut` only.
+	"""
+	ENCRYPTED_SMB
 }
 
 """
@@ -22864,6 +23587,14 @@ enum RemoteInterface {
 	Windows Management Instrumentation.
 	"""
 	WMI
+	"""
+	The older task scheduler interface, `atsvc`.
+	"""
+	LEGACY_TASK
+	"""
+	Remote registry, `winreg`.
+	"""
+	REMOTE_REGISTRY
 }
 
 """
@@ -23017,6 +23748,24 @@ type RequestedService {
 	reportedBefore: Boolean!
 }
 
+"""
+A service ticket received by an account.
+"""
+type RequestedServiceTicket {
+	"""
+	The service name (SPN), as in the record.
+	"""
+	name: String!
+	"""
+	The ticket encryption type, as Kerberos numbers it; 0 if the record has none.
+	"""
+	encryptionType: Int!
+	"""
+	When the account first received it, among the tickets counted. Returned as an RFC 3339 time in UTC with nanosecond precision.
+	"""
+	first: DateTime!
+}
+
 input ResponseInput {
 	minimumScore: Float!
 	kind: ResponseKind!
@@ -23143,6 +23892,151 @@ type RogueDhcpServerDetail {
 	techniqueId: String!
 	truncatedRelatedIps: StringNumber!
 	closedEarly: Boolean!
+}
+
+"""
+The reason for a `RogueIpv6RouterDetail` detection.
+"""
+enum RogueIpv6RouterBasis {
+	"""
+	A message of the kind attack tools send.
+	"""
+	TOOL_LIKE
+	"""
+	A DNS server new for a known router or server.
+	"""
+	NEW_DNS
+	"""
+	A known router's lifetime keeps changing between zero and nonzero.
+	"""
+	LIFETIME_FLAPPING
+	"""
+	An unknown router or server.
+	"""
+	UNKNOWN
+	"""
+	A known router's new prefix or changed M or O flag.
+	"""
+	CONTENT_CHANGED
+	"""
+	An unknown router that advertises only a prefix.
+	"""
+	LOCAL_ONLY
+	"""
+	A suspicious redirect.
+	"""
+	REDIRECT
+	"""
+	A `DHCPv6` server learned later than the segment's routers.
+	"""
+	LATE_SERVER
+	"""
+	Two servers answered one request.
+	"""
+	TWO_SERVERS
+	"""
+	Many unknown routers in a short time.
+	"""
+	FLOOD
+	"""
+	What the engine has learned, for the operator to check; not an attack.
+	"""
+	LEARNED
+}
+
+"""
+The detail of a `RogueIpv6Router` detection.
+A sender can write another device's address, so an address is no proof of who sent it.
+"""
+type RogueIpv6RouterDetail {
+	"""
+	The router or `DHCPv6` server role.
+	"""
+	role: RouterRole!
+	"""
+	The router's or server's link-local address.
+	"""
+	address: String
+	"""
+	The sender MAC address from the Ethernet header.
+	Lowercase hexadecimal octets separated by colons.
+	"""
+	mac: String
+	"""
+	The MAC address from the advertisement's source link-layer address option.
+	Lowercase hexadecimal octets separated by colons.
+	"""
+	optionMac: String
+	"""
+	The `DHCPv6` server identifier.
+	Lowercase hexadecimal digits without separators, including leading zero bytes.
+	"""
+	duid: String
+	"""
+	The network links where the router or server was seen, at most 64.
+	"""
+	segments: [SegmentRef!]!
+	"""
+	The total number of segments.
+	"""
+	segmentsTotal: StringNumber!
+	"""
+	Advertised prefixes with their lengths.
+	Each entry is `<address>/<length>`; the stored address retains bits beyond the length.
+	"""
+	prefixes: [String!]!
+	"""
+	The advertised or handed-out DNS servers, at most 64.
+	"""
+	dnsServers: [String!]!
+	"""
+	The DNS servers the engine previously knew for this router or server.
+	"""
+	knownDnsServers: [String!]!
+	"""
+	The advertisement's M flag.
+	"""
+	managed: Boolean!
+	"""
+	The advertisement's O flag.
+	"""
+	otherConfig: Boolean!
+	"""
+	The router lifetime in seconds; null if not from an advertisement.
+	"""
+	routerLifetime: Int
+	"""
+	The target of the redirect, if present.
+	"""
+	redirectTarget: String
+	"""
+	Distinct senders; for Flood.
+	"""
+	senders: StringNumber!
+	"""
+	The learned routers and servers for `Learned`, otherwise empty; at most 256.
+	"""
+	learned: [LearnedRouter!]!
+	"""
+	The total number of learned routers and servers.
+	"""
+	learnedTotal: StringNumber!
+	"""
+	Why the engine reported this detection.
+	"""
+	basis: RogueIpv6RouterBasis!
+	"""
+	Reports again something already reported, because it grew, changed or went on.
+	"""
+	repeated: Boolean!
+	"""
+	Detections of this model dropped by the engine's output limit since the last one sent.
+	"""
+	suppressedDetections: StringNumber!
+	"""
+	Related IPs omitted because of the related-IP limit.
+	"""
+	truncatedRelatedIps: StringNumber!
 }
 
 """
@@ -23282,6 +24176,20 @@ enum RoundOutcome {
 	The round failed; the status's `reason` says why.
 	"""
 	FAILED
+}
+
+"""
+The role of an IPv6 sender.
+"""
+enum RouterRole {
+	"""
+	An IPv6 router.
+	"""
+	ROUTER
+	"""
+	A `DHCPv6` server.
+	"""
+	DHCPV6_SERVER
 }
 
 """
@@ -23471,6 +24379,28 @@ A list of secret-file objects with exactly two string fields: `name` and
 carry no secrets. Malformed shapes are rejected without displaying values.
 """
 scalar SecretFilesInput
+
+"""
+A network link as a sensor sees it.
+"""
+type SegmentRef {
+	"""
+	The sensor that sees this link.
+	"""
+	sensor: String!
+	"""
+	The capture input port, as in `DetectionOrigin`.
+	"""
+	inputPort: String!
+	"""
+	The capture channel VLAN, as in `DetectionOrigin`.
+	"""
+	channelVlan: Int
+	"""
+	The VLAN of the traffic itself.
+	"""
+	vlan: Int
+}
 
 """
 A node belonging to a customer that has at least one deployed sensor agent

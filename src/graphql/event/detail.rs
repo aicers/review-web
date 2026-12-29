@@ -18,6 +18,14 @@ use crate::graphql::{
     timestamp::Timestamp,
 };
 
+mod account_ipv6;
+
+use account_ipv6::{
+    AccountEnumerationDetail, AsRepRoastingDetail, Ipv6AddressConflictDetail,
+    NetworkKerberoastingDetail, NetworkPasswordGuessingDetail, NetworkPasswordSprayDetail,
+    RogueIpv6RouterDetail,
+};
+
 /// What a detection model found, as its own detail.
 #[derive(Union)]
 pub(super) enum Detail<'a> {
@@ -30,7 +38,6 @@ pub(super) enum Detail<'a> {
     ExternalDdos(ExternalDdosDetail<'a>),
     RdpBruteForce(RdpBruteForceDetail<'a>),
     FtpBruteForce(FtpBruteForceDetail<'a>),
-    LdapBruteForce(LdapBruteForceDetail<'a>),
     RepeatedHttpSessions(RepeatedHttpSessionsDetail<'a>),
     FtpPlainText(FtpPlainTextDetail),
     LdapPlainText(LdapPlainTextDetail),
@@ -78,6 +85,13 @@ pub(super) enum Detail<'a> {
     ListedAddressLogon(ListedAddressLogonDetail<'a>),
     RoastedAccountLogon(RoastedAccountLogonDetail<'a>),
     SnortSignature(SnortSignatureDetail<'a>),
+    NetworkPasswordSpray(NetworkPasswordSprayDetail<'a>),
+    NetworkPasswordGuessing(NetworkPasswordGuessingDetail<'a>),
+    AccountEnumeration(AccountEnumerationDetail<'a>),
+    NetworkKerberoasting(NetworkKerberoastingDetail<'a>),
+    AsRepRoasting(AsRepRoastingDetail<'a>),
+    RogueIpv6Router(RogueIpv6RouterDetail<'a>),
+    Ipv6AddressConflict(Ipv6AddressConflictDetail<'a>),
 }
 
 impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
@@ -164,9 +178,6 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::FtpBruteForce(detail) => {
                 Self::FtpBruteForce(FtpBruteForceDetail(detail))
             }
-            protocol::Detail::LdapBruteForce(detail) => {
-                Self::LdapBruteForce(LdapBruteForceDetail(detail))
-            }
             protocol::Detail::RepeatedHttpSessions(detail) => {
                 Self::RepeatedHttpSessions(RepeatedHttpSessionsDetail(detail))
             }
@@ -242,8 +253,31 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::SnortSignature(detail) => {
                 Self::SnortSignature(SnortSignatureDetail(detail))
             }
-            // This dependency model does not yet have a GraphQL detail.
-            protocol::Detail::YaraSignature(_) => {
+            protocol::Detail::NetworkPasswordSpray(detail) => {
+                Self::NetworkPasswordSpray(NetworkPasswordSprayDetail(detail))
+            }
+            protocol::Detail::NetworkPasswordGuessing(detail) => {
+                Self::NetworkPasswordGuessing(NetworkPasswordGuessingDetail(detail))
+            }
+            protocol::Detail::AccountEnumeration(detail) => {
+                Self::AccountEnumeration(AccountEnumerationDetail(detail))
+            }
+            protocol::Detail::NetworkKerberoasting(detail) => {
+                Self::NetworkKerberoasting(NetworkKerberoastingDetail(detail))
+            }
+            protocol::Detail::AsRepRoasting(detail) => {
+                Self::AsRepRoasting(AsRepRoastingDetail(detail))
+            }
+            protocol::Detail::RogueIpv6Router(detail) => {
+                Self::RogueIpv6Router(RogueIpv6RouterDetail(detail))
+            }
+            protocol::Detail::Ipv6AddressConflict(detail) => {
+                Self::Ipv6AddressConflict(Ipv6AddressConflictDetail(detail))
+            }
+            // These dependency models do not yet have GraphQL details.
+            protocol::Detail::YaraSignature(_)
+            | protocol::Detail::RemoteFileEncryption(_)
+            | protocol::Detail::CredentialStoreRead(_) => {
                 return Err(async_graphql::Error::new(
                     "this detection detail is not supported",
                 ));
@@ -397,28 +431,6 @@ impl FtpBruteForceDetail<'_> {
     /// The number of logins that the server refused and that the detection counted
     async fn refused_logins(&self) -> StringNumber<u64> {
         StringNumber(self.0.refused_logins)
-    }
-}
-
-/// The detail of a `LdapBruteForce` detection event.
-pub(super) struct LdapBruteForceDetail<'a>(&'a protocol::LdapBruteForceDetail);
-
-#[Object]
-impl LdapBruteForceDetail<'_> {
-    async fn resp_port(&self) -> u16 {
-        self.0.resp_port
-    }
-
-    async fn proto(&self) -> u8 {
-        self.0.proto
-    }
-
-    async fn user_pw_list(&self) -> Vec<LdapCredential<'_>> {
-        self.0
-            .user_pw_list
-            .iter()
-            .map(|(user, password)| LdapCredential { user, password })
-            .collect()
     }
 }
 
@@ -726,15 +738,6 @@ impl FarOutlierPrefixDetail<'_> {
     async fn truncated_in_pattern(&self) -> StringNumber<u64> {
         StringNumber(self.truncated_in_pattern)
     }
-}
-
-/// A user name and password an LDAP brute-force attempt used.
-#[derive(SimpleObject)]
-pub(super) struct LdapCredential<'a> {
-    /// The user name.
-    user: &'a str,
-    /// The password.
-    password: &'a str,
 }
 
 /// The detail of a `WindowOutlier` detection event: a window of a time
@@ -3184,6 +3187,10 @@ pub(super) enum RemoteAdminChannel {
     Ssh,
     /// A remote execution interface.
     RemoteExecution,
+    /// An accepted connection to `ADMIN$` or a drive administrative share such as `C$`.
+    AdminShare,
+    /// An SMB session encrypted although the server did not require it; `RemoteAdminFanOut` only.
+    EncryptedSmb,
 }
 
 /// A remote execution interface.
@@ -3196,6 +3203,10 @@ pub(super) enum RemoteInterface {
     TaskScheduler,
     /// Windows Management Instrumentation.
     Wmi,
+    /// The older task scheduler interface, `atsvc`.
+    LegacyTask,
+    /// Remote registry, `winreg`.
+    RemoteRegistry,
 }
 
 /// What a remote execution operation does.

@@ -951,7 +951,6 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "EXTERNAL_DDOS",
             "RDP_BRUTE_FORCE",
             "FTP_BRUTE_FORCE",
-            "LDAP_BRUTE_FORCE",
             "REPEATED_HTTP_SESSIONS",
             "FTP_PLAIN_TEXT",
             "LDAP_PLAIN_TEXT",
@@ -1000,6 +999,15 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "ROASTED_ACCOUNT_LOGON",
             "SNORT_SIGNATURE",
             "YARA_SIGNATURE",
+            "NETWORK_PASSWORD_SPRAY",
+            "NETWORK_PASSWORD_GUESSING",
+            "ACCOUNT_ENUMERATION",
+            "NETWORK_KERBEROASTING",
+            "AS_REP_ROASTING",
+            "ROGUE_IPV6_ROUTER",
+            "IPV6_ADDRESS_CONFLICT",
+            "REMOTE_FILE_ENCRYPTION",
+            "CREDENTIAL_STORE_READ",
         ],
         "{REGENERATE}"
     );
@@ -1287,6 +1295,8 @@ fn endpoint_members_keep_their_positions_around_arp() {
             "MACOS_FILE",
             "MACOS_NETWORK",
             "MACOS_EVENT",
+            "DHCPV6",
+            "NDP",
         ]
     );
 
@@ -1430,6 +1440,13 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "ListedAddressLogonDetail",
             "RoastedAccountLogonDetail",
             "SnortSignatureDetail",
+            "NetworkPasswordSprayDetail",
+            "NetworkPasswordGuessingDetail",
+            "AccountEnumerationDetail",
+            "NetworkKerberoastingDetail",
+            "AsRepRoastingDetail",
+            "RogueIpv6RouterDetail",
+            "Ipv6AddressConflictDetail",
         ]
     );
 }
@@ -3037,11 +3054,24 @@ fn connection_transfer_and_admin_details_have_their_shapes() {
         ("TransferBasis", vec!["HOUR", "DAY", "WEEK"]),
         (
             "RemoteAdminChannel",
-            vec!["WIN_RM", "RDP", "SSH", "REMOTE_EXECUTION"],
+            vec![
+                "WIN_RM",
+                "RDP",
+                "SSH",
+                "REMOTE_EXECUTION",
+                "ADMIN_SHARE",
+                "ENCRYPTED_SMB",
+            ],
         ),
         (
             "RemoteInterface",
-            vec!["SERVICE_CONTROL", "TASK_SCHEDULER", "WMI"],
+            vec![
+                "SERVICE_CONTROL",
+                "TASK_SCHEDULER",
+                "WMI",
+                "LEGACY_TASK",
+                "REMOTE_REGISTRY",
+            ],
         ),
         ("RemoteAction", vec!["CREATE", "START", "CHANGE", "EXECUTE"]),
     ] {
@@ -3153,4 +3183,143 @@ fn a_health_alert_event_has_no_number() {
             "reason: HealthAlertCloseReason",
         ]
     );
+}
+
+/// Client-facing shapes and documentation of the account and IPv6 evidence.
+#[test]
+#[allow(clippy::too_many_lines)] // Pins all seven details and their shared types together.
+fn account_and_ipv6_evidence_has_its_pinned_shapes_and_descriptions() {
+    let sdl = rendered_sdl();
+    for (name, expected) in [
+        (
+            "type NetworkPasswordSprayDetail {",
+            "accounts:StringNumber! accountList:[AuthAccount!]! servers:[AuthServer!]! failures:StringNumber! unattributedFailures:StringNumber! usualLevel:Float historyDays:StringNumber! lowPerAccountShare:Float! prefix:String truncatedAccounts:StringNumber! truncatedServers:StringNumber! basis:NetworkPasswordSprayBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type NetworkPasswordGuessingDetail {",
+            "accounts:StringNumber! accountList:[AuthAccount!]! servers:[AuthServer!]! failures:StringNumber! sources:StringNumber! lockedAt:DateTime stale:Boolean! samePassword:Boolean lastSuccessBefore:DateTime perHour:Float! truncatedAccounts:StringNumber! truncatedServers:StringNumber! basis:NetworkPasswordGuessingBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type AccountEnumerationDetail {",
+            "names:StringNumber! unknownNames:StringNumber! existingNames:StringNumber! accountList:[AuthAccount!]! servers:[AuthServer!]! usualLevel:Float historyDays:StringNumber! prefix:String truncatedAccounts:StringNumber! truncatedServers:StringNumber! basis:AccountEnumerationBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type NetworkKerberoastingDetail {",
+            "account:String! realm:String services:StringNumber! serviceList:[RequestedServiceTicket!]! weakServices:StringNumber! truncatedServices:StringNumber! sources:[String!]! servers:[AuthServer!]! truncatedServers:StringNumber! basis:NetworkKerberoastingBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type AsRepRoastingDetail {",
+            "realm:String accounts:StringNumber! accountList:[AuthAccount!]! encryptionTypes:[Int!]! servers:[AuthServer!]! realmAccounts:StringNumber! realmWithoutPreauth:StringNumber! truncatedAccounts:StringNumber! truncatedServers:StringNumber! basis:AsRepRoastingBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type RogueIpv6RouterDetail {",
+            "role:RouterRole! address:String mac:String optionMac:String duid:String segments:[SegmentRef!]! segmentsTotal:StringNumber! prefixes:[String!]! dnsServers:[String!]! knownDnsServers:[String!]! managed:Boolean! otherConfig:Boolean! routerLifetime:Int redirectTarget:String senders:StringNumber! learned:[LearnedRouter!]! learnedTotal:StringNumber! basis:RogueIpv6RouterBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type Ipv6AddressConflictDetail {",
+            "address:String! ownerMac:String claimingMac:String! addresses:[String!]! addressesTotal:StringNumber! claims:StringNumber! ownerClaimsAfter:StringNumber! isRouter:Boolean! isDnsServer:Boolean! overrideSeen:Boolean! virtualMac:Boolean! mixedSegment:Boolean! segment:SegmentRef! basis:Ipv6AddressConflictBasis! repeated:Boolean! suppressedDetections:StringNumber! truncatedRelatedIps:StringNumber!",
+        ),
+        (
+            "type AuthServer {",
+            "ip:String! port:Int! protocol:AuthProtocol! udp:Boolean! sensor:String! failures:StringNumber!",
+        ),
+        (
+            "type AuthAccount {",
+            "name:String! form:AccountForm! domain:String wrongPassword:StringNumber! locked:StringNumber! unknown:StringNumber! last:DateTime! correctCredentialAt:DateTime possiblyCorrect:Boolean!",
+        ),
+        (
+            "type RequestedServiceTicket {",
+            "name:String! encryptionType:Int! first:DateTime!",
+        ),
+        (
+            "type LearnedRouter {",
+            "role:RouterRole! address:String mac:String duid:String dnsServers:[String!]! segment:SegmentRef!",
+        ),
+        (
+            "type SegmentRef {",
+            "sensor:String! inputPort:String! channelVlan:Int vlan:Int",
+        ),
+        (
+            "enum AuthProtocol {",
+            "KERBEROS LDAP_SIMPLE LDAP_NTLM HTTP_NTLM SMB_NTLM",
+        ),
+        ("enum AccountForm {", "SAM UPN DN"),
+        ("enum RouterRole {", "ROUTER DHCPV6_SERVER"),
+        (
+            "enum NetworkPasswordSprayBasis {",
+            "BURST HOUR DAY PREFIX UNATTRIBUTED HIGH_BASELINE",
+        ),
+        (
+            "enum NetworkPasswordGuessingBasis {",
+            "HOUR DAY NAME_FORMS ALL_SOURCES GROUPED",
+        ),
+        (
+            "enum AccountEnumerationBasis {",
+            "HOUR DAY PREFIX HIGH_BASELINE",
+        ),
+        (
+            "enum NetworkKerberoastingBasis {",
+            "WEAK_TICKETS NEW_SERVICES NEW_WEB_AND_SQL_SERVICES ACCOUNT_NAMES TICKET_WITHOUT_TGT SINGLE_WEAK_TICKET",
+        ),
+        ("enum AsRepRoastingBasis {", "ACCOUNT SEVERAL WHOLE_REALM"),
+        (
+            "enum RogueIpv6RouterBasis {",
+            "TOOL_LIKE NEW_DNS LIFETIME_FLAPPING UNKNOWN CONTENT_CHANGED LOCAL_ONLY REDIRECT LATE_SERVER TWO_SERVERS FLOOD LEARNED",
+        ),
+        (
+            "enum Ipv6AddressConflictBasis {",
+            "CONTESTED ALTERNATING TAKEN MANY_CLAIMANTS ADDRESS_DENIAL",
+        ),
+    ] {
+        let mut describing = false;
+        let mut described = false;
+        let mut entries = Vec::new();
+        for line in definition(&sdl, name).lines().map(str::trim) {
+            if line == "\"\"\"" {
+                describing = !describing;
+            } else if describing {
+                described |= !line.is_empty();
+            } else if !line.is_empty() {
+                assert!(described, "{name}: {line} has no description");
+                entries.push(line.replace(": ", ":"));
+                described = false;
+            }
+        }
+        assert_eq!(entries.join(" "), expected, "{name}");
+        let before = sdl.split_once(name).unwrap().0.trim_end();
+        assert!(before.ends_with("\"\"\""), "{name} has no description");
+    }
+    for removed in ["LDAP_BRUTE_FORCE", "LdapBruteForceDetail", "LdapCredential"] {
+        assert!(!sdl.contains(removed), "{removed}");
+    }
+    assert!(
+        description(&sdl, "AuthAccount", "correctCredentialAt: DateTime").contains("certificate")
+    );
+    assert!(description(&sdl, "AuthServer", "udp: Boolean!").contains("no proof of who sent it"));
+    let models = definition(&sdl, "enum DetectionModel {");
+    let added = [
+        "NETWORK_PASSWORD_SPRAY",
+        "NETWORK_PASSWORD_GUESSING",
+        "ACCOUNT_ENUMERATION",
+        "NETWORK_KERBEROASTING",
+        "AS_REP_ROASTING",
+        "ROGUE_IPV6_ROUTER",
+        "IPV6_ADDRESS_CONFLICT",
+        "REMOTE_FILE_ENCRYPTION",
+        "CREDENTIAL_STORE_READ",
+    ];
+    let mut previous = models.find("YARA_SIGNATURE").unwrap();
+    for model in added {
+        let position = models.find(&format!("\n\t{model}\n")).unwrap();
+        assert!(position > previous, "{model}");
+        previous = position;
+    }
+    let union = sdl
+        .lines()
+        .find(|line| line.starts_with("union Detail ="))
+        .unwrap();
+    assert!(union.ends_with("SnortSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail"));
+    let kinds = definition(&sdl, "enum RawEventKind {");
+    assert!(kinds.find("\n\tDHCPV6\n").unwrap() > kinds.find("\n\tMACOS_EVENT\n").unwrap());
+    assert!(kinds.find("\n\tNDP\n").unwrap() > kinds.find("\n\tDHCPV6\n").unwrap());
 }
