@@ -16,6 +16,8 @@ mod external_service_endpoint;
 // the class binding has one comparison site for the whole crate.
 pub(super) mod deploy;
 mod host_address;
+#[cfg(test)]
+mod host_settings_tests;
 mod input;
 mod installed_guard;
 #[cfg(test)]

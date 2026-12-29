@@ -13,7 +13,7 @@ use tracing::info;
 use super::{
     super::{
         Role, RoleGuard, customer_access, customer_deletion_guard,
-        engine_config::lock_engine_config, traffic_filter,
+        engine_config::lock_engine_config, health_alert, traffic_filter,
     },
     ExternalServiceKind, Node, NodeInput, NodeMutation, NodeQuery, NodeTotalCount,
     customer_sensor_list,
@@ -354,6 +354,12 @@ impl NodeMutation {
     /// and the Sensor the node had is sent an empty list of rules, also when a later removal of the
     /// request fails. A failure of either is logged and does not fail the removal.
     ///
+    /// The host of each removed node is removed too, as by `removeHost`, also when a later removal
+    /// of the request fails: its entry in the list of hosts, the record of the components it has
+    /// run, its own alert thresholds and its alert pause. Its alerts and stored health values stay.
+    /// The host is left alone if another node has the hostname by then. A failure is logged and
+    /// does not fail the removal.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the applied customer
     /// of any requested node is unfinished, also while it is stopped.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -415,6 +421,7 @@ impl NodeMutation {
                         node,
                         None,
                     ));
+                    health_alert::remove_host_of_deleted_node(ctx, &store, node);
 
                     let name = match String::from_utf8(key) {
                         Ok(key) => key,

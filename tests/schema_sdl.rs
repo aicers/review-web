@@ -1125,13 +1125,19 @@ fn schema_has_one_detection_event_type_and_no_replaced_shapes() {
     ] {
         assert!(!sdl.contains(removed), "{removed:?}: {REGENERATE}");
     }
-    // The threat level is gone; only Windows event log and ETW records
-    // carry a field of that name.
+    // The threat level is gone; only Windows event log and ETW records, and the
+    // alerts of the health values with their events, carry a field of that name.
     assert!(
         !definition(&sdl, "type DetectionEvent {").contains("\tlevel:"),
         "{REGENERATE}"
     );
-    assert_eq!(sdl.matches("\tlevel:").count(), 2, "{REGENERATE}");
+    assert_eq!(sdl.matches("\tlevel:").count(), 4, "{REGENERATE}");
+    for alert in ["type HealthAlert {", "type HealthAlertEvent {"] {
+        assert!(
+            definition(&sdl, alert).contains("\n\tlevel: HealthAlertLevel!\n"),
+            "{REGENERATE}"
+        );
+    }
     assert!(
         definition(&sdl, "type WindowsEventLogBody {").contains("\n\tlevel: Int\n"),
         "{REGENERATE}"

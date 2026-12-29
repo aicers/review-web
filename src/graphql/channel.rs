@@ -441,7 +441,7 @@ impl ChannelMemberInput {
 
 /// Parses the ID of a channel. No customer has a channel whose ID is not a
 /// `u32`, so such an ID is refused as one that does not exist.
-fn parse_channel_id(id: &ID) -> Result<u32> {
+pub(super) fn parse_channel_id(id: &ID) -> Result<u32> {
     id.as_str().parse::<u32>().map_err(|_| not_found())
 }
 
@@ -564,7 +564,7 @@ fn channel_refusal(error: &anyhow::Error) -> async_graphql::Error {
     }
 }
 
-fn not_found() -> async_graphql::Error {
+pub(super) fn not_found() -> async_graphql::Error {
     coded("no such channel".to_string(), CHANNEL_NOT_FOUND)
 }
 

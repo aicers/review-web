@@ -11401,6 +11401,1026 @@ type HealthAgent {
 }
 
 """
+An alert.
+
+The server opens it when a value crosses a threshold and closes it when the
+value is back. Nobody closes or acknowledges it by hand. All times are exact
+nanoseconds since the Unix epoch. What the kind of the alert does not have is
+null, never 0.
+"""
+type HealthAlert {
+	"""
+	The number of the alert, ascending from 1. It is not given to another
+	alert, unless a backup is restored.
+	"""
+	number: StringNumber!
+	"""
+	The kind.
+	"""
+	kind: HealthAlertKind!
+	"""
+	What the alert is about.
+	"""
+	target: HealthAlertTarget!
+	"""
+	The hostname of the target, or null for a watched channel, which can
+	span several hosts.
+	"""
+	host: String
+	"""
+	The customer the alert belongs to, whoever has the host now, or null if
+	it belongs to none. Only a System Administrator gets one that belongs to
+	none.
+	"""
+	customerId: ID
+	"""
+	The current level; for a closed alert, the one it closed from.
+	"""
+	level: HealthAlertLevel!
+	"""
+	The highest level the alert had.
+	"""
+	highestLevel: HealthAlertLevel!
+	"""
+	The value in percent: of the usage for `CPU_USAGE`, `MEMORY_USAGE` and
+	`DISK_USAGE`; of the packets for `RECEIVE_ERRORS`, `CAPTURE_LOSS` and
+	`STORAGE_LOSS`; and of the traffic records created for `UNSENT_RECORDS`.
+	Null for every other kind.
+	"""
+	percent: HealthAlertFraction
+	"""
+	The number of traffic records that were not sent. Null for every kind
+	but `UNSENT_RECORDS`.
+	"""
+	unsentRecords: HealthAlertRecordCount
+	"""
+	How long packets are kept, in hours. Null for every kind but
+	`PACKET_RETENTION`.
+	"""
+	retentionHours: HealthAlertFraction
+	"""
+	The retention period configured on the sensor when the alert opened, in
+	hours. Null for every kind but `PACKET_RETENTION`.
+	"""
+	configuredRetentionHours: Int
+	"""
+	The offset of the clock, in microseconds. The thresholds of the kind are
+	in seconds. Null for every kind but `CLOCK`.
+	"""
+	clockOffsetMicros: HealthAlertClockOffset
+	"""
+	The cause. Null for every kind but `PACKET_RETENTION`,
+	`COMPONENT_STOPPED` and `CLOCK`.
+	"""
+	cause: HealthAlertCause
+	"""
+	Channels with a storage loss over the threshold, at most 10. Null for
+	every kind but `STORAGE_LOSS`.
+	"""
+	channels: [HealthAlertChannelLoss!]
+	"""
+	The name of the Data Store that the sensor reported. Null if it reported
+	none, and for every kind but `NO_DATA_STORE_CONNECTION`.
+	"""
+	dataStoreName: String
+	"""
+	The thresholds in effect when the alert opened.
+	"""
+	thresholds: HealthAlertOpeningThresholds!
+	"""
+	When the alert opened, by the server's clock.
+	"""
+	opened: StringNumber!
+	"""
+	When the alert closed, by the server's clock, or null if it is open.
+	"""
+	closed: StringNumber
+	"""
+	Why the alert closed, or null if it is open.
+	"""
+	closeReason: HealthAlertCloseReason
+	"""
+	The time of the last value. It tells how old the state of an open alert
+	is, because an alert stays open while no values arrive. It can come from
+	the clock of a sensor, so it can differ from the server's time.
+	"""
+	lastValue: StringNumber!
+}
+
+"""
+The cause of an alert, of the kinds that have one.
+"""
+enum HealthAlertCause {
+	"""
+	`PACKET_RETENTION`: the volume is too small for the configured period.
+	"""
+	VOLUME_TOO_SMALL
+	"""
+	`PACKET_RETENTION`: packets were deleted early.
+	"""
+	DELETED_EARLY
+	"""
+	`COMPONENT_STOPPED`, a component or Data Store: it is not connected.
+	"""
+	NOT_CONNECTED
+	"""
+	`COMPONENT_STOPPED`, a component or Data Store: it did not accept its
+	configuration.
+	"""
+	CONFIGURATION_NOT_ACCEPTED
+	"""
+	`COMPONENT_STOPPED`, a component or Data Store: it stopped or failed.
+	"""
+	STOPPED_OR_FAILED
+	"""
+	`COMPONENT_STOPPED`, a component or Data Store: it does not answer.
+	"""
+	NO_ANSWER
+	"""
+	`COMPONENT_STOPPED`, a component or Data Store: it reconnects
+	repeatedly.
+	"""
+	RECONNECTS_REPEATEDLY
+	"""
+	`COMPONENT_STOPPED`, the host itself: its Host Agent stopped.
+	"""
+	HOST_AGENT_STOPPED
+	"""
+	`COMPONENT_STOPPED`, the host itself: its Host Agent reconnects
+	repeatedly.
+	"""
+	HOST_AGENT_RECONNECTS_REPEATEDLY
+	"""
+	`COMPONENT_STOPPED`, the host itself: it does not answer.
+	"""
+	HOST_NOT_ANSWERING
+	"""
+	`CLOCK`: the clock is not synchronized.
+	"""
+	CLOCK_NOT_SYNCHRONIZED
+	"""
+	`CLOCK`: the clock is off.
+	"""
+	CLOCK_OFFSET
+}
+
+"""
+A channel over the threshold in an alert for storage loss.
+"""
+type HealthAlertChannelLoss {
+	"""
+	The name of the input port.
+	"""
+	inputPort: String!
+	"""
+	The VLAN tag of the channel, or null for traffic without one. 4095
+	stands for all channels of the port that the sensor does not count
+	apart.
+	"""
+	channelVlan: Int
+	"""
+	The number of packets that were not stored.
+	"""
+	lostPackets: StringNumber!
+	"""
+	The rate of the loss, in percent.
+	"""
+	percent: Float!
+}
+
+"""
+A watched channel as the target of an alert. It can span several hosts, so
+such an alert has no host.
+"""
+type HealthAlertChannelTarget {
+	"""
+	The customer of the channel, which is also that of the alert.
+	"""
+	customerId: ID!
+	"""
+	The ID of the channel, which may have been removed since.
+	"""
+	channelId: ID!
+	"""
+	The name of the channel when the alert opened.
+	"""
+	name: String!
+}
+
+"""
+An offset of a clock that an alert is about, in microseconds.
+"""
+type HealthAlertClockOffset {
+	"""
+	The offset when the alert opened, or null if it was not known.
+	"""
+	opening: StringNumber
+	"""
+	The worst offset so far, or null if none is known.
+	"""
+	worst: StringNumber
+}
+
+"""
+Why an alert closed.
+"""
+enum HealthAlertCloseReason {
+	"""
+	The value is back.
+	"""
+	RECOVERED
+	"""
+	The alerts of the host were paused.
+	"""
+	ALERTS_PAUSED
+	"""
+	The thresholds changed.
+	"""
+	THRESHOLDS_CHANGED
+	"""
+	The target is gone.
+	"""
+	TARGET_GONE
+	"""
+	The customer of the target changed.
+	"""
+	CUSTOMER_CHANGED
+	"""
+	A larger cause explains it.
+	"""
+	LARGER_CAUSE
+}
+
+"""
+A component of a host as the target of an alert.
+"""
+type HealthAlertComponentTarget {
+	"""
+	The hostname.
+	"""
+	host: String!
+	"""
+	The key of the agent or external service, or the package ID of the core
+	component.
+	"""
+	component: String!
+}
+
+"""
+A page of alerts that match the filter and are in the caller's scope, the
+latest opened first.
+"""
+type HealthAlertConnection {
+	"""
+	The cursors of the first and the last alert of the page, and whether there
+	are more alerts in the direction in which the pages are read.
+	"""
+	pageInfo: PageInfo!
+	"""
+	The alerts of the page with their cursors; empty if none match.
+	"""
+	edges: [HealthAlertEdge!]!
+	"""
+	The alerts of the page; empty if none match.
+	"""
+	nodes: [HealthAlert!]!
+}
+
+"""
+The number of open alerts by their current level.
+"""
+type HealthAlertCount {
+	"""
+	The open alerts whose level is now warning.
+	"""
+	warning: Int!
+	"""
+	The open alerts whose level is now critical.
+	"""
+	critical: Int!
+}
+
+"""
+The level of a kind that only has a critical level, which can only be turned
+on and off.
+"""
+type HealthAlertCriticalOnly {
+	"""
+	Whether the critical level is on.
+	"""
+	critical: Boolean!
+}
+
+"""
+The level of a kind that only has a critical level, which can only be turned
+on and off.
+"""
+input HealthAlertCriticalOnlyInput {
+	"""
+	Whether the critical level is on.
+	"""
+	critical: Boolean!
+}
+
+"""
+A Data Store as the target of an alert.
+"""
+type HealthAlertDataStoreTarget {
+	"""
+	The hostname.
+	"""
+	host: String!
+	"""
+	The key of the Data Store.
+	"""
+	dataStore: String!
+}
+
+"""
+An edge in a connection.
+"""
+type HealthAlertEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: HealthAlert!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+An event of an alert: its opening, a change of its level, or its closing.
+"""
+type HealthAlertEvent {
+	"""
+	The number of the event, ascending over the events of all alerts, so
+	those of one alert have gaps.
+	"""
+	number: StringNumber!
+	"""
+	When it happened by the server's clock, in exact nanoseconds since the
+	Unix epoch.
+	"""
+	time: StringNumber!
+	"""
+	What happened.
+	"""
+	kind: HealthAlertEventKind!
+	"""
+	The level of the alert after the event; for a closing, the one it closed
+	from.
+	"""
+	level: HealthAlertLevel!
+	"""
+	Why the alert closed, or null for an event that is not its closing.
+	"""
+	reason: HealthAlertCloseReason
+}
+
+"""
+What happened to an alert.
+"""
+enum HealthAlertEventKind {
+	"""
+	It opened.
+	"""
+	OPENED
+	"""
+	Its level changed.
+	"""
+	LEVEL_CHANGED
+	"""
+	It closed.
+	"""
+	CLOSED
+}
+
+"""
+A file system of a host as the target of an alert.
+"""
+type HealthAlertFileSystemTarget {
+	"""
+	The hostname.
+	"""
+	host: String!
+	"""
+	The mount point of the file system.
+	"""
+	mountPoint: String!
+}
+
+"""
+Which alerts to list: those that match every filter given. A filter that is
+null or left out does not restrict the list, and an empty list matches no
+alert.
+"""
+input HealthAlertFilterInput {
+	"""
+	Alerts that were open at any time in the period.
+	"""
+	period: HealthAlertPeriodInput
+	"""
+	Alerts of these hostnames. An alert for a watched channel has no host
+	and never matches.
+	"""
+	hosts: [String!]
+	"""
+	Alerts of these kinds.
+	"""
+	kinds: [HealthAlertKind!]
+	"""
+	Alerts whose highest level was this one, whatever the level is now.
+	"""
+	highestLevel: HealthAlertLevel
+}
+
+"""
+A fraction that an alert is about. The unit is that of the field.
+"""
+type HealthAlertFraction {
+	"""
+	The value when the alert opened, or null if it was not known.
+	"""
+	opening: Float
+	"""
+	The worst value so far, or null if none is known.
+	"""
+	worst: Float
+}
+
+"""
+An alert with its events.
+"""
+type HealthAlertHistory {
+	"""
+	The alert.
+	"""
+	alert: HealthAlert!
+	"""
+	Its events, the opening first.
+	"""
+	events: [HealthAlertEvent!]!
+}
+
+"""
+A host as the target of an alert: of its CPU, memory or clock, or the host
+itself.
+"""
+type HealthAlertHostTarget {
+	"""
+	The hostname.
+	"""
+	host: String!
+}
+
+"""
+The kind of an alert.
+"""
+enum HealthAlertKind {
+	"""
+	The CPU usage of a host is high.
+	"""
+	CPU_USAGE
+	"""
+	The memory usage of a host is high.
+	"""
+	MEMORY_USAGE
+	"""
+	The usage of a file system of a host is high.
+	"""
+	DISK_USAGE
+	"""
+	An input port of a sensor has receive errors.
+	"""
+	RECEIVE_ERRORS
+	"""
+	Packets are lost at an input port of a sensor.
+	"""
+	CAPTURE_LOSS
+	"""
+	A sensor does not store all packets it should.
+	"""
+	STORAGE_LOSS
+	"""
+	A sensor has traffic records that it did not send.
+	"""
+	UNSENT_RECORDS
+	"""
+	A sensor keeps packets for a shorter time than it should.
+	"""
+	PACKET_RETENTION
+	"""
+	The link of an input port of a sensor is down.
+	"""
+	LINK_DOWN
+	"""
+	An input port of a sensor or a watched channel has no traffic.
+	"""
+	NO_TRAFFIC
+	"""
+	A component of a host, a Data Store or a host itself has stopped.
+	"""
+	COMPONENT_STOPPED
+	"""
+	A sensor has no connection to the Data Store.
+	"""
+	NO_DATA_STORE_CONNECTION
+	"""
+	The metrics of a sensor or of a host are missing.
+	"""
+	METRICS_MISSING
+	"""
+	The clock of a host is wrong or not synchronized.
+	"""
+	CLOCK
+}
+
+"""
+How serious an alert is.
+"""
+enum HealthAlertLevel {
+	"""
+	The lower level.
+	"""
+	WARNING
+	"""
+	The higher level.
+	"""
+	CRITICAL
+}
+
+"""
+The levels of the alert for no traffic, which can only be turned on and off.
+"""
+type HealthAlertNoTrafficLevels {
+	"""
+	Whether the warning, for watched channels, is on. Such an alert has no
+	host, so this is set for the installation only.
+	"""
+	warning: Boolean!
+	"""
+	Whether the critical level, for input ports, is on.
+	"""
+	critical: Boolean!
+}
+
+"""
+The levels of the alert for no traffic, which can only be turned on and off.
+"""
+input HealthAlertNoTrafficLevelsInput {
+	"""
+	Whether the warning, for watched channels, is on. Such an alert has no
+	host, so this is set for the installation only.
+	"""
+	warning: Boolean!
+	"""
+	Whether the critical level, for input ports, is on.
+	"""
+	critical: Boolean!
+}
+
+"""
+The thresholds in effect when an alert opened.
+"""
+type HealthAlertOpeningThresholds {
+	"""
+	The warning, or null if the kind does not have it.
+	"""
+	warning: HealthAlertThreshold
+	"""
+	The critical level, or null if the kind does not have it.
+	"""
+	critical: HealthAlertThreshold
+}
+
+"""
+An active pause of the alerts of a host. Times are exact nanoseconds since the
+Unix epoch, by the server's clock.
+"""
+type HealthAlertPause {
+	"""
+	When the pause started.
+	"""
+	start: StringNumber!
+	"""
+	The first moment after the pause.
+	"""
+	end: StringNumber!
+	"""
+	The reason, as it was given.
+	"""
+	reason: String!
+}
+
+"""
+A period of time, in exact nanoseconds since the Unix epoch.
+"""
+input HealthAlertPeriodInput {
+	"""
+	The start, which belongs to the period.
+	"""
+	start: StringNumber!
+	"""
+	The end, after the start, which does not belong to the period.
+	"""
+	end: StringNumber!
+}
+
+"""
+An input port of a sensor as the target of an alert.
+"""
+type HealthAlertPortTarget {
+	"""
+	The hostname.
+	"""
+	host: String!
+	"""
+	The agent key of the sensor.
+	"""
+	sensor: String!
+	"""
+	The name of the input port.
+	"""
+	port: String!
+}
+
+"""
+A number of traffic records that an alert is about.
+"""
+type HealthAlertRecordCount {
+	"""
+	The number when the alert opened, or null if it was not known.
+	"""
+	opening: StringNumber
+	"""
+	The worst number so far, or null if none is known.
+	"""
+	worst: StringNumber
+}
+
+"""
+An input port of a sensor of a host.
+"""
+type HealthAlertSensorPort {
+	"""
+	The agent key of the sensor.
+	"""
+	sensor: String!
+	"""
+	The name of the input port.
+	"""
+	port: String!
+}
+
+"""
+An input port of a sensor of a host.
+"""
+input HealthAlertSensorPortInput {
+	"""
+	The agent key of the sensor.
+	"""
+	sensor: String!
+	"""
+	The name of the input port.
+	"""
+	port: String!
+}
+
+"""
+A sensor as the target of an alert.
+"""
+type HealthAlertSensorTarget {
+	"""
+	The hostname.
+	"""
+	host: String!
+	"""
+	The agent key of the sensor.
+	"""
+	sensor: String!
+}
+
+"""
+The levels of a kind whose warning can only be turned on and off.
+"""
+type HealthAlertSwitchAndValueLevels {
+	"""
+	Whether the warning is on.
+	"""
+	warning: Boolean!
+	"""
+	The critical level.
+	"""
+	critical: HealthAlertValueLevel!
+}
+
+"""
+The levels of a kind whose warning can only be turned on and off.
+"""
+input HealthAlertSwitchAndValueLevelsInput {
+	"""
+	Whether the warning is on.
+	"""
+	warning: Boolean!
+	"""
+	The critical level.
+	"""
+	critical: HealthAlertValueLevelInput!
+}
+
+"""
+What an alert is about. The kinds have these targets:
+
+- a host: `CPU_USAGE`, `MEMORY_USAGE`, `CLOCK`, and, for the host itself,
+`COMPONENT_STOPPED` and `METRICS_MISSING`;
+- a file system: `DISK_USAGE`;
+- an input port: `RECEIVE_ERRORS`, `CAPTURE_LOSS`, `LINK_DOWN` and
+`NO_TRAFFIC`;
+- a sensor: `STORAGE_LOSS`, `UNSENT_RECORDS`, `PACKET_RETENTION`,
+`NO_DATA_STORE_CONNECTION` and `METRICS_MISSING`;
+- a watched channel: `NO_TRAFFIC`;
+- a component or a Data Store: `COMPONENT_STOPPED`.
+"""
+union HealthAlertTarget = HealthAlertHostTarget | HealthAlertFileSystemTarget | HealthAlertSensorTarget | HealthAlertPortTarget | HealthAlertChannelTarget | HealthAlertComponentTarget | HealthAlertDataStoreTarget
+
+"""
+A level as it was set when an alert opened.
+"""
+type HealthAlertThreshold {
+	"""
+	Whether the level was on.
+	"""
+	on: Boolean!
+	"""
+	The value at which the level begins: percent, for `PACKET_RETENTION`
+	hours, and for `CLOCK` seconds. Null for a level that can only be turned
+	on and off.
+	"""
+	value: Float
+}
+
+"""
+A complete set of thresholds: that of the installation, or the one that
+results for a host.
+
+Every level is on by default, with the default value stated for its kind, and
+can be turned off on its own. The allowed values include both limits. Two
+things cannot be set here: how long a condition must last before an alert
+opens or closes, and the retention period that the warning for packet
+retention compares with, which is configured on the sensor.
+"""
+type HealthAlertThresholdSet {
+	"""
+	CPU usage in percent, 10 to 100. By default, the warning is at 80 and the
+	critical level at 95.
+	"""
+	cpuUsage: HealthAlertValueLevels!
+	"""
+	Memory usage in percent, 10 to 100. By default, the warning is at 80 and
+	the critical level at 95.
+	"""
+	memoryUsage: HealthAlertValueLevels!
+	"""
+	Usage of a file system in percent, 10 to 100. By default, the warning is
+	at 80 and the critical level at 95.
+	"""
+	diskUsage: HealthAlertValueLevels!
+	"""
+	Receive errors of an input port in percent, 0.001 to 100. By default, the
+	warning is at 0.01 and the critical level at 0.1.
+	"""
+	receiveErrors: HealthAlertValueLevels!
+	"""
+	Capture loss of an input port in percent, 0.001 to 100. By default, the
+	warning is at 0.1 and the critical level at 1.
+	"""
+	captureLoss: HealthAlertValueLevels!
+	"""
+	Storage loss of a sensor in percent, 0.001 to 100. By default, the warning
+	is at 0.1 and the critical level at 1.
+	"""
+	storageLoss: HealthAlertValueLevels!
+	"""
+	Offset of the clock of a host in seconds, 0.1 to 60. By default, the
+	warning is at 0.5 and the critical level at 1.
+	"""
+	clock: HealthAlertValueLevels!
+	"""
+	Traffic records that a sensor did not send: the warning is for any, and
+	the critical level for a share of the records created, in percent, 0.001
+	to 100, by default 1.
+	"""
+	unsentRecords: HealthAlertSwitchAndValueLevels!
+	"""
+	Packet retention of a sensor: the warning is for less than the retention
+	period configured on the sensor, which is not set here, and the critical
+	level for less than a number of hours, 24 to 8,760, by default 168.
+	"""
+	packetRetention: HealthAlertSwitchAndValueLevels!
+	"""
+	No traffic on a watched channel or an input port.
+	"""
+	noTraffic: HealthAlertNoTrafficLevels!
+	"""
+	The link of an input port is down.
+	"""
+	linkDown: HealthAlertCriticalOnly!
+	"""
+	A component, a Data Store or a host stopped.
+	"""
+	componentStopped: HealthAlertCriticalOnly!
+	"""
+	A sensor has no connection to the Data Store.
+	"""
+	noDataStoreConnection: HealthAlertCriticalOnly!
+	"""
+	The metrics of a sensor or a host are missing.
+	"""
+	metricsMissing: HealthAlertWarningOnly!
+}
+
+"""
+A complete set of thresholds: that of the installation, or the one that
+results for a host.
+
+Every level is on by default, with the default value stated for its kind, and
+can be turned off on its own. The allowed values include both limits. Two
+things cannot be set here: how long a condition must last before an alert
+opens or closes, and the retention period that the warning for packet
+retention compares with, which is configured on the sensor.
+"""
+input HealthAlertThresholdSetInput {
+	"""
+	CPU usage in percent, 10 to 100. By default, the warning is at 80 and the
+	critical level at 95.
+	"""
+	cpuUsage: HealthAlertValueLevelsInput!
+	"""
+	Memory usage in percent, 10 to 100. By default, the warning is at 80 and
+	the critical level at 95.
+	"""
+	memoryUsage: HealthAlertValueLevelsInput!
+	"""
+	Usage of a file system in percent, 10 to 100. By default, the warning is
+	at 80 and the critical level at 95.
+	"""
+	diskUsage: HealthAlertValueLevelsInput!
+	"""
+	Receive errors of an input port in percent, 0.001 to 100. By default, the
+	warning is at 0.01 and the critical level at 0.1.
+	"""
+	receiveErrors: HealthAlertValueLevelsInput!
+	"""
+	Capture loss of an input port in percent, 0.001 to 100. By default, the
+	warning is at 0.1 and the critical level at 1.
+	"""
+	captureLoss: HealthAlertValueLevelsInput!
+	"""
+	Storage loss of a sensor in percent, 0.001 to 100. By default, the warning
+	is at 0.1 and the critical level at 1.
+	"""
+	storageLoss: HealthAlertValueLevelsInput!
+	"""
+	Offset of the clock of a host in seconds, 0.1 to 60. By default, the
+	warning is at 0.5 and the critical level at 1.
+	"""
+	clock: HealthAlertValueLevelsInput!
+	"""
+	Traffic records that a sensor did not send: the warning is for any, and
+	the critical level for a share of the records created, in percent, 0.001
+	to 100, by default 1.
+	"""
+	unsentRecords: HealthAlertSwitchAndValueLevelsInput!
+	"""
+	Packet retention of a sensor: the warning is for less than the retention
+	period configured on the sensor, which is not set here, and the critical
+	level for less than a number of hours, 24 to 8,760, by default 168.
+	"""
+	packetRetention: HealthAlertSwitchAndValueLevelsInput!
+	"""
+	No traffic on a watched channel or an input port.
+	"""
+	noTraffic: HealthAlertNoTrafficLevelsInput!
+	"""
+	The link of an input port is down.
+	"""
+	linkDown: HealthAlertCriticalOnlyInput!
+	"""
+	A component, a Data Store or a host stopped.
+	"""
+	componentStopped: HealthAlertCriticalOnlyInput!
+	"""
+	A sensor has no connection to the Data Store.
+	"""
+	noDataStoreConnection: HealthAlertCriticalOnlyInput!
+	"""
+	The metrics of a sensor or a host are missing.
+	"""
+	metricsMissing: HealthAlertWarningOnlyInput!
+}
+
+"""
+The thresholds of the installation with their revision.
+"""
+type HealthAlertThresholds {
+	"""
+	The thresholds.
+	"""
+	thresholds: HealthAlertThresholdSet!
+	"""
+	The revision, which a change has to state. It is there also if nobody ever
+	changed the set.
+	"""
+	revision: String!
+}
+
+"""
+A level that has a value to set.
+"""
+type HealthAlertValueLevel {
+	"""
+	Whether the level is on.
+	"""
+	on: Boolean!
+	"""
+	The value at which the level begins, in the unit of the kind. It is
+	required in a change, also for a level that is off. It is null only in the
+	resulting set of a host, for a level that the host's own set turns off.
+	"""
+	value: Float
+}
+
+"""
+A level that has a value to set.
+"""
+input HealthAlertValueLevelInput {
+	"""
+	Whether the level is on.
+	"""
+	on: Boolean!
+	"""
+	The value at which the level begins, in the unit of the kind. It is
+	required in a change, also for a level that is off. It is null only in the
+	resulting set of a host, for a level that the host's own set turns off.
+	"""
+	value: Float
+}
+
+"""
+The levels of a kind that both have a value to set.
+"""
+type HealthAlertValueLevels {
+	"""
+	The warning. While both levels are on, it must not be above the critical
+	level.
+	"""
+	warning: HealthAlertValueLevel!
+	"""
+	The critical level.
+	"""
+	critical: HealthAlertValueLevel!
+}
+
+"""
+The levels of a kind that both have a value to set.
+"""
+input HealthAlertValueLevelsInput {
+	"""
+	The warning. While both levels are on, it must not be above the critical
+	level.
+	"""
+	warning: HealthAlertValueLevelInput!
+	"""
+	The critical level.
+	"""
+	critical: HealthAlertValueLevelInput!
+}
+
+"""
+The level of a kind that only has a warning, which can only be turned on and
+off.
+"""
+type HealthAlertWarningOnly {
+	"""
+	Whether the warning is on.
+	"""
+	warning: Boolean!
+}
+
+"""
+The level of a kind that only has a warning, which can only be turned on and
+off.
+"""
+input HealthAlertWarningOnlyInput {
+	"""
+	Whether the warning is on.
+	"""
+	warning: Boolean!
+}
+
+"""
 Hourly traffic and storage counters for one channel. Absent measurements remain null.
 """
 type HealthChannelHour {
@@ -12464,6 +13484,353 @@ type HealthStorageMetrics {
 Stored row values, with absent measurements represented as null.
 """
 union HealthValues = HealthSensorMinute | HealthHostMinute | HealthDataStoreMinute | HealthSensorHour | HealthHostHour | HealthDataStoreHour
+
+"""
+The only level of a kind that a host can set and that can only be turned on
+and off: the critical one.
+"""
+type HostHealthAlertCriticalOnly {
+	"""
+	The critical level. By default, it follows the installation.
+	"""
+	critical: HostHealthAlertLevelState!
+}
+
+"""
+The only level of a kind that a host can set and that can only be turned on
+and off: the critical one.
+"""
+input HostHealthAlertCriticalOnlyInput {
+	"""
+	The critical level. By default, it follows the installation.
+	"""
+	critical: HostHealthAlertLevelState! = FOLLOWS
+}
+
+"""
+How a host's own set has a level.
+"""
+enum HostHealthAlertLevelState {
+	"""
+	The level follows the installation, also when that changes later.
+	"""
+	FOLLOWS
+	"""
+	The level is off for the host.
+	"""
+	OFF
+	"""
+	The level is on for the host, with the host's own value if the level has
+	one.
+	"""
+	ON
+}
+
+"""
+The pause of the alerts of a host with its revision.
+"""
+type HostHealthAlertPause {
+	"""
+	The hostname.
+	"""
+	hostname: String!
+	"""
+	The active pause, or null if the alerts of the host are not paused, also
+	when a pause has passed or was ended early.
+	"""
+	pause: HealthAlertPause
+	"""
+	The revision, which a change of the pause has to state. It is there also
+	without an active pause. That a pause passes does not change it.
+	"""
+	revision: String!
+}
+
+"""
+The levels of a kind whose warning can only be turned on and off, in a host's
+own set.
+"""
+type HostHealthAlertSwitchAndValueLevels {
+	"""
+	The warning. By default, it follows the installation.
+	"""
+	warning: HostHealthAlertLevelState!
+	"""
+	The critical level. By default, it follows the installation.
+	"""
+	critical: HostHealthAlertValueLevel!
+}
+
+"""
+The levels of a kind whose warning can only be turned on and off, in a host's
+own set.
+"""
+input HostHealthAlertSwitchAndValueLevelsInput {
+	"""
+	The warning. By default, it follows the installation.
+	"""
+	warning: HostHealthAlertLevelState! = FOLLOWS
+	"""
+	The critical level. By default, it follows the installation.
+	"""
+	critical: HostHealthAlertValueLevelInput! = {state: FOLLOWS, value: null}
+}
+
+"""
+The own thresholds of a host: what differs from the installation. Units,
+defaults and allowed values are those of `HealthAlertThresholdSet`.
+
+In a change, whatever is left out follows the installation, so an empty set
+makes the host follow it in everything.
+"""
+type HostHealthAlertThresholdSet {
+	"""
+	CPU usage, in percent.
+	"""
+	cpuUsage: HostHealthAlertValueLevels!
+	"""
+	Memory usage, in percent.
+	"""
+	memoryUsage: HostHealthAlertValueLevels!
+	"""
+	Usage of a file system, in percent.
+	"""
+	diskUsage: HostHealthAlertValueLevels!
+	"""
+	Receive errors of an input port, in percent.
+	"""
+	receiveErrors: HostHealthAlertValueLevels!
+	"""
+	Capture loss of an input port, in percent.
+	"""
+	captureLoss: HostHealthAlertValueLevels!
+	"""
+	Storage loss of a sensor, in percent.
+	"""
+	storageLoss: HostHealthAlertValueLevels!
+	"""
+	Offset of the clock, in seconds.
+	"""
+	clock: HostHealthAlertValueLevels!
+	"""
+	Unsent traffic records of a sensor; the critical level in percent.
+	"""
+	unsentRecords: HostHealthAlertSwitchAndValueLevels!
+	"""
+	Packet retention of a sensor; the critical level in hours.
+	"""
+	packetRetention: HostHealthAlertSwitchAndValueLevels!
+	"""
+	No traffic on an input port. The warning for watched channels is set for
+	the installation only, because such an alert has no host.
+	"""
+	noTraffic: HostHealthAlertCriticalOnly!
+	"""
+	The link of an input port is down.
+	"""
+	linkDown: HostHealthAlertCriticalOnly!
+	"""
+	A component, a Data Store or the host stopped.
+	"""
+	componentStopped: HostHealthAlertCriticalOnly!
+	"""
+	A sensor has no connection to the Data Store.
+	"""
+	noDataStoreConnection: HostHealthAlertCriticalOnly!
+	"""
+	The metrics of a sensor or the host are missing.
+	"""
+	metricsMissing: HostHealthAlertWarningOnly!
+	"""
+	The input ports for which the alert for no traffic is off, whatever the
+	level is. They are stored as given, each once, and returned in order of
+	the agent keys and names, because a sensor can be removed while its name
+	is still here.
+	"""
+	noTrafficOff: [HealthAlertSensorPort!]!
+}
+
+"""
+The own thresholds of a host: what differs from the installation. Units,
+defaults and allowed values are those of `HealthAlertThresholdSet`.
+
+In a change, whatever is left out follows the installation, so an empty set
+makes the host follow it in everything.
+"""
+input HostHealthAlertThresholdSetInput {
+	"""
+	CPU usage, in percent.
+	"""
+	cpuUsage: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Memory usage, in percent.
+	"""
+	memoryUsage: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Usage of a file system, in percent.
+	"""
+	diskUsage: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Receive errors of an input port, in percent.
+	"""
+	receiveErrors: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Capture loss of an input port, in percent.
+	"""
+	captureLoss: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Storage loss of a sensor, in percent.
+	"""
+	storageLoss: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Offset of the clock, in seconds.
+	"""
+	clock: HostHealthAlertValueLevelsInput! = {warning: {state: FOLLOWS, value: null}, critical: {state: FOLLOWS, value: null}}
+	"""
+	Unsent traffic records of a sensor; the critical level in percent.
+	"""
+	unsentRecords: HostHealthAlertSwitchAndValueLevelsInput! = {warning: FOLLOWS, critical: {state: FOLLOWS, value: null}}
+	"""
+	Packet retention of a sensor; the critical level in hours.
+	"""
+	packetRetention: HostHealthAlertSwitchAndValueLevelsInput! = {warning: FOLLOWS, critical: {state: FOLLOWS, value: null}}
+	"""
+	No traffic on an input port. The warning for watched channels is set for
+	the installation only, because such an alert has no host.
+	"""
+	noTraffic: HostHealthAlertCriticalOnlyInput! = {critical: FOLLOWS}
+	"""
+	The link of an input port is down.
+	"""
+	linkDown: HostHealthAlertCriticalOnlyInput! = {critical: FOLLOWS}
+	"""
+	A component, a Data Store or the host stopped.
+	"""
+	componentStopped: HostHealthAlertCriticalOnlyInput! = {critical: FOLLOWS}
+	"""
+	A sensor has no connection to the Data Store.
+	"""
+	noDataStoreConnection: HostHealthAlertCriticalOnlyInput! = {critical: FOLLOWS}
+	"""
+	The metrics of a sensor or the host are missing.
+	"""
+	metricsMissing: HostHealthAlertWarningOnlyInput! = {warning: FOLLOWS}
+	"""
+	The input ports for which the alert for no traffic is off, whatever the
+	level is. They are stored as given, each once, and returned in order of
+	the agent keys and names, because a sensor can be removed while its name
+	is still here.
+	"""
+	noTrafficOff: [HealthAlertSensorPortInput!]! = []
+}
+
+"""
+The thresholds of a host.
+"""
+type HostHealthAlertThresholds {
+	"""
+	The hostname.
+	"""
+	hostname: String!
+	"""
+	The own set of the host. Without one, everything in it follows the
+	installation.
+	"""
+	own: HostHealthAlertThresholdSet!
+	"""
+	The set that results from the own set and that of the installation. In
+	addition, the alert for no traffic is off for the input ports that the own
+	set lists.
+	"""
+	resulting: HealthAlertThresholdSet!
+	"""
+	The revision of the own set, which a change has to state. It is there also
+	without an own set. A change of the installation's set does not change it.
+	"""
+	revision: String!
+}
+
+"""
+A level that has a value to set, in a host's own set.
+"""
+type HostHealthAlertValueLevel {
+	"""
+	How the host has the level.
+	"""
+	state: HostHealthAlertLevelState!
+	"""
+	The host's own value, in the unit and range that
+	`HealthAlertThresholdSet` states for the kind. It is there exactly for
+	`ON`, and null for `FOLLOWS` and `OFF`.
+	"""
+	value: Float
+}
+
+"""
+A level that has a value to set, in a host's own set.
+"""
+input HostHealthAlertValueLevelInput {
+	"""
+	How the host has the level.
+	"""
+	state: HostHealthAlertLevelState! = FOLLOWS
+	"""
+	The host's own value, in the unit and range that
+	`HealthAlertThresholdSet` states for the kind. It is there exactly for
+	`ON`, and null for `FOLLOWS` and `OFF`.
+	"""
+	value: Float
+}
+
+"""
+The levels of a kind that both have a value to set, in a host's own set.
+"""
+type HostHealthAlertValueLevels {
+	"""
+	The warning. By default, it follows the installation. While both resulting
+	levels are on, it must not be above the critical level.
+	"""
+	warning: HostHealthAlertValueLevel!
+	"""
+	The critical level. By default, it follows the installation.
+	"""
+	critical: HostHealthAlertValueLevel!
+}
+
+"""
+The levels of a kind that both have a value to set, in a host's own set.
+"""
+input HostHealthAlertValueLevelsInput {
+	"""
+	The warning. By default, it follows the installation. While both resulting
+	levels are on, it must not be above the critical level.
+	"""
+	warning: HostHealthAlertValueLevelInput! = {state: FOLLOWS, value: null}
+	"""
+	The critical level. By default, it follows the installation.
+	"""
+	critical: HostHealthAlertValueLevelInput! = {state: FOLLOWS, value: null}
+}
+
+"""
+The only level of a kind, which can only be turned on and off: the warning.
+"""
+type HostHealthAlertWarningOnly {
+	"""
+	The warning. By default, it follows the installation.
+	"""
+	warning: HostHealthAlertLevelState!
+}
+
+"""
+The only level of a kind, which can only be turned on and off: the warning.
+"""
+input HostHealthAlertWarningOnlyInput {
+	"""
+	The warning. By default, it follows the installation.
+	"""
+	warning: HostHealthAlertLevelState! = FOLLOWS
+}
 
 """
 The detail of a `HostLogonBruteForce` detection event: failed logons to
@@ -15072,6 +16439,15 @@ type Mutation {
 	stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
 	is sent an empty list of rules. A failure of either is logged and does not fail the apply.
 	
+	When the apply changes the node's applied hostname, the host with the earlier hostname is
+	removed as by `removeHost`: its entry in the list of hosts, the record of the components it
+	has run, its own alert thresholds and its alert pause. Its alerts and stored health values
+	stay. The host is left alone if another node has the hostname by then. When the apply
+	changes the applied customer or hostname, an alert pause of the host that started before
+	the change ends, because its reason was written when the host had another customer or none;
+	nothing else of the host is removed. A failure of either is logged and does not fail the
+	apply.
+	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -15186,6 +16562,15 @@ type Mutation {
 	stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
 	is sent an empty list of rules. A failure of either is logged and does not fail the apply.
 	
+	When the apply changes the node's applied hostname, the host with the earlier hostname is
+	removed as by `removeHost`: its entry in the list of hosts, the record of the components it
+	has run, its own alert thresholds and its alert pause. Its alerts and stored health values
+	stay. The host is left alone if another node has the hostname by then. When the apply
+	changes the applied customer or hostname, an alert pause of the host that started before
+	the change ends, because its reason was written when the host had another customer or none;
+	nothing else of the host is removed. A failure of either is logged and does not fail the
+	apply.
+	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
 	customer, or of the customer the new profile gives it, is unfinished, also while it is
 	stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -15259,6 +16644,12 @@ type Mutation {
 	The traffic filter rules stored for the applied hostname of each removed node are deleted,
 	and the Sensor the node had is sent an empty list of rules, also when a later removal of the
 	request fails. A failure of either is logged and does not fail the removal.
+	
+	The host of each removed node is removed too, as by `removeHost`, also when a later removal
+	of the request fails: its entry in the list of hosts, the record of the components it has
+	run, its own alert thresholds and its alert pause. Its alerts and stored health values stay.
+	The host is left alone if another node has the hostname by then. A failure is logged and
+	does not fail the removal.
 	
 	Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the applied customer
 	of any requested node is unfinished, also while it is stopped.
@@ -15494,6 +16885,129 @@ type Mutation {
 	earlier customer cannot cancel even a job it started before the move.
 	"""
 	cancelPacketExtractions(customerId: ID!, jobs: [PacketExtractionJobInput!]!): [PacketExtractionReply!]!
+	"""
+	Replaces the alert thresholds of the installation as a whole, returning
+	their new revision. `revision` is that of `healthAlertThresholds`.
+	
+	Every level that a host follows changes with it. A refused call changes
+	nothing and has one of these error codes in `extensions.code`; if several
+	apply, any one of them is returned:
+	
+	- `STALE_REVISION`: the thresholds have changed since `revision`. The
+	`storedRevision` extension holds the stored revision.
+	- `HEALTH_ALERT_THRESHOLD_OUT_OF_RANGE`: a value is outside its allowed
+	range or not a number, also of a level that is off. The extensions
+	`kind` and `level` name the level, and `min` and `max` the limits.
+	- `HEALTH_ALERT_THRESHOLD_VALUE_MISMATCH`: a level has no value. The
+	extensions `kind` and `level` name it.
+	- `HEALTH_ALERT_THRESHOLDS_INVERTED`: a warning would be above the
+	critical level while both are on, for the installation or for a host
+	with an own set. Equal values are allowed. The `inverted` extension
+	lists every place as `{ kind, host }`, with a null `host` for the
+	installation's own values.
+	"""
+	updateHealthAlertThresholds(thresholds: HealthAlertThresholdSetInput!, revision: String!): String!
+	"""
+	Replaces the own alert thresholds of a host as a whole, returning their
+	new revision. An empty set makes the host follow the installation in
+	everything. `revision` is that of `hostHealthAlertThresholds`.
+	
+	An unfinished deletion of the customer's data does not refuse the change;
+	the deletion removes the set with the host. A refused call changes nothing
+	and has one of these error codes in `extensions.code`; if several apply,
+	any one of them is returned:
+	
+	- `HOST_NOT_FOUND`: the hostname is neither that of a node's applied
+	profile nor that of a host without a node.
+	- `STALE_REVISION`: the own set has changed since `revision`, or the host
+	was removed. The `storedRevision` extension holds the stored revision.
+	- `HEALTH_ALERT_THRESHOLD_OUT_OF_RANGE`: a value is outside its allowed
+	range or not a number. The extensions `kind` and `level` name the level,
+	and `min` and `max` the limits.
+	- `HEALTH_ALERT_THRESHOLD_VALUE_MISMATCH`: a level that is `ON` has no
+	value, or one that is not has a value. The extensions `kind` and `level`
+	name it.
+	- `HEALTH_ALERT_THRESHOLDS_INVERTED`: in the set that would result, a
+	warning is above the critical level while both are on. Equal values are
+	allowed. The `inverted` extension lists every place as
+	`{ kind, host }`.
+	"""
+	updateHostHealthAlertThresholds(hostname: String!, own: HostHealthAlertThresholdSetInput!, revision: String!): String!
+	"""
+	Pauses the alerts of a host until `end`, returning the new revision of its
+	pause. The pause starts now, by the server's clock, and replaces an
+	earlier one.
+	
+	`end` is in exact nanoseconds since the Unix epoch, after now and at most
+	24 hours after it. `reason` is stored as given. `revision` is that of
+	`hostHealthAlertPauses`. An unfinished deletion of the customer's data
+	does not refuse the pause; the deletion removes it with the host.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `HOST_NOT_FOUND`: the hostname is neither that of a node's applied
+	profile nor that of a host without a node.
+	- `STALE_REVISION`: the pause has changed since `revision`, or the host
+	was removed. The `storedRevision` extension holds the stored revision.
+	- `HEALTH_ALERT_PAUSE_END_NOT_AFTER_START`: the end is not after now.
+	- `HEALTH_ALERT_PAUSE_TOO_LONG`: the end is more than 24 hours after now.
+	- `HEALTH_ALERT_PAUSE_REASON_EMPTY`: the reason is empty or only white
+	space.
+	"""
+	pauseHostHealthAlerts(hostname: String!, end: StringNumber!, reason: String!, revision: String!): String!
+	"""
+	Ends the active alert pause of a host now, returning the new revision of
+	its pause. `revision` is that of `hostHealthAlertPauses`.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `STALE_REVISION`: the pause has changed since `revision`, or the host
+	was removed. The `storedRevision` extension holds the stored revision.
+	- `HEALTH_ALERTS_NOT_PAUSED`: the host has no active pause, also because
+	it has just passed, or there is no such host.
+	"""
+	endHostHealthAlertPause(hostname: String!, revision: String!): String!
+	"""
+	Turns the watching of a channel of the customer for missing traffic on or
+	off, returning the new revision of the customer's watched channels. By
+	default, a channel is not watched.
+	
+	`revision` is that of `watchedChannels`. It succeeds if the channel is
+	already watched, or not, as asked. An unfinished deletion of the
+	customer's data does not refuse the change; the deletion removes it with
+	the channel.
+	
+	A refused call changes nothing and has one of these error codes in
+	`extensions.code`; if several apply, any one of them is returned:
+	
+	- `STALE_REVISION`: the watched channels of the customer have changed since
+	`revision`, also because one was removed. The `storedRevision` extension
+	holds the stored revision.
+	- `CHANNEL_NOT_FOUND`: the customer has no channel with this ID, also when
+	another customer has one, or there is no such customer.
+	"""
+	setChannelWatched(customerId: ID!, channelId: ID!, watched: Boolean!, revision: String!): String!
+	"""
+	Removes a host without a node that is no longer used, returning its
+	hostname.
+	
+	The host leaves the list of hosts, and its own thresholds, its alert
+	pause and the record of the components it has run are removed. Its alerts
+	and stored health values stay. **The host appears again when its Host
+	Agent connects again.**
+	
+	It succeeds if nothing is left to remove, also for a hostname that is not
+	known, so it can clear settings that an earlier removal left behind. A
+	host with a node is removed with its node, by `removeNodes`.
+	
+	A refused call changes nothing and has this error code in
+	`extensions.code`:
+	
+	- `HOST_HAS_NODE`: a node has the hostname in its applied profile.
+	"""
+	removeHost(hostname: String!): String!
 	"""
 	Adds a new qualifier.
 	"""
@@ -19752,6 +21266,91 @@ type Query {
 	Whether the agent still exists, or what kind it is now, is not checked.
 	"""
 	configRevision(nodeId: ID!, agentKey: String!, revision: StringNumber!): ConfigRevision
+	"""
+	The open and closed alerts that match the filter, in pages, the latest
+	opened first. Of alerts that opened at the same time, the one with the
+	highest number comes first. Without `first` and `last`, a page has at
+	most 100 alerts, which is also the most that can be asked for.
+	
+	An alert belongs to the customer it holds, whoever has the host now. A
+	caller limited to customers gets the alerts of these customers only, and
+	one that belongs to no customer is for System Administrators only. The
+	answer does not tell that something was left out.
+	
+	Refused with `HEALTH_ALERT_INVALID_PERIOD` if the period of the filter
+	does not end after its start.
+	"""
+	healthAlertList(filter: HealthAlertFilterInput, after: String, before: String, first: Int, last: Int): HealthAlertConnection!
+	"""
+	All open alerts of the caller's scope, the latest opened first. The scope
+	is that of `healthAlertList`.
+	
+	An alert stays open while no values arrive; `lastValue` tells how old its
+	state is.
+	"""
+	openHealthAlerts: [HealthAlert!]!
+	"""
+	The number of open alerts of the caller's scope by their current level.
+	It counts exactly what `openHealthAlerts` returns to the same caller, and
+	does not go through closed alerts.
+	"""
+	openHealthAlertCount: HealthAlertCount!
+	"""
+	The alerts of the caller's scope that closed after `after`, the latest
+	closed first, at most 100. The scope is that of `healthAlertList`.
+	
+	`after` is in exact nanoseconds since the Unix epoch, by the server's
+	clock. An alert that closed at that very time is not returned.
+	"""
+	recentlyClosedHealthAlerts(after: StringNumber!): [HealthAlert!]!
+	"""
+	The alert with this number and its events, or null if there is none, also
+	when the caller may not see it. The scope is that of `healthAlertList`.
+	"""
+	healthAlert(number: StringNumber!): HealthAlertHistory
+	"""
+	The alert thresholds of the installation with their revision. They are for
+	every caller who may read them, whatever customers the caller is limited
+	to.
+	"""
+	healthAlertThresholds: HealthAlertThresholds!
+	"""
+	The alert thresholds of the hosts with these hostnames, each host once and
+	in the order given, also of a host without an own set.
+	
+	A hostname that is not that of a host is left out, and so is a host that
+	the caller may not see: one whose node belongs to a customer out of
+	scope, and for everybody but a System Administrator one without a node.
+	The answer does not tell the two apart.
+	"""
+	hostHealthAlertThresholds(hostnames: [String!]!): [HostHealthAlertThresholds!]!
+	"""
+	The alert thresholds of every host that has an own set, in order of the
+	hostnames, for System Administrators only.
+	
+	It includes a hostname that is no longer that of a host, whose set a
+	failed removal left behind; `removeHost` clears it.
+	"""
+	hostsWithHealthAlertThresholds: [HostHealthAlertThresholds!]!
+	"""
+	The active alert pauses of the hosts with these hostnames, each host once
+	and in the order given.
+	
+	A hostname that is not that of a host is left out, and so is a host that
+	the caller may not see: one whose node belongs to a customer out of
+	scope, and for everybody but a System Administrator one without a node.
+	The answer does not tell the two apart.
+	"""
+	hostHealthAlertPauses(hostnames: [String!]!): [HostHealthAlertPause!]!
+	"""
+	The channels of the customer that are watched for missing traffic, with
+	their revision. A customer for which nothing was ever set has none, and a
+	revision that a first change accepts.
+	
+	A caller limited to customers may read only those of a customer in scope,
+	and is otherwise refused as by `channels`.
+	"""
+	watchedChannels(customerId: ID!): WatchedChannels!
 	"""
 	A list of time series generation policies.
 	"""
@@ -25167,6 +26766,90 @@ enum ValueKind {
 	FLOAT
 	IP_ADDR
 	BOOL
+}
+
+"""
+A channel that is watched for missing traffic.
+"""
+type WatchedChannel {
+	"""
+	The ID of the channel, as `channels` returns it.
+	"""
+	id: ID!
+	"""
+	The name of the channel.
+	"""
+	name: String!
+	"""
+	Whether the channel can be judged now. No alert opens for one that cannot.
+	"""
+	canBeJudged: Boolean!
+	"""
+	Why the channel cannot be judged, with at most one entry for each member.
+	Empty exactly if it can be judged.
+	"""
+	obstacles: [WatchedChannelObstacle!]!
+}
+
+"""
+Something that keeps a watched channel from being judged.
+"""
+type WatchedChannelObstacle {
+	"""
+	The reason; for a member, the first that applies in the order of the
+	enum.
+	"""
+	reason: WatchedChannelObstacleReason!
+	"""
+	The member concerned, or null for a channel without members.
+	"""
+	member: ChannelMember
+}
+
+"""
+Why a watched channel cannot be judged.
+
+The rows meant are the one-minute rows of all sensors on the member's host
+that belong to the customer, contain the member's input port, arrived in the
+last 3 minutes and were not late, which means at most 2 minutes old when they
+were sent.
+"""
+enum WatchedChannelObstacleReason {
+	"""
+	The channel has no members.
+	"""
+	NO_MEMBERS
+	"""
+	There is no such row.
+	"""
+	NO_VALUES
+	"""
+	In the row that arrived last, the link of the input port is down, or was
+	down during a part of the minute. An unknown link counts as up.
+	"""
+	LINK_DOWN
+	"""
+	The row that arrived last has no entry for the member's channel VLAN,
+	because the sensor counted its packets under 4095, together with those of
+	other channels.
+	"""
+	NOT_COUNTED_APART
+}
+
+"""
+The watched channels of a customer.
+"""
+type WatchedChannels {
+	"""
+	The watched channels, in the order they were added to the customer. A
+	channel is not watched until someone turns it on.
+	"""
+	channels: [WatchedChannel!]!
+	"""
+	The revision of all watched channels of the customer together, which a
+	change has to state. It is there also if none was ever watched.
+	"""
+	revision: String!
 }
 
 type WatchlistMatchDetail {

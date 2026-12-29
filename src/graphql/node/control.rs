@@ -10,7 +10,7 @@ use tracing::{error, info, warn};
 use super::{
     super::{
         Role, RoleGuard, SharedAgentManager, customer_access, engine_config::lock_engine_config,
-        time_series_generation, traffic_filter,
+        health_alert, time_series_generation, traffic_filter,
     },
     AgentKind, Node, NodeControlMutation, SEMI_SUPERVISED_AGENT,
     deploy::{FailurePolicy, check_rollback_support},
@@ -308,6 +308,15 @@ impl NodeControlMutation {
     /// stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
     /// is sent an empty list of rules. A failure of either is logged and does not fail the apply.
     ///
+    /// When the apply changes the node's applied hostname, the host with the earlier hostname is
+    /// removed as by `removeHost`: its entry in the list of hosts, the record of the components it
+    /// has run, its own alert thresholds and its alert pause. Its alerts and stored health values
+    /// stay. The host is left alone if another node has the hostname by then. When the apply
+    /// changes the applied customer or hostname, an alert pause of the host that started before
+    /// the change ends, because its reason was written when the host had another customer or none;
+    /// nothing else of the host is removed. A failure of either is logged and does not fail the
+    /// apply.
+    ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
     /// stopped; and, while any customer's deletion is unfinished, when the new hostname is one
@@ -526,6 +535,15 @@ impl NodeControlMutation {
     /// When the apply changes the node's applied customer or hostname, the traffic filter rules
     /// stored for the earlier hostname and for the new one are deleted, and the Sensor the node had
     /// is sent an empty list of rules. A failure of either is logged and does not fail the apply.
+    ///
+    /// When the apply changes the node's applied hostname, the host with the earlier hostname is
+    /// removed as by `removeHost`: its entry in the list of hosts, the record of the components it
+    /// has run, its own alert thresholds and its alert pause. Its alerts and stored health values
+    /// stay. The host is left alone if another node has the hostname by then. When the apply
+    /// changes the applied customer or hostname, an alert pause of the host that started before
+    /// the change ends, because its reason was written when the host had another customer or none;
+    /// nothing else of the host is removed. A failure of either is logged and does not fail the
+    /// apply.
     ///
     /// Refused with `CUSTOMER_DELETION_IN_PROGRESS` while a data deletion of the node's applied
     /// customer, or of the customer the new profile gives it, is unfinished, also while it is
@@ -1074,8 +1092,8 @@ async fn update_db(
     Ok(applied)
 }
 
-/// Checks the apply of `input` that updates node `i` from `old` to `new`, stores it and deletes the
-/// traffic filter rules it leaves behind.
+/// Checks the apply of `input` that updates node `i` from `old` to `new`, stores it, and deletes the
+/// traffic filter rules and the host settings it leaves behind.
 ///
 /// Returns the node it stored, and the hostname whose Sensor is to be sent an empty list of traffic
 /// filter rules, if any. The caller holds the engine configuration lock.
@@ -1144,6 +1162,7 @@ fn store_applied_node(
         &stored,
         Some(&updated),
     );
+    health_alert::follow_changed_node(ctx, &store, &stored, &updated);
     let completed_drafts = completed_empty_drafts(input, &stored, &updated);
 
     // Still under the lock: an assignment checks the policy's uses.

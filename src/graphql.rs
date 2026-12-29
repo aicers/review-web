@@ -38,6 +38,7 @@ pub(crate) mod event_test_support;
 mod filter;
 mod filter_report;
 mod health;
+mod health_alert;
 #[cfg(test)]
 mod health_api_tests;
 mod health_cache;
@@ -324,6 +325,7 @@ struct SubQueryOneB(
 struct SubQueryTwoA(
     packet_hold::PacketExtractionQuery,
     config_revision::ConfigRevisionQuery,
+    health_alert::HealthAlertQueries,
     time_series_generation::TimeSeriesGenerationPolicyQuery,
     statistics::StatisticsQuery,
     status::StatusQuery,
@@ -393,6 +395,7 @@ struct SubMutationOneB(
 
 #[derive(MergedObject, Default)]
 struct SubMutationTwoA(
+    health_alert::HealthAlertMutations,
     qualifier::QualifierMutation,
     time_series_generation::TimeSeriesGenerationPolicyMutation,
     status::StatusMutation,
