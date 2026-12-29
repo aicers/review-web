@@ -3,9 +3,13 @@
 // Rates are approximate; all input and output counts remain exact integers.
 #![allow(clippy::cast_precision_loss)]
 
+mod watched_channel;
+
 use std::time::Duration;
 
 use review_protocol::types::SensorRole;
+
+pub use self::watched_channel::{ChannelObstacle, ChannelObstacleReason, channel_obstacles};
 
 /// Lost packets and their denominator, before aggregation over rows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

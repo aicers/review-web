@@ -1125,13 +1125,19 @@ fn schema_has_one_detection_event_type_and_no_replaced_shapes() {
     ] {
         assert!(!sdl.contains(removed), "{removed:?}: {REGENERATE}");
     }
-    // The threat level is gone; only Windows event log and ETW records
-    // carry a field of that name.
+    // The threat level is gone; only Windows event log and ETW records, and the
+    // alerts of the health values with their events, carry a field of that name.
     assert!(
         !definition(&sdl, "type DetectionEvent {").contains("\tlevel:"),
         "{REGENERATE}"
     );
-    assert_eq!(sdl.matches("\tlevel:").count(), 2, "{REGENERATE}");
+    assert_eq!(sdl.matches("\tlevel:").count(), 4, "{REGENERATE}");
+    for alert in ["type HealthAlert {", "type HealthAlertEvent {"] {
+        assert!(
+            definition(&sdl, alert).contains("\n\tlevel: HealthAlertLevel!\n"),
+            "{REGENERATE}"
+        );
+    }
     assert!(
         definition(&sdl, "type WindowsEventLogBody {").contains("\n\tlevel: Int\n"),
         "{REGENERATE}"
@@ -3131,5 +3137,20 @@ fn snort_signature_detail_has_the_signature_shape_and_descriptions() {
     assert_eq!(
         description(&sdl, "SnortSignatureDetail", "severity: String!"),
         "Major, Minor or Informational, derived from the rule's priority because Snort rules have no severity of their own."
+    );
+}
+
+/// The store numbers the events of all alerts together, so the number of an event
+/// would tell of the alerts of other customers.
+#[test]
+fn a_health_alert_event_has_no_number() {
+    assert_eq!(
+        members(&rendered_sdl(), "type HealthAlertEvent {"),
+        [
+            "time: StringNumber!",
+            "kind: HealthAlertEventKind!",
+            "level: HealthAlertLevel!",
+            "reason: HealthAlertCloseReason",
+        ]
     );
 }

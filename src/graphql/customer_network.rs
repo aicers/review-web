@@ -330,7 +330,8 @@ pub(super) fn stale_version(stored: u64) -> async_graphql::Error {
     })
 }
 
-pub(super) fn stale_revision(stored: u64) -> async_graphql::Error {
+/// Returns a stale revision refusal with the stored revision as text.
+pub(super) fn stale_revision(stored: impl std::fmt::Display) -> async_graphql::Error {
     async_graphql::Error::new("stale revision").extend_with(|_, extensions| {
         extensions.set("code", "STALE_REVISION");
         extensions.set("storedRevision", stored.to_string());

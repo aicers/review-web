@@ -51,6 +51,53 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
     }
 }
 
+/// The messages that reached the `log` facade, which gets the events of `tracing`
+/// while no subscriber was ever installed.
+pub(crate) struct FacadeLogs(Mutex<Vec<String>>);
+
+impl tracing::log::Log for FacadeLogs {
+    fn enabled(&self, _: &tracing::log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &tracing::log::Record<'_>) {
+        self.0.lock().unwrap().push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
+}
+
+impl FacadeLogs {
+    /// Installs the logger, which is process-wide, in an isolated test that
+    /// starts no capture.
+    pub(crate) fn install() -> &'static Self {
+        static LOGS: FacadeLogs = FacadeLogs(Mutex::new(Vec::new()));
+
+        assert!(
+            std::env::var_os(CHILD).is_some(),
+            "call CapturedEvents::run_isolated before installing the logger"
+        );
+        tracing::log::set_logger(&LOGS).unwrap();
+        tracing::log::set_max_level(tracing::log::LevelFilter::Info);
+        &LOGS
+    }
+
+    /// Asserts that one entry starts with `message` and that it names `caller`
+    /// and the role of a System Administrator.
+    pub(crate) fn assert_logged(&self, message: &str, caller: &str) {
+        let logs = self.0.lock().unwrap();
+        let matching: Vec<_> = logs
+            .iter()
+            .filter(|entry| entry.starts_with(message))
+            .collect();
+        let [entry] = matching.as_slice() else {
+            panic!("{message}: one entry expected: {logs:?}");
+        };
+        assert!(entry.contains(&format!("caller={caller}")), "{entry}");
+        assert!(entry.contains("role=SystemAdministrator"), "{entry}");
+    }
+}
+
 /// A guard that ends the capture but keeps the subscriber and its interest alive.
 pub(crate) struct CaptureGuard;
 
