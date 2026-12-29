@@ -2310,7 +2310,7 @@ async fn yara_rule_list_preserves_metadata_and_accepts_each_filter_independently
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Exact counts, ordering, nullability and access share three reports.
+#[allow(clippy::too_many_lines)] // Exact counts, ordering, nullability and access share four reports.
 async fn yara_scan_status_preserves_counts_order_and_customer_scope() {
     use crate::graphql::time_series_generation_test_support::insert_generator_node;
 
@@ -2338,10 +2338,21 @@ async fn yara_scan_status_preserves_counts_order_and_customer_scope() {
         affected: Vec::new(),
         affected_others: (0, 0),
     };
+    let distinct = protocol::YaraScanStatus {
+        scanned: 1,
+        dropped_queue_full: 2,
+        dropped_timeout: 3,
+        dropped_reload: 4,
+        dropped_error: 5,
+        detections_over_cap: 6,
+        affected: vec![(uuid::Uuid::from_u128(17), 9)],
+        affected_others: (7, 8),
+    };
     for (host, customer, yara) in [
         ("full.example.com", 7, Some(full)),
         ("zero.example.com", 8, Some(zero)),
         ("missing.example.com", 9, None),
+        ("distinct.example.com", 10, Some(distinct)),
     ] {
         let store = schema.store();
         let instance = insert_generator_node(&store, host, customer);
@@ -2390,14 +2401,21 @@ async fn yara_scan_status_preserves_counts_order_and_customer_scope() {
         "affectedOthers":{"endpoints":"0","count":"0"},
     }});
     let missing = json!({"yara":null});
+    let distinct = json!({"yara":{
+        "scanned":"1", "droppedQueueFull":"2", "droppedTimeout":"3", "droppedReload":"4",
+        "droppedError":"5", "detectionsOverCap":"6",
+        "affected":[{"endpointId":uuid::Uuid::from_u128(17).to_string(),"count":"9"}],
+        "affectedOthers":{"endpoints":"7","count":"8"},
+    }});
     let query = "{signatureStatus{reports{yara{scanned droppedQueueFull droppedTimeout droppedReload droppedError detectionsOverCap affected{endpointId count} affectedOthers{endpoints count}}}}}";
     for (customers, expected) in [
-        (None, json!([full, zero, missing])),
+        (None, json!([full, zero, missing, distinct])),
         (Some(vec![7]), json!([full])),
         (Some(vec![8]), json!([zero])),
         (Some(vec![9]), json!([missing])),
+        (Some(vec![10]), json!([distinct])),
         (Some(vec![]), json!([])),
-        (Some(vec![10]), json!([])),
+        (Some(vec![11]), json!([])),
     ] {
         let response = schema
             .execute_as_scoped_user(query, Role::SecurityAdministrator, customers)
@@ -2410,7 +2428,7 @@ async fn yara_scan_status_preserves_counts_order_and_customer_scope() {
     }
     assert_eq!(
         data(&schema, query).await["signatureStatus"]["reports"],
-        json!([full, zero, missing])
+        json!([full, zero, missing, distinct])
     );
     for role in [Role::SecurityManager, Role::SecurityMonitor] {
         let response = schema.execute_as_scoped_user(query, role, None).await;
