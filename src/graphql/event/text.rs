@@ -910,8 +910,13 @@ impl Texts for raw_event::DceRpc {
             request,
             omitted_contexts: _,
             omitted_requests: _,
+            pipe,
+            session_id: _,
+            fid: _,
+            server_guid: _,
             origin: _,
         } = self;
+        pipe.visit(visit);
         context.visit(visit);
         request.visit(visit);
     }
@@ -1143,6 +1148,12 @@ impl Texts for raw_event::Smb {
             encrypted: _,
             continued: _,
             previous_session_id: _,
+            min_write_offset: _,
+            set_file_size: _,
+            rename_replaces: _,
+            create_options: _,
+            file_attributes: _,
+            server_flags: _,
             server_guid: _,
             origin: _,
         } = self;

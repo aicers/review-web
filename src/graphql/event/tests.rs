@@ -2606,8 +2606,8 @@ mod detection_event {
 
     use review_database::DetectionEventStamp;
     use review_protocol::types::{
-        DetectionModel, EndpointRole, LdapBruteForceDetail, PrimarySubject, RawEventBody,
-        RawEventKind, ThreatRole, UnusualDestinationPatternDetail, WatchlistMatchDetail, raw_event,
+        DetectionModel, EndpointRole, PrimarySubject, RawEventBody, RawEventKind, ThreatRole,
+        UnusualDestinationPatternDetail, WatchlistMatchDetail, raw_event,
     };
     use serde_json::{Value, json};
 
@@ -2832,7 +2832,6 @@ mod detection_event {
             "ExternalDdos",
             "RdpBruteForce",
             "FtpBruteForce",
-            "LdapBruteForce",
             "RepeatedHttpSessions",
             "FtpPlainText",
             "LdapPlainText",
@@ -2848,6 +2847,13 @@ mod detection_event {
             "EtPolicySignature",
             "SigmaSignature",
             "SnortSignature",
+            "NetworkPasswordSpray",
+            "NetworkPasswordGuessing",
+            "AccountEnumeration",
+            "NetworkKerberoasting",
+            "AsRepRoasting",
+            "RogueIpv6Router",
+            "Ipv6AddressConflict",
             "ArpDhcpMismatch",
             "RogueDhcpServer",
             "ThreatFeedMatch",
@@ -2975,6 +2981,10 @@ mod detection_event {
             omitted_contexts: 3,
             // Above the signed 32-bit range.
             omitted_requests: (1 << 31) + 9,
+            pipe: String::new(),
+            session_id: 0,
+            fid: [0; 16],
+            server_guid: [0; 16],
             origin: raw_event::CaptureOrigin::default(),
         }
     }
@@ -3350,14 +3360,6 @@ mod detection_event {
                     truncated_related_ips: u64::MAX,
                     closed_early: true,
                 }),
-                Detail::LdapBruteForce(LdapBruteForceDetail {
-                    resp_port: 389,
-                    proto: 6,
-                    user_pw_list: vec![
-                        ("alice".to_string(), "secret-1".to_string()),
-                        ("bob".to_string(), "secret-2".to_string()),
-                    ],
-                }),
                 Detail::LockyRansomware,
                 Detail::UnusualDestinationPattern(UnusualDestinationPatternDetail {
                     count: 40,
@@ -3387,7 +3389,6 @@ mod detection_event {
             ... on WatchlistMatchDetail {
                 entryId matchedSide rawEventCount truncatedRelatedIps closedEarly
             }
-            ... on LdapBruteForceDetail { respPort proto userPwList { user password } }
             ... on LockyRansomwareDetail { detectionModel }
             ... on UnusualDestinationPatternDetail { count expectedMean stdDeviation zScore }
         }";
@@ -3401,15 +3402,6 @@ mod detection_event {
                     "rawEventCount": "12",
                     "truncatedRelatedIps": u64::MAX.to_string(),
                     "closedEarly": true,
-                } }),
-                json!({ "detectionModel": "LDAP_BRUTE_FORCE", "detail": {
-                    "__typename": "LdapBruteForceDetail",
-                    "respPort": 389,
-                    "proto": 6,
-                    "userPwList": [
-                        { "user": "alice", "password": "secret-1" },
-                        { "user": "bob", "password": "secret-2" },
-                    ],
                 } }),
                 json!({ "detectionModel": "LOCKY_RANSOMWARE", "detail": {
                     "__typename": "LockyRansomwareDetail",
@@ -3870,7 +3862,7 @@ mod detection_event {
             RepeatedHttpSessionsDetail,
         };
 
-        // `details_are_returned_exactly` covers the other four details.
+        // `details_are_returned_exactly` covers the other three details.
         let schema = TestSchema::new().await;
         {
             let store = schema.store();
@@ -6199,6 +6191,7 @@ mod detection_event {
         );
     }
 
+    mod account_ipv6;
     mod connection_transfer_admin;
     mod emerging_pattern;
     mod endpoint_verdict;
@@ -9008,7 +9001,10 @@ mod host_record_details {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
     async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::{SignatureSource, YaraSignatureDetail};
+        use review_protocol::types::{
+            CredentialStoreReadDetail, RemoteFileEncryptionBasis, RemoteFileEncryptionDetail,
+            SignatureSource, YaraSignatureDetail,
+        };
 
         let yara = YaraSignatureDetail {
             source: SignatureSource::YaraForge,
@@ -9021,9 +9017,51 @@ mod host_record_details {
             truncated: false,
             endpoint_cap_reached: false,
         };
-        {
-            let detail = Detail::YaraSignature(yara);
-            let model = "YARA_SIGNATURE";
+        let remote_file_encryption = RemoteFileEncryptionDetail {
+            bases: vec![RemoteFileEncryptionBasis::Burst],
+            lost_files: 1,
+            counts: vec![(RemoteFileEncryptionBasis::Burst, 1)],
+            written_files: 0,
+            servers: Vec::new(),
+            sources: Vec::new(),
+            shares: Vec::new(),
+            new_suffix: None,
+            examples: Vec::new(),
+            read_bytes: 0,
+            written_bytes: 0,
+            usual_level: None,
+            history_days: 0,
+            account: None,
+            truncated_servers: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        let credential_store_read = CredentialStoreReadDetail {
+            servers: Vec::new(),
+            share: String::new(),
+            files: Vec::new(),
+            registry_save: true,
+            read_bytes: 0,
+            written_bytes: 0,
+            account: None,
+            previous_days: 0,
+            truncated_servers: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        for (model, detail) in [
+            ("YARA_SIGNATURE", Detail::YaraSignature(yara)),
+            (
+                "REMOTE_FILE_ENCRYPTION",
+                Detail::RemoteFileEncryption(remote_file_encryption),
+            ),
+            (
+                "CREDENTIAL_STORE_READ",
+                Detail::CredentialStoreRead(credential_store_read),
+            ),
+        ] {
             let schema = TestSchema::new().await;
             schema
                 .store()

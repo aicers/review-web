@@ -541,6 +541,16 @@ fn a_wrong_type_value_is_written_as_its_toml_value() {
 async fn a_refused_document_refuses_the_apply_with_its_code() {
     let cases = [
         (
+            "[detection_models.ldap_brute_force]\nenabled = true\n",
+            refusal(
+                "`detection_models.ldap_brute_force` names no detection model",
+                "UNKNOWN_FIELD",
+                "detection_models.ldap_brute_force",
+                "",
+                FIRST,
+            ),
+        ),
+        (
             "detection_models = 1\n",
             refusal(
                 "`detection_models` is not a table",
@@ -1371,6 +1381,80 @@ async fn a_malformed_selection_is_refused_alike_by_either_layer() {
             let res = f.apply(mutation, &draft).await;
             assert_eq!(refusal_of(&res), expected, "{mutation}: {document}");
             assert_eq!(f.config(FIRST), applied, "{mutation}");
+        }
+    }
+}
+
+/// Applying completes the seven account and IPv6 sections and preserves every given value.
+#[tokio::test]
+async fn account_and_ipv6_sections_are_completed_without_overwriting_values() {
+    const SECTIONS: [&str; 7] = [
+        "network_password_spray",
+        "network_password_guessing",
+        "account_enumeration",
+        "network_kerberoasting",
+        "as_rep_roasting",
+        "rogue_ipv6_router",
+        "ipv6_address_conflict",
+    ];
+    const LISTS: &str = "[detection_models.rogue_ipv6_router]\nallowed_routers = ['b', 'a', 'b']\nallowed_dhcpv6_servers = ['?']\nallowed_dns_servers = ['']\nallowed_only = true\n[detection_models.ipv6_address_conflict]\nallowed_address_macs = ['y', 'x']\n";
+    for mutation in MUTATIONS {
+        let drafts = std::iter::once(PARTIAL.to_string())
+            .chain(
+                SECTIONS.map(|section| format!("[detection_models.{section}]\nenabled = false\n")),
+            )
+            .chain([LISTS.to_string()]);
+        for draft in drafts {
+            let given: toml::Table = draft.parse().unwrap();
+            let f = Fixture::new(&[(FIRST, None)]).await;
+            let node = f.stage_drafts(&[(FIRST, &draft)]).await;
+            let response = f.apply(mutation, &node).await;
+            assert!(
+                response.errors.is_empty(),
+                "{mutation}: {:?}",
+                response.errors
+            );
+            let stored: toml::Table = f.config(FIRST).unwrap().parse().unwrap();
+            for section in SECTIONS {
+                let expected_enabled = given
+                    .get("detection_models")
+                    .and_then(|models| models.get(section))
+                    .and_then(|section| section.get("enabled"))
+                    .cloned()
+                    .unwrap_or(toml::Value::Boolean(true));
+                assert_eq!(
+                    stored["detection_models"][section]["enabled"],
+                    expected_enabled
+                );
+            }
+            for (section, keys) in [
+                (
+                    "rogue_ipv6_router",
+                    &[
+                        "allowed_routers",
+                        "allowed_dhcpv6_servers",
+                        "allowed_dns_servers",
+                    ][..],
+                ),
+                ("ipv6_address_conflict", &["allowed_address_macs"][..]),
+            ] {
+                for key in keys {
+                    let expected = given
+                        .get("detection_models")
+                        .and_then(|models| models.get(section))
+                        .and_then(|section| section.get(*key))
+                        .cloned()
+                        .unwrap_or(toml::Value::Array(vec![]));
+                    assert_eq!(
+                        stored["detection_models"][section][*key], expected,
+                        "{mutation}: {draft}"
+                    );
+                }
+            }
+            assert_eq!(
+                stored["detection_models"]["rogue_ipv6_router"]["allowed_only"],
+                toml::Value::Boolean(draft == LISTS)
+            );
         }
     }
 }
