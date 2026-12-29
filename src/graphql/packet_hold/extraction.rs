@@ -23,6 +23,11 @@ use crate::{
 mod input;
 mod output;
 
+/// Checks a signed part URL default without echoing it in a refusal.
+pub(in crate::graphql) fn part_urls_default_is_valid(value: Value) -> bool {
+    <PacketPartUrlsInput as async_graphql::ScalarType>::parse(value).is_ok()
+}
+
 const TIME_NOT_OWNED: &str = "PACKET_EXTRACTION_TIME_NOT_OWNED";
 
 #[derive(Default)]

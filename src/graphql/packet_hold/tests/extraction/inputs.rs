@@ -101,12 +101,53 @@ async fn full_and_minimal_starts_forward_every_value() {
             }
             p::PacketConditions::Range(r) => {
                 if i == 1 {
-                    assert_eq!(r.hosts.len(), 2);
-                    assert_eq!(r.ports.len(), 2);
+                    assert_eq!(
+                        r.hosts,
+                        [
+                            p::PacketAddrRange {
+                                first: "192.0.2.0".parse().unwrap(),
+                                last: "192.0.2.255".parse().unwrap(),
+                            },
+                            p::PacketAddrRange {
+                                first: "2001:db8::".parse().unwrap(),
+                                last: "2001:db8::ffff".parse().unwrap(),
+                            },
+                        ]
+                    );
+                    assert_eq!(
+                        r.ports,
+                        [
+                            p::PacketPortRange {
+                                first: 0,
+                                last: 65535,
+                            },
+                            p::PacketPortRange { first: 7, last: 7 },
+                        ]
+                    );
+                    assert_eq!(
+                        i128::from(r.range.start),
+                        START.parse::<jiff::Timestamp>().unwrap().as_nanosecond()
+                    );
+                    assert_eq!(
+                        i128::from(r.range.end),
+                        END.parse::<jiff::Timestamp>().unwrap().as_nanosecond()
+                    );
                     assert_eq!(r.protocols, [0, 255]);
                     assert!(r.match_outer);
                     assert_eq!(r.margin, (1 << 53) + 1);
-                    assert_eq!(r.channels.len(), 2);
+                    assert_eq!(
+                        r.channels,
+                        [
+                            p::PacketChannel {
+                                input_port: "port-α".into(),
+                                channel_vlan: Some(65535),
+                            },
+                            p::PacketChannel {
+                                input_port: "p".into(),
+                                channel_vlan: None,
+                            },
+                        ]
+                    );
                 } else {
                     assert!(
                         r.hosts.is_empty()
@@ -290,8 +331,61 @@ async fn every_invalid_input_names_its_field_without_contacting_sensors() {
     }
 }
 
+#[tokio::test]
+async fn invalid_later_jobs_refuse_the_whole_list_before_dispatch() {
+    let test = ExtractionFixture::new().await;
+    let valid = extraction(A, ID1, json!({"range": range()}));
+    let mut invalid = extraction(B, ID2, json!({"range": range()}));
+    invalid["conditions"]["range"]["ports"] = json!([{"first": 0, "last": 65536}]);
+    test.refused(
+        start(json!([valid.clone(), invalid])),
+        json!({"code": "PACKET_EXTRACTION_INVALID", "field": "extractions.1.conditions.range.ports.0.last", "id": ID2}),
+    )
+    .await;
+    for request in [
+        start(json!([
+            valid,
+            extraction(B, "bad", json!({"range": range()}))
+        ])),
+        statuses(json!([job(A, ID1), job(B, "bad")])),
+        cancel(json!([job(A, ID1), job(B, "bad")])),
+    ] {
+        let argument = if request.query.contains("startPacketExtractions") {
+            "extractions"
+        } else {
+            "jobs"
+        };
+        test.refused(
+            request,
+            json!({"code": "PACKET_EXTRACTION_INVALID", "field": format!("{argument}.1.id")}),
+        )
+        .await;
+    }
+    // UUID spellings identify the same job even when their text differs.
+    let same_id = Uuid::parse_str(ID1).unwrap().simple().to_string();
+    for request in [
+        start(json!([
+            extraction(A, ID1, json!({"range": range()})),
+            extraction(B, &same_id, json!({"range": range()}))
+        ])),
+        statuses(json!([job(A, ID1), job(B, &same_id)])),
+        cancel(json!([job(A, ID1), job(B, &same_id)])),
+    ] {
+        let argument = if request.query.contains("startPacketExtractions") {
+            "extractions"
+        } else {
+            "jobs"
+        };
+        test.refused(
+            request,
+            json!({"code": "PACKET_EXTRACTION_INVALID", "field": format!("{argument}.1.id"), "id": same_id}),
+        )
+        .await;
+    }
+}
+
 /// Converts JSON into a literal without changing the value's GraphQL shape.
-fn literal(value: &Value) -> String {
+pub(super) fn literal(value: &Value) -> String {
     match value {
         Value::Object(map) => format!(
             "{{{}}}",

@@ -18015,7 +18015,7 @@ type PacketExtractionResult {
 }
 
 """
-What a sensor is doing for an unfinished extraction.
+The state of a sensor packet extraction job.
 """
 enum PacketExtractionState {
 	"""

@@ -66,6 +66,7 @@ mod refusal;
 mod rfc3339;
 #[cfg(test)]
 mod run_test_support;
+mod secret_document_errors;
 mod senta_endpoint;
 mod signature;
 mod slicing;
@@ -264,7 +265,9 @@ fn build_schema(
     .extension(health::LiveStateExtension)
     .extension(install_state::LatestBuildMemoExtension)
     .extension(dai::UnechoedCriticalityExtension)
-    .extension(MaintenanceExtension::new(maintenance_gate));
+    .extension(MaintenanceExtension::new(maintenance_gate))
+    // Keep this last so parser errors are safe before other extensions see them.
+    .extension(secret_document_errors::SecretDocumentErrors);
     if let Some(ip_locator) = ip_locator {
         builder = builder.data(ip_locator);
     }

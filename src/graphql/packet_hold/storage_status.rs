@@ -469,7 +469,7 @@ impl PacketExtractionSummary {
     }
 }
 
-/// What a sensor is doing for an unfinished extraction.
+/// The state of a sensor packet extraction job.
 #[derive(Clone, Copy, Enum, Eq, PartialEq)]
 pub(super) enum PacketExtractionState {
     /// The sensor has no job with this ID.

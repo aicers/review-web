@@ -37,6 +37,7 @@ enum Reply {
     Ok,
     Failure(fn() -> PacketStorageFailure),
     Status(p::PacketJobStatus),
+    After(Arc<Semaphore>),
     Silent,
 }
 
@@ -64,6 +65,10 @@ impl ExtractionManager {
             Reply::Ok => Ok(p::PacketJobStatus::Unknown),
             Reply::Failure(f) => Err(f()),
             Reply::Status(s) => Ok(s),
+            Reply::After(gate) => {
+                gate.acquire().await.unwrap().forget();
+                Ok(p::PacketJobStatus::Unknown)
+            }
             Reply::Silent => std::future::pending().await,
         }
     }
@@ -132,7 +137,9 @@ impl ExtractionFixture {
 }
 
 fn copy_request(request: &Request) -> Request {
-    Request::new(request.query.clone()).variables(request.variables.clone())
+    let mut copy = Request::new(request.query.clone()).variables(request.variables.clone());
+    copy.operation_name.clone_from(&request.operation_name);
+    copy
 }
 
 fn job(sensor: &str, id: &str) -> Value {
@@ -319,6 +326,48 @@ async fn each_failure_is_isolated_for_every_operation() {
     }
 }
 
+#[tokio::test]
+async fn lists_preserve_input_order_when_a_later_job_answers_first() {
+    let test = ExtractionFixture::new().await;
+    let gate = Arc::new(Semaphore::new(0));
+    test.manager
+        .replies
+        .lock()
+        .unwrap()
+        .insert(A.into(), Reply::After(gate.clone()));
+    test.manager.replies.lock().unwrap().insert(
+        B.into(),
+        Reply::Failure(|| PacketStorageFailure::Other(anyhow::anyhow!("sensor refused"))),
+    );
+    for request in requests(&[A, B, A]).into_iter().take(3) {
+        let response = test.run(request);
+        tokio::pin!(response);
+        assert!(futures::poll!(response.as_mut()).is_pending());
+        // Both jobs of A must be pending while B has already answered.
+        assert_eq!(test.manager.calls().len(), 3);
+        gate.add_permits(2);
+        let answer = data(response.await);
+        let entries = answer
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .as_array()
+            .unwrap();
+        for ((entry, sensor), id) in entries.iter().zip([A, B, A]).zip([ID1, ID2, ID3]) {
+            assert_eq!(entry["sensor"], sensor);
+            assert_eq!(entry["id"], id);
+            if sensor == B {
+                assert_eq!(entry["failure"]["reason"], "ERROR");
+            } else {
+                assert!(entry["failure"].is_null());
+            }
+        }
+        assert_eq!(entries.len(), 3);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn concurrent_timeouts_are_ten_seconds_for_every_operation() {
     let test = ExtractionFixture::new().await;
@@ -441,6 +490,41 @@ async fn whole_operation_access_deletion_and_role_guards() {
         put_job(&test.schema.store(), 1, &["a.example.com"]);
         for request in requests(&[A]) {
             assert_locked(&test.run(request).await);
+            assert!(test.manager.calls().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn access_is_checked_again_after_the_sensor_answers() {
+    for change in 0..3 {
+        for request in requests(&[A]) {
+            let test = ExtractionFixture::new().await;
+            let gate = Arc::new(Semaphore::new(0));
+            test.manager
+                .replies
+                .lock()
+                .unwrap()
+                .insert(A.into(), Reply::After(gate.clone()));
+            let response = test.run(request);
+            tokio::pin!(response);
+            assert!(futures::poll!(response.as_mut()).is_pending());
+            assert_eq!(test.manager.calls().len(), 1);
+            match change {
+                0 => move_node(&test.schema.store(), test.node_a, 2),
+                1 => put_running_job(&test.schema.store(), 1, &["a.example.com"]),
+                _ => put_stopped_job(&test.schema.store(), 1, &["a.example.com"]),
+            }
+            gate.add_permits(1);
+            let answer = response.await;
+            if change == 0 {
+                assert_eq!(
+                    refusal(&answer),
+                    json!({"code": "PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER", "sensor": A})
+                );
+            } else {
+                assert_locked(&answer);
+            }
             assert!(test.manager.calls().is_empty());
         }
     }
