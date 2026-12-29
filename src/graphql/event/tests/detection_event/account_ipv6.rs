@@ -198,7 +198,6 @@ fn network_password_guessing(
     wide: bool,
     same_password: Option<bool>,
 ) -> (Detail, Value) {
-    let _ = same_password;
     let detail = protocol::NetworkPasswordGuessingDetail {
         accounts: if wide { u64::MAX } else { 11 },
         account_list: if present {

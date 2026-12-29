@@ -3296,6 +3296,27 @@ fn account_and_ipv6_evidence_has_its_pinned_shapes_and_descriptions() {
         description(&sdl, "AuthAccount", "correctCredentialAt: DateTime").contains("certificate")
     );
     assert!(description(&sdl, "AuthServer", "udp: Boolean!").contains("no proof of who sent it"));
+    assert_eq!(
+        description(&sdl, "Ipv6AddressConflictDetail", "virtualMac: Boolean!"),
+        "The claiming MAC is in a range reserved for VRRP or HSRP."
+    );
+    for name in ["RogueIpv6RouterDetail", "Ipv6AddressConflictDetail"] {
+        let before = sdl.split_once(&format!("type {name} {{")).unwrap().0;
+        let summary = before.rsplit("\"\"\"").nth(1).unwrap();
+        assert!(summary.contains("no proof of who sent it"), "{name}");
+    }
+    for (name, value) in [
+        ("NetworkPasswordSprayBasis", "HIGH_BASELINE"),
+        ("AccountEnumerationBasis", "HIGH_BASELINE"),
+        ("AsRepRoastingBasis", "WHOLE_REALM"),
+        ("RogueIpv6RouterBasis", "LEARNED"),
+    ] {
+        assert!(
+            definition(&sdl, &format!("enum {name} {{"))
+                .contains(&format!("not an attack.\n\t\"\"\"\n\t{value}\n")),
+            "{name}.{value} must distinguish a check from an attack"
+        );
+    }
     let models = definition(&sdl, "enum DetectionModel {");
     let added = [
         "NETWORK_PASSWORD_SPRAY",

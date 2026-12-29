@@ -15110,7 +15110,6 @@ type Ipv6AddressConflictDetail {
 	overrideSeen: Boolean!
 	"""
 	The claiming MAC is in a range reserved for VRRP or HSRP.
-	Lowercase hexadecimal octets separated by colons.
 	"""
 	virtualMac: Boolean!
 	"""

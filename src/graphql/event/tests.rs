@@ -9001,7 +9001,10 @@ mod host_record_details {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
     async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::{SignatureSource, YaraSignatureDetail};
+        use review_protocol::types::{
+            CredentialStoreReadDetail, RemoteFileEncryptionBasis, RemoteFileEncryptionDetail,
+            SignatureSource, YaraSignatureDetail,
+        };
 
         let yara = YaraSignatureDetail {
             source: SignatureSource::YaraForge,
@@ -9014,9 +9017,51 @@ mod host_record_details {
             truncated: false,
             endpoint_cap_reached: false,
         };
-        {
-            let detail = Detail::YaraSignature(yara);
-            let model = "YARA_SIGNATURE";
+        let remote_file_encryption = RemoteFileEncryptionDetail {
+            bases: vec![RemoteFileEncryptionBasis::Burst],
+            lost_files: 1,
+            counts: vec![(RemoteFileEncryptionBasis::Burst, 1)],
+            written_files: 0,
+            servers: Vec::new(),
+            sources: Vec::new(),
+            shares: Vec::new(),
+            new_suffix: None,
+            examples: Vec::new(),
+            read_bytes: 0,
+            written_bytes: 0,
+            usual_level: None,
+            history_days: 0,
+            account: None,
+            truncated_servers: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        let credential_store_read = CredentialStoreReadDetail {
+            servers: Vec::new(),
+            share: String::new(),
+            files: Vec::new(),
+            registry_save: true,
+            read_bytes: 0,
+            written_bytes: 0,
+            account: None,
+            previous_days: 0,
+            truncated_servers: 0,
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        };
+        for (model, detail) in [
+            ("YARA_SIGNATURE", Detail::YaraSignature(yara)),
+            (
+                "REMOTE_FILE_ENCRYPTION",
+                Detail::RemoteFileEncryption(remote_file_encryption),
+            ),
+            (
+                "CREDENTIAL_STORE_READ",
+                Detail::CredentialStoreRead(credential_store_read),
+            ),
+        ] {
             let schema = TestSchema::new().await;
             schema
                 .store()

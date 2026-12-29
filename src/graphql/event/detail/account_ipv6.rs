@@ -601,7 +601,6 @@ impl Ipv6AddressConflictDetail<'_> {
     }
 
     /// The claiming MAC is in a range reserved for VRRP or HSRP.
-    /// Lowercase hexadecimal octets separated by colons.
     async fn virtual_mac(&self) -> bool {
         self.0.virtual_mac
     }
