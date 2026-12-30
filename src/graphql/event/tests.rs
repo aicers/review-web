@@ -2847,6 +2847,7 @@ mod detection_event {
             "EtPolicySignature",
             "SigmaSignature",
             "SnortSignature",
+            "YaraSignature",
             "NetworkPasswordSpray",
             "NetworkPasswordGuessing",
             "AccountEnumeration",
@@ -4224,6 +4225,201 @@ mod detection_event {
             filtered,
             json!({"eventCountsByDetectionModel":{"values":["SNORT_SIGNATURE"],"counts":[2]}})
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Full and sparse details share filtering, counts and raw-event assertions.
+    async fn yara_details_preserve_attribution_locations_and_amsi_and_filter_the_model() {
+        use review_protocol::types::{
+            EventCategory, SignatureMatchDetail, SignatureSource, YaraMatchedRule,
+            YaraMatchedString, YaraRulesByAuthor, YaraSignatureDetail,
+        };
+
+        let schema = TestSchema::new().await;
+        let author = "가상 작가".repeat(50);
+        let long_id = "InventedRule".repeat(30);
+        assert!(author.len() > 256 && long_id.len() > 256);
+        let full = YaraSignatureDetail {
+            source: SignatureSource::YaraForge,
+            source_version: "made-up-release".into(),
+            converter_version: "made-up-converter".into(),
+            rules: (0..16)
+                .map(|index| YaraMatchedRule {
+                    id: format!("{long_id}_{index}"),
+                    title: format!("Made-up title {index}"),
+                    author: author.clone(),
+                    severity: "Major".into(),
+                    score: Some(100),
+                    reference: Some("https://example.com/reference".into()),
+                    license_url: "https://example.com/license".into(),
+                    strings: (0..8)
+                        .map(|index| YaraMatchedString {
+                            name: format!("$made_up_{index}"),
+                            offset: u64::MAX,
+                            length: (1 << 53) + 1,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            other_rules: ["Z author", "A author", &author]
+                .into_iter()
+                .map(|author| YaraRulesByAuthor {
+                    author: author.into(),
+                    ids: vec![long_id.clone(), "invented_other".into()],
+                })
+                .collect(),
+            omitted_rules: u64::MAX,
+            scanned_bytes: (1 << 53) + 1,
+            truncated: true,
+            endpoint_cap_reached: true,
+        };
+        let sparse = YaraSignatureDetail {
+            rules: vec![YaraMatchedRule {
+                id: "InventedSparse".into(),
+                title: "Sparse title".into(),
+                author: "Sparse author".into(),
+                severity: "Informational".into(),
+                score: None,
+                reference: None,
+                license_url: "https://example.com/sparse-license".into(),
+                strings: Vec::new(),
+            }],
+            other_rules: Vec::new(),
+            omitted_rules: 0,
+            scanned_bytes: 0,
+            truncated: false,
+            endpoint_cap_reached: false,
+            ..full.clone()
+        };
+        let mut amsi = amsi_body();
+        amsi.content_text = Some("Write-Output 'made-up example'".into());
+        let sensor = amsi.endpoint.endpoint_id.to_string();
+        for (second, detail) in [full, sparse].into_iter().enumerate() {
+            let mut event = raw_event(
+                at(i64::try_from(second).unwrap()),
+                &sensor,
+                RawEventKind::Amsi,
+                RawEventBody::Amsi(amsi.clone()),
+                Detail::YaraSignature(detail),
+            );
+            event.category = Some(EventCategory::Execution);
+            event.validate().unwrap();
+            schema.store().events().put_event(&event).unwrap();
+        }
+        let other = SignatureMatchDetail {
+            source: SignatureSource::EtOpen,
+            source_version: "release".into(),
+            converter_version: "converter".into(),
+            rule_id: "made-up-signature".into(),
+            rule_revision: None,
+            rule_title: "Other title".into(),
+            classification: None,
+            techniques: Vec::new(),
+            severity: "Minor".into(),
+            author: None,
+            matched_fields: Vec::new(),
+            home_net_fallback: false,
+            event_channel: None,
+            event_id: None,
+        };
+        for (second, detail) in [
+            Detail::EtSignature(other.clone()),
+            Detail::SnortSignature(SignatureMatchDetail {
+                source: SignatureSource::SnortCommunity,
+                ..other
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            schema
+                .store()
+                .events()
+                .put_event(&raw_event(
+                    at(i64::try_from(second).unwrap() + 2),
+                    "sensor1",
+                    RawEventKind::Http,
+                    RawEventBody::Http(zero_body()),
+                    detail,
+                ))
+                .unwrap();
+        }
+        let query = "{eventList(filter:{detectionModels:[YARA_SIGNATURE]}){totalCount edges{node{
+            detectionModel rawEventKind
+            detail{__typename ... on YaraSignatureDetail{
+                source sourceVersion converterVersion rules{ruleId title author severity score reference licenseUrl strings{name offset length}}
+                otherRules{author ruleIds} omittedRules scannedBytes truncated endpointCapReached
+            }}
+            target{... on RawEventTarget{body{__typename ... on AmsiBody{contentText truncated}}}}
+        }}}}";
+        let result = data(&schema, query).await;
+        assert_eq!(result["eventList"]["totalCount"], "2");
+        let nodes: Vec<_> = result["eventList"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| &edge["node"])
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        for node in &nodes {
+            assert_eq!(node["detectionModel"], "YARA_SIGNATURE");
+            assert_eq!(node["rawEventKind"], "AMSI");
+            assert_eq!(
+                node["target"],
+                json!({"body":{"__typename":"AmsiBody","contentText":"Write-Output 'made-up example'","truncated":true}})
+            );
+        }
+        assert_eq!(
+            nodes[0]["detail"],
+            json!({
+                "__typename":"YaraSignatureDetail", "source":"YARA_FORGE", "sourceVersion":"made-up-release", "converterVersion":"made-up-converter",
+                "rules":(0..16).map(|index| json!({
+                    "ruleId":format!("{long_id}_{index}"), "title":format!("Made-up title {index}"), "author":author,
+                    "severity":"Major", "score":100, "reference":"https://example.com/reference", "licenseUrl":"https://example.com/license",
+                    "strings":(0..8).map(|index| json!({"name":format!("$made_up_{index}"),"offset":u64::MAX.to_string(),"length":"9007199254740993"})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "otherRules":(["Z author", "A author", &author].into_iter().map(|author| json!({"author":author,"ruleIds":[long_id,"invented_other"]})).collect::<Vec<_>>()),
+                "omittedRules":u64::MAX.to_string(), "scannedBytes":"9007199254740993", "truncated":true, "endpointCapReached":true,
+            })
+        );
+        assert_eq!(
+            nodes[1]["detail"],
+            json!({
+                "__typename":"YaraSignatureDetail", "source":"YARA_FORGE", "sourceVersion":"made-up-release", "converterVersion":"made-up-converter",
+                "rules":[{"ruleId":"InventedSparse", "title":"Sparse title", "author":"Sparse author", "severity":"Informational", "score":null, "reference":null,
+                    "licenseUrl":"https://example.com/sparse-license", "strings":[]}],
+                "otherRules":[], "omittedRules":"0", "scannedBytes":"0", "truncated":false, "endpointCapReached":false,
+            })
+        );
+        let counts = data(
+            &schema,
+            "{eventCountsByDetectionModel(filter:{},first:10){values counts}}",
+        )
+        .await;
+        let counts = &counts["eventCountsByDetectionModel"];
+        let actual: std::collections::BTreeMap<_, _> = counts["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .zip(
+                counts["counts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap()),
+            )
+            .collect();
+        assert_eq!(
+            actual,
+            std::collections::BTreeMap::from([
+                ("YARA_SIGNATURE", 2),
+                ("ET_SIGNATURE", 1),
+                ("SNORT_SIGNATURE", 1)
+            ])
+        );
+        assert_eq!(data(&schema, "{eventCountsByDetectionModel(filter:{detectionModels:[YARA_SIGNATURE]},first:10){values counts}}").await,
+            json!({"eventCountsByDetectionModel":{"values":["YARA_SIGNATURE"],"counts":[2]}}));
     }
 
     #[tokio::test]
@@ -8998,86 +9194,6 @@ mod host_record_details {
                     },
                 }}),
             ]
-        );
-    }
-
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)] // Cover unsupported YARA detail and subject lookup behavior.
-    async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::{SignatureSource, YaraSignatureDetail};
-
-        let yara = YaraSignatureDetail {
-            source: SignatureSource::YaraForge,
-            source_version: "1".to_string(),
-            converter_version: "1".to_string(),
-            rules: Vec::new(),
-            other_rules: Vec::new(),
-            omitted_rules: 0,
-            scanned_bytes: 0,
-            truncated: false,
-            endpoint_cap_reached: false,
-        };
-        let (model, detail) = ("YARA_SIGNATURE", Detail::YaraSignature(yara));
-        let schema = TestSchema::new().await;
-        schema
-            .store()
-            .events()
-            .put_event(&subject(0, host_subject(), RawEventKind::Conn, detail))
-            .unwrap();
-        schema
-            .store()
-            .events()
-            .put_event(&subject(
-                1,
-                endpoint_subject(),
-                RawEventKind::WindowsEventLog,
-                listed_logon(review_protocol::types::LogonKind::Windows),
-            ))
-            .unwrap();
-        let metadata = schema
-            .execute_as_system_admin(
-                "{ eventList(filter: {}) { edges { node { detectionModel } } } }",
-            )
-            .await;
-        assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
-        assert_eq!(
-            metadata.data.into_json().unwrap(),
-            json!({"eventList": {"edges": [
-                {"node": {"detectionModel": model}},
-                {"node": {"detectionModel": "LISTED_ADDRESS_LOGON"}},
-            ]}})
-        );
-        let response = schema
-            .execute_as_system_admin(
-                "{ eventList(filter: {}) { edges { node { detail { __typename } } } } }",
-            )
-            .await;
-        assert_eq!(response.errors.len(), 1, "{model}");
-        assert_eq!(
-            response.errors[0].message,
-            "this detection detail is not supported"
-        );
-        assert_eq!(
-            response.data.into_json().unwrap(),
-            json!({"eventList": {"edges": [
-                {"node": null},
-                {"node": {"detail": {"__typename": "ListedAddressLogonDetail"}}},
-            ]}}),
-            "{model}",
-        );
-
-        // Raw-event lookups exclude these subject-targeted detections.
-        let by_raw_key = schema
-            .execute_as_system_admin(&format!(
-                r#"{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: CONN, sensor: "{ENDPOINT}", time: "{}" }}]) {{ detail {{ __typename }} }} }}"#,
-                at(0),
-            ))
-            .await;
-        assert!(by_raw_key.errors.is_empty(), "{:?}", by_raw_key.errors);
-        assert_eq!(
-            by_raw_key.data.into_json().unwrap(),
-            json!({"detectionEventsByRawEventKeys": [[]]}),
-            "{model}",
         );
     }
 

@@ -33,16 +33,18 @@ pub(super) enum SignatureSource {
     AgenticAttackDetections,
     /// The Snort Community rules, from the bundle for Snort 3.
     SnortCommunity,
+    /// The YARA rules of the YARA-Forge `core` package.
     YaraForge,
 }
 
 /// The signature sources `signatureSources` lists, in source number order.
-const SOURCES: [protocol::SignatureSource; 5] = [
+const SOURCES: [protocol::SignatureSource; 6] = [
     protocol::SignatureSource::EtOpen,
     protocol::SignatureSource::SigmaHq,
     protocol::SignatureSource::SigmaHqEmerging,
     protocol::SignatureSource::AgenticAttackDetections,
     protocol::SignatureSource::SnortCommunity,
+    protocol::SignatureSource::YaraForge,
 ];
 
 #[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
@@ -287,6 +289,74 @@ struct SignatureEngineStatus {
     /// The script content that endpoints sent only in part or not at all;
     /// null until the engine has counted its first AMSI record.
     script_content: Option<ScriptContentStatus>,
+    /// YARA scan totals since engine start; null while the model is disabled
+    /// and in reports without them. A smaller count means the engine restarted.
+    yara: Option<YaraScanStatus>,
+}
+
+/// YARA scan totals since engine start.
+#[derive(SimpleObject)]
+struct YaraScanStatus {
+    /// Content scanned to the end, also when only its start was sent.
+    scanned: StringNumber<u64>,
+    /// Content dropped because the scan queue was full.
+    dropped_queue_full: StringNumber<u64>,
+    /// Content dropped because scanning took too long.
+    dropped_timeout: StringNumber<u64>,
+    /// Content dropped when the engine reloaded its configuration.
+    dropped_reload: StringNumber<u64>,
+    /// Content dropped because the scan failed for another reason.
+    dropped_error: StringNumber<u64>,
+    /// Detections withheld by the limit for one endpoint.
+    detections_over_cap: StringNumber<u64>,
+    /// At most 16 endpoints with the largest sums of the counts other than
+    /// `scanned`, the largest first, with that sum as `count`.
+    affected: Vec<YaraAffectedEndpoint>,
+    /// The number of other endpoints with such a sum, and their total.
+    affected_others: YaraAffectedOthers,
+}
+
+impl From<protocol::YaraScanStatus> for YaraScanStatus {
+    fn from(value: protocol::YaraScanStatus) -> Self {
+        Self {
+            scanned: StringNumber(value.scanned),
+            dropped_queue_full: StringNumber(value.dropped_queue_full),
+            dropped_timeout: StringNumber(value.dropped_timeout),
+            dropped_reload: StringNumber(value.dropped_reload),
+            dropped_error: StringNumber(value.dropped_error),
+            detections_over_cap: StringNumber(value.detections_over_cap),
+            affected: value
+                .affected
+                .into_iter()
+                .map(|(endpoint_id, count)| YaraAffectedEndpoint {
+                    endpoint_id: ID(endpoint_id.to_string()),
+                    count: StringNumber(count),
+                })
+                .collect(),
+            affected_others: YaraAffectedOthers {
+                endpoints: StringNumber(value.affected_others.0),
+                count: StringNumber(value.affected_others.1),
+            },
+        }
+    }
+}
+
+/// An endpoint and its sum of YARA drops and withheld detections.
+#[derive(SimpleObject)]
+struct YaraAffectedEndpoint {
+    /// The endpoint's id.
+    endpoint_id: ID,
+    /// The sum of the counts other than `scanned` for this endpoint.
+    count: StringNumber<u64>,
+}
+
+/// Other endpoints with YARA drops or withheld detections, and their total.
+#[derive(SimpleObject)]
+struct YaraAffectedOthers {
+    /// Only the other endpoints the engine still keeps a sum for.
+    endpoints: StringNumber<u64>,
+    /// The sum for all other endpoints, including those the engine no longer keeps.
+    count: StringNumber<u64>,
 }
 
 /// Kerberoasting counts, cumulative since engine start.
@@ -803,6 +873,7 @@ impl SignatureQuery {
                     .map(Into::into)
                     .collect(),
                 script_content: status.report.script_content.map(Into::into),
+                yara: status.report.yara.map(Into::into),
             });
         }
         Ok(SignatureStatusOverview { reports })
