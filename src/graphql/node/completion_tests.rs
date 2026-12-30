@@ -1531,3 +1531,118 @@ async fn smb_file_sections_are_completed_and_explicit_disabled_values_are_kept()
         }
     }
 }
+
+/// Both apply mutations complete site-wide switches independently and preserve given values.
+#[tokio::test]
+async fn arp_dhcp_site_wide_defaults_and_explicit_values_survive_apply_and_reapply() {
+    const SECTIONS: [&str; 2] = ["arp_dhcp_mismatch", "rogue_dhcp_server"];
+    const DRAFTS: &[&str] = &[
+        "",
+        "[detection_models.arp_dhcp_mismatch]\nenabled = false\n",
+        "[detection_models.rogue_dhcp_server]\nenabled = false\n",
+        "[detection_models.arp_dhcp_mismatch]\nenabled = false\nlearning_days = 7\nrole_ips = ['b', 'a']\nproxy_arp_macs = ['c']\n\
+         [detection_models.rogue_dhcp_server]\nenabled = false\nlearning_days = 9\nallowed_servers = ['d']\nallowed_relayed_servers = ['f', 'e']\nallowed_servers_only = true\n",
+        "[detection_models.arp_dhcp_mismatch]\nsite_wide = false\n",
+        "[detection_models.rogue_dhcp_server]\nsite_wide = false\n",
+        "[detection_models.arp_dhcp_mismatch]\nsite_wide = false\n\
+         [detection_models.rogue_dhcp_server]\nsite_wide = false\n",
+        "[detection_models.arp_dhcp_mismatch]\nsite_wide = false\n\
+         [detection_models.rogue_dhcp_server]\nsite_wide = true\n",
+        "[detection_models.arp_dhcp_mismatch]\nsite_wide = true\n\
+         [detection_models.rogue_dhcp_server]\nsite_wide = false\n",
+        "[detection_models.arp_dhcp_mismatch]\nsite_wide = true\n\
+         [detection_models.rogue_dhcp_server]\nsite_wide = true\n",
+    ];
+    for mutation in MUTATIONS {
+        for draft in DRAFTS {
+            let given: toml::Table = draft.parse().unwrap();
+            let f = Fixture::new(&[(FIRST, None)]).await;
+            let node = f.stage_drafts(&[(FIRST, draft)]).await;
+            let response = f.apply(mutation, &node).await;
+            assert!(
+                response.errors.is_empty(),
+                "{mutation}: {draft}: {:?}",
+                response.errors
+            );
+            let document = f.config(FIRST).unwrap();
+            let stored: toml::Table = document.parse().unwrap();
+            for section in SECTIONS {
+                let given_section = given
+                    .get("detection_models")
+                    .and_then(|models| models.get(section))
+                    .and_then(toml::Value::as_table);
+                let expected = given_section
+                    .and_then(|section| section.get("site_wide"))
+                    .cloned()
+                    .unwrap_or(toml::Value::Boolean(true));
+                assert_eq!(
+                    stored["detection_models"][section]["site_wide"], expected,
+                    "{mutation}: {section}: {draft}"
+                );
+                if let Some(given_section) = given_section {
+                    for (key, value) in given_section {
+                        assert_eq!(
+                            stored["detection_models"][section].get(key),
+                            Some(value),
+                            "{mutation}: {section}.{key}: {draft}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(f.current_revision(FIRST), Some(1), "{mutation}");
+            assert_eq!(f.revision_document(FIRST, 1).await, Some(document.clone()));
+
+            let node = f.stage_drafts(&[(FIRST, &document)]).await;
+            f.calls.clear();
+            let response = f.apply(mutation, &node).await;
+            assert!(
+                response.errors.is_empty(),
+                "{mutation}: {:?}",
+                response.errors
+            );
+            assert_eq!(f.config(FIRST), Some(document), "{mutation}: {draft}");
+            assert_eq!(f.current_revision(FIRST), Some(1), "{mutation}: {draft}");
+            assert!(f.calls.configs().is_empty(), "{mutation}: {draft}");
+        }
+    }
+}
+
+/// A non-boolean site-wide switch refuses the entire apply without changing configuration.
+#[tokio::test]
+async fn invalid_arp_dhcp_site_wide_refuses_apply_without_changing_configuration() {
+    for mutation in MUTATIONS {
+        for section in ["arp_dhcp_mismatch", "rogue_dhcp_server"] {
+            for value in ["\"false\"", "0", "1.5", "[]", "{}"] {
+                let draft = format!("[detection_models.{section}]\nsite_wide = {value}\n");
+                let field = format!("detection_models.{section}.site_wide");
+                let f = Fixture::new(&[(FIRST, Some(APPLIED))]).await;
+                let node = f.stage_drafts(&[(FIRST, &draft)]).await;
+                let before = f.node();
+                let applied = f.config(FIRST);
+                let revision = f.revision_document(FIRST, 1).await;
+                f.calls.clear();
+
+                let response = f.apply(mutation, &node).await;
+                assert_eq!(
+                    refusal_of(&response),
+                    refusal(
+                        &format!("`{field}` must be a boolean"),
+                        "INVALID_DOCUMENT",
+                        &field,
+                        value,
+                        FIRST,
+                    ),
+                    "{mutation}: {draft}"
+                );
+                assert_eq!(f.node(), before, "{mutation}: {draft}");
+                assert_eq!(f.config(FIRST), applied, "{mutation}: {draft}");
+                assert_eq!(f.current_revision(FIRST), Some(1), "{mutation}: {draft}");
+                assert_eq!(f.revision_document(FIRST, 1).await, revision);
+                assert_eq!(f.revision_document(FIRST, 2).await, None);
+                assert!(f.calls.configs().is_empty(), "{mutation}: {draft}");
+                assert!(f.calls.networks().is_empty(), "{mutation}: {draft}");
+                assert!(f.calls.generators().is_empty(), "{mutation}: {draft}");
+            }
+        }
+    }
+}
