@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.98.0](https://github.com/aicers/review-web/compare/0.97.0...0.98.0) - 2026-12-30
+
+### Added
+
+- [**breaking**] accept YARA-Forge rules and return detections and scan status ([#1605](https://github.com/aicers/review-web/pull/1605))
+
 ## [0.97.0](https://github.com/aicers/review-web/compare/0.96.0...0.97.0) - 2026-12-30
 
 ### Added
