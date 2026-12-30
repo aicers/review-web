@@ -2938,3 +2938,113 @@ async fn emerging_pattern_can_be_disabled_for_centroids_but_not_prefix_types() {
         ),
     );
 }
+
+/// A Boolean `enabled` is kept, and a missing one or a missing section is
+/// completed on apply. The completed document is accepted again.
+#[tokio::test]
+async fn the_rule_likeness_switch_is_accepted_and_completed() {
+    let f = fixture().await;
+    for (section, enabled) in [
+        ("", false),
+        ("[detectors.rule_likeness]\n", false),
+        ("[detectors.rule_likeness]\nenabled = false\n", false),
+        ("[detectors.rule_likeness]\nenabled = true\n", true),
+    ] {
+        let document = format!("{}{section}", f.doc(URL_MODEL, &[&f.sensor_a], ""));
+        f.accepted_everywhere(&document).await;
+
+        f.seed(&f.engine_a, Some(&document));
+        ok(f.apply(f.engine_a.node_id).await);
+        let applied = f.agent(&f.engine_a).config.expect("an applied config");
+        let completed = applied.as_ref();
+        let parsed: toml::Table = completed.parse().unwrap();
+        assert_eq!(
+            parsed["detectors"][0]["rule_likeness"],
+            toml::Value::Table(sections(&format!("enabled = {enabled}"))),
+            "{section}"
+        );
+
+        ok(f.save(&f.engine_a, Some(completed)).await);
+        ok(f.apply(f.engine_a.node_id).await);
+        assert_eq!(f.agent(&f.engine_a).config.as_ref(), Some(&applied));
+        let old = f.agent(&f.engine_a);
+        let mut new = old.clone();
+        new.draft = None;
+        new.config = None;
+        f.store().agents_map().update(&old, &new).unwrap();
+    }
+}
+
+/// Each offence is refused alike by a draft save and by each apply.
+#[tokio::test]
+async fn a_malformed_or_disallowed_rule_likeness_is_refused_everywhere() {
+    const PATH: &str = "detectors[0].rule_likeness";
+    let f = fixture().await;
+    typed_model(
+        &f.store(),
+        "tls-a",
+        &f.engine_a,
+        ClusteringModelTypeRef::Catalog {
+            id: "tls_sni".to_string(),
+            version: 2,
+        },
+    );
+    for (model, line, code, field, value) in [
+        (URL_MODEL, "rule_likeness = 5", "INVALID_DOCUMENT", "", "5"),
+        (
+            URL_MODEL,
+            "rule_likeness = [true]",
+            "INVALID_DOCUMENT",
+            "",
+            "[true]",
+        ),
+        (
+            URL_MODEL,
+            "rule_likeness = { enabled = 1 }",
+            "INVALID_DOCUMENT",
+            ".enabled",
+            "1",
+        ),
+        (
+            URL_MODEL,
+            "rule_likeness = { enabled = \"true\" }",
+            "INVALID_DOCUMENT",
+            ".enabled",
+            "\"true\"",
+        ),
+        (
+            URL_MODEL,
+            "rule_likeness = { enabled = true, extra = 1 }",
+            "UNKNOWN_FIELD",
+            ".extra",
+            "",
+        ),
+        (
+            "tls-a",
+            "rule_likeness = { enabled = false }",
+            "FIELD_NOT_ALLOWED",
+            "",
+            "",
+        ),
+        (
+            "model-a",
+            "rule_likeness = { enabled = true }",
+            "FIELD_NOT_ALLOWED",
+            "",
+            "",
+        ),
+        ("model-a", "rule_likeness = {}", "FIELD_NOT_ALLOWED", "", ""),
+    ] {
+        let document = f.doc(model, &[&f.sensor_a], line);
+        assert_eq!(
+            f.refused_everywhere(&document).await,
+            (
+                code.to_string(),
+                format!("{PATH}{field}"),
+                value.to_string(),
+                Value::from(1)
+            ),
+            "{document}"
+        );
+    }
+}

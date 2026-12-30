@@ -1255,6 +1255,14 @@ type Cluster {
 	size: Int!
 	score: Float
 	lastModificationTime: DateTime
+	"""
+	The latest comparison of the cluster with the words of the signature
+	rules, without the rules that are turned off now; null until the
+	cluster was compared for the first time. It is returned also while the
+	detector's switch is off. The rules did not match, and this does not
+	identify an attack.
+	"""
+	ruleLikeness: RuleComparison
 	id: ID!
 	category: Category!
 	events: [DateTime!]!
@@ -1337,6 +1345,13 @@ type ClusterInflowSurgeDetail {
 	(`DetectionEvent::validate` rule 14).
 	"""
 	representatives: [RepresentativeEvent!]!
+	"""
+	The signature rules with words similar to those of the raw events
+	behind the detection, as stored with it, a rule turned off since then
+	included; null when the clustering type has no rule likeness. The rules
+	did not match, and this does not identify an attack.
+	"""
+	ruleLikeness: RuleLikeness
 }
 
 """
@@ -1394,6 +1409,13 @@ type ClusterNoveltyDetail {
 	`MAX_REPRESENTATIVES` (`DetectionEvent::validate` rule 14).
 	"""
 	representatives: [RepresentativeEvent!]!
+	"""
+	The signature rules with words similar to those of the raw events
+	behind the detection, as stored with it, a rule turned off since then
+	included; null when the clustering type has no rule likeness. The rules
+	did not match, and this does not identify an attack.
+	"""
+	ruleLikeness: RuleLikeness
 }
 
 """
@@ -1564,6 +1586,18 @@ type ClusteringModelType {
 	number order.
 	"""
 	detectionModels: [DetectionModel!]!
+	"""
+	Whether the type has rule likeness: whether a detector running a model
+	of the type compares raw events with the words of the public signature
+	rules, and so has the section `[detectors.rule_likeness]` in its engine
+	document.
+	"""
+	ruleLikeness: Boolean!
+	"""
+	The default of `enabled` in `[detectors.rule_likeness]`. It has no
+	meaning for a type without rule likeness.
+	"""
+	ruleLikenessDefault: Boolean!
 	"""
 	What the type groups and what its limits are, in English.
 	"""
@@ -11559,6 +11593,13 @@ type FarOutlierPrefixDetail {
 	per-pattern cap.
 	"""
 	truncatedInPattern: StringNumber!
+	"""
+	The signature rules with words similar to those of the raw events
+	behind the detection, as stored with it, a rule turned off since then
+	included; null when the clustering type has no rule likeness. The rules
+	did not match, and this does not identify an attack.
+	"""
+	ruleLikeness: RuleLikeness
 }
 
 type FileCreateBody {
@@ -21464,6 +21505,12 @@ type Query {
 	"""
 	clusters(model: ID!, categories: [ID!], detectors: [ID!], qualifiers: [ID!], statuses: [ID!], after: String, before: String, first: Int, last: Int, previous: Boolean = false): ClusterConnection!
 	"""
+	The digest of the rule outlines now in use, in lowercase hexadecimal;
+	null before there is one. A cluster whose `rulesDigest` differs was
+	compared with other rules.
+	"""
+	currentRulesDigest: String
+	"""
 	The top IP addresses of a cluster, by column.
 	
 	With `previous`, the cluster and its column statistics are those of
@@ -24178,6 +24225,13 @@ type RepeatedOutlierDetail {
 	`truncated_in_pattern`.
 	"""
 	truncatedInPattern: StringNumber!
+	"""
+	The signature rules with words similar to those of the raw events
+	behind the detection, as stored with it, a rule turned off since then
+	included; null when the clustering type has no rule likeness. The rules
+	did not match, and this does not identify an attack.
+	"""
+	ruleLikeness: RuleLikeness
 }
 
 """
@@ -24678,6 +24732,220 @@ enum RouterRole {
 	A `DHCPv6` server.
 	"""
 	DHCPV6_SERVER
+}
+
+"""
+A group of rules matching exactly the same words of the raw events.
+"""
+type RuleCandidate {
+	"""
+	The matched words, as words of the rule and never raw event text.
+	"""
+	matchedWords: [String!]!
+	"""
+	The number of matched words, which also counts those not listed.
+	"""
+	matchedTotal: StringNumber!
+	"""
+	The listed rules, each with its own values; the first names the
+	candidate. Empty only for a cluster, when every listed rule is turned
+	off now but rules that are not listed remain.
+	"""
+	members: [RuleMember!]!
+	"""
+	The number of rules, which also counts those not listed. Null when the
+	number is no longer known, which happens only for a cluster.
+	"""
+	membersTotal: StringNumber
+	"""
+	The highest severity among the rules of the candidate, in the rule's
+	own words. If some of them are not listed, it is the value from when
+	the rules were compared, so it can be higher than that of every member
+	in `members`. Null when no rule has one, and when `membersTotal` is
+	null.
+	"""
+	highestSeverity: String
+}
+
+"""
+A completed comparison with the words of the signature rules. The rules
+have similar words. They did not match, and this does not identify an
+attack.
+
+No `candidates` with a `total` of 0 means that no similar rule was found,
+unless `rulesTurnedOff` is true; with a greater `total`, similar rules were
+found but none could be listed.
+"""
+type RuleComparison {
+	"""
+	The digest of the rule outlines the comparison was made with, in
+	lowercase hexadecimal.
+	"""
+	rulesDigest: String!
+	"""
+	When the comparison was made.
+	"""
+	measuredAt: DateTime!
+	"""
+	The number of rules compared with.
+	"""
+	rules: StringNumber!
+	"""
+	The number of all rules that could not be compared, both those whose
+	conditions are too complex and those that the server left out because
+	their author is too long.
+	"""
+	rulesSkipped: StringNumber!
+	"""
+	The size of the raw event sample taken by source; 1 for a detection on
+	one raw event.
+	"""
+	sourceSamples: StringNumber!
+	"""
+	The size of the raw event sample taken by record; 1 for a detection on
+	one raw event.
+	"""
+	recordSamples: StringNumber!
+	"""
+	The number of candidates, which also counts those not listed. Null when
+	the number is no longer known, which happens only for a cluster.
+	"""
+	total: StringNumber
+	"""
+	Whether only part of a value was compared.
+	"""
+	valueTruncated: Boolean!
+	"""
+	The number of rules left unchecked by the limit for one record.
+	"""
+	rulesUnchecked: StringNumber!
+	"""
+	Whether the engine knew which words are common at the site.
+	"""
+	siteWordsKnown: Boolean!
+	"""
+	Whether at least one rule is left out of this answer because it is
+	turned off now. Always false for a detection. With it, an empty
+	`candidates` does not mean that no similar rule was found.
+	"""
+	rulesTurnedOff: Boolean!
+	"""
+	The listed candidates, best first.
+	"""
+	candidates: [RuleCandidate!]!
+}
+
+"""
+The signature rules whose words are similar to those of the raw events
+behind a detection, or why they were not compared. The rules have similar
+words. They did not match, and this does not identify an attack.
+"""
+union RuleLikeness = RuleComparison | RuleNotCompared
+
+"""
+A rule with similar words, and the values of its own comparison.
+"""
+type RuleMember {
+	"""
+	The rule's source.
+	"""
+	source: SignatureSource!
+	"""
+	The rule's identifier.
+	"""
+	ruleId: String!
+	"""
+	The rule's title.
+	"""
+	title: String!
+	"""
+	The rule's author, whole and never cut; null when the rule names none.
+	A client that shows or exports a rule's id or title shows its author
+	with it, as for detections of signature rules.
+	"""
+	author: String
+	"""
+	The rule's classification; null when it has none.
+	"""
+	classification: String
+	"""
+	The rule's techniques.
+	"""
+	techniques: [String!]!
+	"""
+	The rule's severity, in its own words; null when it has none.
+	"""
+	severity: String
+	"""
+	The similarity measured by the engine.
+	"""
+	similarity: Float!
+	"""
+	The evidence measured by the engine.
+	"""
+	evidence: Float!
+	"""
+	The number of samples taken by source that are similar to the rule.
+	"""
+	matchedSourceSamples: StringNumber!
+	"""
+	The number of samples taken by record that are similar to the rule.
+	"""
+	matchedRecordSamples: StringNumber!
+	"""
+	The number of the rule's compared words that did not match.
+	"""
+	missingWords: StringNumber!
+	"""
+	The number of the rule's words in fields that the clustering type does
+	not compare.
+	"""
+	otherWords: StringNumber!
+	"""
+	Whether a condition of the rule could not be evaluated.
+	"""
+	conditionsUnread: Boolean!
+	"""
+	Whether an exclusion of the rule could not be evaluated.
+	"""
+	exclusionUnread: Boolean!
+}
+
+"""
+A comparison with the signature rules that was not performed, or whose
+result could not be carried.
+"""
+type RuleNotCompared {
+	"""
+	Why no result is available.
+	"""
+	reason: RuleNotComparedReason!
+}
+
+"""
+Why no result of a comparison with the signature rules is available.
+"""
+enum RuleNotComparedReason {
+	"""
+	The feature is off.
+	"""
+	DISABLED
+	"""
+	There are no rules or too few.
+	"""
+	TOO_FEW_RULES
+	"""
+	There are too few samples.
+	"""
+	TOO_FEW_SAMPLES
+	"""
+	The time for the round ran out.
+	"""
+	OUT_OF_TIME
+	"""
+	The result could not be carried.
+	"""
+	NOT_CARRIED
 }
 
 """

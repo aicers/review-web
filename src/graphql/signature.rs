@@ -38,7 +38,7 @@ pub(super) enum SignatureSource {
 }
 
 /// The signature sources `signatureSources` lists, in source number order.
-const SOURCES: [protocol::SignatureSource; 6] = [
+pub(super) const SOURCES: [protocol::SignatureSource; 6] = [
     protocol::SignatureSource::EtOpen,
     protocol::SignatureSource::SigmaHq,
     protocol::SignatureSource::SigmaHqEmerging,

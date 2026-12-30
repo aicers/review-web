@@ -1186,6 +1186,10 @@ mod tests {
             "name": "allowed_servers_only", "valueType": "BOOLEAN", "defaultValue": "false",
             "min": null, "max": null, "minExclusive": false, "cells": null,
         });
+        let site_wide = serde_json::json!({
+            "name": "site_wide", "valueType": "BOOLEAN", "defaultValue": "true",
+            "min": null, "max": null, "minExclusive": false, "cells": null,
+        });
         for (model, values, role_source) in [
             (
                 "ARP_DHCP_MISMATCH",
@@ -1193,7 +1197,8 @@ mod tests {
                     enabled,
                     learning_days,
                     string_list("role_ips"),
-                    string_list("proxy_arp_macs")
+                    string_list("proxy_arp_macs"),
+                    site_wide
                 ]),
                 serde_json::json!({"kind": "PER_EVENT", "role": null}),
             ),
@@ -1204,7 +1209,8 @@ mod tests {
                     learning_days,
                     string_list("allowed_servers"),
                     string_list("allowed_relayed_servers"),
-                    allowed_only
+                    allowed_only,
+                    site_wide
                 ]),
                 serde_json::json!({"kind": "FIXED", "role": "ACTOR"}),
             ),

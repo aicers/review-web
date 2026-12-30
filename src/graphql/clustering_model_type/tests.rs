@@ -94,6 +94,28 @@ const TYPES: &str = "{
 }";
 
 #[tokio::test]
+async fn the_rule_likeness_fields_are_those_of_the_catalog() {
+    let data = query("{ clusteringModelTypes { id ruleLikeness ruleLikenessDefault } }").await;
+    let expected: Vec<Value> = [
+        ("http_url", true),
+        ("tls_sni", false),
+        ("conn_shape", false),
+        ("http_request", false),
+        ("dns_query", false),
+        ("http_user_agent", true),
+        ("process_command_line_windows", true),
+        ("process_command_line_linux", true),
+        ("http_url_profile", false),
+    ]
+    .into_iter()
+    .map(|(id, likeness)| {
+        json!({ "id": id, "ruleLikeness": likeness, "ruleLikenessDefault": false })
+    })
+    .collect();
+    assert_eq!(data["clusteringModelTypes"], json!(expected));
+}
+
+#[tokio::test]
 async fn http_url_version_4_is_returned_with_every_field() {
     let data = query(TYPES).await;
     let types = data["clusteringModelTypes"].as_array().unwrap();

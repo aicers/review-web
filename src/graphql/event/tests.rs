@@ -3792,6 +3792,238 @@ mod detection_event {
         } }").await, expected);
     }
 
+    /// The four details with rule likeness return it as stored, whatever the
+    /// rules and the digest in use are.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn rule_likeness_of_details_is_returned_as_stored() {
+        use review_protocol::types::{
+            ClusterInflowSurgeDetail, ClusterNoveltyDetail, ClusterShape, FarOutlierDetail,
+            NotComparedReason, RepeatedOutlierDetail, RuleCandidate, RuleLikeness, RuleMember,
+            SignatureSource,
+        };
+
+        const LIKENESS: &str = "ruleLikeness {
+            __typename
+            ... on RuleNotCompared { reason }
+            ... on RuleComparison {
+                rulesDigest measuredAt rules rulesSkipped sourceSamples recordSamples total
+                valueTruncated rulesUnchecked siteWordsKnown rulesTurnedOff
+                candidates { matchedWords matchedTotal membersTotal highestSeverity
+                    members { source ruleId title author classification techniques severity
+                        similarity evidence matchedSourceSamples matchedRecordSamples missingWords
+                        otherWords conditionsUnread exclusionUnread } }
+            }
+        }";
+        const DIGEST: [u8; 32] = [0xab; 32];
+
+        let compared = |candidates, total| RuleLikeness::Compared {
+            rules_digest: DIGEST,
+            measured_at: 1_700_000_000_123_456_789,
+            rules: u32::MAX,
+            rules_skipped: 2,
+            source_samples: 3,
+            record_samples: 4,
+            total,
+            value_truncated: true,
+            rules_unchecked: 5,
+            site_words_known: true,
+            candidates,
+        };
+        let compared_json = |candidates: Value, total: &str| {
+            json!({
+                "__typename": "RuleComparison", "rulesDigest": "ab".repeat(32),
+                "measuredAt": "2023-11-14T22:13:20.123456789Z", "rules": u32::MAX.to_string(),
+                "rulesSkipped": "2", "sourceSamples": "3", "recordSamples": "4", "total": total,
+                "valueTruncated": true, "rulesUnchecked": "5", "siteWordsKnown": true,
+                "rulesTurnedOff": false, "candidates": candidates,
+            })
+        };
+        // The most severe rule is not listed, and the lists are in no order.
+        let candidates = vec![RuleCandidate {
+            matched_words: vec!["b".into(), "a".into()],
+            matched_total: 20,
+            members: vec![
+                RuleMember {
+                    source: SignatureSource::SnortCommunity,
+                    rule_id: "2".into(),
+                    title: "second".into(),
+                    author: Some("a".repeat(1024)),
+                    classification: Some("class".into()),
+                    techniques: vec!["T2".into(), "T1".into()],
+                    severity: Some("low".into()),
+                    similarity: 0.5,
+                    evidence: 0.25,
+                    matched_source_samples: 6,
+                    matched_record_samples: 7,
+                    missing_words: 8,
+                    other_words: 9,
+                    conditions_unread: true,
+                    exclusion_unread: false,
+                },
+                RuleMember {
+                    source: SignatureSource::EtOpen,
+                    rule_id: "1".into(),
+                    title: "first".into(),
+                    author: None,
+                    classification: None,
+                    techniques: vec![],
+                    severity: None,
+                    similarity: 0.75,
+                    evidence: 0.5,
+                    matched_source_samples: 1,
+                    matched_record_samples: 1,
+                    missing_words: 0,
+                    other_words: 0,
+                    conditions_unread: false,
+                    exclusion_unread: true,
+                },
+            ],
+            members_total: 3,
+            members_max_severity: Some("Critical".into()),
+        }];
+        let candidates_json = json!([{
+            "matchedWords": ["b", "a"], "matchedTotal": "20", "membersTotal": "3",
+            "highestSeverity": "Critical",
+            "members": [
+                {
+                    "source": "SNORT_COMMUNITY", "ruleId": "2", "title": "second",
+                    "author": "a".repeat(1024), "classification": "class",
+                    "techniques": ["T2", "T1"], "severity": "low", "similarity": 0.5,
+                    "evidence": 0.25, "matchedSourceSamples": "6", "matchedRecordSamples": "7",
+                    "missingWords": "8", "otherWords": "9", "conditionsUnread": true,
+                    "exclusionUnread": false,
+                },
+                {
+                    "source": "ET_OPEN", "ruleId": "1", "title": "first", "author": null,
+                    "classification": null, "techniques": [], "severity": null,
+                    "similarity": 0.75, "evidence": 0.5, "matchedSourceSamples": "1",
+                    "matchedRecordSamples": "1", "missingWords": "0", "otherWords": "0",
+                    "conditionsUnread": false, "exclusionUnread": true,
+                },
+            ],
+        }]);
+        let mut results = vec![
+            (None, Value::Null),
+            (
+                Some(compared(candidates, 11)),
+                compared_json(candidates_json, "11"),
+            ),
+            (Some(compared(vec![], 0)), compared_json(json!([]), "0")),
+            (Some(compared(vec![], 3)), compared_json(json!([]), "3")),
+        ];
+        for (reason, name) in [
+            (NotComparedReason::Disabled, "DISABLED"),
+            (NotComparedReason::TooFewRules, "TOO_FEW_RULES"),
+            (NotComparedReason::TooFewSamples, "TOO_FEW_SAMPLES"),
+            (NotComparedReason::OutOfTime, "OUT_OF_TIME"),
+            (NotComparedReason::NotCarried, "NOT_CARRIED"),
+        ] {
+            results.push((
+                Some(RuleLikeness::NotCompared { reason }),
+                json!({ "__typename": "RuleNotCompared", "reason": name }),
+            ));
+        }
+
+        let schema = TestSchema::new().await;
+        let mut expected = Vec::new();
+        let mut second = 0;
+        for (rule_likeness, result) in results {
+            let shape = ClusterShape::Prefix {
+                signature: "GET /admin".into(),
+            };
+            let details = [
+                Detail::FarOutlier(FarOutlierDetail::Prefix {
+                    rule_likeness: rule_likeness.clone(),
+                    nearest_cluster_id: None,
+                    nearest_signature: None,
+                    matched_tokens: 0,
+                    prefix_len: 0,
+                    diverged_token: None,
+                    pattern_count: 1,
+                    truncated_in_pattern: 0,
+                }),
+                Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                    rule_likeness: rule_likeness.clone(),
+                    pattern: "GET /admin".into(),
+                    first_seen: 0,
+                    rounds: 1,
+                    cumulative: 1,
+                    this_round: 1,
+                    sources: 1,
+                    top_sources: vec![],
+                    truncated_in_pattern: 0,
+                }),
+                Detail::ClusterNovelty(ClusterNoveltyDetail {
+                    rule_likeness: rule_likeness.clone(),
+                    created_at: 0,
+                    age_seconds: 0,
+                    first_seen: None,
+                    outlier_rounds: None,
+                    cumulative: 1,
+                    this_round: 1,
+                    sources: 1,
+                    top_sources: vec![],
+                    truncated_related_ips: 0,
+                    shape: shape.clone(),
+                    representatives: vec![],
+                }),
+                Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                    rule_likeness,
+                    inflow: 1,
+                    carried_inflow: 0,
+                    expected: 0.5,
+                    ratio: 2.0,
+                    top_sources: vec![],
+                    truncated_related_ips: 0,
+                    shape,
+                    representatives: vec![],
+                }),
+            ];
+            for detail in details {
+                let far_outlier = matches!(detail, Detail::FarOutlier(_));
+                let event = subject_event(
+                    at(second),
+                    Some("sensor1"),
+                    PrimarySubject::Sensor,
+                    vec![],
+                    detail,
+                );
+                second += 1;
+                schema.store().events().put_event(&event).unwrap();
+                let result = json!({ "ruleLikeness": result });
+                expected.push(json!({ "detail": if far_outlier {
+                    json!({ "prefix": result })
+                } else {
+                    result
+                } }));
+            }
+        }
+        let fields = format!(
+            "detail {{
+                ... on FarOutlierDetail {{ prefix {{ {LIKENESS} }} }}
+                ... on RepeatedOutlierDetail {{ {LIKENESS} }}
+                ... on ClusterNoveltyDetail {{ {LIKENESS} }}
+                ... on ClusterInflowSurgeDetail {{ {LIKENESS} }}
+            }}"
+        );
+        // No digest and every source off, then the sources on with the digest
+        // of the results, then a listed rule turned off and another digest.
+        assert_eq!(nodes(&schema, &fields).await, expected);
+        for source in [SignatureSource::EtOpen, SignatureSource::SnortCommunity] {
+            let store = schema.store();
+            store.set_signature_source_enabled(source, true).unwrap();
+        }
+        schema.store().set_rule_outlines_digest(&DIGEST).unwrap();
+        assert_eq!(nodes(&schema, &fields).await, expected);
+        schema
+            .store()
+            .disable_signature_rule(SignatureSource::SnortCommunity, "2", "admin", at(0))
+            .unwrap();
+        schema.store().set_rule_outlines_digest(&[1; 32]).unwrap();
+        assert_eq!(nodes(&schema, &fields).await, expected);
+    }
+
     #[tokio::test]
     async fn a_representative_event_finds_its_event_by_raw_event_key() {
         use review_protocol::types::{

@@ -14,9 +14,10 @@ use super::{
     CutoffRate, DEFAULT_CUTOFF_RATE, DEFAULT_TRENDI_ORDER, MAX_TRENDI_ORDER, Role, RoleGuard,
     SeriesBudget,
     category::Category,
-    check_series_budget, customer_access, fill_vacant_time_slots, get_trend,
+    check_series_budget, customer_access, fill_vacant_time_slots, get_trend, hex,
     model::{ModelDigest, TopElementCountsByColumn},
     qualifier::Qualifier,
+    rule_likeness::{RuleComparison, RulesInUse},
     slicing,
     status::Status,
     training_result, zero_filled_length,
@@ -87,6 +88,20 @@ impl ClusterQuery {
             },
         )
         .await
+    }
+
+    /// The digest of the rule outlines now in use, in lowercase hexadecimal;
+    /// null before there is one. A cluster whose `rulesDigest` differs was
+    /// compared with other rules.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn current_rules_digest(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        Ok(crate::graphql::get_store(ctx)?
+            .rule_outlines_digest()
+            .map_store_failure("cannot read the rule outlines digest")?
+            .map(|digest| hex(&digest)))
     }
 
     /// The top IP addresses of a cluster, by column.
@@ -277,6 +292,12 @@ struct Cluster {
     #[graphql(skip)]
     model_id: u32,
     last_modification_time: Option<Timestamp>,
+    /// The latest comparison of the cluster with the words of the signature
+    /// rules, without the rules that are turned off now; null until the
+    /// cluster was compared for the first time. It is returned also while the
+    /// detector's switch is off. The rules did not match, and this does not
+    /// identify an attack.
+    rule_likeness: Option<RuleComparison>,
 }
 
 #[ComplexObject]
@@ -549,6 +570,13 @@ async fn load(
     }
 
     let (rows, has_previous, has_next) = slicing::page_info(is_first, limit, rows);
+    // Read once, so that every cluster of the answer is read against the same
+    // rules, and only for an answer that has a result to read.
+    let rules_in_use = rows
+        .iter()
+        .any(|c| c.rule_likeness.is_some())
+        .then(|| RulesInUse::load(&store))
+        .transpose()?;
     let mut connection = Connection::with_additional_fields(
         has_previous,
         has_next,
@@ -574,6 +602,11 @@ async fn load(
                 score: c.score,
                 model_id: c.model_id,
                 last_modification_time: c.last_modification_time.map(Into::into),
+                rule_likeness: c
+                    .rule_likeness
+                    .as_ref()
+                    .zip(rules_in_use.as_ref())
+                    .and_then(|(likeness, rules)| rules.cluster_comparison(likeness)),
             },
         )
     }));
@@ -674,6 +707,7 @@ mod tests {
                     size: i64::from(id) * 10,
                     score: None,
                     last_modification_time: None,
+                    rule_likeness: None,
                 })
                 .unwrap();
         }

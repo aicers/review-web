@@ -210,6 +210,20 @@ impl ClusteringModelType {
             .collect()
     }
 
+    /// Whether the type has rule likeness: whether a detector running a model
+    /// of the type compares raw events with the words of the public signature
+    /// rules, and so has the section `[detectors.rule_likeness]` in its engine
+    /// document.
+    async fn rule_likeness(&self) -> bool {
+        self.0.rule_likeness
+    }
+
+    /// The default of `enabled` in `[detectors.rule_likeness]`. It has no
+    /// meaning for a type without rule likeness.
+    async fn rule_likeness_default(&self) -> bool {
+        self.0.rule_likeness_default
+    }
+
     /// What the type groups and what its limits are, in English.
     async fn description_en(&self) -> &'static str {
         self.0.description_en
