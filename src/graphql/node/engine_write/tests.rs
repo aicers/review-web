@@ -332,6 +332,7 @@ fn services(node: &Node) -> String {
                     ExternalServiceKind::TiContainer => "TI_CONTAINER",
                     ExternalServiceKind::Siro => "SIRO",
                     ExternalServiceKind::Flared => "FLARED",
+                    ExternalServiceKind::Arc => "ARC",
                 },
                 gql(&service.key),
                 match service.status {

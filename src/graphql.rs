@@ -49,6 +49,7 @@ mod host_scope;
 pub(crate) mod indicator;
 mod indicator_list;
 mod install_state;
+mod installation_backup;
 mod ip_location;
 pub(crate) mod label_db;
 mod model;

@@ -23,6 +23,8 @@ pub enum ExternalServiceKind {
     /// `flared`, deployed from the `flared` package, whose configuration is a
     /// managed config.
     Flared,
+    /// The Arc external service.
+    Arc,
 }
 
 #[derive(Clone, Deserialize, Serialize, SimpleObject, PartialEq)]

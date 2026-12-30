@@ -1,5 +1,5 @@
 //! The alerts of the health of sensors, hosts, Data Stores and watched
-//! channels, and the settings that decide when they open.
+//! channels and installation backups, and the settings that decide when they open.
 //!
 //! The server that embeds this crate judges the stored health values, and opens,
 //! changes and closes the alerts. The queries and mutations here only read and
@@ -32,8 +32,13 @@ pub(super) use self::host::{
     PauseReasonsLock, follow_changed_node, lock_pause_reasons, remove_host_of_deleted_node,
 };
 use super::{
-    Role, RoleGuard, customer_access, customer_network::stale_revision, dai::coded, get_store,
-    query_with_constraints, store_failure::StoreResultExt,
+    Role, RoleGuard, customer_access,
+    customer_network::stale_revision,
+    dai::coded,
+    get_store,
+    installation_backup::{InstallationBackupData, InstallationBackupKind},
+    query_with_constraints,
+    store_failure::StoreResultExt,
 };
 
 /// The queries of the alerts and their settings.
@@ -105,6 +110,12 @@ pub(super) enum HealthAlertKind {
     MetricsMissing,
     /// The clock of a host is wrong or not synchronized.
     Clock,
+    /// No full installation backup has completed for too long.
+    BackupSetOverdue,
+    /// No installation backup delta has completed for too long.
+    BackupDeltaOverdue,
+    /// Large data of a host has been missing from completed sets for too long.
+    BackupDataIncomplete,
 }
 
 /// Why an alert closed.
@@ -267,6 +278,24 @@ struct HealthAlertDataStoreTarget {
     data_store: String,
 }
 
+/// A full installation backup or a delta as the target of an overdue alert.
+/// These alerts belong to no customer and have no host.
+#[derive(SimpleObject)]
+struct HealthAlertInstallationBackupTarget {
+    /// The kind of backup that is overdue.
+    backup: InstallationBackupKind,
+}
+
+/// Large data of a host as the target of an incomplete-backup alert.
+/// These alerts belong to no customer.
+#[derive(SimpleObject)]
+struct HealthAlertBackupDataTarget {
+    /// The host of the data.
+    host: String,
+    /// The incomplete data.
+    data: InstallationBackupData,
+}
+
 /// What an alert is about. The kinds have these targets:
 ///
 /// - a host: `CPU_USAGE`, `MEMORY_USAGE`, `CLOCK`, and, for the host itself,
@@ -277,7 +306,9 @@ struct HealthAlertDataStoreTarget {
 /// - a sensor: `STORAGE_LOSS`, `UNSENT_RECORDS`, `PACKET_RETENTION`,
 ///   `NO_DATA_STORE_CONNECTION` and `METRICS_MISSING`;
 /// - a watched channel: `NO_TRAFFIC`;
-/// - a component or a Data Store: `COMPONENT_STOPPED`.
+/// - a component or a Data Store: `COMPONENT_STOPPED`;
+/// - installation backups: `BACKUP_SET_OVERDUE` and `BACKUP_DELTA_OVERDUE`;
+/// - large data of a host: `BACKUP_DATA_INCOMPLETE`.
 #[derive(Union)]
 enum HealthAlertTarget {
     Host(HealthAlertHostTarget),
@@ -287,6 +318,8 @@ enum HealthAlertTarget {
     Channel(HealthAlertChannelTarget),
     Component(HealthAlertComponentTarget),
     DataStore(HealthAlertDataStoreTarget),
+    InstallationBackup(HealthAlertInstallationBackupTarget),
+    BackupData(HealthAlertBackupDataTarget),
 }
 
 impl HealthAlertTarget {
@@ -385,8 +418,9 @@ struct HealthAlertOpeningThresholds {
 
 /// An alert.
 ///
-/// The server opens it when a value crosses a threshold and closes it when the
-/// value is back. Nobody closes or acknowledges it by hand. All times are exact
+/// The server opens it when a health condition or overdue or incomplete backup
+/// warrants it, and closes it when that condition clears. Nobody closes or
+/// acknowledges it by hand. All times are exact
 /// nanoseconds since the Unix epoch. What the kind of the alert does not have is
 /// null, never 0.
 #[derive(SimpleObject)]
@@ -398,8 +432,8 @@ struct HealthAlert {
     kind: HealthAlertKind,
     /// What the alert is about.
     target: HealthAlertTarget,
-    /// The hostname of the target, or null for a watched channel, which can
-    /// span several hosts.
+    /// The hostname of the target, including incomplete backup data. Null for
+    /// watched channels and overdue installation backups.
     host: Option<String>,
     /// The customer the alert belongs to, whoever has the host now, or null if
     /// it belongs to none. Only a System Administrator gets one that belongs to
@@ -435,7 +469,13 @@ struct HealthAlert {
     /// The name of the Data Store that the sensor reported. Null if it reported
     /// none, and for every kind but `NO_DATA_STORE_CONNECTION`.
     data_store_name: Option<String>,
-    /// The thresholds in effect when the alert opened.
+    /// When the last backup of this kind completed for `BACKUP_SET_OVERDUE` and
+    /// `BACKUP_DELTA_OVERDUE`, or when a completed set last held the data whole
+    /// for `BACKUP_DATA_INCOMPLETE`, as of the alert's opening. Exact nanoseconds
+    /// since the Unix epoch. Null if none existed and for every other kind.
+    last_backup: Option<StringNumber<i64>>,
+    /// The thresholds in effect when the alert opened. Both levels are null
+    /// for backup alerts, which have no configurable thresholds.
     thresholds: HealthAlertOpeningThresholds,
     /// When the alert opened, by the server's clock.
     opened: StringNumber<i64>,
@@ -469,6 +509,7 @@ impl HealthAlert {
             cause: None,
             channels: None,
             data_store_name: None,
+            last_backup: None,
             thresholds: HealthAlertOpeningThresholds {
                 warning: alert.thresholds.warning.map(Into::into),
                 critical: alert.thresholds.critical.map(Into::into),
@@ -620,6 +661,37 @@ impl From<database::Alert> for HealthAlert {
                 cause: Some(cause.into()),
                 ..Self::new(&alert, HealthAlertTarget::host(host))
             },
+            AlertCondition::BackupSetOverdue { last_completed }
+            | AlertCondition::BackupDeltaOverdue { last_completed } => Self {
+                last_backup: last_completed.map(StringNumber),
+                ..Self::new(
+                    &alert,
+                    HealthAlertTarget::InstallationBackup(HealthAlertInstallationBackupTarget {
+                        backup: if matches!(
+                            alert.condition,
+                            AlertCondition::BackupSetOverdue { .. }
+                        ) {
+                            InstallationBackupKind::Set
+                        } else {
+                            InstallationBackupKind::Delta
+                        },
+                    }),
+                )
+            },
+            AlertCondition::BackupDataIncomplete {
+                host,
+                data,
+                last_complete,
+            } => Self {
+                last_backup: last_complete.map(StringNumber),
+                ..Self::new(
+                    &alert,
+                    HealthAlertTarget::BackupData(HealthAlertBackupDataTarget {
+                        host,
+                        data: data.into(),
+                    }),
+                )
+            },
         }
     }
 }
@@ -702,8 +774,8 @@ struct HealthAlertPeriodInput {
 struct HealthAlertFilterInput {
     /// Alerts that were open at any time in the period.
     period: Option<HealthAlertPeriodInput>,
-    /// Alerts of these hostnames. An alert for a watched channel has no host
-    /// and never matches.
+    /// Alerts of these hostnames, including incomplete backup data. Watched
+    /// channels and overdue installation backups have no host and never match.
     hosts: Option<Vec<String>>,
     /// Alerts of these kinds.
     kinds: Option<Vec<HealthAlertKind>>,

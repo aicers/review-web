@@ -3455,6 +3455,7 @@ mod detection_event {
                     match_score: 1.0,
                 }),
                 Detail::FarOutlier(FarOutlierDetail::Prefix {
+                    rule_likeness: None,
                     nearest_cluster_id: Some(u32::MAX),
                     nearest_signature: Some("GET /api".to_string()),
                     matched_tokens: 2,
@@ -3464,6 +3465,7 @@ mod detection_event {
                     truncated_in_pattern: u64::MAX,
                 }),
                 Detail::FarOutlier(FarOutlierDetail::Prefix {
+                    rule_likeness: None,
                     nearest_cluster_id: None,
                     nearest_signature: None,
                     matched_tokens: 0,
@@ -3575,6 +3577,7 @@ mod detection_event {
             })
         };
         let novelty = ClusterNoveltyDetail {
+            rule_likeness: None,
             created_at: NANOS,
             age_seconds: u64::MAX,
             first_seen: Some(NANOS),
@@ -3604,6 +3607,7 @@ mod detection_event {
         let cases = [
             (
                 Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                    rule_likeness: None,
                     pattern: "GET /admin".into(),
                     first_seen: NANOS,
                     rounds: u32::MAX,
@@ -3658,6 +3662,7 @@ mod detection_event {
             ),
             (
                 Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                    rule_likeness: None,
                     inflow: u64::MAX,
                     carried_inflow: u64::MAX,
                     expected: 2.5,
@@ -3759,6 +3764,7 @@ mod detection_event {
             }
         }
         let prefix = FarOutlierDetail::Prefix {
+            rule_likeness: None,
             nearest_cluster_id: None,
             nearest_signature: None,
             matched_tokens: 0,
@@ -3800,6 +3806,7 @@ mod detection_event {
             RawEventKind::Http,
             RawEventBody::Http(zero_body()),
             Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                rule_likeness: None,
                 pattern: "GET /".into(),
                 first_seen: i64::try_from(time.as_nanosecond()).unwrap(),
                 rounds: 2,

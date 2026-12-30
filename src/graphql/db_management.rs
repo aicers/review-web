@@ -1,14 +1,11 @@
 use std::sync::Arc;
 
-use async_graphql::{
-    Context, CustomValidator, ID, InputObject, InputValueError, Object, Result, SimpleObject,
-    StringNumber,
-};
-use review_database::{BackupConfig as DbBackupConfig, BackupConfigUpdate, Store, backup};
+use async_graphql::{Context, ID, Object, Result, SimpleObject, StringNumber};
+use review_database::{Store, backup};
 use tracing::{error, info};
 
 use super::{Role, RoleGuard};
-use crate::graphql::store_failure::{EntryKind, StoreResultExt};
+use crate::graphql::store_failure::StoreResultExt;
 use crate::graphql::timestamp::Timestamp;
 use crate::info_with_caller;
 
@@ -17,112 +14,6 @@ pub struct BackupInfo {
     pub id: ID,
     pub timestamp: Timestamp,
     pub size: StringNumber<u64>,
-}
-
-/// GraphQL output type for backup configuration settings.
-///
-/// This type represents the current backup configuration including:
-/// - `backup_duration`: Interval between backups in days (minimum: 1)
-/// - `backup_time`: Scheduled backup execution time in HH:MM:SS UTC format
-/// - `num_of_backups_to_keep`: Maximum number of retained backup snapshots (minimum: 1)
-#[derive(SimpleObject)]
-pub struct BackupConfig {
-    /// Interval between backups in days. Minimum value is 1.
-    pub backup_duration: u16,
-    /// Scheduled backup execution time in HH:MM:SS UTC format.
-    pub backup_time: String,
-    /// Maximum number of retained backup snapshots. Minimum value is 1.
-    pub num_of_backups_to_keep: u16,
-}
-
-impl From<DbBackupConfig> for BackupConfig {
-    fn from(config: DbBackupConfig) -> Self {
-        Self {
-            backup_duration: config.backup_duration,
-            backup_time: config.backup_time,
-            num_of_backups_to_keep: config.num_of_backups_to_keep,
-        }
-    }
-}
-
-/// Custom validator for backup time format (HH:MM:SS).
-struct BackupTimeValidator;
-
-impl CustomValidator<String> for BackupTimeValidator {
-    fn check(&self, value: &String) -> std::result::Result<(), InputValueError<String>> {
-        let parts: Vec<&str> = value.split(':').collect();
-        if parts.len() != 3 {
-            return Err(InputValueError::custom(
-                "invalid backup_time: must be in HH:MM:SS format",
-            ));
-        }
-
-        // Enforce exactly two digits for each component (zero-padded HH:MM:SS).
-        for (i, label) in [(0, "hour"), (1, "minute"), (2, "second")] {
-            if parts[i].len() != 2 {
-                return Err(InputValueError::custom(format!(
-                    "invalid backup_time: {label} must be exactly two digits"
-                )));
-            }
-        }
-
-        let hour: u8 = parts[0]
-            .parse()
-            .map_err(|_| InputValueError::custom("invalid backup_time: hour must be a number"))?;
-        let minute: u8 = parts[1]
-            .parse()
-            .map_err(|_| InputValueError::custom("invalid backup_time: minute must be a number"))?;
-        let second: u8 = parts[2]
-            .parse()
-            .map_err(|_| InputValueError::custom("invalid backup_time: second must be a number"))?;
-
-        if hour > 23 {
-            return Err(InputValueError::custom(
-                "invalid backup_time: hour must be 0-23",
-            ));
-        }
-        if minute > 59 {
-            return Err(InputValueError::custom(
-                "invalid backup_time: minute must be 0-59",
-            ));
-        }
-        if second > 59 {
-            return Err(InputValueError::custom(
-                "invalid backup_time: second must be 0-59",
-            ));
-        }
-
-        Ok(())
-    }
-}
-
-/// GraphQL input type for creating or updating backup configuration.
-///
-/// All fields are required:
-/// - `backup_duration`: Interval between backups in days (must be >= 1)
-/// - `backup_time`: Scheduled backup execution time in HH:MM:SS UTC format
-/// - `num_of_backups_to_keep`: Maximum number of retained backup snapshots (must be >= 1)
-#[derive(InputObject)]
-pub struct BackupConfigInput {
-    /// Interval between backups in days. Must be >= 1.
-    #[graphql(validator(minimum = 1))]
-    pub backup_duration: u16,
-    /// Scheduled backup execution time in HH:MM:SS UTC format (e.g., "23:59:59").
-    #[graphql(validator(custom = "BackupTimeValidator"))]
-    pub backup_time: String,
-    /// Maximum number of retained backup snapshots. Must be >= 1.
-    #[graphql(validator(minimum = 1))]
-    pub num_of_backups_to_keep: u16,
-}
-
-impl From<BackupConfigInput> for DbBackupConfig {
-    fn from(input: BackupConfigInput) -> Self {
-        Self {
-            backup_duration: input.backup_duration,
-            backup_time: input.backup_time,
-            num_of_backups_to_keep: input.num_of_backups_to_keep,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -152,18 +43,23 @@ impl DbManagementQuery {
         Ok(result)
     }
 
-    /// Retrieves the current backup configuration.
-    ///
-    /// Returns the stored configuration if one exists, otherwise returns `None`.
-    ///
-    /// Accessible to `SystemAdministrator` only.
+    /// Returns the stored installation backup state as of one moment, without
+    /// asking any host. Null until `REview` stores the anchor host's first answer;
+    /// setUp false instead means the operator has not set up backups.
+    /// Only System Administrators may read it.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
-    async fn backup_config(&self, ctx: &Context<'_>) -> Result<Option<BackupConfig>> {
+    async fn installation_backup(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<super::installation_backup::InstallationBackup>> {
         let store = crate::graphql::get_store(ctx)?;
-        Ok(store
-            .backup_config()
-            .map_store_failure("cannot read the backup configuration")?
-            .map(BackupConfig::from))
+        let state = store
+            .installation_backups()
+            .state()
+            .map_store_failure("cannot read the installation backup state")?;
+        Ok(super::installation_backup::InstallationBackup::from_state(
+            state,
+        ))
     }
 }
 
@@ -250,105 +146,6 @@ impl DbManagementMutation {
         info_with_caller!(ctx, "Database successfully restored from backup {}", id);
         Ok(true)
     }
-
-    /// Sets or creates a new backup configuration.
-    ///
-    /// This mutation creates or overwrites the backup configuration with the
-    /// provided values. Only `SystemAdministrator` can modify the backup
-    /// configuration.
-    ///
-    /// # Arguments
-    ///
-    /// * `input` - The backup configuration input containing:
-    ///   - `backup_duration`: Interval between backups in days (must be >= 1)
-    ///   - `backup_time`: Scheduled backup time in HH:MM:SS UTC format
-    ///   - `num_of_backups_to_keep`: Maximum retained backup snapshots (must be >= 1)
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// * The user is not a `SystemAdministrator`
-    /// * Input validation fails (e.g., invalid time format, zero values)
-    /// * Database operation fails
-    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
-    async fn set_backup_config(
-        &self,
-        ctx: &Context<'_>,
-        input: BackupConfigInput,
-    ) -> Result<BackupConfig> {
-        let store = crate::graphql::get_store(ctx)?;
-        let config: DbBackupConfig = input.into();
-        match store
-            .backup_config()
-            .map_store_failure("cannot read the backup configuration")?
-        {
-            Some(old) => {
-                let update = BackupConfigUpdate {
-                    backup_duration: Some(config.backup_duration),
-                    backup_time: Some(config.backup_time.clone()),
-                    num_of_backups_to_keep: Some(config.num_of_backups_to_keep),
-                };
-                store.update_backup_config(&old, &update).map_store_write(
-                    "cannot write the backup configuration",
-                    EntryKind::BackupConfiguration,
-                )?;
-            }
-            None => {
-                store
-                    .init_backup_config(&config)
-                    .map_store_failure("cannot initialize the backup configuration")?;
-            }
-        }
-        info_with_caller!(ctx, "Backup configuration has been set");
-        Ok(config.into())
-    }
-
-    /// Updates the existing backup configuration.
-    ///
-    /// This mutation updates the backup configuration from the old values to
-    /// new values. Both old and new configurations must be provided for
-    /// optimistic concurrency control. Only `SystemAdministrator` can modify
-    /// the backup configuration.
-    ///
-    /// # Arguments
-    ///
-    /// * `old` - The current backup configuration (for verification)
-    /// * `new` - The new backup configuration to apply
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// * The user is not a `SystemAdministrator`
-    /// * The old configuration doesn't match the current stored configuration
-    /// * Input validation fails (e.g., invalid time format, zero values)
-    /// * Database operation fails
-    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
-    async fn update_backup_config(
-        &self,
-        ctx: &Context<'_>,
-        old: BackupConfigInput,
-        new: BackupConfigInput,
-    ) -> Result<BackupConfig> {
-        let store = crate::graphql::get_store(ctx)?;
-        let old_config: DbBackupConfig = old.into();
-        let update = BackupConfigUpdate {
-            backup_duration: Some(new.backup_duration),
-            backup_time: Some(new.backup_time.clone()),
-            num_of_backups_to_keep: Some(new.num_of_backups_to_keep),
-        };
-        store
-            .update_backup_config(&old_config, &update)
-            .map_store_write(
-                "cannot write the backup configuration",
-                EntryKind::BackupConfiguration,
-            )?;
-        info_with_caller!(ctx, "Backup configuration has been updated");
-        Ok(BackupConfig {
-            backup_duration: new.backup_duration,
-            backup_time: new.backup_time,
-            num_of_backups_to_keep: new.num_of_backups_to_keep,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -359,63 +156,6 @@ mod tests {
 
     use crate::graphql::{RoleGuard, TestSchema};
 
-    const BACKUP_CONFIG_QUERY: &str =
-        r"{ backupConfig { backupDuration backupTime numOfBackupsToKeep } }";
-
-    fn set_backup_config_mutation(
-        backup_duration: u16,
-        backup_time: &str,
-        num_of_backups_to_keep: u16,
-    ) -> String {
-        format!(
-            r#"
-            mutation {{
-                setBackupConfig(input: {{
-                    backupDuration: {backup_duration}
-                    backupTime: "{backup_time}"
-                    numOfBackupsToKeep: {num_of_backups_to_keep}
-                }}) {{
-                    backupDuration
-                    backupTime
-                    numOfBackupsToKeep
-                }}
-            }}
-        "#
-        )
-    }
-
-    fn update_backup_config_mutation(
-        old_backup_duration: u16,
-        old_backup_time: &str,
-        old_num_of_backups_to_keep: u16,
-        new_backup_duration: u16,
-        new_backup_time: &str,
-        new_num_of_backups_to_keep: u16,
-    ) -> String {
-        format!(
-            r#"
-            mutation {{
-                updateBackupConfig(
-                    old: {{
-                        backupDuration: {old_backup_duration}
-                        backupTime: "{old_backup_time}"
-                        numOfBackupsToKeep: {old_num_of_backups_to_keep}
-                    }}
-                    new: {{
-                        backupDuration: {new_backup_duration}
-                        backupTime: "{new_backup_time}"
-                        numOfBackupsToKeep: {new_num_of_backups_to_keep}
-                    }}
-                ) {{
-                    backupDuration
-                    backupTime
-                    numOfBackupsToKeep
-                }}
-            }}
-        "#
-        )
-    }
-
     async fn assert_forbidden(schema: &TestSchema, role: Role, query: &str) {
         let res = schema
             .execute_with_guard(query, RoleGuard::Role(role))
@@ -425,15 +165,6 @@ mod tests {
             "Role {role:?} should be forbidden for query: {query}"
         );
         assert_eq!(res.errors[0].message, "Forbidden");
-    }
-
-    /// Sets up a backup config and asserts success. Returns the mutation string
-    /// used, so callers can reference the same values for update tests.
-    async fn set_initial_config(schema: &TestSchema) -> String {
-        let mutation = set_backup_config_mutation(1, "23:59:59", 5);
-        let res = schema.execute_as_system_admin(&mutation).await;
-        assert!(res.errors.is_empty(), "Setup failed: {:?}", res.errors);
-        mutation
     }
 
     #[tokio::test]
@@ -498,145 +229,6 @@ mod tests {
                 w[0] >= w[1],
                 "Timestamps must be in descending order: {timestamps:?}"
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_backup_config_query_returns_none_when_uninitialized() {
-        let schema = TestSchema::new().await;
-
-        let res = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
-
-        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "backupConfig": null
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn test_backup_config_query_system_admin_only() {
-        let schema = TestSchema::new().await;
-
-        let res = schema
-            .execute_with_guard(
-                BACKUP_CONFIG_QUERY,
-                RoleGuard::Role(Role::SystemAdministrator),
-            )
-            .await;
-
-        assert!(
-            res.errors.is_empty(),
-            "Role SystemAdministrator should have access. Errors: {:?}",
-            res.errors
-        );
-
-        assert_forbidden(&schema, Role::SecurityAdministrator, BACKUP_CONFIG_QUERY).await;
-
-        for role in [Role::SecurityManager, Role::SecurityMonitor] {
-            assert_forbidden(&schema, role, BACKUP_CONFIG_QUERY).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn test_set_backup_config_system_admin_only() {
-        let schema = TestSchema::new().await;
-
-        let mutation = set_backup_config_mutation(7, "03:00:00", 10);
-
-        let res = schema.execute_as_system_admin(&mutation).await;
-        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "setBackupConfig": {
-                    "backupDuration": 7,
-                    "backupTime": "03:00:00",
-                    "numOfBackupsToKeep": 10
-                }
-            })
-        );
-
-        assert_forbidden(&schema, Role::SecurityAdministrator, &mutation).await;
-
-        for role in [Role::SecurityManager, Role::SecurityMonitor] {
-            assert_forbidden(&schema, role, &mutation).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn test_set_backup_config_overwrites_existing() {
-        let schema = TestSchema::new().await;
-
-        // First call: create config
-        let first = set_backup_config_mutation(1, "23:59:59", 5);
-        let res = schema.execute_as_system_admin(&first).await;
-        assert!(res.errors.is_empty(), "First set failed: {:?}", res.errors);
-
-        // Second call: overwrite with different values
-        let second = set_backup_config_mutation(14, "06:30:00", 20);
-        let res = schema.execute_as_system_admin(&second).await;
-        assert!(
-            res.errors.is_empty(),
-            "Second set (overwrite) failed: {:?}",
-            res.errors
-        );
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "setBackupConfig": {
-                    "backupDuration": 14,
-                    "backupTime": "06:30:00",
-                    "numOfBackupsToKeep": 20
-                }
-            })
-        );
-
-        // Verify the overwrite persisted by reading back
-        let res = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
-        assert!(res.errors.is_empty(), "Read failed: {:?}", res.errors);
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "backupConfig": {
-                    "backupDuration": 14,
-                    "backupTime": "06:30:00",
-                    "numOfBackupsToKeep": 20
-                }
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn test_update_backup_config_system_admin_only() {
-        let schema = TestSchema::new().await;
-
-        set_initial_config(&schema).await;
-
-        let update_mutation = update_backup_config_mutation(1, "23:59:59", 5, 14, "02:30:00", 7);
-
-        let res = schema.execute_as_system_admin(&update_mutation).await;
-        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "updateBackupConfig": {
-                    "backupDuration": 14,
-                    "backupTime": "02:30:00",
-                    "numOfBackupsToKeep": 7
-                }
-            })
-        );
-
-        // Reset config for SecurityAdministrator test
-        set_initial_config(&schema).await;
-
-        assert_forbidden(&schema, Role::SecurityAdministrator, &update_mutation).await;
-
-        for role in [Role::SecurityManager, Role::SecurityMonitor] {
-            assert_forbidden(&schema, role, &update_mutation).await;
         }
     }
 
@@ -723,40 +315,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_update_backup_config_old_mismatch_fails() {
-        let schema = TestSchema::new().await;
-
-        set_initial_config(&schema).await;
-
-        let update_mutation = update_backup_config_mutation(2, "23:59:59", 5, 3, "02:30:00", 7);
-        let res = schema.execute_as_system_admin(&update_mutation).await;
-        assert!(
-            !res.errors.is_empty(),
-            "Expected updateBackupConfig to fail when old config mismatches"
-        );
-        assert_eq!(
-            res.errors[0].extensions.as_ref().unwrap().get("code"),
-            Some(&async_graphql::Value::from("ENTRY_CHANGED"))
-        );
-    }
-
-    #[tokio::test]
-    async fn test_update_backup_config_validation_time_format() {
-        let schema = TestSchema::new().await;
-
-        set_initial_config(&schema).await;
-
-        let update_mutation = update_backup_config_mutation(1, "23:59:59", 5, 1, "25:00:00", 5);
-        let res = schema.execute_as_system_admin(&update_mutation).await;
-        assert!(!res.errors.is_empty(), "Expected validation error");
-        assert!(
-            res.errors[0].message.contains("hour must be 0-23"),
-            "Expected time format validation error, got: {}",
-            res.errors[0].message
-        );
-    }
-
-    #[tokio::test]
     async fn test_restore_from_backup_invalid_id_fails() {
         let schema = TestSchema::new().await;
 
@@ -779,7 +337,11 @@ mod tests {
             return;
         }
         let schema = TestSchema::new().await;
-        set_initial_config(&schema).await;
+        schema
+            .store()
+            .config_map()
+            .init("restore-check", "retained")
+            .unwrap();
 
         let (events, _guard) = CapturedEvents::start();
         let res = schema
@@ -806,17 +368,14 @@ mod tests {
         assert!(res.errors[0].extensions.is_none());
         assert_eq!(events.errors(), Vec::<String>::new());
 
-        let res = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
-        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "backupConfig": {
-                    "backupDuration": 1,
-                    "backupTime": "23:59:59",
-                    "numOfBackupsToKeep": 5
-                }
-            })
+        assert_eq!(
+            schema
+                .store()
+                .config_map()
+                .current("restore-check")
+                .unwrap()
+                .as_deref(),
+            Some("retained")
         );
     }
 
@@ -979,7 +538,11 @@ mod tests {
             return;
         }
         let schema = TestSchema::new().await;
-        set_initial_config(&schema).await;
+        schema
+            .store()
+            .config_map()
+            .init("restore-check", "retained")
+            .unwrap();
         // A database with only the default column family is a different format.
         let source = tempfile::tempdir().unwrap();
         let db = rocksdb::DB::open_default(source.path()).unwrap();
@@ -997,116 +560,15 @@ mod tests {
             let response = schema.execute_as_system_admin(query).await;
             assert_store_failure(&response.errors, &events, "cannot restore a backup");
             assert!(events.errors()[0].contains("is not in database format"));
-            let response = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
-            assert!(response.errors.is_empty(), "{:?}", response.errors);
-        }
-    }
-
-    #[tokio::test]
-    async fn test_set_backup_config_validation_backup_duration() {
-        let schema = TestSchema::new().await;
-
-        let mutation = set_backup_config_mutation(0, "03:00:00", 5);
-        let res = schema.execute_as_system_admin(&mutation).await;
-        assert!(!res.errors.is_empty(), "Expected validation error");
-        assert!(
-            res.errors[0]
-                .message
-                .contains("must be greater than or equal to 1"),
-            "Expected error message about minimum value, got: {}",
-            res.errors[0].message
-        );
-    }
-
-    #[tokio::test]
-    async fn test_set_backup_config_validation_num_of_backups() {
-        let schema = TestSchema::new().await;
-
-        let mutation = set_backup_config_mutation(1, "03:00:00", 0);
-        let res = schema.execute_as_system_admin(&mutation).await;
-        assert!(!res.errors.is_empty(), "Expected validation error");
-        assert!(
-            res.errors[0]
-                .message
-                .contains("must be greater than or equal to 1"),
-            "Expected error message about minimum value, got: {}",
-            res.errors[0].message
-        );
-    }
-
-    #[tokio::test]
-    async fn test_set_backup_config_validation_time_format() {
-        let schema = TestSchema::new().await;
-
-        let invalid_times = [
-            ("25:00:00", "hour must be 0-23"),
-            ("12:60:00", "minute must be 0-59"),
-            ("12:00:60", "second must be 0-59"),
-            ("12:00", "must be in HH:MM:SS format"),
-            ("invalid", "must be in HH:MM:SS format"),
-            ("ab:cd:ef", "hour must be a number"),
-        ];
-
-        for (time, expected_error) in invalid_times {
-            let mutation = set_backup_config_mutation(1, time, 5);
-            let res = schema.execute_as_system_admin(&mutation).await;
-            assert!(
-                !res.errors.is_empty(),
-                "Expected validation error for time '{time}'"
-            );
-            assert!(
-                res.errors[0].message.contains(expected_error),
-                "Time '{time}': expected error containing '{expected_error}', got: {}",
-                res.errors[0].message
+            assert_eq!(
+                schema
+                    .store()
+                    .config_map()
+                    .current("restore-check")
+                    .unwrap()
+                    .as_deref(),
+                Some("retained")
             );
         }
-    }
-
-    #[tokio::test]
-    async fn test_set_backup_config_validation_time_two_digit_format() {
-        let schema = TestSchema::new().await;
-
-        // Non-zero-padded inputs must be rejected (e.g. "2:03:04" instead of "02:03:04")
-        let non_padded_times = [
-            ("2:03:04", "hour must be exactly two digits"),
-            ("02:3:04", "minute must be exactly two digits"),
-            ("02:03:4", "second must be exactly two digits"),
-        ];
-
-        for (time, expected_error) in non_padded_times {
-            let mutation = set_backup_config_mutation(1, time, 5);
-            let res = schema.execute_as_system_admin(&mutation).await;
-            assert!(
-                !res.errors.is_empty(),
-                "Expected validation error for non-padded time '{time}'"
-            );
-            assert!(
-                res.errors[0].message.contains(expected_error),
-                "Time '{time}': expected error containing '{expected_error}', got: {}",
-                res.errors[0].message
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_backup_config_set_and_read_roundtrip() {
-        let schema = TestSchema::new().await;
-
-        let mutation = set_backup_config_mutation(30, "04:15:30", 20);
-        let res = schema.execute_as_system_admin(&mutation).await;
-        assert!(res.errors.is_empty(), "Set failed: {:?}", res.errors);
-
-        let res = schema.execute_as_system_admin(BACKUP_CONFIG_QUERY).await;
-        assert!(res.errors.is_empty(), "Read failed: {:?}", res.errors);
-        assert_json_eq!(
-            res.data.into_json().unwrap(),
-            json!({
-                "backupConfig": {
-                    "backupDuration": 30,
-                    "backupTime": "04:15:30",
-                    "numOfBackupsToKeep": 20
-                }
-            })
-        );
     }
 }

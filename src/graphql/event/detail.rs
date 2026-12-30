@@ -764,6 +764,7 @@ impl FarOutlierDetail<'_> {
                 diverged_token,
                 pattern_count,
                 truncated_in_pattern,
+                rule_likeness: _,
             } => Some(FarOutlierPrefixDetail {
                 nearest_cluster_id: *nearest_cluster_id,
                 nearest_signature: nearest_signature.as_deref(),

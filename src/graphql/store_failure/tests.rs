@@ -124,6 +124,37 @@ async fn assert_query_fails(schema: &TestSchema, operation: &str, query: &str) {
     assert_store_failure(&response.errors, &events, operation);
 }
 
+#[tokio::test]
+async fn an_unreadable_installation_backup_state_returns_a_store_failure() {
+    const META: &str = "meta";
+    const BACKUP_STATE: &[u8] = b"installation backup state";
+
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "an_unreadable_installation_backup_state_returns_a_store_failure",
+    ) {
+        return;
+    }
+    let schema = schema_with(
+        |_| {},
+        |db| {
+            db.put_cf(db.cf_handle(META).unwrap(), BACKUP_STATE, UNDECODABLE)
+                .unwrap();
+        },
+    )
+    .await;
+    let (events, _guard) = CapturedEvents::start();
+    let response = schema
+        .execute_as_system_admin("{ installationBackup { observed setUp } }")
+        .await;
+    assert_eq!(response.data, async_graphql::Value::Null);
+    assert_store_failure(
+        &response.errors,
+        &events,
+        "cannot read the installation backup state",
+    );
+}
+
 struct FailingQuery;
 
 #[Object]
@@ -805,7 +836,6 @@ fn every_entry_kind_has_safe_actionable_refusals() {
     }
     let (events, _guard) = CapturedEvents::start();
     for (kind, noun) in [
-        (EntryKind::BackupConfiguration, "backup configuration"),
         (EntryKind::CsvColumnExtra, "CSV column extra"),
         (EntryKind::Category, "category"),
         (EntryKind::Cluster, "cluster"),
