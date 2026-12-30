@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.99.0](https://github.com/aicers/review-web/compare/0.98.0...0.99.0) - 2026-12-30
+
+### Added
+
+- [**breaking**] expose installation backup state and alerts ([#1614](https://github.com/aicers/review-web/pull/1614))
+
 ## [0.98.0](https://github.com/aicers/review-web/compare/0.97.0...0.98.0) - 2026-12-30
 
 ### Added
