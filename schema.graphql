@@ -847,52 +847,6 @@ type AuthServer {
 	failures: StringNumber!
 }
 
-"""
-GraphQL output type for backup configuration settings.
-
-This type represents the current backup configuration including:
-- `backup_duration`: Interval between backups in days (minimum: 1)
-- `backup_time`: Scheduled backup execution time in HH:MM:SS UTC format
-- `num_of_backups_to_keep`: Maximum number of retained backup snapshots (minimum: 1)
-"""
-type BackupConfig {
-	"""
-	Interval between backups in days. Minimum value is 1.
-	"""
-	backupDuration: Int!
-	"""
-	Scheduled backup execution time in HH:MM:SS UTC format.
-	"""
-	backupTime: String!
-	"""
-	Maximum number of retained backup snapshots. Minimum value is 1.
-	"""
-	numOfBackupsToKeep: Int!
-}
-
-"""
-GraphQL input type for creating or updating backup configuration.
-
-All fields are required:
-- `backup_duration`: Interval between backups in days (must be >= 1)
-- `backup_time`: Scheduled backup execution time in HH:MM:SS UTC format
-- `num_of_backups_to_keep`: Maximum number of retained backup snapshots (must be >= 1)
-"""
-input BackupConfigInput {
-	"""
-	Interval between backups in days. Must be >= 1.
-	"""
-	backupDuration: Int!
-	"""
-	Scheduled backup execution time in HH:MM:SS UTC format (e.g., "23:59:59").
-	"""
-	backupTime: String!
-	"""
-	Maximum number of retained backup snapshots. Must be >= 1.
-	"""
-	numOfBackupsToKeep: Int!
-}
-
 type BackupInfo {
 	id: ID!
 	timestamp: DateTime!
@@ -11351,6 +11305,10 @@ enum ExternalServiceKind {
 	managed config.
 	"""
 	FLARED
+	"""
+	The Arc external service.
+	"""
+	ARC
 }
 
 """
@@ -11813,8 +11771,9 @@ type HealthAgent {
 """
 An alert.
 
-The server opens it when a value crosses a threshold and closes it when the
-value is back. Nobody closes or acknowledges it by hand. All times are exact
+The server opens it when a health condition or overdue or incomplete backup
+warrants it, and closes it when that condition clears. Nobody closes or
+acknowledges it by hand. All times are exact
 nanoseconds since the Unix epoch. What the kind of the alert does not have is
 null, never 0.
 """
@@ -11833,8 +11792,8 @@ type HealthAlert {
 	"""
 	target: HealthAlertTarget!
 	"""
-	The hostname of the target, or null for a watched channel, which can
-	span several hosts.
+	The hostname of the target, including incomplete backup data. Null for
+	watched channels and overdue installation backups.
 	"""
 	host: String
 	"""
@@ -11894,7 +11853,15 @@ type HealthAlert {
 	"""
 	dataStoreName: String
 	"""
-	The thresholds in effect when the alert opened.
+	When the last backup of this kind completed for `BACKUP_SET_OVERDUE` and
+	`BACKUP_DELTA_OVERDUE`, or when a completed set last held the data whole
+	for `BACKUP_DATA_INCOMPLETE`, as of the alert's opening. Exact nanoseconds
+	since the Unix epoch. Null if none existed and for every other kind.
+	"""
+	lastBackup: StringNumber
+	"""
+	The thresholds in effect when the alert opened. Both levels are null
+	for backup alerts, which have no configurable thresholds.
 	"""
 	thresholds: HealthAlertOpeningThresholds!
 	"""
@@ -11915,6 +11882,21 @@ type HealthAlert {
 	the clock of a sensor, so it can differ from the server's time.
 	"""
 	lastValue: StringNumber!
+}
+
+"""
+Large data of a host as the target of an incomplete-backup alert.
+These alerts belong to no customer.
+"""
+type HealthAlertBackupDataTarget {
+	"""
+	The host of the data.
+	"""
+	host: String!
+	"""
+	The incomplete data.
+	"""
+	data: InstallationBackupData!
 }
 
 """
@@ -12227,8 +12209,8 @@ input HealthAlertFilterInput {
 	"""
 	period: HealthAlertPeriodInput
 	"""
-	Alerts of these hostnames. An alert for a watched channel has no host
-	and never matches.
+	Alerts of these hostnames, including incomplete backup data. Watched
+	channels and overdue installation backups have no host and never match.
 	"""
 	hosts: [String!]
 	"""
@@ -12278,6 +12260,17 @@ type HealthAlertHostTarget {
 	The hostname.
 	"""
 	host: String!
+}
+
+"""
+A full installation backup or a delta as the target of an overdue alert.
+These alerts belong to no customer and have no host.
+"""
+type HealthAlertInstallationBackupTarget {
+	"""
+	The kind of backup that is overdue.
+	"""
+	backup: InstallationBackupKind!
 }
 
 """
@@ -12340,6 +12333,18 @@ enum HealthAlertKind {
 	The clock of a host is wrong or not synchronized.
 	"""
 	CLOCK
+	"""
+	No full installation backup has completed for too long.
+	"""
+	BACKUP_SET_OVERDUE
+	"""
+	No installation backup delta has completed for too long.
+	"""
+	BACKUP_DELTA_OVERDUE
+	"""
+	Large data of a host has been missing from completed sets for too long.
+	"""
+	BACKUP_DATA_INCOMPLETE
 }
 
 """
@@ -12546,9 +12551,11 @@ What an alert is about. The kinds have these targets:
 - a sensor: `STORAGE_LOSS`, `UNSENT_RECORDS`, `PACKET_RETENTION`,
 `NO_DATA_STORE_CONNECTION` and `METRICS_MISSING`;
 - a watched channel: `NO_TRAFFIC`;
-- a component or a Data Store: `COMPONENT_STOPPED`.
+- a component or a Data Store: `COMPONENT_STOPPED`;
+- installation backups: `BACKUP_SET_OVERDUE` and `BACKUP_DELTA_OVERDUE`;
+- large data of a host: `BACKUP_DATA_INCOMPLETE`.
 """
-union HealthAlertTarget = HealthAlertHostTarget | HealthAlertFileSystemTarget | HealthAlertSensorTarget | HealthAlertPortTarget | HealthAlertChannelTarget | HealthAlertComponentTarget | HealthAlertDataStoreTarget
+union HealthAlertTarget = HealthAlertHostTarget | HealthAlertFileSystemTarget | HealthAlertSensorTarget | HealthAlertPortTarget | HealthAlertChannelTarget | HealthAlertComponentTarget | HealthAlertDataStoreTarget | HealthAlertInstallationBackupTarget | HealthAlertBackupDataTarget
 
 """
 A level as it was set when an alert opened.
@@ -15095,6 +15102,244 @@ type InstallServiceSuccess {
 	disposition: DeployDisposition!
 }
 
+"""
+The last stored answer of the anchor host and the backups of its generation,
+as of one moment. All times are exact nanoseconds since the Unix epoch.
+"""
+type InstallationBackup {
+	"""
+	When `REview` observed the anchor host's answer.
+	"""
+	observed: StringNumber!
+	"""
+	Whether the operator has set up backups. False differs from a null query
+	result, which means no answer has been stored yet.
+	"""
+	setUp: Boolean!
+	"""
+	Why the anchor host would refuse a backup now, or null if it would not.
+	After a restore this is `CONFIRMATION_MODE`.
+	"""
+	refusal: InstallationBackupReason
+	"""
+	The generation: all backups that one recovery file opens. Null when
+	backups are not set up.
+	"""
+	generation: String
+	"""
+	When the generation started. Null when backups are not set up.
+	"""
+	generationStarted: StringNumber
+	"""
+	Whether the generation's recovery file was confirmed. Null when backups
+	are not set up.
+	"""
+	recoveryFileConfirmed: Boolean
+	"""
+	The backup directory. Null when backups are not set up.
+	"""
+	directory: String
+	"""
+	Free bytes in the directory, or null when unknown; unknown is never 0.
+	"""
+	freeBytes: StringNumber
+	"""
+	The last completed full daily backup, or null if none exists.
+	"""
+	lastSet: InstallationBackupCompletion
+	"""
+	The last completed small backup, or null if none exists.
+	"""
+	lastDelta: InstallationBackupCompletion
+	"""
+	The last failure of a set, or null if none exists.
+	"""
+	lastSetFailure: InstallationBackupFailure
+	"""
+	The last failure of a delta, or null if none exists.
+	"""
+	lastDeltaFailure: InstallationBackupFailure
+	"""
+	True while the last completed set was signed without waiting for large
+	data. Another set follows at once, so missing data in this one is expected.
+	"""
+	followUpDue: Boolean!
+}
+
+"""
+A completed backup. All times are exact nanoseconds since the Unix epoch.
+"""
+type InstallationBackupCompletion {
+	"""
+	Its number in the ascending sequence shared by sets and deltas.
+	"""
+	number: StringNumber!
+	"""
+	When copying started.
+	"""
+	copyStarted: StringNumber!
+	"""
+	When the backup was completed.
+	"""
+	completed: StringNumber!
+	"""
+	Large data missing from this backup. A set can complete without it.
+	"""
+	missing: [InstallationBackupMissingData!]!
+}
+
+"""
+Large data of a host that a completed set can name as missing.
+"""
+enum InstallationBackupData {
+	"""
+	Evidence data.
+	"""
+	EVIDENCE
+	"""
+	The investigation agent's data.
+	"""
+	INVESTIGATION_AGENT
+}
+
+"""
+A failed backup attempt. Times are exact nanoseconds since the Unix epoch.
+"""
+type InstallationBackupFailure {
+	"""
+	When it failed.
+	"""
+	time: StringNumber!
+	"""
+	Its backup number, or null if it had none.
+	"""
+	number: StringNumber
+	"""
+	Why it failed or was refused.
+	"""
+	reason: InstallationBackupReason!
+	"""
+	The host on which it failed, or null when unknown.
+	"""
+	host: String
+	"""
+	The text the host sent, unchanged, or empty if there was none.
+	"""
+	detail: String!
+}
+
+"""
+A full daily backup or a small backup between sets. Both share one ascending
+sequence of backup numbers.
+"""
+enum InstallationBackupKind {
+	"""
+	A full daily backup of the installation.
+	"""
+	SET
+	"""
+	A small backup between sets.
+	"""
+	DELTA
+}
+
+"""
+Large data missing from a completed backup.
+"""
+type InstallationBackupMissingData {
+	"""
+	The host of the data.
+	"""
+	host: String!
+	"""
+	The missing data.
+	"""
+	data: InstallationBackupData!
+	"""
+	When a completed set last held this data whole, in exact nanoseconds
+	since the Unix epoch, or null if none did.
+	"""
+	lastComplete: StringNumber
+}
+
+"""
+Why a backup is refused or fails, with the protocol reason names.
+"""
+enum InstallationBackupReason {
+	"""
+	Setup has not completed; does not count as a failed backup.
+	"""
+	NOT_SET_UP
+	"""
+	The request belongs to another generation.
+	"""
+	OTHER_GENERATION
+	"""
+	Post-restore confirmation mode; makes no backups and does not count as failure.
+	"""
+	CONFIRMATION_MODE
+	"""
+	Restore state cannot be read; counts as a failed backup.
+	"""
+	RESTORE_STATE_UNREADABLE
+	"""
+	An installation, update or removal is running; counts as a failed backup.
+	"""
+	INSTALLATION_RUNNING
+	"""
+	The host is busy.
+	"""
+	BUSY
+	"""
+	This request requires the anchor host.
+	"""
+	NOT_ANCHOR
+	"""
+	The run is unknown.
+	"""
+	UNKNOWN_RUN
+	"""
+	All key numbers have been allocated.
+	"""
+	NO_KEY_LEFT
+	"""
+	Storage was not prepared.
+	"""
+	STORAGE_NOT_PREPARED
+	"""
+	Storage does not answer.
+	"""
+	STORAGE_UNAVAILABLE
+	"""
+	Storage has no room left.
+	"""
+	STORAGE_FULL
+	"""
+	The work timed out.
+	"""
+	TIMED_OUT
+	"""
+	Installation, update or removal started during the step.
+	"""
+	INSTALLATION_STARTED
+	"""
+	The process or host died during the step.
+	"""
+	INTERRUPTED
+	"""
+	An installed version changed.
+	"""
+	VERSION_CHANGED
+	"""
+	A host did not answer.
+	"""
+	HOST_UNAVAILABLE
+	"""
+	Another failure, explained in operator-facing detail when available.
+	"""
+	OTHER
+}
+
 scalar IpAddress
 
 type IpLocation {
@@ -16453,50 +16698,6 @@ type Mutation {
 	* Database is locked by another operation
 	"""
 	restoreFromBackup(id: ID!): Boolean!
-	"""
-	Sets or creates a new backup configuration.
-	
-	This mutation creates or overwrites the backup configuration with the
-	provided values. Only `SystemAdministrator` can modify the backup
-	configuration.
-	
-	# Arguments
-	
-	* `input` - The backup configuration input containing:
-	- `backup_duration`: Interval between backups in days (must be >= 1)
-	- `backup_time`: Scheduled backup time in HH:MM:SS UTC format
-	- `num_of_backups_to_keep`: Maximum retained backup snapshots (must be >= 1)
-	
-	# Errors
-	
-	Returns an error if:
-	* The user is not a `SystemAdministrator`
-	* Input validation fails (e.g., invalid time format, zero values)
-	* Database operation fails
-	"""
-	setBackupConfig(input: BackupConfigInput!): BackupConfig!
-	"""
-	Updates the existing backup configuration.
-	
-	This mutation updates the backup configuration from the old values to
-	new values. Both old and new configurations must be provided for
-	optimistic concurrency control. Only `SystemAdministrator` can modify
-	the backup configuration.
-	
-	# Arguments
-	
-	* `old` - The current backup configuration (for verification)
-	* `new` - The new backup configuration to apply
-	
-	# Errors
-	
-	Returns an error if:
-	* The user is not a `SystemAdministrator`
-	* The old configuration doesn't match the current stored configuration
-	* Input validation fails (e.g., invalid time format, zero values)
-	* Database operation fails
-	"""
-	updateBackupConfig(old: BackupConfigInput!, new: BackupConfigInput!): BackupConfig!
 	"""
 	Asks the engine instance `agentKey` of node `nodeId` to run one round
 	of its detector `detectorId` now, returning `true` once the instance
@@ -21341,13 +21542,12 @@ type Query {
 	customerNumbers: CustomerNumbers!
 	backups: [BackupInfo!]!
 	"""
-	Retrieves the current backup configuration.
-	
-	Returns the stored configuration if one exists, otherwise returns `None`.
-	
-	Accessible to `SystemAdministrator` only.
+	Returns the stored installation backup state as of one moment, without
+	asking any host. Null until `REview` stores the anchor host's first answer;
+	setUp false instead means the operator has not set up backups.
+	Only System Administrators may read it.
 	"""
-	backupConfig: BackupConfig
+	installationBackup: InstallationBackup
 	"""
 	The static properties of every detection model, one entry per model
 	in model number order.

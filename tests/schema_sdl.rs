@@ -3826,3 +3826,123 @@ fn yara_descriptions_explain_attribution_counts_and_source() {
             .contains("all other endpoints")
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // One table pins the complete backup API contract.
+fn installation_backups_have_the_web_contract_and_replace_unused_configuration() {
+    let sdl = rendered_sdl();
+    assert!(members(&sdl, "type Query {").contains(&"installationBackup: InstallationBackup"));
+    for (name, fields) in [
+        (
+            "InstallationBackup",
+            vec![
+                "observed: StringNumber!",
+                "setUp: Boolean!",
+                "refusal: InstallationBackupReason",
+                "generation: String",
+                "generationStarted: StringNumber",
+                "recoveryFileConfirmed: Boolean",
+                "directory: String",
+                "freeBytes: StringNumber",
+                "lastSet: InstallationBackupCompletion",
+                "lastDelta: InstallationBackupCompletion",
+                "lastSetFailure: InstallationBackupFailure",
+                "lastDeltaFailure: InstallationBackupFailure",
+                "followUpDue: Boolean!",
+            ],
+        ),
+        (
+            "InstallationBackupCompletion",
+            vec![
+                "number: StringNumber!",
+                "copyStarted: StringNumber!",
+                "completed: StringNumber!",
+                "missing: [InstallationBackupMissingData!]!",
+            ],
+        ),
+        (
+            "InstallationBackupMissingData",
+            vec![
+                "host: String!",
+                "data: InstallationBackupData!",
+                "lastComplete: StringNumber",
+            ],
+        ),
+        (
+            "InstallationBackupFailure",
+            vec![
+                "time: StringNumber!",
+                "number: StringNumber",
+                "reason: InstallationBackupReason!",
+                "host: String",
+                "detail: String!",
+            ],
+        ),
+        (
+            "HealthAlertInstallationBackupTarget",
+            vec!["backup: InstallationBackupKind!"],
+        ),
+        (
+            "HealthAlertBackupDataTarget",
+            vec!["host: String!", "data: InstallationBackupData!"],
+        ),
+    ] {
+        assert_eq!(members(&sdl, &format!("type {name} {{")), fields, "{name}");
+        for field in fields {
+            assert!(!description(&sdl, name, field).is_empty(), "{name}.{field}");
+        }
+    }
+    assert_eq!(
+        enum_values(&sdl, "InstallationBackupKind"),
+        ["SET", "DELTA"]
+    );
+    assert_eq!(
+        enum_values(&sdl, "InstallationBackupData"),
+        ["EVIDENCE", "INVESTIGATION_AGENT"]
+    );
+    assert_eq!(
+        enum_values(&sdl, "InstallationBackupReason"),
+        [
+            "NOT_SET_UP",
+            "OTHER_GENERATION",
+            "CONFIRMATION_MODE",
+            "RESTORE_STATE_UNREADABLE",
+            "INSTALLATION_RUNNING",
+            "BUSY",
+            "NOT_ANCHOR",
+            "UNKNOWN_RUN",
+            "NO_KEY_LEFT",
+            "STORAGE_NOT_PREPARED",
+            "STORAGE_UNAVAILABLE",
+            "STORAGE_FULL",
+            "TIMED_OUT",
+            "INSTALLATION_STARTED",
+            "INTERRUPTED",
+            "VERSION_CHANGED",
+            "HOST_UNAVAILABLE",
+            "OTHER",
+        ]
+    );
+    assert!(enum_values(&sdl, "HealthAlertKind").ends_with(&[
+        "BACKUP_SET_OVERDUE".into(),
+        "BACKUP_DELTA_OVERDUE".into(),
+        "BACKUP_DATA_INCOMPLETE".into(),
+    ]));
+    assert!(members(&sdl, "type HealthAlert {").contains(&"lastBackup: StringNumber"));
+    let union = sdl
+        .lines()
+        .find(|line| line.starts_with("union HealthAlertTarget ="))
+        .unwrap();
+    assert!(
+        union.ends_with(" | HealthAlertInstallationBackupTarget | HealthAlertBackupDataTarget")
+    );
+    for removed in [
+        "setBackupConfig",
+        "updateBackupConfig",
+        "backupConfig",
+        "BackupConfig",
+        "BackupConfigInput",
+    ] {
+        assert!(!sdl.contains(removed), "{removed} remains in the schema");
+    }
+}

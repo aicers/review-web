@@ -97,7 +97,6 @@ pub(crate) mod test_support {
 /// The caller-selected shared entry whose write may be refused.
 #[derive(Clone, Copy)]
 pub(crate) enum EntryKind {
-    BackupConfiguration,
     CsvColumnExtra,
     Category,
     Cluster,
@@ -134,7 +133,6 @@ impl EntryKind {
 impl Display for EntryKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::BackupConfiguration => "backup configuration",
             Self::CsvColumnExtra => "CSV column extra",
             Self::Category => "category",
             Self::Cluster => "cluster",

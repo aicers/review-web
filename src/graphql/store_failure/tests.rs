@@ -805,7 +805,6 @@ fn every_entry_kind_has_safe_actionable_refusals() {
     }
     let (events, _guard) = CapturedEvents::start();
     for (kind, noun) in [
-        (EntryKind::BackupConfiguration, "backup configuration"),
         (EntryKind::CsvColumnExtra, "CSV column extra"),
         (EntryKind::Category, "category"),
         (EntryKind::Cluster, "cluster"),

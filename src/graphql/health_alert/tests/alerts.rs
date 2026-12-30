@@ -20,13 +20,15 @@ const FIELDS: &str = "number kind host customerId level highestLevel
         ... on HealthAlertChannelTarget { customerId channelId name }
         ... on HealthAlertComponentTarget { host component }
         ... on HealthAlertDataStoreTarget { host dataStore }
+        ... on HealthAlertInstallationBackupTarget { backup }
+        ... on HealthAlertBackupDataTarget { host data }
     }
     percent { opening worst } unsentRecords { opening worst }
     retentionHours { opening worst } configuredRetentionHours
     clockOffsetMicros { opening worst } cause
     channels { inputPort channelVlan lostPackets percent } dataStoreName
     thresholds { warning { on value } critical { on value } }
-    opened closed closeReason lastValue";
+    opened closed closeReason lastValue lastBackup";
 
 fn cpu(host: &str) -> AlertCondition {
     AlertCondition::CpuUsage {
@@ -56,10 +58,10 @@ fn channel_target(customer_id: u32, channel_id: u32) -> AlertCondition {
     }
 }
 
-/// Returns every kind of alert with each of its targets and causes, and the
+/// Returns every non-backup kind with each of its targets and causes, and the
 /// fields that differ from null for it.
 #[allow(clippy::too_many_lines)] // A table of every kind.
-fn every_condition() -> Vec<(AlertCondition, Value)> {
+fn non_backup_conditions() -> Vec<(AlertCondition, Value)> {
     let host = || HOST_A.to_string();
     let sensor = || AlertSensor {
         host: host(),
@@ -313,7 +315,7 @@ fn every_condition() -> Vec<(AlertCondition, Value)> {
 }
 
 #[tokio::test]
-async fn an_alert_of_every_kind_target_cause_and_closing_reason_is_returned_whole() {
+async fn non_backup_alerts_of_every_target_cause_and_closing_reason_are_returned_whole() {
     const REASONS: [(AlertCloseReason, &str); 6] = [
         (AlertCloseReason::Recovered, "RECOVERED"),
         (AlertCloseReason::AlertsPaused, "ALERTS_PAUSED"),
@@ -324,7 +326,7 @@ async fn an_alert_of_every_kind_target_cause_and_closing_reason_is_returned_whol
     ];
     let schema = TestSchema::new().await;
     let mut kinds = BTreeSet::new();
-    for (index, (condition, specific)) in every_condition().into_iter().enumerate() {
+    for (index, (condition, specific)) in non_backup_conditions().into_iter().enumerate() {
         kinds.insert(condition.kind());
         let number = schema
             .store()
@@ -349,7 +351,7 @@ async fn an_alert_of_every_kind_target_cause_and_closing_reason_is_returned_whol
             "level": "CRITICAL", "highestLevel": "CRITICAL",
             "percent": null, "unsentRecords": null, "retentionHours": null,
             "configuredRetentionHours": null, "clockOffsetMicros": null, "cause": null,
-            "channels": null, "dataStoreName": null,
+            "channels": null, "dataStoreName": null, "lastBackup": null,
             "thresholds": {
                 "warning": {"on": true, "value": null}, "critical": {"on": false, "value": 0.5}
             },
@@ -843,4 +845,194 @@ async fn recently_closed_alerts_come_latest_closed_first_and_at_most_a_hundred()
         [numbers[2], numbers[1], numbers[0], numbers[3]]
     );
     assert_eq!(read(admin(&schema, &query(now)).await), Vec::<u64>::new());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Each query and scope must return the same backup alert.
+async fn backup_alerts_have_targets_history_filters_and_no_visibility_outside_admin_scope() {
+    use review_protocol::types::node::BackupData;
+
+    for last in [None, Some(1_800_000_000_123_456_789)] {
+        for (condition, kind, target, host) in [
+            (
+                AlertCondition::BackupSetOverdue {
+                    last_completed: last,
+                },
+                "BACKUP_SET_OVERDUE",
+                json!({"__typename": "HealthAlertInstallationBackupTarget", "backup": "SET"}),
+                None,
+            ),
+            (
+                AlertCondition::BackupDeltaOverdue {
+                    last_completed: last,
+                },
+                "BACKUP_DELTA_OVERDUE",
+                json!({"__typename": "HealthAlertInstallationBackupTarget", "backup": "DELTA"}),
+                None,
+            ),
+            (
+                AlertCondition::BackupDataIncomplete {
+                    host: HOST_A.into(),
+                    data: BackupData::Evidence,
+                    last_complete: last,
+                },
+                "BACKUP_DATA_INCOMPLETE",
+                json!({"__typename": "HealthAlertBackupDataTarget", "host": HOST_A, "data": "EVIDENCE"}),
+                Some(HOST_A),
+            ),
+            (
+                AlertCondition::BackupDataIncomplete {
+                    host: HOST_A.into(),
+                    data: BackupData::InvestigationAgent,
+                    last_complete: last,
+                },
+                "BACKUP_DATA_INCOMPLETE",
+                json!({"__typename": "HealthAlertBackupDataTarget", "host": HOST_A, "data": "INVESTIGATION_AGENT"}),
+                Some(HOST_A),
+            ),
+        ] {
+            let schema = three_hosts().await;
+            let number = schema
+                .store()
+                .alerts_map()
+                .open_alert(&alert(None, condition, 10))
+                .unwrap();
+            let one = format!(
+                "{{ healthAlert(number: \"{number}\") {{ alert {{ {FIELDS} }} events {{ kind }} }} }}"
+            );
+            let list = format!(
+                "{{ healthAlertList(first: 1) {{ nodes {{ {FIELDS} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"
+            );
+            let open = format!("{{ openHealthAlerts {{ {FIELDS} }} }}");
+            let closed = format!("{{ recentlyClosedHealthAlerts(after: \"0\") {{ {FIELDS} }} }}");
+            let count = "{ openHealthAlertCount { warning critical } }";
+            let mut expected = admin(&schema, &one).await["healthAlert"]["alert"].take();
+            assert_eq!(expected["kind"], kind);
+            assert_eq!(expected["host"], json!(host));
+            assert_eq!(expected["customerId"], Value::Null);
+            assert_eq!(expected["target"], target);
+            assert_eq!(
+                expected["lastBackup"],
+                json!(last.map(|time| time.to_string()))
+            );
+            assert_eq!(
+                expected["thresholds"],
+                json!({"warning": null, "critical": null})
+            );
+            for field in [
+                "percent",
+                "unsentRecords",
+                "retentionHours",
+                "configuredRetentionHours",
+                "clockOffsetMicros",
+                "cause",
+                "channels",
+                "dataStoreName",
+            ] {
+                assert_eq!(expected[field], Value::Null, "{kind} {field}");
+            }
+            for is_closed in [false, true] {
+                if is_closed {
+                    schema
+                        .store()
+                        .alerts_map()
+                        .close(number, 20, AlertCloseReason::Recovered)
+                        .unwrap();
+                    expected["closed"] = json!("20");
+                    expected["closeReason"] = json!("RECOVERED");
+                }
+                assert_eq!(admin(&schema, &one).await["healthAlert"]["alert"], expected);
+                assert_eq!(
+                    admin(&schema, &list).await["healthAlertList"]["nodes"],
+                    json!([expected])
+                );
+                assert_eq!(
+                    admin(&schema, &open).await["openHealthAlerts"],
+                    if is_closed {
+                        json!([])
+                    } else {
+                        json!([expected])
+                    }
+                );
+                assert_eq!(
+                    admin(&schema, &closed).await["recentlyClosedHealthAlerts"],
+                    if is_closed {
+                        json!([expected])
+                    } else {
+                        json!([])
+                    }
+                );
+                assert_eq!(
+                    admin(&schema, count).await["openHealthAlertCount"],
+                    json!({"warning": usize::from(!is_closed), "critical": 0})
+                );
+                for filter in [
+                    format!("kinds: [{kind}]"),
+                    format!("kinds: [{kind}], hosts: [\"{HOST_A}\"]"),
+                ] {
+                    let query = format!(
+                        "{{ healthAlertList(filter: {{{filter}}}) {{ nodes {{ {FIELDS} }} }} }}"
+                    );
+                    let matches = !filter.contains("hosts:") || host.is_some();
+                    assert_eq!(
+                        admin(&schema, &query).await["healthAlertList"]["nodes"],
+                        if matches {
+                            json!([expected])
+                        } else {
+                            json!([])
+                        }
+                    );
+                }
+                for filtered_host in [HOST_A, HOST_B] {
+                    let query = format!(
+                        "{{ healthAlertList(filter: {{hosts: [\"{filtered_host}\"]}}) {{ nodes {{ number }} }} }}"
+                    );
+                    let matches = host == Some(filtered_host);
+                    assert_eq!(
+                        admin(&schema, &query).await["healthAlertList"]["nodes"],
+                        if matches {
+                            json!([{"number": number.to_string()}])
+                        } else {
+                            json!([])
+                        }
+                    );
+                }
+                for role in [
+                    Role::SecurityAdministrator,
+                    Role::SecurityMonitor,
+                    Role::SecurityManager,
+                ] {
+                    for customers in [None, Some(vec![1]), Some(vec![])] {
+                        for (query, hidden) in [
+                            (&one, json!({"healthAlert": null})),
+                            (
+                                &list,
+                                json!({"healthAlertList": {"nodes": [], "pageInfo": {"hasNextPage": false, "hasPreviousPage": false, "startCursor": null, "endCursor": null}}}),
+                            ),
+                            (&open, json!({"openHealthAlerts": []})),
+                            (&closed, json!({"recentlyClosedHealthAlerts": []})),
+                            (
+                                &count.to_string(),
+                                json!({"openHealthAlertCount": {"warning": 0, "critical": 0}}),
+                            ),
+                        ] {
+                            let response = schema
+                                .execute_as_scoped_user(query, role, customers.clone())
+                                .await;
+                            if role == Role::SecurityManager {
+                                assert_eq!(response.errors.len(), 1);
+                                assert_eq!(response.errors[0].message, "Forbidden");
+                            } else {
+                                assert_eq!(
+                                    data(response),
+                                    hidden,
+                                    "{role:?} {customers:?} {query}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
