@@ -2886,6 +2886,8 @@ mod detection_event {
             "WindowClusterShift",
             "TimeOfWeekDeviation",
             "TimeSeriesFirstSeen",
+            "RemoteFileEncryption",
+            "CredentialStoreRead",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -6197,6 +6199,7 @@ mod detection_event {
     mod endpoint_verdict;
     mod macos;
     mod network_fields;
+    mod smb_files;
 }
 
 mod stored_customer;
@@ -8999,12 +9002,9 @@ mod host_record_details {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)] // Cover all unsupported models and subject lookup behavior.
+    #[allow(clippy::too_many_lines)] // Cover unsupported YARA detail and subject lookup behavior.
     async fn unsupported_dependency_details_return_an_explicit_error() {
-        use review_protocol::types::{
-            CredentialStoreReadDetail, RemoteFileEncryptionBasis, RemoteFileEncryptionDetail,
-            SignatureSource, YaraSignatureDetail,
-        };
+        use review_protocol::types::{SignatureSource, YaraSignatureDetail};
 
         let yara = YaraSignatureDetail {
             source: SignatureSource::YaraForge,
@@ -9017,113 +9017,68 @@ mod host_record_details {
             truncated: false,
             endpoint_cap_reached: false,
         };
-        let remote_file_encryption = RemoteFileEncryptionDetail {
-            bases: vec![RemoteFileEncryptionBasis::Burst],
-            lost_files: 1,
-            counts: vec![(RemoteFileEncryptionBasis::Burst, 1)],
-            written_files: 0,
-            servers: Vec::new(),
-            sources: Vec::new(),
-            shares: Vec::new(),
-            new_suffix: None,
-            examples: Vec::new(),
-            read_bytes: 0,
-            written_bytes: 0,
-            usual_level: None,
-            history_days: 0,
-            account: None,
-            truncated_servers: 0,
-            repeated: false,
-            suppressed_detections: 0,
-            truncated_related_ips: 0,
-        };
-        let credential_store_read = CredentialStoreReadDetail {
-            servers: Vec::new(),
-            share: String::new(),
-            files: Vec::new(),
-            registry_save: true,
-            read_bytes: 0,
-            written_bytes: 0,
-            account: None,
-            previous_days: 0,
-            truncated_servers: 0,
-            repeated: false,
-            suppressed_detections: 0,
-            truncated_related_ips: 0,
-        };
-        for (model, detail) in [
-            ("YARA_SIGNATURE", Detail::YaraSignature(yara)),
-            (
-                "REMOTE_FILE_ENCRYPTION",
-                Detail::RemoteFileEncryption(remote_file_encryption),
-            ),
-            (
-                "CREDENTIAL_STORE_READ",
-                Detail::CredentialStoreRead(credential_store_read),
-            ),
-        ] {
-            let schema = TestSchema::new().await;
-            schema
-                .store()
-                .events()
-                .put_event(&subject(0, host_subject(), RawEventKind::Conn, detail))
-                .unwrap();
-            schema
-                .store()
-                .events()
-                .put_event(&subject(
-                    1,
-                    endpoint_subject(),
-                    RawEventKind::WindowsEventLog,
-                    listed_logon(review_protocol::types::LogonKind::Windows),
-                ))
-                .unwrap();
-            let metadata = schema
-                .execute_as_system_admin(
-                    "{ eventList(filter: {}) { edges { node { detectionModel } } } }",
-                )
-                .await;
-            assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
-            assert_eq!(
-                metadata.data.into_json().unwrap(),
-                json!({"eventList": {"edges": [
-                    {"node": {"detectionModel": model}},
-                    {"node": {"detectionModel": "LISTED_ADDRESS_LOGON"}},
-                ]}})
-            );
-            let response = schema
-                .execute_as_system_admin(
-                    "{ eventList(filter: {}) { edges { node { detail { __typename } } } } }",
-                )
-                .await;
-            assert_eq!(response.errors.len(), 1, "{model}");
-            assert_eq!(
-                response.errors[0].message,
-                "this detection detail is not supported"
-            );
-            assert_eq!(
-                response.data.into_json().unwrap(),
-                json!({"eventList": {"edges": [
-                    {"node": null},
-                    {"node": {"detail": {"__typename": "ListedAddressLogonDetail"}}},
-                ]}}),
-                "{model}",
-            );
+        let (model, detail) = ("YARA_SIGNATURE", Detail::YaraSignature(yara));
+        let schema = TestSchema::new().await;
+        schema
+            .store()
+            .events()
+            .put_event(&subject(0, host_subject(), RawEventKind::Conn, detail))
+            .unwrap();
+        schema
+            .store()
+            .events()
+            .put_event(&subject(
+                1,
+                endpoint_subject(),
+                RawEventKind::WindowsEventLog,
+                listed_logon(review_protocol::types::LogonKind::Windows),
+            ))
+            .unwrap();
+        let metadata = schema
+            .execute_as_system_admin(
+                "{ eventList(filter: {}) { edges { node { detectionModel } } } }",
+            )
+            .await;
+        assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+        assert_eq!(
+            metadata.data.into_json().unwrap(),
+            json!({"eventList": {"edges": [
+                {"node": {"detectionModel": model}},
+                {"node": {"detectionModel": "LISTED_ADDRESS_LOGON"}},
+            ]}})
+        );
+        let response = schema
+            .execute_as_system_admin(
+                "{ eventList(filter: {}) { edges { node { detail { __typename } } } } }",
+            )
+            .await;
+        assert_eq!(response.errors.len(), 1, "{model}");
+        assert_eq!(
+            response.errors[0].message,
+            "this detection detail is not supported"
+        );
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"eventList": {"edges": [
+                {"node": null},
+                {"node": {"detail": {"__typename": "ListedAddressLogonDetail"}}},
+            ]}}),
+            "{model}",
+        );
 
-            // Raw-event lookups exclude these subject-targeted detections.
-            let by_raw_key = schema
-                .execute_as_system_admin(&format!(
-                    r#"{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: CONN, sensor: "{ENDPOINT}", time: "{}" }}]) {{ detail {{ __typename }} }} }}"#,
-                    at(0),
-                ))
-                .await;
-            assert!(by_raw_key.errors.is_empty(), "{:?}", by_raw_key.errors);
-            assert_eq!(
-                by_raw_key.data.into_json().unwrap(),
-                json!({"detectionEventsByRawEventKeys": [[]]}),
-                "{model}",
-            );
-        }
+        // Raw-event lookups exclude these subject-targeted detections.
+        let by_raw_key = schema
+            .execute_as_system_admin(&format!(
+                r#"{{ detectionEventsByRawEventKeys(keys: [{{ rawEventKind: CONN, sensor: "{ENDPOINT}", time: "{}" }}]) {{ detail {{ __typename }} }} }}"#,
+                at(0),
+            ))
+            .await;
+        assert!(by_raw_key.errors.is_empty(), "{:?}", by_raw_key.errors);
+        assert_eq!(
+            by_raw_key.data.into_json().unwrap(),
+            json!({"detectionEventsByRawEventKeys": [[]]}),
+            "{model}",
+        );
     }
 
     #[tokio::test]

@@ -1369,9 +1369,14 @@ impl SshBody<'_> {
     }
 }
 
-/// The `DceRpc` raw event body.
+/// The `DceRpc` raw event body. Inside an SMB pipe, a record covers one open pipe,
+/// not a connection, and a pipe can have several records. Addresses and ports are
+/// those of the SMB connection; all four packet and byte counts are 0.
 pub(super) struct DceRpcBody<'a>(&'a raw_event::DceRpc);
 
+/// The `DceRpc` raw event body. Inside an SMB pipe, a record covers one open pipe,
+/// not a connection, and a pipe can have several records. Addresses and ports are
+/// those of the SMB connection; all four packet and byte counts are 0.
 #[Object]
 impl DceRpcBody<'_> {
     async fn orig_addr(&self) -> String {
@@ -1418,6 +1423,7 @@ impl DceRpcBody<'_> {
         StringNumber(self.0.resp_l2_bytes)
     }
 
+    /// Later records of a pipe repeat accepted contexts and those whose response was not seen.
     async fn context(&self) -> Vec<DceRpcContext<'_>> {
         self.0.context.iter().map(DceRpcContext).collect()
     }
@@ -1434,6 +1440,28 @@ impl DceRpcBody<'_> {
     /// The number of entries left out at the end of `request`. 0 when none was.
     async fn omitted_requests(&self) -> StringNumber<u64> {
         StringNumber(self.0.omitted_requests)
+    }
+
+    /// The SMB named pipe name as in the open request; it can contain a host name. Empty over TCP
+    /// or when the pipe open was not seen.
+    async fn pipe(&self) -> &str {
+        &self.0.pipe
+    }
+
+    /// The SMB session that opened the pipe. 0 when unknown or over TCP.
+    async fn session_id(&self) -> StringNumber<u64> {
+        StringNumber(self.0.session_id)
+    }
+
+    /// The SMB2 file ID, written as `SmbBody.fid`. All 0 over TCP. Any other value means the record
+    /// was inside a pipe, even when `pipe` is empty.
+    async fn fid(&self) -> String {
+        hex(&self.0.fid)
+    }
+
+    /// The SMB server GUID, written as `SmbBody.serverGuid`. All 0 over TCP or when unknown.
+    async fn server_guid(&self) -> String {
+        hex(&self.0.server_guid)
     }
 
     #[graphql(flatten)]
@@ -1908,14 +1936,21 @@ impl SmbBody<'_> {
         &self.0.service
     }
 
+    /// A file opened by number instead of name reads as `#` followed by lowercase hexadecimal
+    /// digits.
     async fn file_name(&self) -> &str {
         &self.0.file_name
     }
 
+    /// The file size. 0 also when the open was not seen; `status` and `createAction` are then both
+    /// 4294967295.
     async fn file_size(&self) -> StringNumber<u64> {
         StringNumber(self.0.file_size)
     }
 
+    /// The resource type. 0 also when the open was not seen; `status` and `createAction` are then
+    /// both 4294967295. In SMB2 and SMB3: 0 for a disk or when unknown, 2 for a pipe, 3 for a
+    /// printer.
     async fn resource_type(&self) -> u16 {
         self.0.resource_type
     }
@@ -1943,7 +1978,8 @@ impl SmbBody<'_> {
         StringNumber(self.0.change_time)
     }
 
-    /// The negotiated dialect: 1 for SMB1, 0 when unknown.
+    /// The negotiated dialect: 1 for SMB1; 767 (0x02ff) when known to be SMB2 or SMB3 but the
+    /// version is unknown; 0 when not even that is known.
     async fn dialect(&self) -> u16 {
         self.0.dialect
     }
@@ -1991,17 +2027,20 @@ impl SmbBody<'_> {
         StringNumber(self.0.create_action)
     }
 
-    /// The bytes read from the file during this record. 0 when unknown.
+    /// The bytes read from the file during this record, only as answered with success by the
+    /// server. 0 when unknown.
     async fn read_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.read_bytes)
     }
 
-    /// The bytes written to the file during this record. 0 when unknown.
+    /// The bytes written to the file during this record, only as answered with success by the
+    /// server. 0 when unknown.
     async fn write_bytes(&self) -> StringNumber<u64> {
         StringNumber(self.0.write_bytes)
     }
 
-    /// The new name, if the server accepted a rename. Empty otherwise.
+    /// The last new name if the server accepted one or several renames. Empty otherwise. A hard
+    /// link made with a request to replace an existing file reads like a rename.
     async fn new_file_name(&self) -> &str {
         &self.0.new_file_name
     }
@@ -2012,13 +2051,15 @@ impl SmbBody<'_> {
         self.0.deleted
     }
 
-    /// Whether SMB3 encryption hides the content. False when unknown.
+    /// Whether SMB3 encryption hides the content, also true when compression covers the command
+    /// header so the content cannot be read. False when unknown.
     async fn encrypted(&self) -> bool {
         self.0.encrypted
     }
 
-    /// Whether this record does not start something new. When true, it is not
-    /// a newly opened file or a new logon. False when unknown.
+    /// Whether this is a later record of a file before it is closed; true for every record of a
+    /// file whose open was not seen. In session setup, true means not a new successful logon; a
+    /// refused setup is an attempt of its own whatever the value.
     async fn continued(&self) -> bool {
         self.0.continued
     }
@@ -2033,6 +2074,41 @@ impl SmbBody<'_> {
     /// hexadecimal digits. All 0 when unknown.
     async fn server_guid(&self) -> String {
         hex(&self.0.server_guid)
+    }
+
+    /// The lowest file offset written during this record, without appending writes, only as
+    /// answered with success by the server. 18446744073709551615 when none. When the file open was
+    /// seen, a value below `fileSize` means existing content was overwritten.
+    async fn min_write_offset(&self) -> StringNumber<u64> {
+        StringNumber(self.0.min_write_offset)
+    }
+
+    /// The smallest file length set during this record, only as answered with success by the
+    /// server. 18446744073709551615 when none was set.
+    async fn set_file_size(&self) -> StringNumber<u64> {
+        StringNumber(self.0.set_file_size)
+    }
+
+    /// Whether the rename in `newFileName`, answered with success by the server, asked to replace a
+    /// file already having the new name. It does not say that such a file existed.
+    async fn rename_replaces(&self) -> bool {
+        self.0.rename_replaces
+    }
+
+    /// The create options requested by the open, as a bit mask. 0 when unknown.
+    async fn create_options(&self) -> StringNumber<u32> {
+        StringNumber(self.0.create_options)
+    }
+
+    /// The file attributes reported by the open response, as a bit mask. 0 when unknown.
+    async fn file_attributes(&self) -> StringNumber<u32> {
+        StringNumber(self.0.file_attributes)
+    }
+
+    /// The response `SessionFlags` in session setup, or `ShareFlags` in tree connect; `command`
+    /// tells which. 0 in every other record, and also a real value.
+    async fn server_flags(&self) -> StringNumber<u32> {
+        StringNumber(self.0.server_flags)
     }
 
     #[graphql(flatten)]
@@ -4053,9 +4129,14 @@ pub(super) fn net_state_source(source: &raw_event::NetStateSource) -> &str {
     }
 }
 
-/// A presentation context of a DCE/RPC raw event.
+/// A presentation context of a DCE/RPC raw event. Inside SMB, a record covers
+/// one open pipe, which can have several records, rather than a connection;
+/// addresses and ports are the SMB connection's and the packet and byte counts are 0.
 pub(super) struct DceRpcContext<'a>(&'a raw_event::DceRpcContext);
 
+/// A presentation context of a DCE/RPC raw event. Inside SMB, a record covers
+/// one open pipe, which can have several records, rather than a connection;
+/// addresses and ports are the SMB connection's and the packet and byte counts are 0.
 #[Object]
 impl DceRpcContext<'_> {
     async fn id(&self) -> u16 {
@@ -4074,6 +4155,7 @@ impl DceRpcContext<'_> {
         self.0.abstract_minor
     }
 
+    /// 0 when the context response was not seen, over TCP as well as SMB.
     async fn transfer_syntax(&self) -> StringNumber<u128> {
         StringNumber(self.0.transfer_syntax)
     }
@@ -4086,6 +4168,8 @@ impl DceRpcContext<'_> {
         self.0.transfer_minor
     }
 
+    /// 0 both for an accepted context and one whose response was not seen;
+    /// for the latter `transferSyntax` is 0. This also holds over TCP.
     async fn acceptance(&self) -> u16 {
         self.0.acceptance
     }

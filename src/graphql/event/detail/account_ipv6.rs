@@ -674,7 +674,7 @@ impl AuthServer<'_> {
 }
 
 /// An account as written in a record; different name forms are different accounts, even if they may belong to one person.
-struct AuthAccount<'a>(&'a protocol::AuthAccount);
+pub(super) struct AuthAccount<'a>(pub(super) &'a protocol::AuthAccount);
 
 /// An account as written in a record; different name forms are different accounts, even if they may belong to one person.
 #[Object]

@@ -21,7 +21,7 @@ const TRANSFER_FIELDS: &str = "basis sentBytes receivedBytes dailySent { day sen
     previousDailyMax hostDailyMax otherUploadingHosts hostFirstSeen repeated
     suppressedDetections truncatedRelatedIps";
 const ADMIN_FIELDS: &str = "channels ports operations { interface opnum action technique }
-    newTargets usualTargets previousMax sourceFirstSeen targetLimitReached repeated
+    newTargets usualTargets previousMax sourceFirstSeen targetLimitReached uploadedFile repeated
     suppressedDetections truncatedRelatedIps";
 
 fn destination(name: &str, name_source: DestinationNameSource, ports: Vec<u16>) -> Destination {
@@ -85,9 +85,23 @@ fn filled_admin() -> RemoteAdminDetail {
             RemoteAdminChannel::WinRm,
             RemoteAdminChannel::RemoteExecution,
             RemoteAdminChannel::Rdp,
+            RemoteAdminChannel::EncryptedSmb,
+            RemoteAdminChannel::AdminShare,
         ],
         ports: vec![u16::MAX, 22, 3389],
         operations: vec![
+            operation(
+                RemoteInterface::RemoteRegistry,
+                16,
+                RemoteAction::Execute,
+                "T1003",
+            ),
+            operation(
+                RemoteInterface::LegacyTask,
+                0,
+                RemoteAction::Create,
+                "T1053",
+            ),
             operation(
                 RemoteInterface::Wmi,
                 u16::MAX,
@@ -118,7 +132,7 @@ fn filled_admin() -> RemoteAdminDetail {
         previous_max: u64::MAX - 2,
         source_first_seen: NANOS,
         target_limit_reached: true,
-        uploaded_file: None,
+        uploaded_file: Some("payload.exe".into()),
         repeated: true,
         suppressed_detections: u64::MAX - 3,
         truncated_related_ips: u64::MAX - 4,
@@ -340,9 +354,11 @@ async fn remote_administration_returns_every_field_and_enum_value() {
             .collect(),
     );
     let filled = json!({
-        "channels": ["SSH", "WIN_RM", "REMOTE_EXECUTION", "RDP"],
+        "channels": ["SSH", "WIN_RM", "REMOTE_EXECUTION", "RDP", "ENCRYPTED_SMB", "ADMIN_SHARE"],
         "ports": [65535, 22, 3389],
         "operations": [
+            { "interface": "REMOTE_REGISTRY", "opnum": 16, "action": "EXECUTE", "technique": "T1003" },
+            { "interface": "LEGACY_TASK", "opnum": 0, "action": "CREATE", "technique": "T1053" },
             { "interface": "WMI", "opnum": 65535, "action": "EXECUTE", "technique": "T1047" },
             { "interface": "SERVICE_CONTROL", "opnum": 12, "action": "CREATE", "technique": "T1569.002" },
             { "interface": "SERVICE_CONTROL", "opnum": 19, "action": "START", "technique": "T1569.002" },
@@ -353,6 +369,7 @@ async fn remote_administration_returns_every_field_and_enum_value() {
         "previousMax": (u64::MAX - 2).to_string(),
         "sourceFirstSeen": "2023-11-14T22:13:20.123456789Z",
         "targetLimitReached": true,
+        "uploadedFile": "payload.exe",
         "repeated": true,
         "suppressedDetections": (u64::MAX - 3).to_string(),
         "truncatedRelatedIps": (u64::MAX - 4).to_string(),
@@ -361,7 +378,7 @@ async fn remote_administration_returns_every_field_and_enum_value() {
         "channels": [], "ports": [], "operations": [],
         "newTargets": "0", "usualTargets": "0", "previousMax": "0",
         "sourceFirstSeen": "1970-01-01T00:00:00Z",
-        "targetLimitReached": false, "repeated": false,
+        "targetLimitReached": false, "uploadedFile": null, "repeated": false,
         "suppressedDetections": "0", "truncatedRelatedIps": "0",
     });
     let mut expected = Vec::new();

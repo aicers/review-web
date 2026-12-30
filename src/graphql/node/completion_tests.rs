@@ -1458,3 +1458,37 @@ async fn account_and_ipv6_sections_are_completed_without_overwriting_values() {
         }
     }
 }
+
+/// Both apply mutations add the SMB file model sections and keep explicit switches.
+#[tokio::test]
+async fn smb_file_sections_are_completed_and_explicit_disabled_values_are_kept() {
+    const SECTIONS: [&str; 2] = ["remote_file_encryption", "credential_store_read"];
+    for mutation in MUTATIONS {
+        for draft in std::iter::once(PARTIAL.to_string()).chain(
+            SECTIONS.map(|section| format!("[detection_models.{section}]\nenabled = false\n")),
+        ) {
+            let given: toml::Table = draft.parse().unwrap();
+            let f = Fixture::new(&[(FIRST, None)]).await;
+            let node = f.stage_drafts(&[(FIRST, &draft)]).await;
+            let response = f.apply(mutation, &node).await;
+            assert!(
+                response.errors.is_empty(),
+                "{mutation}: {:?}",
+                response.errors
+            );
+            let stored: toml::Table = f.config(FIRST).unwrap().parse().unwrap();
+            for section in SECTIONS {
+                let expected = given
+                    .get("detection_models")
+                    .and_then(|v| v.get(section))
+                    .and_then(|v| v.get("enabled"))
+                    .cloned()
+                    .unwrap_or(toml::Value::Boolean(true));
+                assert_eq!(
+                    stored["detection_models"][section]["enabled"], expected,
+                    "{mutation}: {draft}"
+                );
+            }
+        }
+    }
+}
