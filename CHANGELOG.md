@@ -4,6 +4,15 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.97.0](https://github.com/aicers/review-web/compare/0.96.0...0.97.0) - 2026-12-30
+
+### Added
+
+- [**breaking**] return SMB file detections and remote administration evidence in GraphQL ([#1607](https://github.com/aicers/review-web/pull/1607))
+- [**breaking**] return account attack and IPv6 spoofing detections in GraphQL ([#1606](https://github.com/aicers/review-web/pull/1606))
+- add an API for health alerts, their thresholds, watched channels and pauses, and remove unused hosts ([#1600](https://github.com/aicers/review-web/pull/1600))
+- [**breaking**] accept Snort Community rules and return their detections ([#1602](https://github.com/aicers/review-web/pull/1602))
+
 ## [0.96.0](https://github.com/aicers/review-web/compare/0.95.0...0.96.0) - 2026-12-29
 
 ### Added
