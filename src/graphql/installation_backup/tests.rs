@@ -137,6 +137,92 @@ fn completion(
 }
 
 #[tokio::test]
+async fn every_stored_refusal_is_returned_without_a_failure() {
+    let schema = TestSchema::new().await;
+    for (reason, name) in [
+        (BackupRefusal::NotSetUp, "NOT_SET_UP"),
+        (BackupRefusal::OtherGeneration, "OTHER_GENERATION"),
+        (BackupRefusal::ConfirmationMode, "CONFIRMATION_MODE"),
+        (
+            BackupRefusal::RestoreStateUnreadable,
+            "RESTORE_STATE_UNREADABLE",
+        ),
+        (BackupRefusal::InstallationRunning, "INSTALLATION_RUNNING"),
+        (BackupRefusal::Busy, "BUSY"),
+        (BackupRefusal::NotAnchor, "NOT_ANCHOR"),
+        (BackupRefusal::UnknownRun, "UNKNOWN_RUN"),
+        (BackupRefusal::NoKeyLeft, "NO_KEY_LEFT"),
+    ] {
+        let mut seen = observation();
+        if reason == BackupRefusal::NotSetUp {
+            seen.setup = None;
+            seen.free_bytes = None;
+        }
+        seen.refusal = Some(reason);
+        schema
+            .store()
+            .installation_backups()
+            .observe(&seen, TIME)
+            .unwrap();
+        let result = query(&schema).await;
+        assert_eq!(result["refusal"], name);
+        assert_eq!(result["lastSetFailure"], Value::Null);
+        assert_eq!(result["lastDeltaFailure"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn every_stored_failure_reason_is_returned_with_its_detail() {
+    let schema = TestSchema::new().await;
+    let mut seen = observation();
+    seen.refusal = None;
+    schema
+        .store()
+        .installation_backups()
+        .observe(&seen, TIME)
+        .unwrap();
+    for (reason, name) in [
+        (BackupFailure::StorageNotPrepared, "STORAGE_NOT_PREPARED"),
+        (BackupFailure::StorageUnavailable, "STORAGE_UNAVAILABLE"),
+        (BackupFailure::StorageFull, "STORAGE_FULL"),
+        (BackupFailure::TimedOut, "TIMED_OUT"),
+        (BackupFailure::InstallationStarted, "INSTALLATION_STARTED"),
+        (BackupFailure::Interrupted, "INTERRUPTED"),
+        (BackupFailure::VersionChanged, "VERSION_CHANGED"),
+        (BackupFailure::HostUnavailable, "HOST_UNAVAILABLE"),
+        (BackupFailure::Other, "OTHER"),
+    ] {
+        let detail = format!("  {name}\nunchanged\t한글  ");
+        schema
+            .store()
+            .installation_backups()
+            .fail(
+                BackupKind::Set,
+                None,
+                &FailedBackup {
+                    failed_at: TIME,
+                    cause: BackupFailureCause::Failed(reason),
+                    detail: detail.clone(),
+                    host: Some("a.example".into()),
+                    step: None,
+                    number: Some(NUMBER),
+                },
+            )
+            .unwrap();
+        let result = query(&schema).await;
+        assert_eq!(result["refusal"], Value::Null);
+        assert_eq!(
+            result["lastSetFailure"],
+            json!({
+                "time": TIME.to_string(), "number": NUMBER.to_string(), "reason": name,
+                "host": "a.example", "detail": detail
+            })
+        );
+        assert_eq!(result["lastDeltaFailure"], Value::Null);
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // A sequence of completions and failures pins the whole stored answer.
 async fn completions_missing_data_failures_and_follow_up_return_exact_stored_values() {
     let schema = TestSchema::new().await;
