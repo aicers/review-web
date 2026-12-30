@@ -1927,6 +1927,7 @@ mod tests {
                     size,
                     score: None,
                     last_modification_time: None,
+                    rule_likeness: None,
                 })
                 .unwrap();
         }

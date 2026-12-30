@@ -2051,6 +2051,7 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
                 "sources: StringNumber!",
                 "topSources: [String!]!",
                 "truncatedInPattern: StringNumber!",
+                "ruleLikeness: RuleLikeness",
             ],
         ),
         (
@@ -2079,6 +2080,7 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
                 "truncatedRelatedIps: StringNumber!",
                 "shape: ClusterShape!",
                 "representatives: [RepresentativeEvent!]!",
+                "ruleLikeness: RuleLikeness",
             ],
         ),
         (
@@ -2092,6 +2094,7 @@ fn raw_event_clustering_details_have_the_protocol_shapes() {
                 "truncatedRelatedIps: StringNumber!",
                 "shape: ClusterShape!",
                 "representatives: [RepresentativeEvent!]!",
+                "ruleLikeness: RuleLikeness",
             ],
         ),
         (
@@ -3944,5 +3947,118 @@ fn installation_backups_have_the_web_contract_and_replace_unused_configuration()
         "BackupConfigInput",
     ] {
         assert!(!sdl.contains(removed), "{removed} remains in the schema");
+    }
+}
+
+/// Clients build on the names, types and nullability of rule likeness.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn rule_likeness_has_its_pinned_shape_and_descriptions() {
+    let sdl = rendered_sdl();
+    assert!(sdl.contains("union RuleLikeness = RuleComparison | RuleNotCompared\n"));
+    assert_eq!(
+        enum_values(&sdl, "RuleNotComparedReason"),
+        [
+            "DISABLED",
+            "TOO_FEW_RULES",
+            "TOO_FEW_SAMPLES",
+            "OUT_OF_TIME",
+            "NOT_CARRIED"
+        ]
+    );
+    for (name, expected) in [
+        ("RuleNotCompared", vec!["reason: RuleNotComparedReason!"]),
+        (
+            "RuleComparison",
+            vec![
+                "rulesDigest: String!",
+                "measuredAt: DateTime!",
+                "rules: StringNumber!",
+                "rulesSkipped: StringNumber!",
+                "sourceSamples: StringNumber!",
+                "recordSamples: StringNumber!",
+                "total: StringNumber",
+                "valueTruncated: Boolean!",
+                "rulesUnchecked: StringNumber!",
+                "siteWordsKnown: Boolean!",
+                "rulesTurnedOff: Boolean!",
+                "candidates: [RuleCandidate!]!",
+            ],
+        ),
+        (
+            "RuleCandidate",
+            vec![
+                "matchedWords: [String!]!",
+                "matchedTotal: StringNumber!",
+                "members: [RuleMember!]!",
+                "membersTotal: StringNumber",
+                "highestSeverity: String",
+            ],
+        ),
+        (
+            "RuleMember",
+            vec![
+                "source: SignatureSource!",
+                "ruleId: String!",
+                "title: String!",
+                "author: String",
+                "classification: String",
+                "techniques: [String!]!",
+                "severity: String",
+                "similarity: Float!",
+                "evidence: Float!",
+                "matchedSourceSamples: StringNumber!",
+                "matchedRecordSamples: StringNumber!",
+                "missingWords: StringNumber!",
+                "otherWords: StringNumber!",
+                "conditionsUnread: Boolean!",
+                "exclusionUnread: Boolean!",
+            ],
+        ),
+    ] {
+        assert_eq!(members(&sdl, &format!("type {name} {{")), expected);
+        for field in expected {
+            assert_ne!(description(&sdl, name, field), "", "{name}.{field}");
+        }
+    }
+    for (name, field, text) in [
+        (
+            "Query",
+            "currentRulesDigest: String",
+            "null before there is one",
+        ),
+        (
+            "ClusteringModelType",
+            "ruleLikeness: Boolean!",
+            "has rule likeness",
+        ),
+        (
+            "ClusteringModelType",
+            "ruleLikenessDefault: Boolean!",
+            "The default of `enabled`",
+        ),
+        (
+            "FarOutlierPrefixDetail",
+            "ruleLikeness: RuleLikeness",
+            "null when the clustering type has no rule likeness",
+        ),
+        (
+            "Cluster",
+            "ruleLikeness: RuleComparison",
+            "null until the cluster was compared for the first time",
+        ),
+        (
+            "RuleComparison",
+            "rulesTurnedOff: Boolean!",
+            "Always false for a detection",
+        ),
+        (
+            "RuleMember",
+            "author: String",
+            "shows its author with it, as for detections of signature rules",
+        ),
+    ] {
+        let described = description(&sdl, name, field);
+        assert!(described.contains(text), "{name}.{field}: {described}");
     }
 }

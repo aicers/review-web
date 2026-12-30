@@ -100,6 +100,7 @@ fn cluster(model_id: u32, id: u32, size: i64, category_id: i32) -> Cluster {
         size,
         score: None,
         last_modification_time: None,
+        rule_likeness: None,
     }
 }
 

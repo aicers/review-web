@@ -15,6 +15,7 @@ use super::{
 use crate::graphql::{
     filter::{DetectionModel, IndicatorKind, RawEventKind},
     hex,
+    rule_likeness::RuleLikeness,
     timestamp::Timestamp,
 };
 
@@ -764,7 +765,7 @@ impl FarOutlierDetail<'_> {
                 diverged_token,
                 pattern_count,
                 truncated_in_pattern,
-                rule_likeness: _,
+                rule_likeness,
             } => Some(FarOutlierPrefixDetail {
                 nearest_cluster_id: *nearest_cluster_id,
                 nearest_signature: nearest_signature.as_deref(),
@@ -773,6 +774,7 @@ impl FarOutlierDetail<'_> {
                 diverged_token: diverged_token.as_deref(),
                 pattern_count: *pattern_count,
                 truncated_in_pattern: *truncated_in_pattern,
+                rule_likeness: rule_likeness.as_ref(),
             }),
             protocol::FarOutlierDetail::Centroid { .. }
             | protocol::FarOutlierDetail::Joint { .. } => None,
@@ -844,6 +846,7 @@ pub(super) struct FarOutlierPrefixDetail<'a> {
     diverged_token: Option<&'a str>,
     pattern_count: u64,
     truncated_in_pattern: u64,
+    rule_likeness: Option<&'a protocol::RuleLikeness>,
 }
 
 /// The prefix-approach form of a `FarOutlier` detail, measured against the
@@ -887,6 +890,14 @@ impl FarOutlierPrefixDetail<'_> {
     /// per-pattern cap.
     async fn truncated_in_pattern(&self) -> StringNumber<u64> {
         StringNumber(self.truncated_in_pattern)
+    }
+
+    /// The signature rules with words similar to those of the raw events
+    /// behind the detection, as stored with it, a rule turned off since then
+    /// included; null when the clustering type has no rule likeness. The rules
+    /// did not match, and this does not identify an attack.
+    async fn rule_likeness(&self) -> Option<RuleLikeness> {
+        self.rule_likeness.map(Into::into)
     }
 }
 
@@ -2568,6 +2579,14 @@ impl RepeatedOutlierDetail<'_> {
     async fn truncated_in_pattern(&self) -> StringNumber<u64> {
         StringNumber(self.0.truncated_in_pattern)
     }
+
+    /// The signature rules with words similar to those of the raw events
+    /// behind the detection, as stored with it, a rule turned off since then
+    /// included; null when the clustering type has no rule likeness. The rules
+    /// did not match, and this does not identify an attack.
+    async fn rule_likeness(&self) -> Option<RuleLikeness> {
+        self.0.rule_likeness.as_ref().map(Into::into)
+    }
 }
 
 /// The detail of a `SourceConcentratedOutlier` detection.
@@ -2696,6 +2715,14 @@ impl ClusterNoveltyDetail<'_> {
             .map(RepresentativeEvent)
             .collect()
     }
+
+    /// The signature rules with words similar to those of the raw events
+    /// behind the detection, as stored with it, a rule turned off since then
+    /// included; null when the clustering type has no rule likeness. The rules
+    /// did not match, and this does not identify an attack.
+    async fn rule_likeness(&self) -> Option<RuleLikeness> {
+        self.0.rule_likeness.as_ref().map(Into::into)
+    }
 }
 
 /// The detail of a `ClusterInflowSurge` detection.
@@ -2758,6 +2785,14 @@ impl ClusterInflowSurgeDetail<'_> {
             .iter()
             .map(RepresentativeEvent)
             .collect()
+    }
+
+    /// The signature rules with words similar to those of the raw events
+    /// behind the detection, as stored with it, a rule turned off since then
+    /// included; null when the clustering type has no rule likeness. The rules
+    /// did not match, and this does not identify an attack.
+    async fn rule_likeness(&self) -> Option<RuleLikeness> {
+        self.0.rule_likeness.as_ref().map(Into::into)
     }
 }
 

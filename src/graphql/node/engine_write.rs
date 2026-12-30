@@ -650,6 +650,10 @@ pub(super) fn detection_models_refusal(
         | DetectionModelsSectionError::DetectorsNotAnArrayOfTables
         | DetectionModelsSectionError::ModelNotAString
         | DetectionModelsSectionError::DisallowedModel { .. }
+        | DetectionModelsSectionError::DisallowedRuleLikeness
+        | DetectionModelsSectionError::RuleLikenessNotATable
+        | DetectionModelsSectionError::UnknownRuleLikenessKey { .. }
+        | DetectionModelsSectionError::RuleLikenessEnabledNotABoolean
         | DetectionModelsSectionError::Detector(_) => {
             return unsupervised_refusal(refused, agent_key);
         }

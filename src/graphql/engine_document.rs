@@ -11,7 +11,9 @@
 //! model the clustering model type of its model allows. The parse takes it as
 //! an untyped table; its sections are checked against review-database's
 //! detection model property table, the runtime source of what they may hold,
-//! by [`EngineDocument::check_stored`].
+//! by [`EngineDocument::check_stored`]. A detector's `rule_likeness` table, for
+//! the clustering model types that have rule likeness, is taken and checked in
+//! the same way.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -96,6 +98,11 @@ pub(crate) struct Detector {
     /// every document the database write completes parses: their contents
     /// are checked by [`EngineDocument::check_stored`], never by the parse.
     pub(crate) detection_models: Option<toml::Table>,
+    /// The switch of rule likeness, kept untyped for the same reason: whether
+    /// the type of the detector's model has it, and what it holds, is checked
+    /// by [`EngineDocument::check_stored`], so that a malformed one gets the
+    /// refusal the database write gives it.
+    pub(crate) rule_likeness: Option<toml::Value>,
     /// The sensors of each source policy, by policy id, which the database
     /// write's completion sets for a detector of a time-series type's model
     /// from the stored policies. It is declared so that every document the
@@ -289,11 +296,11 @@ impl EngineDocument {
 
     /// Checks the rules that read the store, with the engine configuration
     /// lock held, detector by detector in document order: the applied
-    /// profile, the model, the detection model sections, the sources, the
-    /// Data Store and the indicator. `text` is the document `self` was parsed
-    /// from.
+    /// profile, the model, the rule likeness and the detection model sections,
+    /// the sources, the Data Store and the indicator. `text` is the document
+    /// `self` was parsed from.
     ///
-    /// The detection model sections are checked as the database write's
+    /// The rule likeness and the sections are checked as the database write's
     /// completion of `text` in [`CompletionMode::Apply`] checks them, with
     /// the clustering model type of each model of the instance, and the
     /// completed document is discarded: a section may lack any value that has
@@ -717,12 +724,18 @@ fn section_code(error: &DetectionModelsSectionError) -> RefusalCode {
         | DetectionModelsSectionError::TypeMismatch { .. }
         | DetectionModelsSectionError::TimeSeriesSourcesNotAnArray
         | DetectionModelsSectionError::TimeSeriesSourceNotAString { .. }
-        | DetectionModelsSectionError::TimeSeriesPoliciesNotATable => RefusalCode::InvalidDocument,
+        | DetectionModelsSectionError::TimeSeriesPoliciesNotATable
+        | DetectionModelsSectionError::RuleLikenessNotATable
+        | DetectionModelsSectionError::RuleLikenessEnabledNotABoolean => {
+            RefusalCode::InvalidDocument
+        }
         DetectionModelsSectionError::UnknownModel { .. }
         | DetectionModelsSectionError::ModelOfAnotherEngine { .. }
-        | DetectionModelsSectionError::UnknownKey { .. } => RefusalCode::UnknownField,
+        | DetectionModelsSectionError::UnknownKey { .. }
+        | DetectionModelsSectionError::UnknownRuleLikenessKey { .. } => RefusalCode::UnknownField,
         DetectionModelsSectionError::DisallowedModel { .. }
-        | DetectionModelsSectionError::ModelWithoutSection { .. } => RefusalCode::FieldNotAllowed,
+        | DetectionModelsSectionError::ModelWithoutSection { .. }
+        | DetectionModelsSectionError::DisallowedRuleLikeness => RefusalCode::FieldNotAllowed,
         DetectionModelsSectionError::OutOfRange { .. } => RefusalCode::BoundViolated,
         DetectionModelsSectionError::Cell(cell) => match cell.kind {
             CellErrorKind::TypeMismatch { .. } => RefusalCode::InvalidDocument,

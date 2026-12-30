@@ -943,6 +943,7 @@ fn detector_of(model: &str, sections: &str) -> String {
 #[allow(clippy::too_many_lines)] // one case per completion error
 fn every_unsupervised_completion_error_maps_to_its_code_field_and_value() {
     const SECTION: &str = "detectors[0].detection_models";
+    const LIKENESS: &str = "detectors[0].rule_likeness";
     let label_db_match = |columns: &str| {
         detector_of(
             "m",
@@ -1001,6 +1002,22 @@ fn every_unsupervised_completion_error_maps_to_its_code_field_and_value() {
         (
             label_db_match("[{ column_ids = [1], db = 3 }]"),
             ("INVALID_DOCUMENT", column("db"), "3"),
+        ),
+        (
+            detector_of("m", "rule_likeness = 1\n"),
+            ("INVALID_DOCUMENT", LIKENESS.to_string(), "1"),
+        ),
+        (
+            detector_of("m", "rule_likeness = { enabled = 1 }\n"),
+            ("INVALID_DOCUMENT", format!("{LIKENESS}.enabled"), "1"),
+        ),
+        (
+            detector_of("m", "rule_likeness = { extra = 1 }\n"),
+            ("UNKNOWN_FIELD", format!("{LIKENESS}.extra"), ""),
+        ),
+        (
+            detector_of("c", "rule_likeness = { enabled = false }\n"),
+            ("FIELD_NOT_ALLOWED", LIKENESS.to_string(), ""),
         ),
         // UNKNOWN_FIELD
         (
