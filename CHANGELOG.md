@@ -4,6 +4,13 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.100.0](https://github.com/aicers/review-web/compare/0.99.0...0.100.0) - 2026-12-31
+
+### Added
+
+- [**breaking**] add site_wide to ARP/DHCP mismatch and rogue DHCP server settings on apply ([#1617](https://github.com/aicers/review-web/pull/1617))
+- [**breaking**] return rule likeness with detections and clusters and accept its engine switch ([#1616](https://github.com/aicers/review-web/pull/1616))
+
 ## [0.99.0](https://github.com/aicers/review-web/compare/0.98.0...0.99.0) - 2026-12-30
 
 ### Added
