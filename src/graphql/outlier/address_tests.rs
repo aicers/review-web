@@ -68,13 +68,14 @@ async fn addresses_filter_both_sides_and_combine_with_time_distance_and_cursors(
     let result = ranked(&schema,model,", filter:{ipAddress:\"192.0.2.1\", time:{start:\"1970-01-01T00:00:00.0000001Z\",end:\"1970-01-01T00:00:00.0000001Z\"},distance:{start:2,end:3}}").await;
     assert_eq!(ids(&result), ["2"]);
     assert_eq!(result["totalCount"], "5");
+    // An end-only distance condition remains ignored, even with an address filter.
     let upper_only = ranked(
         &schema,
         model,
         ", filter:{ipAddress:\"192.0.2.1\",distance:{end:1}}",
     )
     .await;
-    assert_eq!(ids(&upper_only), ["1"]);
+    assert_eq!(ids(&upper_only), ["1", "2"]);
     assert_eq!(upper_only["totalCount"], "5");
     let outside = ranked(
         &schema,

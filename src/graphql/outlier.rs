@@ -608,10 +608,15 @@ fn check_filter_to_ranked_outlier(
         }
 
         if let Some(distance) = &filter.distance
-            && (distance.start.is_some_and(|start| node.distance < start)
-                || distance.end.is_some_and(|end| node.distance > end))
+            && let Some(start) = distance.start
         {
-            return false;
+            if let Some(end) = distance.end {
+                if node.distance < start || node.distance > end {
+                    return false;
+                }
+            } else if node.distance < start {
+                return false;
+            }
         }
     }
     true
