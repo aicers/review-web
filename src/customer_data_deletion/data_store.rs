@@ -274,23 +274,27 @@ fn data_store_sensor_periods(
         .cloned()
         .collect();
     let preserved = preserved_node_hosts(store, job.customer_id)?;
-    for mark in store
+    let marked: HashSet<_> = store
         .marked_sensors()
         .context("reading marked sensors for Data Store deletion")?
         .into_iter()
         .filter(|mark| mark.customer_id == job.customer_id)
-    {
-        let Some(host) = mark.sensor.strip_prefix("piglet.") else {
-            bail!("marked sensor has no sensor service prefix");
-        };
-        if !preserved.contains(host) {
+        .map(|mark| mark.sensor)
+        .collect();
+    // Reuse the hosts already validated by `preserved_node_hosts` and keep
+    // request ordering stable across restarts.
+    let mut hosts: Vec<_> = preserved.into_iter().collect();
+    hosts.sort_unstable();
+    for host in hosts {
+        let sensor = service_fqdn("piglet", &host);
+        if !marked.contains(&sensor) {
             continue;
         }
-        let collector = service_fqdn("reproduce", host);
+        let collector = service_fqdn("reproduce", &host);
         if let Some(saved) = job
             .sensor_periods
             .iter()
-            .find(|of| of.sensor == mark.sensor)
+            .find(|of| of.sensor == sensor)
             .filter(|_| accepted_service_fqdn(&collector))
         {
             periods.push(CustomerSensorPeriods {

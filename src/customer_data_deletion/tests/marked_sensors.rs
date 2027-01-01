@@ -668,6 +668,41 @@ fn unreadable_marks_fail_current_sensor_reads_and_deletion_plans() {
 }
 
 #[tokio::test]
+async fn unreadable_marks_stop_data_store_deletion_before_dispatch_or_job_changes() {
+    let test = TestStore::new();
+    put_customer_node(&test, 7, MARKED, vec![sensor_agent()]);
+    put_data_store(&test, "store.example", 1);
+    mark(&test);
+    let mut plan = collect_initial_plan(&test.store, 7).unwrap().unwrap();
+    persist_request(
+        &test.store,
+        &PacketHoldOperations::default(),
+        &mut plan,
+        timestamp_nanos().unwrap(),
+    )
+    .unwrap();
+    let saved = job(&test.store, 7);
+    let test = super::customer_numbers::edited(test, |db| {
+        let meta = db.cf_handle("meta").unwrap();
+        db.put_cf(meta, b"sensor ownership marks", [0xff]).unwrap();
+    });
+    let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+    let shared: SharedAgentManager = agent.clone();
+    let (_shutdown, mut shutdown) = watch::channel(false);
+    let outcome =
+        super::super::data_store::data_store_step(&test.store, &shared, &mut shutdown, 7).await;
+    let super::super::data_store::DataStoreStepOutcome::Stopped { reason, dispatched } = outcome
+    else {
+        panic!("unreadable marks must stop Data Store deletion: {outcome:?}");
+    };
+    assert!(reason.contains("reading marked sensors for customer deletion"));
+    assert_eq!(dispatched, Vec::<String>::new());
+    assert_eq!(agent.sent.lock().unwrap().len(), 0);
+    assert_eq!(agent.read_at.lock().unwrap().len(), 0);
+    assert_eq!(job(&test.store, 7), saved);
+}
+
+#[tokio::test]
 async fn a_sensor_marked_after_planning_is_not_saved_as_a_new_deletion_target() {
     let test = TestStore::new();
     put_customer_node_with(
