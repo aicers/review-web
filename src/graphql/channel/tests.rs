@@ -887,3 +887,16 @@ async fn a_channel_changes_with_a_manager_without_support() {
     let id = inserted(schema.execute_as_system_admin(&insert(1, &line)).await);
     data(schema.execute_as_system_admin(&remove(1, &id)).await);
 }
+
+#[tokio::test]
+async fn a_new_channel_refuses_a_marked_sensor_and_accepts_an_unmarked_one() {
+    let test = Fixture::new().await;
+    crate::graphql::run_test_support::mark_restored_sensor(&test.schema.store(), A, None);
+    test.assert_refused(
+        &insert(1, &plain("marked", &[member(A, PORT, "null")])),
+        sensor_refusal(A),
+    )
+    .await;
+    test.insert(&plain("ordinary", &[member(B, PORT, "null")]))
+        .await;
+}

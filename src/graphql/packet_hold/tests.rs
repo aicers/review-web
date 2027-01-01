@@ -1380,3 +1380,15 @@ async fn writes_wait_for_a_customer_data_deletion_and_reads_do_not() {
     }
     assert_eq!(test.holds(1).await.as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_new_hold_refuses_a_marked_sensor_and_accepts_an_unmarked_one() {
+    let test = Fixture::new().await;
+    crate::graphql::run_test_support::mark_restored_sensor(&test.schema.store(), A, None);
+    test.assert_refused(
+        &insert(1, &[A], START, END),
+        json!({ "code": "PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER", "sensor": A }),
+    )
+    .await;
+    test.insert(&[B]).await;
+}

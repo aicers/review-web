@@ -1841,3 +1841,39 @@ fn named_columns_are_exact_zero_based_positions_and_tolerate_old_definitions() {
         assert!(columns.addresses.is_empty(), "{text}");
     }
 }
+
+#[test]
+fn a_new_training_definition_refuses_a_marked_source() {
+    let f = PolicyFixture::new();
+    let marked = sensor_name("gen-a.example.com");
+    crate::graphql::run_test_support::mark_restored_sensor(&f.store, &marked, None);
+    let text = PREFIX.replace("reproduce.a.example.com", &marked);
+    let document = TrainingDocument::parse_and_validate(&text).unwrap();
+    let error = document
+        .check_sources(
+            &f.store,
+            A,
+            ShapeReference::FirstSource,
+            &ClusteringModelTypeRef::Custom,
+        )
+        .unwrap_err();
+    assert_eq!(
+        parts(&error),
+        triple("SOURCE_NOT_ALLOWED", "sources[0]", &marked)
+    );
+    crate::graphql::time_series_generation_test_support::insert_generator_node(
+        &f.store,
+        "ordinary.example",
+        A,
+    );
+    let text = PREFIX.replace("reproduce.a.example.com", "piglet.ordinary.example");
+    TrainingDocument::parse_and_validate(&text)
+        .unwrap()
+        .check_sources(
+            &f.store,
+            A,
+            ShapeReference::FirstSource,
+            &ClusteringModelTypeRef::Custom,
+        )
+        .unwrap();
+}

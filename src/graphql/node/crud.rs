@@ -77,7 +77,9 @@ impl NodeQuery {
 
     /// A list of nodes that have at least one deployed sensor agent
     /// (`SENSOR`-kind agent with `config` set), scoped to customers the caller
-    /// can access. Nodes whose `profile` is `None` are excluded.
+    /// can access. Nodes whose `profile` is `None` are excluded. A sensor
+    /// marked as moved after a restore has no current customer and is left
+    /// out for every caller, including System Administrators.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))
@@ -115,7 +117,10 @@ impl NodeQuery {
     ///
     /// The periods include time before registration only for the customer
     /// that had the sensor first. If that customer's data was deleted, no
-    /// caller limited to customers can see that time.
+    /// caller limited to customers can see that time. A sensor marked as
+    /// moved after a restore is not current; the earlier customer's periods
+    /// end at the move. Giving its node to another customer opens that
+    /// customer's periods at the time its history records.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
         .or(RoleGuard::new(Role::SecurityAdministrator))
         .or(RoleGuard::new(Role::SecurityManager))

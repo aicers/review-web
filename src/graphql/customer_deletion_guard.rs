@@ -293,12 +293,15 @@ pub(crate) fn data_stores_in_use(
     store: &Store,
     customer_id: u32,
 ) -> anyhow::Result<DataStoresInUse> {
+    let preserved = crate::customer_data_deletion::preserved_node_hosts(store, customer_id)?;
     let mut own = Users::new();
     let mut others = Vec::new();
     for node in store.node_map().iter(Direction::Forward, None) {
         let node = node.context("reading the nodes")?;
         match node.profile.as_ref() {
-            Some(profile) if profile.customer_id == customer_id => {
+            Some(profile)
+                if profile.customer_id == customer_id && !preserved.contains(&profile.hostname) =>
+            {
                 for service in &node.external_services {
                     if service.kind != ExternalServiceKind::DataStore {
                         continue;

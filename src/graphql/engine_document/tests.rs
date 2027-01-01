@@ -2412,3 +2412,17 @@ fn network_policies_are_refused_for_custom_and_typed_detectors() {
         }
     }
 }
+
+#[test]
+fn a_new_detector_refuses_a_marked_source_and_accepts_an_unmarked_one() {
+    let f = Detectors::new();
+    let marked = sensor_name("gen-a.example.com");
+    crate::graphql::run_test_support::mark_restored_sensor(&f.policies.store, &marked, None);
+    let text = f.document(MULTIDIMENSION_MODEL, std::slice::from_ref(&marked), "");
+    let error = f.check(&text).unwrap_err();
+    assert_eq!(parts(&error).0, "SOURCE_NOT_ALLOWED");
+    assert_eq!(parts(&error).1, "detectors[0].sources[0]");
+    let ordinary = sensor_name("gen-a2.example.com");
+    f.check(&f.document(MULTIDIMENSION_MODEL, &[ordinary], ""))
+        .unwrap();
+}

@@ -172,7 +172,7 @@ fn put_node(store: &Store, name: &str, applied: Option<u32>, draft: Option<u32>)
 }
 
 /// Returns the answer to the query as `(highest, withData)`.
-async fn numbers(test_store: &TestStore) -> (Option<String>, Vec<String>) {
+pub(super) async fn numbers(test_store: &TestStore) -> (Option<String>, Vec<String>) {
     let response = result_schema(test_store)
         .execute(admin_request(NUMBERS_QUERY))
         .await;
@@ -193,7 +193,7 @@ fn answer(highest: u32, with_data: &[u32]) -> (Option<String>, Vec<String>) {
 }
 
 /// Closes the store, changes its database by `edit`, and opens it again.
-fn edited(test_store: TestStore, edit: impl FnOnce(&RawDb)) -> TestStore {
+pub(super) fn edited(test_store: TestStore, edit: impl FnOnce(&RawDb)) -> TestStore {
     let TestStore {
         _permit: permit,
         _db_dir: db_dir,

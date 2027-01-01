@@ -67,15 +67,15 @@ pub(crate) fn source_names(node: &Node) -> Vec<String> {
     names
 }
 
-/// Returns the source names of every node whose applied profile belongs to
-/// `customer_id`.
+/// Returns current sensors from the store and the log collectors of nodes
+/// whose applied profile belongs to `customer_id`. Marks affect only sensors.
 ///
 /// # Errors
 ///
 /// Returns an error if a database iteration error occurs.
 pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
     let map = store.node_map();
-    let mut names = HashSet::new();
+    let mut names = customer_sensor_names(store, customer_id)?;
     for entry in map.iter(Direction::Forward, None) {
         let node = entry.map_store_failure("cannot read a node")?;
         if node
@@ -83,45 +83,26 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
             .as_ref()
             .is_some_and(|profile| profile.customer_id == customer_id)
         {
-            names.extend(source_names(&node));
+            names.extend(
+                source_names(&node)
+                    .into_iter()
+                    .filter(|name| !event_sensor_names(&node).contains(name)),
+            );
         }
     }
     Ok(names)
 }
 
-/// Returns the [`event_sensor_names`] of every node whose applied profile
-/// belongs to `customer_id`.
+/// Returns the store's current sensor names for `customer_id`, excluding marks.
 ///
 /// # Errors
 ///
 /// Returns an error if a database iteration error occurs.
 pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
-    let map = store.node_map();
-    let nodes = map
-        .iter(Direction::Forward, None)
-        .map(|entry| entry.map_store_failure("cannot read a node"));
-    sensor_names_of_customer(nodes, customer_id)
-}
-
-/// Returns the [`event_sensor_names`] of every node of `nodes` whose applied
-/// profile belongs to `customer_id`, whatever other customer's nodes yield
-/// the same name.
-fn sensor_names_of_customer(
-    nodes: impl IntoIterator<Item = Result<Node>>,
-    customer_id: u32,
-) -> Result<HashSet<String>> {
-    let mut names = HashSet::new();
-    for node in nodes {
-        let node = node?;
-        if node
-            .profile
-            .as_ref()
-            .is_some_and(|profile| profile.customer_id == customer_id)
-        {
-            names.extend(event_sensor_names(&node));
-        }
-    }
-    Ok(names)
+    store
+        .current_sensors_of_customer(customer_id)
+        .map(|names| names.into_iter().collect())
+        .map_store_failure("cannot read current customer sensors")
 }
 
 #[cfg(test)]
@@ -443,47 +424,41 @@ mod tests {
         }
     }
 
-    /// A sensor name two customers' nodes both yield is in the sensor names of
-    /// each. The store refuses a hostname already in use, so the nodes are
-    /// given directly rather than read from it.
     #[test]
-    fn a_shared_sensor_name_belongs_to_every_customer_that_yields_it() {
-        let nodes = || {
-            [
-                node(
-                    "shared-1",
-                    Some(profile(1, "shared.example.com")),
+    fn marked_sensors_are_not_current_sources_but_their_log_collectors_stay() {
+        let data = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path(), backup.path(), None).unwrap();
+        for host in ["marked.example", "ordinary.example"] {
+            store
+                .node_map()
+                .put(&node(
+                    host,
+                    Some(profile(1, host)),
                     None,
-                    vec![agent(AgentKind::Sensor, "001.piglet", Some(""))],
-                ),
-                node(
-                    "shared-2",
-                    Some(profile(2, "shared.example.com")),
-                    None,
-                    vec![agent(AgentKind::Sensor, "001.piglet", Some(""))],
-                ),
-                node(
-                    "own-2",
-                    Some(profile(2, "b.example.com")),
-                    None,
-                    vec![agent(AgentKind::Sensor, "001.piglet", Some(""))],
-                ),
-            ]
-            .map(Ok)
-        };
-        let names = |customer_id| {
-            let mut names: Vec<_> = sensor_names_of_customer(nodes(), customer_id)
-                .unwrap()
-                .into_iter()
-                .collect();
-            names.sort_unstable();
-            names
-        };
-        assert_eq!(names(1), ["piglet.shared.example.com"]);
-        assert_eq!(
-            names(2),
-            ["piglet.b.example.com", "piglet.shared.example.com"]
+                    vec![
+                        agent(AgentKind::Sensor, "001.piglet", Some("")),
+                        agent(AgentKind::LogCollector, "001.reproduce", Some("")),
+                    ],
+                ))
+                .unwrap();
+        }
+        crate::graphql::run_test_support::mark_restored_sensor(
+            &store,
+            "piglet.marked.example",
+            None,
         );
-        assert_eq!(names(3), Vec::<String>::new());
+        assert_eq!(
+            customer_sensor_names(&store, 1).unwrap(),
+            HashSet::from(["piglet.ordinary.example".to_owned()])
+        );
+        assert_eq!(
+            customer_source_names(&store, 1).unwrap(),
+            HashSet::from([
+                "piglet.ordinary.example".to_owned(),
+                "reproduce.ordinary.example".to_owned(),
+                "reproduce.marked.example".to_owned(),
+            ])
+        );
     }
 }

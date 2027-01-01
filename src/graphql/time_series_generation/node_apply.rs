@@ -164,27 +164,35 @@ fn sensor_names_after(
     new: &review_database::NodeUpdate,
     customer_id: u32,
 ) -> Result<HashSet<String>> {
-    let mut names = HashSet::new();
-    for entry in store.node_map().iter(Direction::Forward, None) {
-        let node = entry.map_store_failure("cannot read a node")?;
-        if node.id != stored.id
-            && node
-                .profile
-                .as_ref()
-                .is_some_and(|profile| profile.customer_id == customer_id)
-        {
-            names.extend(event_sensor_names(&node));
-        }
+    let mut names = crate::graphql::customer_access::customer_sensor_names(store, customer_id)?;
+    for name in event_sensor_names(stored) {
+        names.remove(&name);
     }
     if new
         .profile
         .as_ref()
         .is_some_and(|profile| profile.customer_id == customer_id)
     {
-        let mut updated = stored.clone();
-        updated.profile.clone_from(&new.profile);
-        updated.agents.clone_from(&new.agents);
-        names.extend(event_sensor_names(&updated));
+        // A mark follows the node across renames and sensor-agent removal.
+        // Only a change of customer ends it, as the store's node write does.
+        let marked = store
+            .marked_sensors()
+            .map_store_failure("cannot read marked sensors")?
+            .iter()
+            .any(|mark| {
+                stored
+                    .profile
+                    .as_ref()
+                    .is_some_and(|profile| mark.sensor == format!("piglet.{}", profile.hostname))
+            });
+        let same_customer = stored.profile.as_ref().map(|profile| profile.customer_id)
+            == new.profile.as_ref().map(|profile| profile.customer_id);
+        if !marked || !same_customer {
+            let mut updated = stored.clone();
+            updated.profile.clone_from(&new.profile);
+            updated.agents.clone_from(&new.agents);
+            names.extend(event_sensor_names(&updated));
+        }
     }
     Ok(names)
 }
@@ -255,4 +263,71 @@ pub(in crate::graphql) fn generators_of_node(
         }
     }
     Ok(generators)
+}
+
+#[cfg(test)]
+mod marked_tests {
+    use review_database::NodeUpdate;
+
+    use super::*;
+    use crate::graphql::{
+        run_test_support::mark_restored_sensor,
+        time_series_generation_test_support::{insert_generator_node, sensor_name},
+    };
+
+    #[test]
+    fn a_mark_follows_settings_agent_removal_and_renames_until_the_customer_changes() {
+        let data = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path(), backup.path(), None).unwrap();
+        let instance = insert_generator_node(&store, "marked.example", 1);
+        insert_generator_node(&store, "ordinary.example", 1);
+        let sensor_agent = store
+            .node_map()
+            .get_by_id(instance.node_id)
+            .unwrap()
+            .unwrap()
+            .0
+            .agents
+            .into_iter()
+            .find(|agent| agent.kind == AgentKind::Sensor)
+            .unwrap();
+        mark_restored_sensor(&store, &sensor_name("marked.example"), None);
+        for change in 0..5 {
+            let (stored, _, _) = store
+                .node_map()
+                .get_by_id(instance.node_id)
+                .unwrap()
+                .unwrap();
+            let old = NodeUpdate::from(stored.clone());
+            let mut new = NodeUpdate::from(stored.clone());
+            match change {
+                0 => new.profile.as_mut().unwrap().description = "changed".into(),
+                1 => {
+                    new.name = Some("renamed".into());
+                    new.profile.as_mut().unwrap().hostname = "renamed.example".into();
+                }
+                2 => new.agents.retain(|agent| agent.kind != AgentKind::Sensor),
+                3 => new.agents.push(sensor_agent.clone()),
+                4 => new.profile.as_mut().unwrap().customer_id = 2,
+                _ => unreachable!(),
+            }
+            let before: Vec<_> = [1, 2]
+                .into_iter()
+                .map(|customer| sensor_names_after(&store, &stored, &new, customer).unwrap())
+                .collect();
+            store.node_map().update(stored.id, &old, &new).unwrap();
+            for (customer, predicted) in [1, 2].into_iter().zip(before) {
+                assert_eq!(
+                    predicted,
+                    crate::graphql::customer_access::customer_sensor_names(&store, customer)
+                        .unwrap()
+                );
+            }
+            assert_eq!(
+                crate::graphql::customer_access::customer_sensor_names(&store, 1).unwrap(),
+                HashSet::from([sensor_name("ordinary.example")])
+            );
+        }
+    }
 }

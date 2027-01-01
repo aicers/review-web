@@ -597,3 +597,29 @@ pub(super) async fn move_sensor(
     }
     belongs_since(&schema.store(), sensor, customer_id)
 }
+
+/// Marks a restored sensor through the public confirmation workflow, answering
+/// all other sensors as correct. Returns the store's effective move boundary.
+pub(crate) fn mark_restored_sensor(store: &Store, sensor: &str, moved: Option<i64>) -> i64 {
+    let restored = jiff::Timestamp::now();
+    let backup = moved.map_or(restored, |time| {
+        review_database::timestamp::from_i64_nanos(time).unwrap()
+    });
+    store.record_restore(restored, backup).unwrap();
+    for confirmation in store.sensor_confirmations().unwrap() {
+        let answer = if confirmation.sensor == sensor {
+            review_database::SensorAnswer::Moved(moved)
+        } else {
+            review_database::SensorAnswer::Correct
+        };
+        store.answer_sensor(&confirmation.sensor, answer).unwrap();
+    }
+    store.release_confirmation_mode().unwrap();
+    store
+        .marked_sensors()
+        .unwrap()
+        .into_iter()
+        .find(|mark| mark.sensor == sensor)
+        .unwrap()
+        .since
+}

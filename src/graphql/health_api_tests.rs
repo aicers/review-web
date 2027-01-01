@@ -328,7 +328,7 @@ async fn live_state_is_read_once_and_does_not_follow_enabled_status() {
     assert_eq!(manager.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-pub(super) fn sensor_minute(role: &str, storage: bool) -> review_database::SensorMinute {
+pub(crate) fn sensor_minute(role: &str, storage: bool) -> review_database::SensorMinute {
     serde_json::from_value(json!({
         "received": 123_456_789,
         "metrics": {
@@ -1944,6 +1944,123 @@ async fn period_port_and_untagged_channel_restrictions_preserve_rows_and_port_lo
                 json!({"healthValues":[{"end":HOUR.to_string(),"values":if wrapper { json!({"metrics":values}) } else { values }}]}),
                 "{resolution} {filter}"
             );
+        }
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Check both historical values and current sensor times across every scope.
+async fn a_mark_cuts_sensor_values_for_all_customer_scopes_and_preserves_earlier_values() {
+    use super::{
+        run_test_support::mark_restored_sensor,
+        time_series_generation_test_support::{SENSOR_KEY, insert_generator_node},
+    };
+    for explicit in [false, true] {
+        let schema = TestSchema::new().await;
+        let instance = insert_generator_node(&schema.store(), "marked.example", 1);
+        let now = review_database::timestamp::to_i64_nanos(jiff::Timestamp::now()).unwrap();
+        let boundary = mark_restored_sensor(
+            &schema.store(),
+            "piglet.marked.example",
+            explicit.then_some(now),
+        );
+        let mut ends = vec![boundary - 1, boundary, boundary + 1];
+        let mut new_start = None;
+        for stage in 0..4 {
+            if stage > 0 {
+                let store = schema.store();
+                let (node, _, _) = store
+                    .node_map()
+                    .get_by_id(instance.node_id)
+                    .unwrap()
+                    .unwrap();
+                let old = review_database::NodeUpdate::from(node.clone());
+                let mut new = review_database::NodeUpdate::from(node);
+                match stage {
+                    1 => new.profile.as_mut().unwrap().description = "changed".into(),
+                    2 => new.name = Some("renamed".into()),
+                    3 => new.profile.as_mut().unwrap().customer_id = 2,
+                    _ => unreachable!(),
+                }
+                store
+                    .node_map()
+                    .update(instance.node_id, &old, &new)
+                    .unwrap();
+                if stage == 3 {
+                    let start = store
+                        .sensor_customers_map()
+                        .parts(2, "piglet.marked.example", 0..i64::MAX)
+                        .unwrap()
+                        .parts[0]
+                        .start;
+                    assert!(start >= boundary);
+                    if explicit {
+                        assert_eq!(start, boundary);
+                    }
+                    new_start = Some(start);
+                    ends.push(start + 2);
+                }
+            }
+            for end in &ends {
+                let mut minute = sensor_minute("Collector", false);
+                minute.metrics.end = *end;
+                minute.received = *end;
+                schema
+                    .store()
+                    .metrics_map()
+                    .store_sensor_minute("marked.example", SENSOR_KEY, *end, &minute)
+                    .unwrap();
+            }
+            let query = format!(
+                "{{healthValues(hostname:\"marked.example\",source:SENSOR,key:{SENSOR_KEY:?},resolution:MINUTE,after:\"{}\",until:\"{}\"){{end}}}}",
+                boundary - 2,
+                ends.last().unwrap(),
+            );
+            for customers in [vec![1], vec![2], vec![3], vec![1, 2, 3]] {
+                let response = schema
+                    .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(customers.clone()))
+                    .await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let expected: Vec<_> = ends
+                    .iter()
+                    .filter(|end| {
+                        (customers.contains(&1) && **end < boundary)
+                            || (customers.contains(&2)
+                                && new_start.is_some_and(|start| **end >= start))
+                    })
+                    .map(|end| json!({"end":end.to_string()}))
+                    .collect();
+                assert_eq!(
+                    response.data.into_json().unwrap()["healthValues"],
+                    json!(expected)
+                );
+                let response = schema.execute_as_scoped_user(
+                    "{healthHostList(hostnames:[\"marked.example\"]){edges{node{agents{kind latest{end}}}}}}",
+                    Role::SecurityMonitor, Some(customers.clone()),
+                ).await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let data = response.data.into_json().unwrap();
+                let hosts = data["healthHostList"]["edges"].as_array().unwrap();
+                let owner = if stage == 3 { 2 } else { 1 };
+                if customers.contains(&owner) {
+                    let sensor = hosts[0]["node"]["agents"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|agent| agent["kind"] == "SENSOR")
+                        .unwrap();
+                    assert_eq!(
+                        sensor["latest"],
+                        if stage == 3 {
+                            json!({"end":ends.last().unwrap().to_string()})
+                        } else {
+                            json!(null)
+                        }
+                    );
+                } else {
+                    assert_eq!(hosts, &Vec::<serde_json::Value>::new());
+                }
+            }
         }
     }
 }

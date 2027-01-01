@@ -3319,4 +3319,28 @@ mod tests {
         };
         assert_eq!(pulled(&unknown), Vec::<u32>::new());
     }
+    #[tokio::test]
+    async fn new_policies_refuse_marked_sensors_and_accept_unmarked_sensors() {
+        let schema = TestSchema::new().await;
+        setup_two_customers(&schema);
+        let sensor = sensor_name(HOST_A);
+        crate::graphql::run_test_support::mark_restored_sensor(&schema.store(), &sensor, None);
+        let response = schema
+            .execute_as_system_admin(&insert_mutation(1, "marked", &[&sensor]))
+            .await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(
+            response.errors[0].message,
+            format!("{sensor:?} is not a sensor name of customer 1")
+        );
+        insert_generator_node(&schema.store(), "ordinary.example", 1);
+        let response = schema
+            .execute_as_system_admin(&insert_mutation(
+                1,
+                "ordinary",
+                &["piglet.ordinary.example"],
+            ))
+            .await;
+        assert_ok(&response);
+    }
 }

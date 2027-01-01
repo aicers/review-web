@@ -114,6 +114,8 @@ fn outlier(model_id: u32, timestamp: i64, id: i64, is_saved: bool) -> OutlierInf
         id,
         sensor: "sensor".to_string(),
         distance: 1.0,
+        orig_addr: None,
+        resp_addr: None,
         is_saved,
         orig_addr: None,
         resp_addr: None,

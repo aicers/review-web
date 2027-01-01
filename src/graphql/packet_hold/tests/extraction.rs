@@ -675,3 +675,115 @@ async fn unregistered_time_is_refused_and_first_unowned_job_is_named() {
         .await,
     );
 }
+
+#[tokio::test]
+async fn a_marked_sensor_is_refused_for_packet_extractions_without_contacting_it() {
+    let test = ExtractionFixture::new().await;
+    crate::graphql::run_test_support::mark_restored_sensor(&test.schema.store(), A, None);
+    for request in [
+        start(json!([extraction(A, ID1, json!({"range": range()}))])),
+        statuses(json!([job(A, ID1)])),
+    ] {
+        test.refused(
+            request,
+            json!({"code":"PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER", "sensor":A}),
+        )
+        .await;
+    }
+    let response = test
+        .run(start(json!([extraction(
+            B,
+            ID1,
+            json!({"range": range()})
+        )])))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(test.manager.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn restored_sensor_extractions_check_current_membership_and_the_move_boundary() {
+    for explicit in [false, true] {
+        let test = ExtractionFixture::new().await;
+        let now = review_database::timestamp::to_i64_nanos(jiff::Timestamp::now()).unwrap();
+        let moved = crate::graphql::run_test_support::mark_restored_sensor(
+            &test.schema.store(),
+            A,
+            explicit.then_some(now),
+        );
+        for stage in 0..4 {
+            if stage > 0 {
+                let store = test.schema.store();
+                let (node, _, _) = store.node_map().get_by_id(test.node_a).unwrap().unwrap();
+                let old = NodeUpdate::from(node.clone());
+                let mut new = NodeUpdate::from(node);
+                match stage {
+                    1 => new.profile.as_mut().unwrap().description = "changed".into(),
+                    2 => new.name = Some("renamed".into()),
+                    3 => new.profile.as_mut().unwrap().customer_id = 2,
+                    _ => unreachable!(),
+                }
+                store.node_map().update(test.node_a, &old, &new).unwrap();
+            }
+            for customer in [1, 2, 3] {
+                for sessions in [false, true] {
+                    let mut r = if sessions { session() } else { range() };
+                    r["start"] = json!(super::super::from_nanos(moved - 1).to_string());
+                    r["end"] = json!(super::super::from_nanos(moved + 1).to_string());
+                    let conditions = if sessions {
+                        json!({"sessions":[r]})
+                    } else {
+                        json!({"range":r})
+                    };
+                    let mut request = start(json!([extraction(A, ID1, conditions)]));
+                    request.query = request
+                        .query
+                        .replace("customerId: \"1\"", &format!("customerId: \"{customer}\""));
+                    let response = test
+                        .as_role(request, Role::SecurityAdministrator, Some(vec![customer]))
+                        .await;
+                    if (stage < 3 && customer == 1) || (stage == 3 && customer == 2) {
+                        assert_eq!(
+                            refusal(&response)["code"],
+                            if stage == 3 {
+                                "PACKET_EXTRACTION_TIME_NOT_OWNED"
+                            } else {
+                                "PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER"
+                            }
+                        );
+                    } else {
+                        assert_message(&response, "Forbidden");
+                    }
+                    assert!(test.manager.calls().is_empty());
+                }
+            }
+        }
+        let since = test
+            .schema
+            .store()
+            .sensor_customers_map()
+            .parts(2, A, 0..i64::MAX)
+            .unwrap()
+            .parts[0]
+            .start;
+        for sessions in [false, true] {
+            let mut r = if sessions { session() } else { range() };
+            r["start"] = json!(super::super::from_nanos(since).to_string());
+            r["end"] = json!(super::super::from_nanos(since + 100).to_string());
+            let conditions = if sessions {
+                json!({"sessions":[r]})
+            } else {
+                json!({"range":r})
+            };
+            let mut request = start(json!([extraction(A, ID1, conditions)]));
+            request.query = request
+                .query
+                .replace("customerId: \"1\"", "customerId: \"2\"");
+            let response = test
+                .as_role(request, Role::SecurityAdministrator, Some(vec![2]))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(test.manager.calls().len(), 1);
+        }
+    }
+}

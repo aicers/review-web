@@ -453,3 +453,15 @@ async fn shared_ip_write_refusals_do_not_disclose_the_supplied_memo() {
     );
     assert_eq!(schema.store().dai_shared_ips(CUSTOMER).unwrap().revision, 0);
 }
+
+#[tokio::test]
+async fn the_default_site_leaves_out_a_restored_marked_sensor() {
+    let schema = TestSchema::new().await;
+    let a = sensor(&schema.store(), "marked.example", CUSTOMER);
+    let b = sensor(&schema.store(), "ordinary.example", CUSTOMER);
+    crate::graphql::run_test_support::mark_restored_sensor(&schema.store(), &a, None);
+    assert_eq!(
+        data(&schema, &sites_query()).await,
+        json!({"daiSites":[{"token":null,"name":"","isDefault":true,"sensors":[b]}]})
+    );
+}

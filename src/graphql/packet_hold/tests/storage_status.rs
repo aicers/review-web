@@ -851,3 +851,91 @@ async fn time_before_the_registration_is_left_out() {
     // Those of the first day are listed.
     assert_eq!(status["extractions"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_marked_sensor_is_refused_before_asking_it_for_storage_status() {
+    let test = Fixture::answering(|_| ()).await;
+    crate::graphql::run_test_support::mark_restored_sensor(&test.schema.store(), A, None);
+    let response = test.admin(&query(1, &[A])).await;
+    assert_eq!(refusal(&response), not_in_storage_customer(A));
+    assert_eq!(test.manager.calls(), []);
+    assert_eq!(test.statuses(1, &[B]).await[0]["sensor"], B);
+}
+
+#[tokio::test]
+async fn a_restored_sensor_exposes_no_packets_until_reassigned_and_only_the_new_owners_time() {
+    for explicit in [false, true] {
+        let test = Fixture::answering(|_| ()).await;
+        let now = nanos(jiff::Timestamp::now());
+        let moved = crate::graphql::run_test_support::mark_restored_sensor(
+            &test.schema.store(),
+            A,
+            explicit.then_some(now),
+        );
+        test.sends(
+            A,
+            PacketStorageStatus {
+                availability: PacketAvailability {
+                    segments: vec![stored(between(moved - 100, moved + 3_600_000_000_000))],
+                },
+                unlisted_holds: vec![
+                    unlisted(1, between(moved - 100, moved), 5),
+                    unlisted(2, between(moved - 1, moved + 1), 5),
+                    unlisted(3, between(moved, moved + 3_600_000_000_000), 5),
+                ],
+                ..with_job()
+            },
+        );
+        for stage in 0..4 {
+            if stage > 0 {
+                let store = test.schema.store();
+                let (node, _, _) = store.node_map().get_by_id(test.node_a).unwrap().unwrap();
+                let old = NodeUpdate::from(node.clone());
+                let mut new = NodeUpdate::from(node);
+                match stage {
+                    1 => new.profile.as_mut().unwrap().description = "changed".into(),
+                    2 => new.name = Some("renamed".into()),
+                    3 => new.profile.as_mut().unwrap().customer_id = 2,
+                    _ => unreachable!(),
+                }
+                store.node_map().update(test.node_a, &old, &new).unwrap();
+            }
+            for customer in [1, 2, 3] {
+                let response = test
+                    .schema
+                    .execute_as_scoped_user(
+                        &query(customer, &[A]),
+                        Role::SecurityMonitor,
+                        Some(vec![customer]),
+                    )
+                    .await;
+                if stage < 3 || customer != 2 {
+                    if stage < 3 && customer == 1 {
+                        assert_eq!(refusal(&response), not_in_storage_customer(A));
+                    } else {
+                        assert_message(&response, "Forbidden");
+                    }
+                    assert_eq!(test.manager.calls(), []);
+                } else {
+                    let answer = data(response)["packetStorageStatuses"][0]["status"].clone();
+                    let since = test
+                        .schema
+                        .store()
+                        .sensor_customers_map()
+                        .parts(2, A, moved - 100..i64::MAX)
+                        .unwrap()
+                        .parts[0]
+                        .start;
+                    assert!(since >= moved);
+                    assert_eq!(
+                        answer["availability"],
+                        json!([stored_json(since, moved + 3_600_000_000_000)])
+                    );
+                    assert!(unlisted_ids(&answer).iter().all(|id| *id == 3));
+                    assert_eq!(answer["extractions"], json!([]));
+                    assert_eq!(test.manager.calls(), asked(&[A]));
+                }
+            }
+        }
+    }
+}

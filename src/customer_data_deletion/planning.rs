@@ -40,13 +40,14 @@ pub(super) fn collect_initial_plan(
     let mut module_hosts = Vec::new();
     let mut remote_targets = Vec::new();
 
+    let preserved = preserved_node_hosts(&store, customer_id)?;
     let node_map = store.node_map();
     for candidate in store.node_map().iter(Direction::Forward, None) {
         let candidate = candidate.context("collecting customer deletion nodes")?;
         let Some(profile) = candidate.profile.as_ref() else {
             continue;
         };
-        if profile.customer_id != customer_id {
+        if profile.customer_id != customer_id || preserved.contains(&profile.hostname) {
             // Historical ownership is not authority over the current node.
             host_fqdns.retain(|host| *host != profile.hostname);
             continue;
@@ -196,7 +197,7 @@ fn holds_row(
 /// [`has_detection_events`] finds an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataTable {
-    /// A node is data of the customer of its applied profile only.
+    /// An unmarked node is data of the customer of its applied profile only.
     Nodes,
     TimeSeriesGenerationPolicies,
     Models,
@@ -467,15 +468,15 @@ pub(super) fn restore_review_targets(
     persisted_host_fqdns: &[String],
 ) -> anyhow::Result<ReviewDeletionTargets> {
     let store = read_store(store)?;
+    let preserved = preserved_node_hosts(&store, customer_id)?;
     let mut node_ids = store
         .node_map()
         .iter(Direction::Forward, None)
         .filter_map(|node| match node {
             Ok(node)
-                if node
-                    .profile
-                    .as_ref()
-                    .is_some_and(|profile| profile.customer_id == customer_id) =>
+                if node.profile.as_ref().is_some_and(|profile| {
+                    profile.customer_id == customer_id && !preserved.contains(&profile.hostname)
+                }) =>
             {
                 Some(Ok(node.id))
             }

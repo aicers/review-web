@@ -2,9 +2,10 @@ use super::{
     Arc, CUSTOMER_DATA_ALREADY_DELETED, Context, CustomerDataAlreadyDeletedError,
     CustomerDataDeletionRequestStatus, CustomerDataDeletionTaskManager, DATA_STORE_IN_USE,
     DataStoreInUseError, DeletionResult, DeletionServiceResult, ENDPOINTS_ACTIVE,
-    EndpointsActiveError, ErrorExtensions, GiveUp, GiveUpError, GraphqlResult, ID, MtlsIdentity,
-    Object, Role, RoleGuard, RwLock, SIRO_OR_FLARED_ON_CUSTOMER_NODES, SharedAgentManager,
-    SharedEndpointManager, SharedPackageDeployer, SiroOrFlaredOnCustomerNodesError, Store,
+    EndpointsActiveError, ErrorExtensions, GiveUp, GiveUpError, GraphqlResult, ID,
+    MARKED_NODE_IN_USE, MarkedNodeInUseError, MtlsIdentity, Object, Role, RoleGuard, RwLock,
+    SIRO_OR_FLARED_ON_CUSTOMER_NODES, SharedAgentManager, SharedEndpointManager,
+    SharedPackageDeployer, SiroOrFlaredOnCustomerNodesError, Store,
     customer_numbers::CustomerNumbers, read_store, request_deletion, store_failure,
 };
 use crate::graphql::store_failure::StoreResultExt;
@@ -89,13 +90,31 @@ impl CustomerDataDeletionMutation {
     /// deletion is not refused this way, and a deletion never removes a Siro
     /// or `flared` row.
     ///
+    /// A new deletion preserves a node whose sensor was marked as moved after
+    /// a restore, even if its sensor agent has since been removed. Its modules,
+    /// traffic filter rules and files, including packets from before the move,
+    /// stay. No module on it is asked to delete files. Data Stores delete only
+    /// the sensor periods before the move; post-move records and sensor metrics
+    /// stay, and so does the mark. The host is not saved as a deletion target.
+    /// An existing deletion that already saved that host keeps its original targets,
+    /// including the node and the sensor's later data, after restart or retry.
+    ///
+    /// A new deletion is refused before anything is written with
+    /// `MARKED_NODE_IN_USE` while an applied or draft engine document on a
+    /// marked node names a model or indicator of the customer, a training run
+    /// for it is active there, or one of its generation policies is assigned
+    /// there. The message names the hosts. Remove these uses and retry.
+    /// Marked nodes count as other customers' nodes for Data Store and
+    /// Siro/flared checks. Host metrics still follow their stored customer.
+    ///
     /// Refused the same way, with `CUSTOMER_DATA_ALREADY_DELETED`, when the
     /// customer's data was already deleted and it holds sensor history, nodes,
     /// time series generation policies, models or training definitions created
     /// since. The nodes, policies, models and definitions can be removed.
     /// Sensor history cannot be removed and keeps the request refused, even
     /// after nodes are removed or sensors move to another customer. Only when
-    /// none of these remain is the request answered `ALREADY_COMPLETED`.
+    /// none of these remain is the request answered `ALREADY_COMPLETED`. A
+    /// retained marked node alone does not prevent that answer.
     ///
     /// `abandonHosts` and `abandonDataStores` give up, on a retry of a
     /// stopped deletion, hosts and Data Stores that are gone for good. The
@@ -157,6 +176,10 @@ impl CustomerDataDeletionMutation {
             } else if let Some(SiroOrFlaredOnCustomerNodesError(message)) = error.downcast_ref() {
                 async_graphql::Error::new(message).extend_with(|_, extensions| {
                     extensions.set("code", SIRO_OR_FLARED_ON_CUSTOMER_NODES);
+                })
+            } else if let Some(MarkedNodeInUseError(message)) = error.downcast_ref() {
+                async_graphql::Error::new(message).extend_with(|_, extensions| {
+                    extensions.set("code", MARKED_NODE_IN_USE);
                 })
             } else if let Some(CustomerDataAlreadyDeletedError(message)) = error.downcast_ref() {
                 async_graphql::Error::new(message).extend_with(|_, extensions| {

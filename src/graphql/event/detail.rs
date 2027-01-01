@@ -196,6 +196,9 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
             protocol::Detail::FtpPlainText => Self::FtpPlainText(FtpPlainTextDetail),
             protocol::Detail::LdapPlainText => Self::LdapPlainText(LdapPlainTextDetail),
             protocol::Detail::NonBrowser => Self::NonBrowser(NonBrowserDetail),
+            protocol::Detail::ReverseConnection(_) => {
+                return Err("reverse connection details are not supported yet".into());
+            }
             protocol::Detail::TorExitNode => Self::TorExitNode(TorExitNodeDetail),
             protocol::Detail::DomainGenerationAlgorithm => {
                 Self::DomainGenerationAlgorithm(DomainGenerationAlgorithmDetail)
