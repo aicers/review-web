@@ -16296,6 +16296,21 @@ input ManualIndicatorInput {
 	value: String!
 }
 
+type MarkedSensor {
+	"""
+	The sensor whose ownership is suspended.
+	"""
+	sensor: String!
+	"""
+	The customer of its node, rather than an owner of this sensor.
+	"""
+	customerId: ID!
+	"""
+	Since when the sensor has belonged to nobody.
+	"""
+	since: DateTime!
+}
+
 """
 The value a time series generation policy counts per slot.
 """
@@ -16639,6 +16654,14 @@ A set of mutations defined in the schema.
 Caller-selected shared entries can be refused with `NAME_TAKEN`,
 `NAME_INVALID`, `ENTRY_CHANGED` or `NOT_FOUND` in `extensions.code`.
 Node hostname conflicts return `HOSTNAME_TAKEN`.
+
+On a server started in confirmation mode, every mutation document is
+refused before resolvers run with `CONFIRMATION_MODE` (HTTP 409), except
+answerSensor, confirmSensors, setEndpointActiveList and
+releaseConfirmationMode. Every operation and fragment is checked, even
+when unselected. A mixed document is refused as a whole. Maintenance
+remains independent, applies to the exceptions and takes precedence with
+MAINTENANCE (HTTP 503). After release, changes stay refused until restart.
 """
 type Mutation {
 	"""
@@ -18195,6 +18218,32 @@ type Mutation {
 	stopped.
 	"""
 	assignModel(name: String!, nodeId: ID!, agentKey: String!): String!
+	"""
+	Writes or replaces one sensor answer until release. Optional movedAt is used
+	only for MOVED; CORRECT with a time is refused with `SENSOR_ANSWER_INVALID`.
+	Store refusals use `CONFIRMATION_MODE_OFF`, `SENSOR_NOT_FOUND`,
+	`SENSOR_MOVE_BEFORE_BACKUP`, `SENSOR_MOVE_IN_FUTURE` or
+	`CONFIRMATION_RELEASE_IN_PROGRESS` in extensions.code.
+	"""
+	answerSensor(sensor: String!, answer: SensorAnswerKind!, movedAt: DateTime): Boolean!
+	"""
+	Answers CORRECT for unanswered sensors except those of customers being
+	deleted, and returns the names left out. Existing answers are preserved.
+	Answer requests are serialized so a concurrent individual answer is
+	either already present or runs after the bulk confirmation.
+	"""
+	confirmSensors: [String!]!
+	"""
+	Applies the stored answers and releases the persisted mode. Idempotent,
+	including after restart. `CONFIRMATION_SENSORS_UNANSWERED` carries all
+	unanswered names in extensions.sensors. A failure can be retried.
+	Work survives disconnects and holds maintenance admission until finished.
+	On a server started in confirmation mode, the retained release signal
+	waits for successful response delivery or client departure before notifying
+	the embedding application to restart. A server started with the mode off
+	sends no signal. Other changes remain refused until that restart.
+	"""
+	releaseConfirmationMode: Boolean!
 	applySignatureSourceVersion(id: ID!): ID!
 	"""
 	Discards a signature source version in `STAGED` or `CONVERTING`, returning its ID.
@@ -21495,6 +21544,10 @@ type QualifierEdge {
 
 """
 A set of queries defined in the schema.
+
+Queries and subscriptions remain available in confirmation mode. The
+restoreRecord query reports the persisted record, which may already be
+released while the running server still refuses changes.
 """
 type Query {
 	"""
@@ -22496,6 +22549,20 @@ type Query {
 	the caller's customers.
 	"""
 	modelRuns(model: String!): [ModelRun!]!
+	"""
+	The persisted restore record, or null if the store was never restored.
+	Read errors are errors. Its mode may be off while this server still refuses changes.
+	"""
+	restoreRecord: RestoreRecord
+	"""
+	Every sensor given by a node, with its restored customer and stored answer.
+	"""
+	sensorConfirmations: [SensorConfirmation!]!
+	"""
+	Sensors belonging to nobody until their nodes change customer, in either mode.
+	Security Administrators see only nodes of their customers.
+	"""
+	markedSensors: [MarkedSensor!]!
 	signatureSources: [SignatureSourceState!]!
 	signatureSourceVersion(id: ID!): SignatureSourceVersion
 	signatureRules(filter: SignatureRuleFilterInput, offset: Int = 0, limit: Int = 100): SignatureRuleList!
@@ -24325,6 +24392,21 @@ enum ResponseKind {
 	EXCLUSION_LIST
 }
 
+type RestoreRecord {
+	"""
+	When the store was restored.
+	"""
+	restoredAt: DateTime!
+	"""
+	When the restored data was taken.
+	"""
+	backupTakenAt: DateTime!
+	"""
+	The store record's mode; the running server keeps its startup mode until restart.
+	"""
+	confirmationMode: Boolean!
+}
+
 """
 An internal host accepted a connection from an external address and opened a
 connection back. This is something to check; it does not by itself show that
@@ -25378,6 +25460,28 @@ type Sensor {
 	role: SensorRole!
 }
 
+type SensorAnswer {
+	"""
+	The stored answer.
+	"""
+	kind: SensorAnswerKind!
+	"""
+	The optional move time, present only for MOVED answers.
+	"""
+	movedAt: DateTime
+}
+
+enum SensorAnswerKind {
+	"""
+	The restored customer is correct.
+	"""
+	CORRECT
+	"""
+	The sensor moved to another customer after the backup.
+	"""
+	MOVED
+}
+
 """
 The times in which a sensor belonged to another customer.
 """
@@ -25399,6 +25503,25 @@ type SensorClosedTimes {
 	joined where they touch. Empty for a sensor that never moved.
 	"""
 	closed: [PacketTimeRange!]!
+}
+
+type SensorConfirmation {
+	"""
+	The name given by a node.
+	"""
+	sensor: String!
+	"""
+	The customer of the node in the restored data.
+	"""
+	customerId: ID!
+	"""
+	Whether a deletion job has any result other than Succeeded.
+	"""
+	customerDeletionInProgress: Boolean!
+	"""
+	Null only when the sensor has no stored answer; unreadable answers are errors.
+	"""
+	answer: SensorAnswer
 }
 
 type SensorConnection {

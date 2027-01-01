@@ -7,6 +7,7 @@ mod test_agent_manager;
 pub mod active_query;
 pub mod auth;
 pub mod backend;
+pub mod confirmation;
 pub mod customer_data_deletion;
 pub mod graphql;
 pub mod ingress;
@@ -176,6 +177,20 @@ pub struct DetectionArrivalTable {
 
 /// Parameters for a web server.
 pub struct ServerConfig {
+    /// Whether confirmation mode is on at startup. This value stays fixed until
+    /// the server ends, including after release. Queries and subscriptions are
+    /// unaffected. Mutations except answerSensor, confirmSensors,
+    /// setEndpointActiveList and releaseConfirmationMode, and every upload,
+    /// are refused with `CONFIRMATION_MODE` (HTTP 409). Maintenance takes priority.
+    /// Suspend background store writers before release so a queued writer cannot
+    /// block queries behind the release's shared store lock.
+    pub confirmation_mode: bool,
+    /// Retained signal to restart after successful release and response delivery
+    /// or client departure. Keep a clone and call its wait method. A server
+    /// started with `confirmation_mode` false never sends it.
+    /// HTTP delivery waits for buffered response bytes and the TLS flush or
+    /// connection closure. Unrelated connections retain the normal shutdown limit.
+    pub confirmation_released: confirmation::ConfirmationReleaseSignal,
     pub addr: SocketAddr,
     pub cert_manager: Arc<dyn CertManager>,
     /// The hostname of the node for the host this server runs on, which is the
@@ -306,6 +321,13 @@ where
     use tracing::info;
 
     let agent_manager: SharedAgentManager = Arc::new(agent_manager);
+    let confirmation_mode = confirmation::ConfirmationMode {
+        enabled: config.confirmation_mode,
+        signal: config.confirmation_released.clone(),
+        tasks: Arc::default(),
+        answers: Arc::default(),
+    };
+    let release_tasks = Arc::clone(&confirmation_mode.tasks);
     let schema = graphql::schema(
         store.clone(),
         Arc::clone(&agent_manager),
@@ -317,6 +339,7 @@ where
         config.manager_node_hostname,
         config.tls_reload_handle.clone(),
         config.maintenance_gate.clone(),
+        confirmation_mode.clone(),
         config.active_query_send_gate.clone(),
         customer_data_deletion_manager,
         detection_arrivals,
@@ -336,6 +359,7 @@ where
         let router = router.merge(ingress::router());
         let router = router
             .layer(Extension(schema))
+            .layer(Extension(confirmation_mode))
             .layer(Extension(store))
             .layer(Extension(agent_manager))
             .layer(Extension(DaiClassificationPackLimit(
@@ -370,7 +394,11 @@ where
 
         let wait_notify_shutdown = notify_shutdown.clone();
         let completed = shutdown_completed.clone();
-        tokio::spawn(graceful_shutdown(handle.clone(), wait_notify_shutdown));
+        tokio::spawn(graceful_shutdown(
+            handle.clone(),
+            wait_notify_shutdown,
+            Some(SHUTDOWN_LIMIT),
+        ));
         let acceptor = TlsPeerAcceptor::new(tls_config.clone());
         tokio::spawn(async move {
             let server = axum_server::Server::bind(config.addr).acceptor(acceptor);
@@ -428,6 +456,7 @@ where
         }
         notify_shutdown.notify_one();
         shutdown_completed.notified().await;
+        release_tasks.finish().await;
         if let Some(reload) = unfinished_reload
             && !reload.stop(deadline).await
         {
@@ -467,11 +496,16 @@ impl TlsPeerInfo {
 struct InjectTlsPeer<S> {
     inner: S,
     peer: Option<Arc<TlsPeerInfo>>,
+    delivery: confirmation::HttpDelivery,
 }
 
 impl<S> InjectTlsPeer<S> {
-    fn new(inner: S, peer: Option<Arc<TlsPeerInfo>>) -> Self {
-        Self { inner, peer }
+    fn new(inner: S, peer: Option<Arc<TlsPeerInfo>>, delivery: confirmation::HttpDelivery) -> Self {
+        Self {
+            inner,
+            peer,
+            delivery,
+        }
     }
 }
 
@@ -491,6 +525,7 @@ where
     }
 
     fn call(&mut self, mut req: http::Request<B>) -> Self::Future {
+        req.extensions_mut().insert(self.delivery.clone());
         if let Some(peer) = &self.peer {
             req.extensions_mut().insert(peer.clone());
         }
@@ -517,7 +552,8 @@ impl<S> axum_server::accept::Accept<tokio::net::TcpStream, S> for TlsPeerAccepto
 where
     S: Send + 'static,
 {
-    type Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Stream =
+        confirmation::HttpDeliveryIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
     type Service = InjectTlsPeer<S>;
     type Future = BoxFuture<'static, io::Result<(Self::Stream, Self::Service)>>;
 
@@ -545,9 +581,10 @@ where
                     .collect();
                 Arc::new(TlsPeerInfo { certs })
             });
-            let service = InjectTlsPeer::new(service, peer);
+            let delivery = confirmation::HttpDelivery::default();
+            let service = InjectTlsPeer::new(service, peer, delivery.clone());
 
-            Ok((tls, service))
+            Ok((confirmation::HttpDeliveryIo::new(tls, delivery), service))
         })
     }
 }
@@ -560,15 +597,20 @@ fn log_failed_handshake(peer: Option<SocketAddr>, e: io::Error) -> io::Error {
     e
 }
 
-async fn graceful_shutdown(handle: axum_server::Handle<SocketAddr>, notify: Arc<Notify>) {
+async fn graceful_shutdown(
+    handle: axum_server::Handle<SocketAddr>,
+    notify: Arc<Notify>,
+    limit: Option<Duration>,
+) {
     notify.notified().await;
-    handle.graceful_shutdown(Some(SHUTDOWN_LIMIT));
+    handle.graceful_shutdown(limit);
 }
 
 async fn graphql_handler(
     Extension(schema): Extension<graphql::Schema>,
     Extension(_store): Extension<Arc<RwLock<Store>>>,
     Extension(authenticator): Extension<Arc<dyn MtlsAuthenticator>>,
+    Extension(delivery): Extension<confirmation::HttpDelivery>,
     peer: Option<Extension<Arc<TlsPeerInfo>>>,
     auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
     request: GraphQLRequest,
@@ -584,15 +626,30 @@ async fn graphql_handler(
 
     let auth = auth?;
     let (role, customer_ids, _exp) = validate_context_jwt(auth.token(), cert)?;
-    Ok(graphql_http_response(
-        schema
-            .execute(
-                request
-                    .data(RoleGuard::Role(role))
-                    .data(CustomerIds(customer_ids))
-                    .data(identity),
-            )
-            .await,
+    let deliveries = confirmation::Deliveries::default();
+    let mut response = schema
+        .execute(
+            request
+                .data(RoleGuard::Role(role))
+                .data(CustomerIds(customer_ids))
+                .data(identity)
+                .data(deliveries.clone()),
+        )
+        .await;
+    let senders = match response.extensions.remove(confirmation::DELIVERY_EXTENSION) {
+        Some(async_graphql::Value::List(ids)) => ids
+            .into_iter()
+            .filter_map(|id| match id {
+                async_graphql::Value::String(id) => deliveries.take(&id),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(confirmation::acknowledge_http(
+        graphql_http_response(response),
+        senders,
+        delivery,
     ))
 }
 
@@ -609,6 +666,8 @@ fn graphql_http_response(response: async_graphql::Response) -> Response {
             GraphQLResponse::from(response),
         )
             .into_response()
+    } else if response.errors.iter().any(confirmation::is_refusal) {
+        (http::StatusCode::CONFLICT, GraphQLResponse::from(response)).into_response()
     } else {
         GraphQLResponse::from(response).into_response()
     }
@@ -673,6 +732,7 @@ fn graphql_ws_connection_data(
     Ok((data, deadline))
 }
 
+#[allow(clippy::too_many_lines)] // Keep expiry, flushing and release acknowledgement in one loop.
 async fn serve_graphql_ws(
     socket: WebSocket,
     schema: graphql::Schema,
@@ -692,11 +752,14 @@ async fn serve_graphql_ws(
                 _ => None,
             })
         });
+    let deliveries = confirmation::Deliveries::default();
+    let connection_deliveries = deliveries.clone();
     let (expiry_tx, mut expiry_rx) = oneshot::channel();
     let stream = async_graphql::http::WebSocket::new(schema, input, Protocols::GraphQLWS)
         .on_connection_init(move |value| async move {
-            let (data, deadline) =
+            let (mut data, deadline) =
                 graphql_ws_connection_data(peer.as_deref(), authenticator.as_ref(), value)?;
+            data.insert(connection_deliveries);
             let _ = expiry_tx.send(deadline);
             if tokio::time::Instant::now() >= deadline {
                 return Err(async_graphql::Error::new(ERR_WS_UNAUTHORIZED));
@@ -730,8 +793,27 @@ async fn serve_graphql_ws(
             break;
         }
         let Some(item) = item else { return };
+        let mut delivered = Vec::new();
         let message = match item {
-            WsMessage::Text(text) => Message::Text(text.into()),
+            WsMessage::Text(text) if !text.contains(confirmation::DELIVERY_EXTENSION) => {
+                Message::Text(text.into())
+            }
+            WsMessage::Text(text) => {
+                let mut value = serde_json::from_str::<serde_json::Value>(&text)
+                    .expect("async-graphql emits valid WebSocket JSON");
+                if let Some(extensions) = value
+                    .pointer_mut("/payload/extensions")
+                    .and_then(serde_json::Value::as_object_mut)
+                    && let Some(serde_json::Value::Array(ids)) =
+                        extensions.remove(confirmation::DELIVERY_EXTENSION)
+                {
+                    delivered.extend(
+                        ids.into_iter()
+                            .filter_map(|id| id.as_str().and_then(|id| deliveries.take(id))),
+                    );
+                }
+                Message::Text(value.to_string().into())
+            }
             WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
                 code,
                 reason: reason.into(),
@@ -748,6 +830,7 @@ async fn serve_graphql_ws(
         } else if send.await.is_err() {
             return;
         }
+        drop(delivered);
         if closing {
             return;
         }

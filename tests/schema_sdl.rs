@@ -4224,3 +4224,63 @@ fn reverse_connection_descriptions_explain_grouping_outcomes_and_uncertainty() {
         );
     }
 }
+
+#[test]
+fn confirmation_mode_api_describes_admission_answers_marks_and_restart() {
+    let sdl = rendered_sdl();
+    for field in [
+        "restoreRecord: RestoreRecord",
+        "sensorConfirmations: [SensorConfirmation!]!",
+        "markedSensors: [MarkedSensor!]!",
+    ] {
+        assert!(members(&sdl, "type Query {").contains(&field), "{field}");
+    }
+    assert_eq!(enum_values(&sdl, "SensorAnswerKind"), ["CORRECT", "MOVED"]);
+    assert_eq!(
+        members(&sdl, "type RestoreRecord {"),
+        [
+            "restoredAt: DateTime!",
+            "backupTakenAt: DateTime!",
+            "confirmationMode: Boolean!"
+        ]
+    );
+    assert_eq!(
+        members(&sdl, "type SensorConfirmation {"),
+        [
+            "sensor: String!",
+            "customerId: ID!",
+            "customerDeletionInProgress: Boolean!",
+            "answer: SensorAnswer"
+        ]
+    );
+    assert_eq!(
+        members(&sdl, "type MarkedSensor {"),
+        ["sensor: String!", "customerId: ID!", "since: DateTime!"]
+    );
+    let mutations = members(&sdl, "type Mutation {");
+    for field in [
+        "answerSensor(sensor: String!, answer: SensorAnswerKind!, movedAt: DateTime): Boolean!",
+        "confirmSensors: [String!]!",
+        "releaseConfirmationMode: Boolean!",
+    ] {
+        assert!(mutations.contains(&field), "{field}");
+    }
+    let release = description(&sdl, "Mutation", "releaseConfirmationMode: Boolean!");
+    for text in [
+        "CONFIRMATION_SENSORS_UNANSWERED",
+        "extensions.sensors",
+        "disconnects",
+        "restart",
+        "retained",
+        "sends no signal",
+    ] {
+        assert!(release.contains(text), "{release}");
+    }
+    for text in [
+        "`CONFIRMATION_MODE` (HTTP 409)",
+        "setEndpointActiveList",
+        "MAINTENANCE (HTTP 503)",
+    ] {
+        assert!(sdl.contains(text), "{text}");
+    }
+}

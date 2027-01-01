@@ -1,4 +1,5 @@
 mod mtls_integration {
+    mod confirmation;
     mod tls_reload;
 
     use std::{
@@ -684,6 +685,7 @@ mod mtls_integration {
 
     struct TestServer {
         url: String,
+        store: Arc<RwLock<Store>>,
         upload_url: String,
         shutdown: Arc<tokio::sync::Notify>,
         tls_reload: Arc<tokio::sync::Notify>,
@@ -772,6 +774,8 @@ mod mtls_integration {
         let tls_reload = Arc::new(tokio::sync::Notify::new());
 
         let mut config = ServerConfig {
+            confirmation_mode: false,
+            confirmation_released: review_web::confirmation::ConfirmationReleaseSignal::new(),
             dai_classification_pack_max_bytes: DAI_CLASSIFICATION_PACK_MAX_BYTES,
             signature_source_max_bytes: review_web::DEFAULT_SIGNATURE_SOURCE_MAX_BYTES,
             indicator_list_max_bytes: review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
@@ -800,7 +804,7 @@ mod mtls_integration {
             tokio::sync::watch::channel(review_web::DetectionArrivalTable::default());
         let shutdown = review_web::serve(
             config,
-            store,
+            store.clone(),
             None,
             StubAgentManager,
             Arc::new(StubPackageDeployer),
@@ -812,6 +816,7 @@ mod mtls_integration {
         );
 
         Ok(TestServer {
+            store,
             url: format!("https://{addr_ip}:{port}/graphql"),
             upload_url: format!("https://{addr_ip}:{port}{PACKAGE_UPLOAD_PATH}"),
             shutdown,
@@ -1417,12 +1422,12 @@ mod mtls_integration {
         Ok((ws_stream, client_key))
     }
 
-    async fn connect_ws_with_identity(
+    async fn connect_tls_with_identity(
         server: &TestServer,
         client_cert: &Certificate,
         client_key: &KeyPair,
-        protocol: Option<&str>,
-    ) -> anyhow::Result<TestWebSocket> {
+        alpn: Vec<Vec<u8>>,
+    ) -> anyhow::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
         use tokio_rustls::TlsConnector;
 
@@ -1439,12 +1444,13 @@ mod mtls_integration {
         // `start_test_server_with_onboarder`.
         let provider = rustls::crypto::CryptoProvider::get_default()
             .context("default crypto provider is installed")?;
-        let tls_config = rustls::ClientConfig::builder_with_provider(Arc::clone(provider))
+        let mut tls_config = rustls::ClientConfig::builder_with_provider(Arc::clone(provider))
             .with_safe_default_protocol_versions()
             .context("select protocol versions")?
             .with_root_certificates(root_store)
             .with_client_auth_cert(vec![client_cert_der], client_key_der)
             .context("build client TLS config")?;
+        tls_config.alpn_protocols = alpn;
         let connector = TlsConnector::from(Arc::new(tls_config));
 
         let host_port = server
@@ -1465,11 +1471,24 @@ mod mtls_integration {
         }
         let tcp = tcp.context("TCP connect after retries")?;
         let domain = ServerName::IpAddress(LOCALHOST_IP.into());
-        let tls_stream = connector
+        connector
             .connect(domain, tcp)
             .await
-            .context("TLS handshake")?;
+            .context("TLS handshake")
+    }
 
+    async fn connect_ws_with_identity(
+        server: &TestServer,
+        client_cert: &Certificate,
+        client_key: &KeyPair,
+        protocol: Option<&str>,
+    ) -> anyhow::Result<TestWebSocket> {
+        let tls_stream = connect_tls_with_identity(server, client_cert, client_key, vec![]).await?;
+        let addr = server
+            .url
+            .strip_prefix("https://")
+            .and_then(|s| s.split('/').next())
+            .context("extract host:port from URL")?;
         let ws_url = server.url.replace("https://", "wss://");
         let request = http::Request::builder()
             .uri(&ws_url)

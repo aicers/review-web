@@ -14,6 +14,7 @@ mod channel;
 mod cluster;
 mod clustering_model_type;
 mod config_revision;
+mod confirmation;
 mod core_component;
 mod customer_data_deletion {
     pub(super) use crate::customer_data_deletion::{
@@ -183,6 +184,7 @@ pub(super) fn schema<O>(
     manager_node_hostname: Option<String>,
     tls_reload_handle: Arc<Notify>,
     maintenance_gate: MaintenanceGate,
+    confirmation_mode: crate::confirmation::ConfirmationMode,
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     customer_data_deletion_manager: Arc<CustomerDataDeletionTaskManager>,
     detection_arrivals: tokio::sync::watch::Receiver<crate::DetectionArrivalTable>,
@@ -202,6 +204,7 @@ where
         manager_node_hostname,
         tls_reload_handle,
         maintenance_gate,
+        confirmation_mode,
         active_query_send_gate,
         customer_data_deletion_manager,
         detection_arrivals,
@@ -230,6 +233,7 @@ fn build_schema(
     manager_node_hostname: Option<String>,
     tls_reload_handle: Arc<Notify>,
     maintenance_gate: MaintenanceGate,
+    confirmation_mode: crate::confirmation::ConfirmationMode,
     active_query_send_gate: crate::active_query::ActiveQuerySendGate,
     customer_data_deletion_manager: Arc<CustomerDataDeletionTaskManager>,
     detection_arrivals: tokio::sync::watch::Receiver<crate::DetectionArrivalTable>,
@@ -271,7 +275,12 @@ fn build_schema(
     .extension(health::LiveStateExtension)
     .extension(install_state::LatestBuildMemoExtension)
     .extension(dai::UnechoedCriticalityExtension)
-    .extension(MaintenanceExtension::new(maintenance_gate))
+    .extension(MaintenanceExtension::with_confirmation(
+        maintenance_gate,
+        confirmation_mode.enabled,
+    ))
+    .data(confirmation_mode)
+    .extension(crate::confirmation::DeliveryExtension)
     // Keep this last so parser errors are safe before other extensions see them.
     .extension(secret_document_errors::SecretDocumentErrors);
     if let Some(ip_locator) = ip_locator {
@@ -281,6 +290,10 @@ fn build_schema(
 }
 
 /// A set of queries defined in the schema.
+///
+/// Queries and subscriptions remain available in confirmation mode. The
+/// restoreRecord query reports the persisted record, which may already be
+/// released while the running server still refuses changes.
 #[derive(MergedObject, Default)]
 pub struct Query(
     SubQueryOneA,
@@ -343,6 +356,7 @@ struct SubQueryTwoA(
 
 #[derive(MergedObject, Default)]
 struct SubQueryTwoB(
+    confirmation::ConfirmationQuery,
     signature::SignatureQuery,
     indicator_list::IndicatorListQuery,
     core_component::CoreComponentQuery,
@@ -361,6 +375,14 @@ struct SubQueryTwoB(
 /// Caller-selected shared entries can be refused with `NAME_TAKEN`,
 /// `NAME_INVALID`, `ENTRY_CHANGED` or `NOT_FOUND` in `extensions.code`.
 /// Node hostname conflicts return `HOSTNAME_TAKEN`.
+///
+/// On a server started in confirmation mode, every mutation document is
+/// refused before resolvers run with `CONFIRMATION_MODE` (HTTP 409), except
+/// answerSensor, confirmSensors, setEndpointActiveList and
+/// releaseConfirmationMode. Every operation and fragment is checked, even
+/// when unselected. A mixed document is refused as a whole. Maintenance
+/// remains independent, applies to the exceptions and takes precedence with
+/// MAINTENANCE (HTTP 503). After release, changes stay refused until restart.
 #[derive(MergedObject, Default)]
 pub struct Mutation(
     SubMutationOneA,
@@ -412,6 +434,7 @@ struct SubMutationTwoA(
 
 #[derive(MergedObject, Default)]
 struct SubMutationTwoB(
+    confirmation::ConfirmationMutation,
     signature::SignatureMutation,
     indicator_list::IndicatorListMutation,
     label_db::LabelDbMutation,
@@ -1847,6 +1870,40 @@ impl TestSchema {
         event_country_locator: Option<Arc<ip2location::DB>>,
         manager_node_hostname: Option<String>,
     ) -> Self {
+        Self::build_in_mode(
+            db_dir,
+            agent_manager,
+            package_deployer,
+            test_addr,
+            event_country_locator,
+            manager_node_hostname,
+            crate::confirmation::ConfirmationMode::default(),
+        )
+        .await
+    }
+
+    async fn new_in_confirmation_mode(mode: crate::confirmation::ConfirmationMode) -> Self {
+        Self::build_in_mode(
+            tempfile::tempdir().unwrap(),
+            Arc::new(MockAgentManager {}),
+            Arc::new(MockPackageDeployer::default()),
+            None,
+            None,
+            None,
+            mode,
+        )
+        .await
+    }
+
+    async fn build_in_mode(
+        db_dir: tempfile::TempDir,
+        agent_manager: SharedAgentManager,
+        package_deployer: SharedPackageDeployer,
+        test_addr: Option<SocketAddr>,
+        event_country_locator: Option<Arc<ip2location::DB>>,
+        manager_node_hostname: Option<String>,
+        confirmation_mode: crate::confirmation::ConfirmationMode,
+    ) -> Self {
         let backup_dir = tempfile::tempdir().unwrap();
         let store = Store::new(db_dir.path(), backup_dir.path(), event_country_locator).unwrap();
         let store = Arc::new(RwLock::new(store));
@@ -1878,6 +1935,7 @@ impl TestSchema {
             manager_node_hostname,
             Arc::clone(&tls_reload_handle),
             maintenance_gate.clone(),
+            confirmation_mode,
             active_query_send_gate.clone(),
             customer_data_deletion_manager,
             detection_arrivals,
