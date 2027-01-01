@@ -1,4 +1,5 @@
 mod mtls_integration {
+    mod confirmation;
     mod tls_reload;
 
     use std::{
@@ -684,6 +685,7 @@ mod mtls_integration {
 
     struct TestServer {
         url: String,
+        store: Arc<RwLock<Store>>,
         upload_url: String,
         shutdown: Arc<tokio::sync::Notify>,
         tls_reload: Arc<tokio::sync::Notify>,
@@ -772,6 +774,8 @@ mod mtls_integration {
         let tls_reload = Arc::new(tokio::sync::Notify::new());
 
         let mut config = ServerConfig {
+            confirmation_mode: false,
+            confirmation_released: review_web::confirmation::ConfirmationReleaseSignal::new(),
             dai_classification_pack_max_bytes: DAI_CLASSIFICATION_PACK_MAX_BYTES,
             signature_source_max_bytes: review_web::DEFAULT_SIGNATURE_SOURCE_MAX_BYTES,
             indicator_list_max_bytes: review_web::DEFAULT_INDICATOR_LIST_MAX_BYTES,
@@ -800,7 +804,7 @@ mod mtls_integration {
             tokio::sync::watch::channel(review_web::DetectionArrivalTable::default());
         let shutdown = review_web::serve(
             config,
-            store,
+            store.clone(),
             None,
             StubAgentManager,
             Arc::new(StubPackageDeployer),
@@ -812,6 +816,7 @@ mod mtls_integration {
         );
 
         Ok(TestServer {
+            store,
             url: format!("https://{addr_ip}:{port}/graphql"),
             upload_url: format!("https://{addr_ip}:{port}{PACKAGE_UPLOAD_PATH}"),
             shutdown,

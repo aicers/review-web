@@ -162,11 +162,23 @@ impl MutationAdmission {
 /// Refuses GraphQL documents containing a mutation while the gate is closed.
 pub(crate) struct MaintenanceExtension {
     gate: MaintenanceGate,
+    confirmation_mode: bool,
 }
 
 impl MaintenanceExtension {
+    #[cfg(test)]
     pub(crate) fn new(gate: MaintenanceGate) -> Self {
-        Self { gate }
+        Self {
+            gate,
+            confirmation_mode: false,
+        }
+    }
+
+    pub(crate) fn with_confirmation(gate: MaintenanceGate, confirmation_mode: bool) -> Self {
+        Self {
+            gate,
+            confirmation_mode,
+        }
     }
 }
 
@@ -174,6 +186,7 @@ impl ExtensionFactory for MaintenanceExtension {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(MaintenanceAdmission {
             gate: self.gate.clone(),
+            confirmation_mode: self.confirmation_mode,
             has_mutation: AtomicBool::new(false),
             admission: MutationAdmission::default(),
         })
@@ -186,6 +199,7 @@ impl ExtensionFactory for MaintenanceExtension {
 /// `has_mutation` describes the document of that operation alone.
 struct MaintenanceAdmission {
     gate: MaintenanceGate,
+    confirmation_mode: bool,
     /// Whether the parsed document contains a mutation. Both hooks of one
     /// operation run in sequence on the same task, so relaxed ordering
     /// suffices.
@@ -223,6 +237,9 @@ impl Extension for MaintenanceAdmission {
         self.has_mutation.store(true, Ordering::Relaxed);
         if *self.gate.state.read().await {
             return Err(refusal());
+        }
+        if self.confirmation_mode && crate::confirmation::forbidden(&document) {
+            return Err(crate::confirmation::refusal());
         }
         Ok(document)
     }

@@ -24,6 +24,11 @@ fails the test until the artifact is regenerated with the command above and the
 regenerated file is committed alongside the change. That is what turns a schema
 change into a reviewable diff.
 
+## Restored stores
+
+See [confirmation mode](docs/confirmation-mode.md) for startup configuration,
+request refusals, sensor answers and the restart signal.
+
 ## License
 
 Copyright 2018-2023 Petabi, Inc.  

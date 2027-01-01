@@ -716,6 +716,8 @@ mod tests {
                     size: i64::from(id) * 10,
                     score: None,
                     last_modification_time: None,
+                    first_seen: review_database::ClusterFirstSeen::Unknown,
+                    column_values: Vec::new(),
                     rule_likeness: None,
                     first_seen: review_database::ClusterFirstSeen::Unknown,
                     column_values: Vec::new(),

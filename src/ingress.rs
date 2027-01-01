@@ -320,6 +320,35 @@ pub(crate) fn router() -> Router {
         .route(SIGNATURE_SOURCE_UPLOAD_PATH, post(upload_signature_source))
         .route(INDICATOR_LIST_UPLOAD_PATH, post(upload_indicator_list))
         .route(TRUST_GENERATION_PATH, post(submit_trust_generation))
+        .layer(axum::middleware::from_fn(confirmation_gate))
+}
+
+/// Covers every ingress route, including future uploads, before body extraction.
+async fn confirmation_gate(
+    authenticator: Option<Extension<Arc<dyn MtlsAuthenticator>>>,
+    mode: Option<Extension<crate::confirmation::ConfirmationMode>>,
+    peer: Option<Extension<Arc<TlsPeerInfo>>>,
+    auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if mode.is_some_and(|Extension(mode)| mode.enabled) {
+        let Some(Extension(authenticator)) = authenticator else {
+            return Error::Unauthorized("mTLS is required".to_owned()).into_response();
+        };
+        if let Err(error) = authenticate(authenticator.as_ref(), peer, auth) {
+            return error.into_response();
+        }
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": crate::confirmation::MESSAGE,
+                "code": crate::confirmation::CONFIRMATION_MODE,
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 /// Counts a body's bytes as they pass and cuts it off at `limit`.
@@ -1374,6 +1403,7 @@ async fn upload_dai_classification_pack(
 
 #[cfg(test)]
 mod tests {
+    mod confirmation_tests;
     mod dai_pack_tests;
     mod indicator_list_tests;
     mod signature_tests;

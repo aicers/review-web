@@ -100,6 +100,8 @@ fn cluster(model_id: u32, id: u32, size: i64, category_id: i32) -> Cluster {
         size,
         score: None,
         last_modification_time: None,
+        first_seen: review_database::ClusterFirstSeen::Unknown,
+        column_values: Vec::new(),
         rule_likeness: None,
         first_seen: review_database::ClusterFirstSeen::Unknown,
         column_values: Vec::new(),

@@ -1934,6 +1934,8 @@ mod tests {
                     size,
                     score: None,
                     last_modification_time: None,
+                    first_seen: review_database::ClusterFirstSeen::Unknown,
+                    column_values: Vec::new(),
                     rule_likeness: None,
                     first_seen: review_database::ClusterFirstSeen::Unknown,
                     column_values: Vec::new(),

@@ -2920,6 +2920,7 @@ mod tests {
             None,
             Arc::new(Notify::new()),
             crate::maintenance::MaintenanceGate::new(),
+            crate::confirmation::ConfirmationMode::default(),
             crate::active_query::ActiveQuerySendGate::default(),
             Arc::new(crate::customer_data_deletion::CustomerDataDeletionTaskManager::default()),
             tokio::sync::watch::channel(crate::DetectionArrivalTable::default()).1,
