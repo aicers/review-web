@@ -46,6 +46,8 @@ pub(crate) struct TestModel<'a> {
     pub(crate) training_read: TrainingRead,
     /// The text of the definition that trained the model.
     pub(crate) trained_definition: String,
+    /// The run that trained this result.
+    pub(crate) trained_run_id: u32,
 }
 
 impl<'a> TestModel<'a> {
@@ -65,6 +67,7 @@ impl<'a> TestModel<'a> {
             clustering_model_type: ClusteringModelTypeRef::Custom,
             training_read: TrainingRead::default(),
             trained_definition: String::new(),
+            trained_run_id: 1,
         }
     }
 
@@ -104,7 +107,7 @@ impl<'a> TestModel<'a> {
             instance: self.instance,
         };
         let trained = TrainedWith {
-            run_id: 1,
+            run_id: self.trained_run_id,
             definition: self.trained_definition,
             sources: self.trained_sources,
         };

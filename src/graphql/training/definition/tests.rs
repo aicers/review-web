@@ -1810,3 +1810,34 @@ fn custom_dns_and_conn_definitions_take_their_default_csv() {
         assert_eq!(rewritten["csv"], custom["csv"], "{id}");
     }
 }
+
+#[test]
+fn named_columns_are_exact_zero_based_positions_and_tolerate_old_definitions() {
+    use crate::graphql::training_test_support::csv_definition;
+
+    let text = csv_definition(&[
+        "host",
+        "orig_addr",
+        "proto",
+        "resp_addr",
+        "PROTO",
+        "orig_addr_extra",
+    ]);
+    let columns = columns_of(&text);
+    assert_eq!(columns.proto, Some(2));
+    assert_eq!(columns.addresses, [1, 3]);
+    let no_csv = text.split_once("[csv]").unwrap().0;
+    for text in [
+        "not [toml",
+        "[csv]",
+        no_csv,
+        &csv_definition(&["host"]),
+        &csv_definition(&["Orig_addr", "Proto"]),
+        &text.replace("data_type = \"enum\"", "data_type = \"invalid\""),
+        &format!("{text}\nunknown_field = 1"),
+    ] {
+        let columns = columns_of(text);
+        assert_eq!(columns.proto, None, "{text}");
+        assert!(columns.addresses.is_empty(), "{text}");
+    }
+}

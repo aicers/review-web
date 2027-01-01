@@ -153,6 +153,20 @@ eps = 5.0
     with_extra(&template, extra)
 }
 
+/// Returns a complete definition with the named CSV columns in order.
+pub(crate) fn csv_definition(names: &[&str]) -> String {
+    let template = http_url_definition(&[], "001.giganto.test", "127.0.0.1:0", "");
+    let (preamble, _) = template
+        .split_once("[csv]")
+        .expect("the template has CSV settings");
+    let format = names
+        .iter()
+        .map(|name| format!("{{ name = {name:?}, data_type = \"enum\", weight = 1.0 }}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{preamble}[csv]\nformat = [{format}]")
+}
+
 /// Returns a complete custom `prefix` definition reading the log `log_kind`
 /// of `sources` from the Data Store `server_name` at `address`, with `extra`
 /// top-level lines in place of those of their keys, or after the window.

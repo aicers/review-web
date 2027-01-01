@@ -270,6 +270,10 @@ impl ModelQuery {
 
     /// The top IP addresses of a model, by column.
     ///
+    /// Typed addresses count in any column. Text, enum and UTF-8 byte
+    /// addresses also count in the columns named `orig_addr` or `resp_addr`
+    /// in the current result's trained definition.
+    ///
     /// An unknown model is refused with `extensions.code` `NOT_FOUND`, and a
     /// model of none of the caller's customers with `Forbidden`.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
@@ -295,22 +299,26 @@ impl ModelQuery {
             .as_str()
             .parse::<u32>()
             .map_err(|_| "invalid model id(u32)")?;
-        customer_access::load_accessible_model(ctx, "model", model_id)?;
-
-        let store = crate::graphql::get_store(ctx)?;
-        let cluster_ids = load_cluster_ids_with_size_limit(&store, model_id, portion_of_clusters)?;
-
-        let map = store.column_stats_map();
-        let counts = map
-            .get_top_ip_addresses_of_model(
-                model_id,
-                &cluster_ids,
-                size,
-                time,
-                portion_of_top_elements,
-                &[],
-            )
-            .map_store_failure("cannot read model IP address statistics")?;
+        let (_, counts) = super::training_result::read_training_result(
+            || customer_access::load_accessible_model(ctx, "model", model_id),
+            |model| {
+                let address_columns =
+                    super::training::columns_of(&model.trained_definition).addresses;
+                let store = crate::graphql::get_store(ctx)?;
+                let cluster_ids =
+                    load_cluster_ids_with_size_limit(&store, model_id, portion_of_clusters)?;
+                let map = store.column_stats_map();
+                map.get_top_ip_addresses_of_model(
+                    model_id,
+                    &cluster_ids,
+                    size,
+                    time,
+                    portion_of_top_elements,
+                    &address_columns,
+                )
+                .map_store_failure("cannot read model IP address statistics")
+            },
+        )?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
 

@@ -12,7 +12,9 @@ use review_database::{OutlierInfo, UniqueKey, event::Direction};
 use serde::Deserialize;
 use serde::Serialize;
 
-use super::{Role, RoleGuard, customer_access, model::ModelDigest, query, training_result};
+use super::{
+    IpAddress, Role, RoleGuard, customer_access, model::ModelDigest, query, training_result,
+};
 use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::timestamp::Timestamp;
 
@@ -102,6 +104,11 @@ pub struct OutlierDistanceRange {
 pub struct SearchFilterInput {
     pub time: Option<OutlierTimeRange>,
     distance: Option<OutlierDistanceRange>,
+    /// Keeps an outlier whose stored source or destination address equals this
+    /// address. Equivalent IPv6 spellings match; an outlier with no address
+    /// does not. Combined with the time and distance conditions. `totalCount`
+    /// remains the count before filtering.
+    ip_address: Option<IpAddress>,
 }
 
 #[Object]
@@ -306,6 +313,10 @@ pub(super) struct RankedOutlier {
     sensor: String,
     distance: f64,
     saved: bool,
+    /// The source address of the outlier's raw event; null if none is stored.
+    orig_addr: Option<IpAddress>,
+    /// The destination address of the outlier's raw event; null if none is stored.
+    resp_addr: Option<IpAddress>,
 }
 
 impl From<review_database::OutlierInfo> for RankedOutlier {
@@ -318,6 +329,8 @@ impl From<review_database::OutlierInfo> for RankedOutlier {
             sensor: input.sensor,
             distance: input.distance,
             saved: input.is_saved,
+            orig_addr: input.orig_addr.map(IpAddress),
+            resp_addr: input.resp_addr.map(IpAddress),
         }
     }
 }
@@ -581,6 +594,12 @@ fn check_filter_to_ranked_outlier(
     time_range: Option<(Option<i64>, Option<i64>)>,
 ) -> bool {
     if let Some(filter) = filter {
+        if let Some(address) = &filter.ip_address
+            && node.orig_addr != Some(address.0)
+            && node.resp_addr != Some(address.0)
+        {
+            return false;
+        }
         if let Some((start, end)) = time_range
             && (start.is_some_and(|start| node.timestamp < start)
                 || end.is_some_and(|end| node.timestamp > end))
@@ -1286,3 +1305,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod address_tests;
