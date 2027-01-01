@@ -55,7 +55,7 @@ x509-parser = "0.18"
 
 [dev-dependencies]
 # Parse resolver boundaries to catch new bare store-error propagation.
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 assert-json-diff = "2"
 flate2 = "1"
 futures = "0.3"
