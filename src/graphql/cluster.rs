@@ -144,7 +144,7 @@ impl ClusterQuery {
 
         let map = training_result::column_stats_map(&store, previous);
         let counts = map
-            .get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size)
+            .get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size, &[])
             .map_store_failure("cannot read cluster IP address statistics")?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
@@ -392,6 +392,9 @@ impl ClusterTotalCount {
                 self.filter.detectors.as_deref(),
                 self.filter.qualifiers.as_deref(),
                 self.filter.statuses.as_deref(),
+                None,
+                None,
+                None,
             )
             .map_store_failure("cannot count clusters")?,
         ))
@@ -558,6 +561,9 @@ async fn load(
             filter.detectors.as_deref(),
             filter.qualifiers.as_deref(),
             filter.statuses.as_deref(),
+            None,
+            None,
+            None,
             &after.map(|c| c.0),
             &before.map(|c| c.0),
             is_first,
@@ -650,6 +656,9 @@ fn load_cluster_ids(
             None,
             None,
             None,
+            None,
+            None,
+            None,
             &None,
             &None,
             true,
@@ -708,6 +717,8 @@ mod tests {
                     score: None,
                     last_modification_time: None,
                     rule_likeness: None,
+                    first_seen: review_database::ClusterFirstSeen::Unknown,
+                    column_values: Vec::new(),
                 })
                 .unwrap();
         }

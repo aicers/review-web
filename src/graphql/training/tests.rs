@@ -282,7 +282,7 @@ fn http_url(version: u32) -> ClusteringModelTypeRef {
     }
 }
 
-/// Returns a format 3 upload of the model `name` of the record kind and
+/// Returns a format 4 upload of the model `name` of the record kind and
 /// event kind `kinds`, trained as `http_url` version 1.
 fn upload(name: &str, (kind, raw_event_kind): (&str, &str)) -> review_database::Model {
     review_database::Model {
@@ -301,6 +301,7 @@ fn upload(name: &str, (kind, raw_event_kind): (&str, &str)) -> review_database::
         training_read: review_database::TrainingRead::default(),
         detection_model_states: vec![],
         cluster_count_at_training: None,
+        sample: None,
     }
 }
 
@@ -835,6 +836,7 @@ async fn a_timeseries_model_of_unknown_shape_cannot_be_cloned() {
                 training_read: review_database::TrainingRead::default(),
                 detection_model_states: vec![],
                 cluster_count_at_training: None,
+                sample: None,
             },
             review_database::ModelOwner {
                 customer_id: A,

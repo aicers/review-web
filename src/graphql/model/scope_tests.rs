@@ -101,6 +101,8 @@ fn cluster(model_id: u32, id: u32, size: i64, category_id: i32) -> Cluster {
         score: None,
         last_modification_time: None,
         rule_likeness: None,
+        first_seen: review_database::ClusterFirstSeen::Unknown,
+        column_values: Vec::new(),
     }
 }
 
@@ -113,6 +115,8 @@ fn outlier(model_id: u32, timestamp: i64, id: i64, is_saved: bool) -> OutlierInf
         sensor: "sensor".to_string(),
         distance: 1.0,
         is_saved,
+        orig_addr: None,
+        resp_addr: None,
     }
 }
 

@@ -716,6 +716,8 @@ mod tests {
                     sensor: "test".to_string(),
                     distance,
                     is_saved,
+                    orig_addr: None,
+                    resp_addr: None,
                 }
             })
             .collect()

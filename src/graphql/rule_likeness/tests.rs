@@ -159,6 +159,8 @@ impl Fixture {
                 score: None,
                 last_modification_time: None,
                 rule_likeness,
+                first_seen: review_database::ClusterFirstSeen::Unknown,
+                column_values: Vec::new(),
             })
             .unwrap();
     }
@@ -519,7 +521,9 @@ async fn a_source_or_an_exact_rule_is_turned_off_and_comes_back() {
         .schema
         .store()
         .cluster_map()
-        .load_clusters(f.model, None, None, None, None, &None, &None, true, 10)
+        .load_clusters(
+            f.model, None, None, None, None, None, None, None, &None, &None, true, 10,
+        )
         .unwrap();
     assert_eq!(stored[0].rule_likeness, Some(likeness));
 }

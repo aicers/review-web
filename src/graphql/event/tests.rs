@@ -2889,6 +2889,7 @@ mod detection_event {
             "TimeSeriesFirstSeen",
             "RemoteFileEncryption",
             "CredentialStoreRead",
+            "ReverseConnection",
         ]
         .iter()
         .map(|model| format!("{model}Detail"))
@@ -6634,6 +6635,7 @@ mod detection_event {
     mod endpoint_verdict;
     mod macos;
     mod network_fields;
+    mod reverse_connection;
     mod smb_files;
 }
 

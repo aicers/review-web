@@ -112,6 +112,8 @@ pub(super) enum DetectionModel {
     RemoteFileEncryption,
     /// A host copied Windows credential stores over SMB, from or to a server, or asked a server to save registry keys remotely.
     CredentialStoreRead,
+    /// An internal host accepted a connection from an external address and opened a connection back during it or shortly afterwards.
+    ReverseConnection,
 }
 
 /// The kind of a normalized indicator. The same text in two kinds is two
