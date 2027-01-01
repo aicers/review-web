@@ -1067,9 +1067,13 @@ mod tests {
                 continue;
             }
             let mut expected_enabled = enabled.clone();
-            if ["ET_POLICY_SIGNATURE", "YARA_SIGNATURE"]
-                .iter()
-                .any(|model| entry["detectionModel"] == *model)
+            if [
+                "CLUSTER_INFLOW_SURGE",
+                "ET_POLICY_SIGNATURE",
+                "YARA_SIGNATURE",
+            ]
+            .iter()
+            .any(|model| entry["detectionModel"] == *model)
             {
                 expected_enabled["defaultValue"] = serde_json::json!("false");
             }
@@ -1730,5 +1734,29 @@ mod tests {
                 .unwrap();
             assert_eq!(row["rawEventKinds"], serde_json::json!(kinds), "{model}");
         }
+    }
+    #[tokio::test]
+    async fn reverse_connection_has_the_target_release_properties_after_the_previous_models() {
+        let response = schema()
+            .execute(Request::new(QUERY).data(RoleGuard::Role(Role::SecurityMonitor)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let rows = data["detectionModelProperties"].as_array().unwrap();
+        assert_eq!(
+            rows.iter().rev().nth(1).unwrap()["detectionModel"],
+            "CREDENTIAL_STORE_READ"
+        );
+        assert_eq!(
+            rows.last().unwrap(),
+            &serde_json::json!({
+                "detectionModel":"REVERSE_CONNECTION", "family":"BASELINE_DEVIATION",
+                "categories":["COMMAND_AND_CONTROL"], "learningMethod":"SEMI_SUPERVISED", "rawEventKinds":["CONN"],
+                "primarySubject":{"kind":"HOST","roleSource":{"kind":"FIXED","role":"ACTOR"}},
+                "scoreMeaning":"From 0 to 1; higher is more suspicious.",
+                "requiresDeviceAccountIdentification":false,"usedInTriage":true,"countedPerScenario":false,
+                "operatorValues":[{"name":"enabled","valueType":"BOOLEAN","defaultValue":"true","min":null,"max":null,"minExclusive":false,"cells":null}],
+            })
+        );
     }
 }

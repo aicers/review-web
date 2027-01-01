@@ -1646,3 +1646,33 @@ async fn invalid_arp_dhcp_site_wide_refuses_apply_without_changing_configuration
         }
     }
 }
+
+/// Both apply mutations complete the reverse connection section and preserve a given switch.
+#[tokio::test]
+async fn reverse_connection_section_is_completed_and_disabled_is_kept() {
+    for mutation in MUTATIONS {
+        for (draft, enabled) in [
+            (PARTIAL, true),
+            (
+                "[detection_models.reverse_connection]\nenabled = false\n",
+                false,
+            ),
+        ] {
+            let f = Fixture::new(&[(FIRST, None)]).await;
+            let node = f.stage_drafts(&[(FIRST, draft)]).await;
+            let response = f.apply(mutation, &node).await;
+            assert!(
+                response.errors.is_empty(),
+                "{mutation}: {:?}",
+                response.errors
+            );
+            let document = f.config(FIRST).unwrap();
+            let stored: toml::Table = document.parse().unwrap();
+            assert_eq!(
+                stored["detection_models"]["reverse_connection"]["enabled"],
+                toml::Value::Boolean(enabled)
+            );
+            assert_eq!(f.revision_document(FIRST, 1).await, Some(document));
+        }
+    }
+}

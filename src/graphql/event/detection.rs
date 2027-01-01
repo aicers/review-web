@@ -209,7 +209,9 @@ impl DetectionEvent {
     /// when the detection model does not track them, and when `sensor` is
     /// absent or is not a network sensor. For an event about a single raw
     /// event it is null, and the body's own `inputPort` and `channelVlan`
-    /// name the channel.
+    /// name the channel. For `ReverseConnection`, `sensor` and `origin` are those
+    /// of the connection the host opened back, also when other connections
+    /// covered by the event came from another sensor or channel.
     async fn origin(&self) -> Option<DetectionOrigin<'_>> {
         self.record
             .event()

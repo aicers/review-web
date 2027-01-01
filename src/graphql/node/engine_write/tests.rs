@@ -2013,7 +2013,7 @@ enabled = true
 enabled = true
 
 [cluster_inflow_surge]
-enabled = true
+enabled = false
 ";
 
 fn sections(text: &str) -> toml::Table {

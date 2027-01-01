@@ -20,6 +20,7 @@ use crate::graphql::{
 };
 
 mod account_ipv6;
+mod reverse_connection;
 mod smb_files;
 
 use account_ipv6::{
@@ -27,6 +28,7 @@ use account_ipv6::{
     NetworkKerberoastingDetail, NetworkPasswordGuessingDetail, NetworkPasswordSprayDetail,
     RogueIpv6RouterDetail,
 };
+use reverse_connection::ReverseConnectionDetail;
 use smb_files::{CredentialStoreReadDetail, RemoteFileEncryptionDetail};
 
 /// What a detection model found, as its own detail.
@@ -98,6 +100,7 @@ pub(super) enum Detail<'a> {
     Ipv6AddressConflict(Ipv6AddressConflictDetail<'a>),
     RemoteFileEncryption(RemoteFileEncryptionDetail<'a>),
     CredentialStoreRead(CredentialStoreReadDetail<'a>),
+    ReverseConnection(ReverseConnectionDetail<'a>),
 }
 
 impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
@@ -108,6 +111,9 @@ impl<'a> TryFrom<&'a protocol::Detail> for Detail<'a> {
     fn try_from(detail: &'a protocol::Detail) -> Result<Self, Self::Error> {
         // No wildcard arm: a detail added to review-protocol must be mapped.
         Ok(match detail {
+            protocol::Detail::ReverseConnection(detail) => {
+                Self::ReverseConnection(ReverseConnectionDetail(detail))
+            }
             protocol::Detail::PeriodicConnections(detail) => {
                 Self::PeriodicConnections(PeriodicConnectionsDetail(detail))
             }

@@ -1016,6 +1016,7 @@ fn detection_models_cross_as_the_detection_model_enum() {
             "IPV6_ADDRESS_CONFLICT",
             "REMOTE_FILE_ENCRYPTION",
             "CREDENTIAL_STORE_READ",
+            "REVERSE_CONNECTION",
         ],
         "{REGENERATE}"
     );
@@ -1458,6 +1459,7 @@ fn arp_and_dhcp_security_fields_have_the_protocol_shapes() {
             "Ipv6AddressConflictDetail",
             "RemoteFileEncryptionDetail",
             "CredentialStoreReadDetail",
+            "ReverseConnectionDetail",
         ]
     );
 }
@@ -3354,7 +3356,7 @@ fn account_and_ipv6_evidence_has_its_pinned_shapes_and_descriptions() {
         .lines()
         .find(|line| line.starts_with("union Detail ="))
         .unwrap();
-    assert!(union.ends_with("SnortSignatureDetail | YaraSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail | RemoteFileEncryptionDetail | CredentialStoreReadDetail"));
+    assert!(union.ends_with("SnortSignatureDetail | YaraSignatureDetail | NetworkPasswordSprayDetail | NetworkPasswordGuessingDetail | AccountEnumerationDetail | NetworkKerberoastingDetail | AsRepRoastingDetail | RogueIpv6RouterDetail | Ipv6AddressConflictDetail | RemoteFileEncryptionDetail | CredentialStoreReadDetail | ReverseConnectionDetail"));
     let kinds = definition(&sdl, "enum RawEventKind {");
     assert!(kinds.find("\n\tDHCPV6\n").unwrap() > kinds.find("\n\tMACOS_EVENT\n").unwrap());
     assert!(kinds.find("\n\tNDP\n").unwrap() > kinds.find("\n\tDHCPV6\n").unwrap());
@@ -3482,10 +3484,13 @@ fn smb_file_detection_types_have_their_pinned_shapes_and_descriptions() {
         .lines()
         .find(|line| line.starts_with("union Detail ="))
         .unwrap();
-    assert!(union.ends_with(" | RemoteFileEncryptionDetail | CredentialStoreReadDetail"));
+    assert!(union.ends_with(
+        " | RemoteFileEncryptionDetail | CredentialStoreReadDetail | ReverseConnectionDetail"
+    ));
     assert!(enum_values(&sdl, "DetectionModel").ends_with(&[
         "REMOTE_FILE_ENCRYPTION".to_string(),
-        "CREDENTIAL_STORE_READ".to_string()
+        "CREDENTIAL_STORE_READ".to_string(),
+        "REVERSE_CONNECTION".to_string()
     ]));
 }
 
@@ -4060,5 +4065,162 @@ fn rule_likeness_has_its_pinned_shape_and_descriptions() {
     ] {
         let described = description(&sdl, name, field);
         assert!(described.contains(text), "{name}.{field}: {described}");
+    }
+}
+
+/// Reverse connection evidence keeps its public shape and describes every value.
+#[test]
+fn reverse_connection_types_have_their_pinned_shapes_and_descriptions() {
+    let sdl = rendered_sdl();
+    for (name, fields) in [
+        (
+            "ReverseConnectionDetail",
+            &[
+                "peer: String!",
+                "inboundPeer: String",
+                "port: Int!",
+                "proto: Int!",
+                "inbound: ReverseConnectionLeg!",
+                "outbound: ReverseConnectionLeg!",
+                "result: ReverseConnectionResult!",
+                "delayNs: StringNumber!",
+                "inboundConnections: StringNumber!",
+                "newDestinations: StringNumber!",
+                "usualReverseConnections: StringNumber!",
+                "openedDestinations: StringNumber!",
+                "hostAcceptingSince: DateTime!",
+                "limitReached: Boolean!",
+                "technique: String!",
+                "repeated: Boolean!",
+                "suppressedDetections: StringNumber!",
+                "truncatedRelatedIps: StringNumber!",
+            ][..],
+        ),
+        (
+            "ReverseConnectionLeg",
+            &[
+                "origPort: Int!",
+                "respPort: Int!",
+                "proto: Int!",
+                "service: String!",
+                "startTime: DateTime!",
+                "endTime: DateTime!",
+                "origBytes: StringNumber!",
+                "respBytes: StringNumber!",
+                "sensor: String!",
+                "inputPort: String!",
+                "channelVlan: Int",
+                "vlan: Int",
+            ][..],
+        ),
+    ] {
+        let header = format!("type {name} {{");
+        assert_eq!(members(&sdl, &header), fields, "{name}");
+        assert!(sdl.contains(&format!("\"\"\"\n{header}")));
+        for field in fields {
+            assert!(!description(&sdl, name, field).is_empty(), "{name}.{field}");
+        }
+    }
+    let values = ["UNANSWERED", "REFUSED", "CONNECTED", "DATA_EXCHANGED"];
+    assert_eq!(enum_values(&sdl, "ReverseConnectionResult"), values);
+    assert!(sdl.contains("\"\"\"\nenum ReverseConnectionResult {"));
+    let body = definition(&sdl, "enum ReverseConnectionResult {");
+    for value in values {
+        assert!(body.contains(&format!("\"\"\"\n\t{value}\n")));
+    }
+    assert!(
+        sdl.lines()
+            .find(|line| line.starts_with("union Detail ="))
+            .unwrap()
+            .ends_with(" | CredentialStoreReadDetail | ReverseConnectionDetail")
+    );
+    assert!(enum_values(&sdl, "DetectionModel").ends_with(&[
+        "CREDENTIAL_STORE_READ".to_string(),
+        "REVERSE_CONNECTION".to_string(),
+    ]));
+    assert!(definition(&sdl, "enum DetectionModel {").contains("\"\"\"\n\tREVERSE_CONNECTION\n"));
+}
+
+/// Descriptions carry the meanings that clients could otherwise misread.
+#[test]
+fn reverse_connection_descriptions_explain_grouping_outcomes_and_uncertainty() {
+    let sdl = rendered_sdl();
+    for (name, field, phrases) in [
+        (
+            "ReverseConnectionDetail",
+            "result: ReverseConnectionResult!",
+            &["outbound", "at most one side", "grouped detection"][..],
+        ),
+        (
+            "ReverseConnectionDetail",
+            "delayNs: StringNumber!",
+            &["0 when", "still open", "grouped detection"],
+        ),
+        (
+            "ReverseConnectionDetail",
+            "usualReverseConnections: StringNumber!",
+            &[
+                "lower bound",
+                "counted",
+                "no other such peer",
+                "limitReached",
+                "could not tell",
+                "does not show that this is unusual",
+            ],
+        ),
+        (
+            "ReverseConnectionDetail",
+            "technique: String!",
+            &["empty when no data was exchanged"],
+        ),
+        (
+            "ReverseConnectionLeg",
+            "service: String!",
+            &["empty when not recognized"],
+        ),
+        (
+            "DetectionEvent",
+            "origin: DetectionOrigin",
+            &[
+                "ReverseConnection",
+                "sensor",
+                "origin",
+                "opened back",
+                "another sensor or channel",
+            ],
+        ),
+    ] {
+        let doc = description(&sdl, name, field);
+        for phrase in phrases {
+            assert!(doc.contains(phrase), "{name}.{field}: {phrase}");
+        }
+    }
+    for phrase in [
+        "something to check",
+        "does not by itself show",
+        "host is compromised",
+        "highest-scoring peer not reported yet",
+        "related IPs name the others, up to a maximum",
+        "`orig` is the side that opened this connection",
+        "external",
+        "host in `outbound`",
+    ] {
+        assert!(sdl.contains(phrase), "{phrase}");
+    }
+    for field in [
+        "peer: String!",
+        "inboundPeer: String",
+        "port: Int!",
+        "proto: Int!",
+        "inbound: ReverseConnectionLeg!",
+        "outbound: ReverseConnectionLeg!",
+        "result: ReverseConnectionResult!",
+        "delayNs: StringNumber!",
+        "inboundConnections: StringNumber!",
+    ] {
+        assert!(
+            description(&sdl, "ReverseConnectionDetail", field).contains("grouped detection"),
+            "{field}"
+        );
     }
 }

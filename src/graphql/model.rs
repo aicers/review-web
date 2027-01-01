@@ -308,6 +308,7 @@ impl ModelQuery {
                 size,
                 time,
                 portion_of_top_elements,
+                &[],
             )
             .map_store_failure("cannot read model IP address statistics")?;
         Ok(counts.into_iter().map(Into::into).collect())
@@ -784,7 +785,7 @@ impl PreviousTrainingResult {
         let store = crate::graphql::get_store(ctx)?;
         let map = training_result::cluster_map(&store, true);
         Ok(StringNumber(
-            map.count_clusters(self.model_id, None, None, None, None)
+            map.count_clusters(self.model_id, None, None, None, None, None, None, None)
                 .map_store_failure("cannot count clusters")?,
         ))
     }
@@ -1403,6 +1404,9 @@ fn load_cluster_ids(
             None,
             None,
             None,
+            None,
+            None,
+            None,
             &None,
             &None,
             true,
@@ -1434,6 +1438,9 @@ fn load_cluster_ids_with_size_limit(
     let clusters = map
         .load_clusters(
             model_id,
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -1928,6 +1935,8 @@ mod tests {
                     score: None,
                     last_modification_time: None,
                     rule_likeness: None,
+                    first_seen: review_database::ClusterFirstSeen::Unknown,
+                    column_values: Vec::new(),
                 })
                 .unwrap();
         }
