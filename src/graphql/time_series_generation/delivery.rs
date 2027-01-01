@@ -29,7 +29,8 @@ pub(in crate::graphql) enum TimeSeriesGenerationPolicyDelivery {
     Unassigned,
     /// The policy is assigned, but its generator is not given it: the
     /// generator's node is not of the policy's customer, or an entry of the
-    /// policy's `sensors` is not a sensor name of that customer.
+    /// policy's `sensors` is not a current sensor name of that customer,
+    /// including a sensor marked as moved after a restore.
     Withheld,
     /// The policy's generator is not connected.
     AssigneeOffline,

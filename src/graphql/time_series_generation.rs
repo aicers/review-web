@@ -950,7 +950,8 @@ impl From<review_database::TimeSeriesGenerationPolicy> for TimeSeriesGenerationP
 /// a policy assigned to the generator is withheld, with a warning, if its
 /// customer is not the customer of the applied profile of the generator's
 /// node, or any entry of its `sensors` is not a sensor name (see
-/// `event_sensor_names`) of that customer. A generator on a node with no
+/// `customer_sensor_names`) of that customer. Sensors marked as moved after
+/// a restore are excluded. A generator on a node with no
 /// applied profile pulls nothing.
 ///
 /// # Errors
@@ -1027,8 +1028,9 @@ impl TimeSeriesGenerationPolicyMutation {
     ///
     /// A caller scoped to customers must belong to `customerId`. Every entry
     /// of `sensors` must be a sensor name of one of the customer's nodes,
-    /// such as `piglet.sensor.example.com`; the first that is not refuses the
-    /// call. The generation spec is then checked as review-database checks
+    /// such as `piglet.sensor.example.com`, excluding sensors marked as moved
+    /// after a restore; the first that is not refuses the call.
+    /// The generation spec is then checked as review-database checks
     /// it, and its refusal is returned as it is. A draft cannot be assigned;
     /// fix it with `fixTimeSeriesGenerationPolicy`, or with
     /// `assignTimeSeriesGenerationPolicy(fix: true)`.
@@ -1103,8 +1105,8 @@ impl TimeSeriesGenerationPolicyMutation {
     /// otherwise the call is refused and nothing is stored.
     ///
     /// The caller is checked as `insertTimeSeriesGenerationPolicy` checks it,
-    /// every entry of `sensors` must be a sensor name of the customer, and
-    /// the policy is then checked as review-database checks any insert.
+    /// every entry of `sensors` must be a current unmarked sensor name of the
+    /// customer, and the policy is then checked as review-database checks any insert.
     ///
     /// Without `site`, the sensors and their listed channels must have one
     /// site, otherwise `POLICY_SITE_REQUIRED` lists the site tokens in `sites`.
@@ -1265,8 +1267,8 @@ impl TimeSeriesGenerationPolicyMutation {
     /// Updates an existing time series generation policy, returning its ID.
     ///
     /// A draft's generation spec and name can change, and every entry of its
-    /// new `sensors` must be a sensor name of one of its customer's nodes;
-    /// the first that is not refuses the call. Only the name of a fixed
+    /// new `sensors` must be a current unmarked sensor name of one of its
+    /// customer's nodes; the first that is not refuses the call. Only the name of a fixed
     /// policy can change. The policy keeps the catalog type it was made
     /// from, and a draft made from a type is refused if its new spec is not
     /// the type's. A caller scoped to customers may update only a policy of

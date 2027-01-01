@@ -70,7 +70,8 @@ impl PacketStorageStatusQuery {
     ///
     /// - `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
     ///   of the customer: one that a node whose applied profile belongs to the
-    ///   customer gives to its events. This holds for every caller, and the
+    ///   customer gives to its events, excluding sensors marked as moved after
+    ///   a restore. This holds for every caller, and the
     ///   answer does not tell whether the sensor exists elsewhere. The
     ///   `sensor` extension holds it.
     /// - `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is

@@ -242,6 +242,136 @@ fn removing_a_sensor_does_not_expose_its_marked_node_to_new_deletion() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_renamed_mark_survives_sensor_removal_restart_and_repeated_deletion() {
+    const RENAMED: &str = "renamed.example";
+    let test = TestStore::new();
+    let id = put_customer_node(
+        &test,
+        7,
+        MARKED,
+        vec![sensor_agent(), numbered_agent(AgentKind::SemiSupervised, 1)],
+    );
+    let moved = mark(&test);
+    {
+        let store = read_store(&test.store).unwrap();
+        let (node, _, _) = store.node_map().get_by_id(id).unwrap().unwrap();
+        let old = NodeUpdate::from(node.clone());
+        let mut new = NodeUpdate::from(node);
+        new.name = Some("renamed".into());
+        new.profile.as_mut().unwrap().hostname = RENAMED.into();
+        store.node_map().update(id, &old, &new).unwrap();
+        let (node, _, _) = store.node_map().get_by_id(id).unwrap().unwrap();
+        let old = NodeUpdate::from(node.clone());
+        let mut new = NodeUpdate::from(node);
+        new.agents.retain(|agent| agent.kind != AgentKind::Sensor);
+        store.node_map().update(id, &old, &new).unwrap();
+    }
+    let test = reopen(test);
+    assert_eq!(numbered_rows(&test.store, 7).unwrap(), []);
+    assert_eq!(delete_customer_data(&test, 7).await, "ACCEPTED");
+    let saved = job(&test.store, 7);
+    assert!(
+        saved
+            .service_results
+            .iter()
+            .all(|result| result.host_fqdns.is_empty())
+    );
+    for sensor in [SENSOR, "piglet.renamed.example"] {
+        let periods = saved
+            .sensor_periods
+            .iter()
+            .find(|periods| periods.sensor == sensor)
+            .unwrap();
+        assert_eq!(
+            periods.periods,
+            [review_database::CustomerSensorPart {
+                start: None,
+                end: Some(moved)
+            }]
+        );
+    }
+    let test = reopen(test);
+    assert_eq!(delete_customer_data(&test, 7).await, "ALREADY_COMPLETED");
+    {
+        let store = read_store(&test.store).unwrap();
+        let (node, _, _) = store.node_map().get_by_id(id).unwrap().unwrap();
+        assert_eq!(node.agents.len(), 1);
+        assert_eq!(node.profile.unwrap().hostname, RENAMED);
+        assert_eq!(
+            store.marked_sensors().unwrap()[0].sensor,
+            "piglet.renamed.example"
+        );
+    }
+    assert_eq!(
+        super::customer_numbers::numbers(&test).await,
+        (Some("7".into()), Vec::<String>::new())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn preserving_a_marked_node_still_deletes_host_metrics_stored_for_the_customer() {
+    let test = TestStore::new();
+    let _clock = ClockGuard::install(&test);
+    put_customer_node(&test, 7, MARKED, vec![sensor_agent()]);
+    let moved = mark(&test);
+    {
+        let store = read_store(&test.store).unwrap();
+        store
+            .monitored_hosts_map()
+            .record_component(MARKED, "sensor", moved)
+            .unwrap();
+        for (end, customer_id) in [(moved - 1, 7), (moved, 7), (moved + 1, 8)] {
+            store
+                .metrics_map()
+                .store_polled_minutes(&[review_database::PolledMinute::Host {
+                    host: MARKED.into(),
+                    end,
+                    values: review_database::HostMinute {
+                        customer_id: Some(customer_id),
+                        ..Default::default()
+                    },
+                }])
+                .unwrap();
+        }
+    }
+    assert_eq!(delete_customer_data(&test, 7).await, "ACCEPTED");
+    assert_eq!(
+        review_of(&job(&test.store, 7)).host_fqdns,
+        Vec::<String>::new()
+    );
+    let store = read_store(&test.store).unwrap();
+    let rows = store
+        .metrics_map()
+        .minutes(
+            &review_database::MetricSource {
+                host: MARKED.into(),
+                kind: review_database::MetricSourceKind::Host,
+            },
+            moved - 2,
+            moved + 1,
+            Direction::Forward,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.end).collect::<Vec<_>>(),
+        [moved + 1]
+    );
+    assert!(!store.metrics_map().holds_customer(7).unwrap());
+    assert!(store.metrics_map().holds_customer(8).unwrap());
+    assert_eq!(
+        store
+            .monitored_hosts_map()
+            .components(Some(MARKED))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(nodes_of(&test, 7), 1);
+    assert_eq!(store.marked_sensors().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_deletion_created_before_the_mark_keeps_the_node_and_unbounded_sensor_target() {
     let mut test = TestStore::new();
     let _clock = ClockGuard::install(&test);
@@ -260,9 +390,14 @@ async fn a_deletion_created_before_the_mark_keeps_the_node_and_unbounded_sensor_
         .find(|node| node.name == MARKED)
         .unwrap()
         .id;
-    let plan = collect_initial_plan(&test.store, 7).unwrap().unwrap();
-    let stored = initial_job(&plan, timestamp_nanos().unwrap());
-    persist_request(&test.store, &PacketHoldOperations::default(), &stored).unwrap();
+    let mut plan = collect_initial_plan(&test.store, 7).unwrap().unwrap();
+    persist_request(
+        &test.store,
+        &PacketHoldOperations::default(),
+        &mut plan,
+        timestamp_nanos().unwrap(),
+    )
+    .unwrap();
     let moved = mark(&test);
     {
         let store = read_store(&test.store).unwrap();
@@ -348,6 +483,169 @@ fn unreadable_marks_fail_current_sensor_reads_and_deletion_plans() {
     assert!(job_of(&test, 7).is_none());
 }
 
+#[tokio::test]
+async fn a_sensor_marked_after_planning_is_not_saved_as_a_new_deletion_target() {
+    let test = TestStore::new();
+    put_customer_node_with(
+        &test,
+        7,
+        MARKED,
+        vec![sensor_agent(), numbered_agent(AgentKind::SemiSupervised, 1)],
+        vec![shared_service(ExternalServiceKind::Siro, Some(1))],
+    );
+    put_customer_data_store(&test, 7, ORDINARY, 1, vec![sensor_agent()]);
+    let hook_store = Arc::clone(&test.store);
+    let _hook = HookGuard::install(
+        &test.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::PersistRequest {
+                let store = read_store(&hook_store)?;
+                mark_restored_sensor(&store, SENSOR, None);
+            }
+            Ok(())
+        }),
+    );
+    let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+    let deployer = Arc::new(RecordingDeployer::new(&test.store));
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    assert_eq!(
+        request_with(&test, 7, &agent, &deployer, &manager).await,
+        CustomerDataDeletionRequestStatus::Accepted
+    );
+    finish_supervisor(&manager).await;
+    let saved = job(&test.store, 7);
+    assert!(all_succeeded(&saved));
+    assert_eq!(review_of(&saved).host_fqdns, [ORDINARY]);
+    assert!(
+        agent
+            .targets
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|target| target.host_fqdn() == ORDINARY)
+    );
+    assert!(
+        agent
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(target, _)| target.hostname() == ORDINARY)
+    );
+    assert_eq!(removes_on(&deployer, MARKED), 0);
+    assert_eq!(nodes_of(&test, 7), 1);
+    assert_eq!(
+        read_store(&test.store)
+            .unwrap()
+            .marked_sensors()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_new_mark_makes_its_data_store_use_foreign_before_the_job_is_saved() {
+    let test = TestStore::new();
+    put_customer_node(
+        &test,
+        7,
+        MARKED,
+        vec![
+            sensor_agent(),
+            agent_naming(
+                "001.hog",
+                AgentKind::SemiSupervised,
+                Some(giganto_name("001.giganto.ordinary.example")),
+                None,
+            ),
+        ],
+    );
+    put_customer_data_store(&test, 7, ORDINARY, 1, vec![sensor_agent()]);
+    let hook_store = Arc::clone(&test.store);
+    let _hook = HookGuard::install(
+        &test.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::PersistRequest {
+                let store = read_store(&hook_store)?;
+                mark_restored_sensor(&store, SENSOR, None);
+            }
+            Ok(())
+        }),
+    );
+    let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    let response =
+        request_through_graphql(&test, &manager, agent.clone(), endpoints(), 7, &[]).await;
+    let (code, message) = refusal(&response);
+    assert_eq!(code, format!("\"{DATA_STORE_IN_USE}\""));
+    assert!(message.contains(MARKED));
+    assert!(job_of(&test, 7).is_none());
+    assert!(agent.targets.lock().unwrap().is_empty());
+    assert!(agent.sent.lock().unwrap().is_empty());
+    assert_eq!(nodes_of(&test, 7), 2);
+}
+
+#[tokio::test]
+async fn a_marked_node_workload_added_after_planning_refuses_before_the_job_is_saved() {
+    let test = TestStore::new();
+    let engine = numbered_agent(AgentKind::Unsupervised, 1);
+    let engine_key = engine.key.clone();
+    let id = put_customer_node(&test, 7, MARKED, vec![sensor_agent(), engine]);
+    put_customer_node(&test, 7, ORDINARY, vec![sensor_agent()]);
+    mark(&test);
+    let instance = review_database::ModelInstance {
+        node_id: id,
+        agent_key: engine_key.clone(),
+    };
+    TestModel {
+        instance,
+        ..TestModel::new("own", 7)
+    }
+    .replace(&read_store(&test.store).unwrap());
+    let hook_store = Arc::clone(&test.store);
+    let _hook = HookGuard::install(
+        &test.store,
+        Arc::new(move |stage, _| {
+            if stage == Stage::PersistRequest {
+                let store = read_store(&hook_store)?;
+                let (node, _, _) = store.node_map().get_by_id(id)?.unwrap();
+                let update = NodeUpdate::from(node);
+                store.node_map().update_with_engine_documents(
+                    id,
+                    &update,
+                    &update,
+                    &[review_database::EngineDocumentWrite {
+                        agent_key: engine_key.clone(),
+                        applied: None,
+                        pending: Some(review_database::EngineDocumentRefs {
+                            detectors: vec![review_database::EngineDetectorRef {
+                                id: 1,
+                                model: "own".into(),
+                                sources: vec!["piglet.ordinary.example".into()],
+                                endpoint_scope: None,
+                                indicator: None,
+                            }],
+                        }),
+                    }],
+                )?;
+            }
+            Ok(())
+        }),
+    );
+    let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    let response =
+        request_through_graphql(&test, &manager, agent.clone(), endpoints(), 7, &[]).await;
+    let (code, message) = refusal(&response);
+    assert_eq!(code, format!("\"{MARKED_NODE_IN_USE}\""));
+    assert!(message.contains(MARKED));
+    assert!(job_of(&test, 7).is_none());
+    assert!(agent.targets.lock().unwrap().is_empty());
+    assert!(agent.sent.lock().unwrap().is_empty());
+    assert_eq!(nodes_of(&test, 7), 2);
+}
+
 #[tokio::test(start_paused = true)]
 #[allow(clippy::too_many_lines)] // Keep the complete ownership regression together.
 async fn every_marked_node_workload_refuses_a_new_deletion_without_writing() {
@@ -355,6 +653,7 @@ async fn every_marked_node_workload_refuses_a_new_deletion_without_writing() {
         "applied-model",
         "draft-model",
         "indicator",
+        "draft-indicator",
         "training",
         "policy",
     ] {
@@ -381,7 +680,7 @@ async fn every_marked_node_workload_refuses_a_new_deletion_without_writing() {
             }
             .replace(&store);
             insert_indicator(&store, "own-indicator", model_id);
-            if reason == "indicator" {
+            if reason.ends_with("indicator") {
                 // Imported models may share an instance across customers;
                 // only the indicator here belongs to the deleted customer.
                 TestModel {
@@ -391,11 +690,12 @@ async fn every_marked_node_workload_refuses_a_new_deletion_without_writing() {
                 .replace(&store);
             }
             match reason {
-                "applied-model" | "draft-model" | "indicator" => {
+                "applied-model" | "draft-model" | "indicator" | "draft-indicator" => {
+                    let draft = reason.starts_with("draft-");
                     let refs = review_database::EngineDocumentRefs {
                         detectors: vec![review_database::EngineDetectorRef {
                             id: 1,
-                            model: if reason == "indicator" {
+                            model: if reason.ends_with("indicator") {
                                 "unrelated"
                             } else {
                                 "own"
@@ -403,13 +703,15 @@ async fn every_marked_node_workload_refuses_a_new_deletion_without_writing() {
                             .into(),
                             sources: vec!["piglet.ordinary.example".into()],
                             endpoint_scope: None,
-                            indicator: (reason == "indicator").then(|| "own-indicator".into()),
+                            indicator: reason
+                                .ends_with("indicator")
+                                .then(|| "own-indicator".into()),
                         }],
                     };
                     let write = review_database::EngineDocumentWrite {
                         agent_key: engine_key.clone(),
-                        applied: (reason != "draft-model").then(|| refs.clone()),
-                        pending: (reason == "draft-model").then_some(refs),
+                        applied: (!draft).then(|| refs.clone()),
+                        pending: draft.then_some(refs),
                     };
                     let (node, _, _) = store.node_map().get_by_id(id).unwrap().unwrap();
                     let update = NodeUpdate::from(node);
@@ -546,9 +848,14 @@ async fn startup_recovery_uses_the_node_boundary_saved_before_or_after_the_mark(
         if !created_before_mark {
             mark(&test);
         }
-        let plan = collect_initial_plan(&test.store, 7).unwrap().unwrap();
-        let saved = initial_job(&plan, timestamp_nanos().unwrap());
-        persist_request(&test.store, &PacketHoldOperations::default(), &saved).unwrap();
+        let mut plan = collect_initial_plan(&test.store, 7).unwrap().unwrap();
+        persist_request(
+            &test.store,
+            &PacketHoldOperations::default(),
+            &mut plan,
+            timestamp_nanos().unwrap(),
+        )
+        .unwrap();
         if created_before_mark {
             mark(&test);
         }

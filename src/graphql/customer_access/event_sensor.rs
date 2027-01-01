@@ -72,7 +72,7 @@ pub(crate) fn source_names(node: &Node) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// Returns an error if a database iteration error occurs.
+/// Returns an error if the node or mark data cannot be read.
 pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
     let map = store.node_map();
     let mut names = customer_sensor_names(store, customer_id)?;
@@ -83,10 +83,11 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
             .as_ref()
             .is_some_and(|profile| profile.customer_id == customer_id)
         {
+            let sensors = event_sensor_names(&node);
             names.extend(
                 source_names(&node)
                     .into_iter()
-                    .filter(|name| !event_sensor_names(&node).contains(name)),
+                    .filter(|name| !sensors.contains(name)),
             );
         }
     }
@@ -97,7 +98,7 @@ pub(crate) fn customer_source_names(store: &Store, customer_id: u32) -> Result<H
 ///
 /// # Errors
 ///
-/// Returns an error if a database iteration error occurs.
+/// Returns an error if the node or mark data cannot be read.
 pub(crate) fn customer_sensor_names(store: &Store, customer_id: u32) -> Result<HashSet<String>> {
     store
         .current_sensors_of_customer(customer_id)

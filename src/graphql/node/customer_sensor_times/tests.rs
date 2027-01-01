@@ -441,3 +441,60 @@ async fn a_restored_mark_ends_the_earlier_customers_periods_for_every_scope() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_marked_hostname_rename_preserves_the_cutoff_in_both_sensor_names() {
+    const RENAMED: &str = "renamed.example.com";
+    for explicit in [false, true] {
+        let schema = TestSchema::new().await;
+        let id = insert_generator_node(&schema.store(), HOST, 1).node_id;
+        let now = review_database::timestamp::to_i64_nanos(jiff::Timestamp::now()).unwrap();
+        let moved = crate::graphql::run_test_support::mark_restored_sensor(
+            &schema.store(),
+            &sensor_name(HOST),
+            explicit.then_some(now),
+        );
+        let moved = review_database::timestamp::from_i64_nanos(moved)
+            .unwrap()
+            .to_string();
+        edit(&schema, id, |node| {
+            node.name = Some("renamed".into());
+            node.profile.as_mut().unwrap().hostname = RENAMED.into();
+        });
+        let expected = json!([
+            row(1, HOST, false, json!([{ "start": null, "end": moved }])),
+            row(1, RENAMED, false, json!([{ "start": null, "end": moved }])),
+        ]);
+        assert_eq!(answer(&schema, "1, 2, 3").await, expected);
+        edit(&schema, id, |node| {
+            node.profile.as_mut().unwrap().customer_id = 2;
+        });
+        let start = latest_start(&schema, 2, RENAMED);
+        for customer in [1, 2, 3] {
+            let response = schema
+                .execute_as_scoped_user(
+                    &query(&customer.to_string()),
+                    Role::SecurityMonitor,
+                    Some(vec![customer]),
+                )
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap()["customerSensorTimes"],
+                match customer {
+                    1 => expected.clone(),
+                    2 => json!([row(
+                        2,
+                        RENAMED,
+                        true,
+                        json!([{ "start": start, "end": null }])
+                    )]),
+                    _ => json!([]),
+                }
+            );
+        }
+        assert!(
+            start.parse::<jiff::Timestamp>().unwrap() >= moved.parse::<jiff::Timestamp>().unwrap()
+        );
+    }
+}

@@ -126,7 +126,8 @@ impl PacketHoldMutation {
     ///   is later than now, or the start is before 1970.
     /// - `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
     ///   of the customer: one that a node whose applied profile belongs to the
-    ///   customer gives to its events. The `sensor` extension holds it.
+    ///   customer gives to its events, excluding sensors marked as moved after
+    ///   a restore. The `sensor` extension holds it.
     /// - `PACKET_HOLD_RANGE_NOT_OWNED`: a sensor did not belong to the
     ///   customer for the whole range, because it belonged to another customer
     ///   or was not registered yet. The `sensor` extension holds it, the first

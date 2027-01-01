@@ -733,8 +733,6 @@ mod tests {
                     rank,
                     id,
                     sensor: "test".to_string(),
-                    orig_addr: None,
-                    resp_addr: None,
                     distance,
                     is_saved,
                     orig_addr: None,

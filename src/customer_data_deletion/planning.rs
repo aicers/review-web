@@ -338,6 +338,42 @@ pub(super) fn sort_dedup<T: Ord>(values: &mut Vec<T>) {
     values.dedup();
 }
 
+/// Removes nodes marked since the initial scan before a new job fixes its targets.
+/// The caller excludes store writers through this check and job creation.
+///
+/// # Errors
+///
+/// Returns an error if marks, nodes or the saved deletion cannot be read.
+pub(super) fn exclude_marked_nodes(
+    store: &Store,
+    plan: &mut CustomerDataDeletionExecutionPlan,
+) -> anyhow::Result<()> {
+    let preserved = preserved_node_hosts(store, plan.customer_id)?;
+    if preserved.is_empty() {
+        return Ok(());
+    }
+    plan.module_hosts.retain(|host| !preserved.contains(host));
+    plan.remote_targets
+        .retain(|target| !preserved.contains(target.host_fqdn()));
+    if let Some(targets) = &mut plan.review_targets {
+        targets.node_hosts.retain(|host| !preserved.contains(host));
+        targets.host_fqdns.retain(|host| !preserved.contains(host));
+        let mut excluded_ids = HashSet::new();
+        for node in store.node_map().iter(Direction::Forward, None) {
+            let node = node.context("checking marked nodes before saving deletion targets")?;
+            if node
+                .profile
+                .as_ref()
+                .is_some_and(|profile| preserved.contains(&profile.hostname))
+            {
+                excluded_ids.insert(node.id);
+            }
+        }
+        targets.node_ids.retain(|id| !excluded_ids.contains(id));
+    }
+    Ok(())
+}
+
 pub(super) fn initial_job(
     plan: &CustomerDataDeletionExecutionPlan,
     requested_at: i64,

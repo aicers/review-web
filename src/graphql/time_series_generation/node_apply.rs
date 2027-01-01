@@ -156,8 +156,8 @@ pub(in crate::graphql) fn check_data_store_changes(
     }
 }
 
-/// Returns the [`event_sensor_names`] of every node whose applied profile
-/// belongs to `customer_id` once node `stored` is updated to `new`.
+/// Returns the current sensor names of `customer_id` after updating `stored`
+/// to `new`, keeping a marked sensor out until its node changes customer.
 fn sensor_names_after(
     store: &Store,
     stored: &review_database::Node,

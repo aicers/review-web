@@ -815,26 +815,29 @@ async fn request_deletion(
         {
             return Ok(CustomerDataDeletionRequestStatus::DeletionInProgress);
         }
-        check_endpoints_active(store, customer_id, &job.endpoint_ids)?;
-        // A job exists, so the customer's nodes can no longer leave it.
-        check_data_stores_in_use(store, customer_id, false)?;
+        {
+            let store = read_store(store)?;
+            check_endpoints_active(&store, customer_id, &job.endpoint_ids)?;
+            // A job exists, so the customer's nodes can no longer leave it.
+            check_data_stores_in_use(&store, customer_id, false)?;
+        }
         retry(store, &job, &give_up, caller)?
     } else {
         let planning_store = Arc::clone(store);
         let worker =
             tokio::task::spawn_blocking(move || collect_initial_plan(&planning_store, customer_id));
-        let Some(plan) = worker
+        let Some(mut plan) = worker
             .await
             .context("joining customer deletion planning worker")??
         else {
             return Ok(CustomerDataDeletionRequestStatus::NoTarget);
         };
-        check_marked_nodes_in_use(store, customer_id)?;
-        check_endpoints_active(store, customer_id, &[])?;
-        check_data_stores_in_use(store, customer_id, true)?;
-        check_siro_or_flared_on_customer_nodes(store, customer_id)?;
-        let job = initial_job(&plan, timestamp_nanos()?);
-        persist_request(store, task_manager.packet_hold_operations(), &job)?;
+        persist_request(
+            store,
+            task_manager.packet_hold_operations(),
+            &mut plan,
+            timestamp_nanos()?,
+        )?;
         plan
     };
 
@@ -860,11 +863,11 @@ async fn request_deletion(
 /// `node_may_move` is whether no job of the customer exists yet, so that the
 /// node holding the Data Store may still move to another customer.
 fn check_data_stores_in_use(
-    store: &RwLock<Store>,
+    store: &Store,
     customer_id: u32,
     node_may_move: bool,
 ) -> anyhow::Result<()> {
-    let in_use = data_stores_in_use(&*read_store(store)?, customer_id)
+    let in_use = data_stores_in_use(store, customer_id)
         .with_context(|| format!("checking the Data Stores of customer {customer_id}"))?;
     if in_use.is_empty() {
         return Ok(());
@@ -876,12 +879,8 @@ fn check_data_stores_in_use(
 /// [`SiroOrFlaredOnCustomerNodesError`] while a node whose applied profile is
 /// the customer's has a Siro or `flared` row, with or without an instance
 /// number, naming each such node's hostname once.
-fn check_siro_or_flared_on_customer_nodes(
-    store: &RwLock<Store>,
-    customer_id: u32,
-) -> anyhow::Result<()> {
-    let store = read_store(store)?;
-    let preserved = preserved_node_hosts(&store, customer_id)?;
+fn check_siro_or_flared_on_customer_nodes(store: &Store, customer_id: u32) -> anyhow::Result<()> {
+    let preserved = preserved_node_hosts(store, customer_id)?;
     let mut hosts = Vec::new();
     for node in store.node_map().iter(Direction::Forward, None) {
         let node = node.context("reading the customer's nodes")?;
@@ -923,11 +922,10 @@ fn check_siro_or_flared_on_customer_nodes(
 /// endpoint row is the customer's, or one of `job_endpoint_ids`, the
 /// endpoints a retried job lists.
 fn check_endpoints_active(
-    store: &RwLock<Store>,
+    store: &Store,
     customer_id: u32,
     job_endpoint_ids: &[Uuid],
 ) -> anyhow::Result<()> {
-    let store = read_store(store)?;
     let Some(list) = store
         .senta_endpoint_active_list_map()
         .get()
@@ -971,9 +969,8 @@ fn check_endpoints_active(
 
 /// Refuses a new deletion before it writes a job when a retained node still
 /// runs a detector, training run or generation policy for the customer.
-fn check_marked_nodes_in_use(store: &RwLock<Store>, customer_id: u32) -> anyhow::Result<()> {
-    let store = read_store(store)?;
-    let preserved = preserved_node_hosts(&store, customer_id)?;
+fn check_marked_nodes_in_use(store: &Store, customer_id: u32) -> anyhow::Result<()> {
+    let preserved = preserved_node_hosts(store, customer_id)?;
     if preserved.is_empty() {
         return Ok(());
     }
@@ -1033,15 +1030,12 @@ fn check_marked_nodes_in_use(store: &RwLock<Store>, customer_id: u32) -> anyhow:
         }
     }
     for name in model_names {
-        for run in store
-            .model_runs(&name)
-            .with_context(|| format!("reading training runs for {name:?}"))?
-            .into_iter()
-            .filter(|run| run.state.is_active())
+        if let Some(run) = store
+            .active_run(&name)
+            .with_context(|| format!("reading the active training run for {name:?}"))?
+            && let Some(host) = nodes.get(&run.instance.node_id)
         {
-            if let Some(host) = nodes.get(&run.instance.node_id) {
-                hosts.push(host.clone());
-            }
+            hosts.push(host.clone());
         }
     }
     for policy in store
@@ -1168,8 +1162,8 @@ fn already_deleted_refusal(
     Ok(Some(messages.join("; ")))
 }
 
-/// Writes the first deletion job of a customer, whose `endpoint_ids` the
-/// store fills with the IDs of the customer's endpoint rows, and whose
+/// Writes the first deletion job of a customer from a plan. The store fills
+/// its `endpoint_ids` with the IDs of the customer's endpoint rows, and its
 /// `sensor_periods` it captures from the sensor customer history.
 ///
 /// The store refuses if the customer already has a job; the supervisor lock
@@ -1180,14 +1174,32 @@ fn already_deleted_refusal(
 fn persist_request(
     store: &RwLock<Store>,
     packet_holds: &PacketHoldOperations,
-    job: &CustomerDataDeletionJob,
+    plan: &mut CustomerDataDeletionExecutionPlan,
+    requested_at: i64,
 ) -> anyhow::Result<()> {
     let _no_hold_is_written = packet_holds.block_deletion_start();
-    let store = read_store(store)?;
     #[cfg(test)]
-    tests::checkpoint(&store, tests::Stage::PersistRequest, job.customer_id)?;
+    tests::checkpoint(
+        &*read_store(store)?,
+        tests::Stage::PersistRequest,
+        plan.customer_id,
+    )?;
+    // Node documents, training runs and assignments write under the outer
+    // read guard. Keep them outside the preflight and job creation together:
+    // a workload committed between those steps would strand this deletion.
+    let store = store
+        .write()
+        .map_err(|_| anyhow!("locking customer deletion creation: store lock poisoned"))?;
+    // A restore release can mark a sensor after the initial scan. Exclude it
+    // from both the saved job and the supervisor's plan before fixing targets.
+    planning::exclude_marked_nodes(&store, plan)?;
+    check_endpoints_active(&store, plan.customer_id, &[])?;
+    check_data_stores_in_use(&store, plan.customer_id, true)?;
+    check_siro_or_flared_on_customer_nodes(&store, plan.customer_id)?;
+    check_marked_nodes_in_use(&store, plan.customer_id)?;
+    let job = initial_job(plan, requested_at);
     store
-        .create_customer_data_deletion_job(job)
+        .create_customer_data_deletion_job(&job)
         .context("persisting initial customer data deletion job")?;
     Ok(())
 }

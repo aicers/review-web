@@ -75,7 +75,8 @@ impl ChannelMutation {
     ///
     /// The sensor of every member must be a sensor name of the customer: one
     /// that a node whose applied profile belongs to the customer gives to its
-    /// events. The name and the input ports are stored as given. A caller
+    /// events, excluding sensors marked as moved after a restore. The name and
+    /// the input ports are stored as given. A caller
     /// scoped to customers may add a channel only to a customer in scope.
     ///
     /// A refused call changes nothing and has one of these error codes in
@@ -134,7 +135,8 @@ impl ChannelMutation {
     ///
     /// The sensor of a member that is in `new` and not in `old` must be a
     /// sensor name of the customer: one that a node whose applied profile
-    /// belongs to the customer gives to its events. A member that is in `old`
+    /// belongs to the customer gives to its events, excluding sensors marked
+    /// as moved after a restore. A member that is in `old`
     /// may stay in `new` even if its sensor was removed or now belongs to
     /// another customer, because it still names past events. A member is the
     /// whole of `sensor`, `inputPort` and `channelVlan`, so another port or
@@ -395,7 +397,8 @@ pub(super) struct ChannelMemberInput {
     /// The sensor name that events carry, such as
     /// `piglet.sensor.example.com`. In a member being added, it must be a
     /// sensor name of the customer: one that a node whose applied profile
-    /// belongs to the customer gives to its events.
+    /// belongs to the customer gives to its events, excluding sensors marked
+    /// as moved after a restore.
     sensor: String,
     /// The input port of the sensor, as events carry it, such as
     /// `0000:3b:00.0`, stored as given. Empty for records that have no input
