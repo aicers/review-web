@@ -711,6 +711,51 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn invalid_answer_inputs_preserve_the_answer_and_release_closes_answering() {
+        let schema = TestSchema::new_in_confirmation_mode(mode(true)).await;
+        let sensor = put_sensor(&schema.store(), 1, "a.example.com");
+        restored(&schema.store());
+        value(
+            &schema,
+            &format!(r#"mutation {{ answerSensor(sensor: "{sensor}", answer: MOVED) }}"#),
+        )
+        .await;
+        for input in [
+            r#"answer: CORRECT, movedAt: "2026-11-10T00:00:00Z""#,
+            r#"answer: MOVED, movedAt: "2500-01-01T00:00:00Z""#,
+        ] {
+            let response = schema
+                .execute_as_system_admin(&format!(
+                    r#"mutation {{ answerSensor(sensor: "{sensor}", {input}) }}"#
+                ))
+                .await;
+            assert_eq!(code(&response).as_deref(), Some("SENSOR_ANSWER_INVALID"));
+            assert_eq!(
+                schema
+                    .store()
+                    .sensor_confirmations()
+                    .unwrap()
+                    .first()
+                    .unwrap()
+                    .answer,
+                Some(Answer::Moved(None))
+            );
+        }
+        value(&schema, "mutation { releaseConfirmationMode }").await;
+        for query in [
+            format!(r#"mutation {{ answerSensor(sensor: "{sensor}", answer: CORRECT) }}"#),
+            "mutation { confirmSensors }".to_owned(),
+        ] {
+            let response = schema.execute_as_system_admin(&query).await;
+            assert_eq!(code(&response).as_deref(), Some("CONFIRMATION_MODE_OFF"));
+        }
+        assert_eq!(
+            value(&schema, "{ markedSensors { sensor since } }").await["markedSensors"],
+            json!([{"sensor": sensor, "since": "2026-11-01T00:00:00Z"}])
+        );
+    }
+
+    #[tokio::test]
     async fn bulk_confirmation_preserves_moved_answers_and_omits_deleting_customers() {
         use review_database::CustomerDataDeletionStatus::{Failed, Succeeded};
 
@@ -801,6 +846,55 @@ mod tests {
 
         tasks.finish().await;
         signal.wait().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_release_signals_while_its_connection_stays_open() {
+        let config = mode(true);
+        let tasks = config.tasks.clone();
+        let signal = config.signal.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (continue_tx, continue_rx) = std::sync::mpsc::channel();
+        *tasks.before_release.lock().unwrap() = Some(Box::new(move || {
+            entered_tx.send(()).unwrap();
+            continue_rx.recv().unwrap();
+            Ok(())
+        }));
+        let schema = TestSchema::new_in_confirmation_mode(config).await;
+        restored(&schema.store());
+        // Connection data outlives an operation cancelled by a WebSocket complete.
+        let deliveries = Deliveries::default();
+        let mut request = Box::pin(
+            schema.schema.execute(
+                Request::new("mutation { releaseConfirmationMode }")
+                    .data(RoleGuard::Role(Role::SystemAdministrator))
+                    .data(deliveries.clone()),
+            ),
+        );
+        tokio::select! {
+            response = &mut request => panic!("release finished too early: {response:?}"),
+            _ = entered_rx => (),
+        }
+        drop(request);
+        continue_tx.send(()).unwrap();
+        let signalled = tokio::time::timeout(std::time::Duration::from_secs(5), signal.wait())
+            .await
+            .is_ok();
+        assert!(
+            !schema
+                .store()
+                .restore_record()
+                .unwrap()
+                .unwrap()
+                .confirmation_mode
+        );
+        // Clean up even when the regression leaves a delivery pending.
+        drop(deliveries);
+        tasks.finish().await;
+        assert!(
+            signalled,
+            "a cancelled operation must abandon its release reply"
+        );
     }
 
     #[tokio::test]

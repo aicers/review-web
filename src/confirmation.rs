@@ -84,30 +84,53 @@ pub(crate) fn forbidden(document: &ExecutableDocument) -> bool {
     fn fields<'a>(
         set: &'a SelectionSet,
         document: &'a ExecutableDocument,
-        seen: &mut HashSet<&'a str>,
+        safe: &mut HashSet<&'a str>,
     ) -> bool {
-        set.items.iter().any(|selection| match &selection.node {
-            Selection::Field(field) => !EXCEPTIONS.contains(&field.node.name.node.as_str()),
-            Selection::InlineFragment(fragment) => {
-                fields(&fragment.node.selection_set.node, document, seen)
-            }
-            Selection::FragmentSpread(spread) => {
-                let name = spread.node.fragment_name.node.as_str();
-                // Cycles and missing fragments are invalid; never admit their document.
-                if !seen.insert(name) {
-                    return true;
+        let mut seen = HashSet::new();
+        // Walk the graph without using the call stack for fragment chains.
+        let mut pending = vec![(None, set.items.iter())];
+        while let Some((name, selections)) = pending.last_mut() {
+            let Some(selection) = selections.next() else {
+                let name = *name;
+                pending.pop();
+                if let Some(name) = name {
+                    seen.remove(name);
+                    // Expand shared fragments only once, rather than once per path.
+                    safe.insert(name);
                 }
-                let forbidden = document.fragments.get(name).is_none_or(|fragment| {
-                    fields(&fragment.node.selection_set.node, document, seen)
-                });
-                seen.remove(name);
-                forbidden
+                continue;
+            };
+            match &selection.node {
+                Selection::Field(field) => {
+                    if !EXCEPTIONS.contains(&field.node.name.node.as_str()) {
+                        return true;
+                    }
+                }
+                Selection::InlineFragment(fragment) => {
+                    pending.push((None, fragment.node.selection_set.node.items.iter()));
+                }
+                Selection::FragmentSpread(spread) => {
+                    let name = spread.node.fragment_name.node.as_str();
+                    if safe.contains(name) {
+                        continue;
+                    }
+                    // Cycles and missing fragments are invalid; never admit their document.
+                    if !seen.insert(name) {
+                        return true;
+                    }
+                    let Some(fragment) = document.fragments.get(name) else {
+                        return true;
+                    };
+                    pending.push((Some(name), fragment.node.selection_set.node.items.iter()));
+                }
             }
-        })
+        }
+        false
     }
+    let mut safe = HashSet::new();
     document.operations.iter().any(|(_, op)| {
         op.node.ty == OperationType::Mutation
-            && fields(&op.node.selection_set.node, document, &mut HashSet::new())
+            && fields(&op.node.selection_set.node, document, &mut safe)
     })
 }
 
@@ -203,6 +226,26 @@ impl ReleaseReply {
             .unwrap_or_else(PoisonError::into_inner)
             .push(id);
     }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Abandons only this operation's acknowledgments if execution is cancelled.
+struct PendingReply {
+    reply: ReleaseReply,
+    deliveries: Option<Deliveries>,
+}
+
+impl Drop for PendingReply {
+    fn drop(&mut self) {
+        if let Some(deliveries) = &self.deliveries {
+            for id in self.reply.take() {
+                drop(deliveries.take(&id));
+            }
+        }
+    }
 }
 
 pub(crate) struct DeliveryExtension;
@@ -228,8 +271,12 @@ impl async_graphql::extensions::Extension for ReplyExtension {
         name: Option<&str>,
         next: async_graphql::extensions::NextExecute<'_>,
     ) -> async_graphql::Response {
+        let pending = PendingReply {
+            reply: self.0.clone(),
+            deliveries: ctx.data_opt::<Deliveries>().cloned(),
+        };
         let mut response = next.run(ctx, name).await;
-        let ids = std::mem::take(&mut *self.0.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let ids = pending.reply.take();
         if !ids.is_empty() {
             response
                 .extensions
@@ -292,6 +339,53 @@ mod tests {
             ctx.data_unchecked::<Arc<AtomicUsize>>()
                 .fetch_add(1, Ordering::SeqCst)
         }
+    }
+
+    #[test]
+    fn shared_fragments_do_not_expand_exponentially_or_hide_forbidden_fields() {
+        use std::fmt::Write;
+
+        for leaf in ["answerSensor", "forbidden"] {
+            let mut document =
+                format!("mutation {{ ...F40 }} fragment F0 on Mutation {{ {leaf} }}\n");
+            for level in 1..=40 {
+                let previous = level - 1;
+                writeln!(
+                    document,
+                    "fragment F{level} on Mutation {{ ...F{previous} ...F{previous} }}"
+                )
+                .unwrap();
+            }
+            let document = async_graphql::parser::parse_query(document).unwrap();
+            assert_eq!(forbidden(&document), leaf == "forbidden");
+        }
+        for document in [
+            "mutation { ...A } fragment A on Mutation { ...B } fragment B on Mutation { ...A }",
+            "mutation { ...Missing }",
+        ] {
+            assert!(forbidden(
+                &async_graphql::parser::parse_query(document).unwrap()
+            ));
+        }
+    }
+
+    #[test]
+    fn long_fragment_chains_do_not_use_the_call_stack() {
+        use std::fmt::Write;
+
+        let mut document =
+            "mutation { ...F10000 } fragment F0 on Mutation { answerSensor }\n".to_owned();
+        for level in 1..=10_000 {
+            let previous = level - 1;
+            writeln!(
+                document,
+                "fragment F{level} on Mutation {{ ...F{previous} }}"
+            )
+            .unwrap();
+        }
+        assert!(!forbidden(
+            &async_graphql::parser::parse_query(document).unwrap()
+        ));
     }
 
     #[tokio::test]

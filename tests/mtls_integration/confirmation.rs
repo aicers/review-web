@@ -232,6 +232,16 @@ async fn websocket_release_flushes_answer_before_restart_signal() -> anyhow::Res
 #[tokio::test]
 async fn disconnected_websocket_release_finishes_and_holds_maintenance_admission()
 -> anyhow::Result<()> {
+    abandoned_websocket_release(false).await
+}
+
+#[tokio::test]
+async fn cancelled_websocket_release_signals_without_closing_the_connection() -> anyhow::Result<()>
+{
+    abandoned_websocket_release(true).await
+}
+
+async fn abandoned_websocket_release(cancel_operation: bool) -> anyhow::Result<()> {
     use futures::FutureExt;
 
     let (server, signal) = start()?;
@@ -261,12 +271,36 @@ async fn disconnected_websocket_release_finishes_and_holds_maintenance_admission
     tokio::pin!(close);
     assert!(close.as_mut().now_or_never().is_none());
     assert!(signal.wait().now_or_never().is_none());
-    ws.close(None).await?;
-    drop(ws);
+    let connection = if cancel_operation {
+        ws.send(Message::Text(
+            json!({"type":"complete", "id":"release"})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+        // The other query may have a completion frame queued already.
+        loop {
+            let response = recv_ws_message(&mut ws).await?;
+            let body: serde_json::Value = serde_json::from_str(response.to_text()?)?;
+            if body["id"] == "release" {
+                assert_eq!(body["type"], "complete", "{body}");
+                break;
+            }
+            assert_eq!(body["id"], "query", "{body}");
+            assert_eq!(body["type"], "complete", "{body}");
+        }
+        Some(ws)
+    } else {
+        ws.close(None).await?;
+        drop(ws);
+        None
+    };
     unlock_tx.send(())?;
     blocker.await?;
     close.await;
-    signal.wait().await;
+    let signalled = tokio::time::timeout(WS_RECV_TIMEOUT, signal.wait())
+        .await
+        .is_ok();
     assert!(
         !server
             .store
@@ -276,7 +310,15 @@ async fn disconnected_websocket_release_finishes_and_holds_maintenance_admission
             .unwrap()
             .confirmation_mode
     );
+    // Close the retained socket and server even if cancellation lost the signal.
+    if let Some(mut ws) = connection {
+        ws.close(None).await?;
+    }
     server.shutdown.notify_one();
     server.shutdown.notified().await;
+    assert!(
+        signalled,
+        "release must signal after its operation is abandoned"
+    );
     Ok(())
 }

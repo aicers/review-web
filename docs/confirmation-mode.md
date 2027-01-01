@@ -94,8 +94,10 @@ Other failures return errors without a signal and can be retried. Repeating a
 successful release succeeds, including on a server restarted with the mode off.
 
 Once started, a release runs to its end even if its client disconnects. Closing
-the maintenance gate waits for that work, while queries can continue. Following
-success on a server started in confirmation mode, the signal waits until the
+the maintenance gate waits for that work, while queries can continue. Canceling
+a WebSocket operation abandons its response even if the connection stays open,
+so cancellation does not hold up the release signal. Following success on a
+server started in confirmation mode, the signal waits until the
 response has been handed through the transport or the client has departed.
 An application may shut down the server as soon as the signal arrives; the
 connected client still receives the complete response. For WebSockets the
