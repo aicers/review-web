@@ -202,6 +202,107 @@ async fn http_release_answer_arrives_whole_when_application_shuts_down_on_signal
 }
 
 #[tokio::test]
+async fn confirmation_shutdown_bounds_unrelated_stalled_http_connections() -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for release in [false, true] {
+        let (server, signal) = start()?;
+        let (client, key) =
+            build_client_with_identity(&server.issuer, &server.ca_cert, SERVICE_DNS)?;
+        let token = sign_context_jwt(&key.serialize_der())?;
+        send_graphql_request(&client, &server.url, Some(&token)).await?;
+        let (cert, key) = build_client_cert(&server.issuer, SERVICE_DNS)?;
+        let mut stalled = connect_tls_with_identity(&server, &cert, &key, vec![]).await?;
+        // No JWT: body extraction starts before authentication. Waiting for
+        // Continue proves the server is reading this incomplete request.
+        stalled.write_all(b"POST /graphql HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n").await?;
+        stalled.flush().await?;
+        let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+        tokio::time::timeout(WS_RECV_TIMEOUT, stalled.read_exact(&mut interim)).await??;
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        stalled.write_all(b"{").await?;
+        stalled.flush().await?;
+        if release {
+            let response = send_graphql_document(
+                &client,
+                &server.url,
+                Some(&token),
+                "mutation { releaseConfirmationMode }",
+            )
+            .await?;
+            assert_eq!(
+                response_json(response).await?["data"]["releaseConfirmationMode"],
+                true
+            );
+            tokio::time::timeout(WS_RECV_TIMEOUT, signal.wait()).await?;
+        }
+        server.shutdown.notify_one();
+        let stopped = tokio::time::timeout(WS_RECV_TIMEOUT, server.shutdown.notified()).await;
+        drop(stalled);
+        if stopped.is_err() {
+            tokio::time::timeout(WS_RECV_TIMEOUT, server.shutdown.notified()).await?;
+        }
+        assert!(
+            stopped.is_ok(),
+            "stalled HTTP client blocked shutdown (release={release})"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn http2_release_waits_for_flow_control_and_flush_before_restart() -> anyhow::Result<()> {
+    use futures::FutureExt;
+
+    let (server, signal) = start()?;
+    let (client, _) = build_client_with_identity(&server.issuer, &server.ca_cert, SERVICE_DNS)?;
+    send_graphql_request(&client, &server.url, None).await?;
+    let (cert, key) = build_client_cert(&server.issuer, SERVICE_DNS)?;
+    let token = sign_context_jwt(&key.serialize_der())?;
+    let tls = connect_tls_with_identity(&server, &cert, &key, vec![b"h2".to_vec()]).await?;
+    let (mut sender, connection) =
+        hyper::client::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+            .initial_stream_window_size(1024)
+            .handshake(hyper_util::rt::TokioIo::new(tls))
+            .await?;
+    let connection = tokio::spawn(connection);
+    let shutdown = server.shutdown.clone();
+    let waiter = signal.clone();
+    let application = tokio::spawn(async move {
+        waiter.wait().await;
+        shutdown.notify_one();
+        shutdown.notified().await;
+    });
+    let alias = "release".repeat(200_000);
+    let request = http::Request::post(&server.url)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"query":format!("mutation {{ {alias}: releaseConfirmationMode }}")}).to_string(),
+        ))?;
+    let response = sender.send_request(request).await?;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let mut body = axum::body::Body::new(response.into_body()).into_data_stream();
+    let first = body.next().await.context("first release chunk")??;
+    assert!(first.len() <= 1024);
+    assert!(
+        signal.wait().now_or_never().is_none(),
+        "response still awaits flow-control capacity"
+    );
+    let mut bytes = first.to_vec();
+    while let Some(chunk) = body.next().await {
+        bytes.extend_from_slice(&chunk?);
+    }
+    let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(body["data"][&alias], true);
+    tokio::time::timeout(WS_RECV_TIMEOUT, application).await??;
+    drop(sender);
+    connection.abort();
+    let _ = connection.await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn websocket_release_flushes_answer_before_restart_signal() -> anyhow::Result<()> {
     let (server, signal) = start()?;
     let (mut ws, key) = connect_ws(&server, SERVICE_DNS).await?;

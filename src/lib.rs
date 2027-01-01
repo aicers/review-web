@@ -182,10 +182,14 @@ pub struct ServerConfig {
     /// unaffected. Mutations except answerSensor, confirmSensors,
     /// setEndpointActiveList and releaseConfirmationMode, and every upload,
     /// are refused with `CONFIRMATION_MODE` (HTTP 409). Maintenance takes priority.
+    /// Suspend background store writers before release so a queued writer cannot
+    /// block queries behind the release's shared store lock.
     pub confirmation_mode: bool,
     /// Retained signal to restart after successful release and response delivery
     /// or client departure. Keep a clone and call its wait method. A server
     /// started with `confirmation_mode` false never sends it.
+    /// HTTP delivery waits for buffered response bytes and the TLS flush or
+    /// connection closure. Unrelated connections retain the normal shutdown limit.
     pub confirmation_released: confirmation::ConfirmationReleaseSignal,
     pub addr: SocketAddr,
     pub cert_manager: Arc<dyn CertManager>,
@@ -390,14 +394,10 @@ where
 
         let wait_notify_shutdown = notify_shutdown.clone();
         let completed = shutdown_completed.clone();
-        // A release signal may arrive with HTTP bytes still buffered by the
-        // transport. Drain them without a deadline so a connected client gets
-        // the whole release answer even when the application stops us at once.
-        let shutdown_limit = (!config.confirmation_mode).then_some(SHUTDOWN_LIMIT);
         tokio::spawn(graceful_shutdown(
             handle.clone(),
             wait_notify_shutdown,
-            shutdown_limit,
+            Some(SHUTDOWN_LIMIT),
         ));
         let acceptor = TlsPeerAcceptor::new(tls_config.clone());
         tokio::spawn(async move {
@@ -496,11 +496,16 @@ impl TlsPeerInfo {
 struct InjectTlsPeer<S> {
     inner: S,
     peer: Option<Arc<TlsPeerInfo>>,
+    delivery: confirmation::HttpDelivery,
 }
 
 impl<S> InjectTlsPeer<S> {
-    fn new(inner: S, peer: Option<Arc<TlsPeerInfo>>) -> Self {
-        Self { inner, peer }
+    fn new(inner: S, peer: Option<Arc<TlsPeerInfo>>, delivery: confirmation::HttpDelivery) -> Self {
+        Self {
+            inner,
+            peer,
+            delivery,
+        }
     }
 }
 
@@ -520,6 +525,7 @@ where
     }
 
     fn call(&mut self, mut req: http::Request<B>) -> Self::Future {
+        req.extensions_mut().insert(self.delivery.clone());
         if let Some(peer) = &self.peer {
             req.extensions_mut().insert(peer.clone());
         }
@@ -546,7 +552,8 @@ impl<S> axum_server::accept::Accept<tokio::net::TcpStream, S> for TlsPeerAccepto
 where
     S: Send + 'static,
 {
-    type Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Stream =
+        confirmation::HttpDeliveryIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
     type Service = InjectTlsPeer<S>;
     type Future = BoxFuture<'static, io::Result<(Self::Stream, Self::Service)>>;
 
@@ -574,9 +581,10 @@ where
                     .collect();
                 Arc::new(TlsPeerInfo { certs })
             });
-            let service = InjectTlsPeer::new(service, peer);
+            let delivery = confirmation::HttpDelivery::default();
+            let service = InjectTlsPeer::new(service, peer, delivery.clone());
 
-            Ok((tls, service))
+            Ok((confirmation::HttpDeliveryIo::new(tls, delivery), service))
         })
     }
 }
@@ -602,6 +610,7 @@ async fn graphql_handler(
     Extension(schema): Extension<graphql::Schema>,
     Extension(_store): Extension<Arc<RwLock<Store>>>,
     Extension(authenticator): Extension<Arc<dyn MtlsAuthenticator>>,
+    Extension(delivery): Extension<confirmation::HttpDelivery>,
     peer: Option<Extension<Arc<TlsPeerInfo>>>,
     auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
     request: GraphQLRequest,
@@ -640,6 +649,7 @@ async fn graphql_handler(
     Ok(confirmation::acknowledge_http(
         graphql_http_response(response),
         senders,
+        delivery,
     ))
 }
 

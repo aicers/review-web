@@ -4,7 +4,10 @@
 //! use the startup value so the embedding application can restart safely.
 use std::{
     collections::{HashMap, HashSet},
+    io,
+    pin::Pin,
     sync::{Arc, Mutex, PoisonError},
+    task::{Context, Poll},
 };
 
 use async_graphql::{
@@ -12,6 +15,7 @@ use async_graphql::{
     parser::types::{ExecutableDocument, OperationType, Selection, SelectionSet},
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{oneshot, watch},
     task::JoinSet,
 };
@@ -286,19 +290,153 @@ impl async_graphql::extensions::Extension for ReplyExtension {
     }
 }
 
-/// Holds delivery until the response body is exhausted or dropped by transport.
+#[derive(Default)]
+struct HttpDeliveryState {
+    closed: bool,
+    pending: Vec<oneshot::Sender<()>>,
+}
+
+/// Shared by the HTTP connection and the responses it carries.
+#[derive(Clone, Default)]
+pub(crate) struct HttpDelivery(Arc<Mutex<HttpDeliveryState>>);
+
+impl HttpDelivery {
+    fn flushed(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .clear();
+    }
+
+    fn closed(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        state.pending.clear();
+    }
+}
+
+/// Acknowledges only after every response byte has left hyper's buffers and
+/// the underlying TLS stream has flushed, or the connection has closed.
+pub(crate) struct HttpDeliveryIo<I> {
+    inner: I,
+    delivery: HttpDelivery,
+}
+
+impl<I> HttpDeliveryIo<I> {
+    pub(crate) fn new(inner: I, delivery: HttpDelivery) -> Self {
+        Self { inner, delivery }
+    }
+}
+
+impl<I> Drop for HttpDeliveryIo<I> {
+    fn drop(&mut self) {
+        self.delivery.closed();
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for HttpDeliveryIo<I> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for HttpDeliveryIo<I> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.inner).poll_flush(cx);
+        if matches!(result, Poll::Ready(Ok(()))) {
+            this.delivery.flushed();
+        }
+        result
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+struct HttpReply {
+    delivery: HttpDelivery,
+    senders: Vec<oneshot::Sender<()>>,
+}
+
+impl Drop for HttpReply {
+    fn drop(&mut self) {
+        let mut state = self
+            .delivery
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.closed {
+            state.pending.append(&mut self.senders);
+        }
+    }
+}
+
+struct HttpChunk {
+    bytes: axum::body::Bytes,
+    _reply: Arc<HttpReply>,
+}
+
+impl AsRef<[u8]> for HttpChunk {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Keeps acknowledgments alive in each chunk, including HTTP/2 flow-control
+/// buffers, then transfers them to the connection's next flush or closure.
 pub(crate) fn acknowledge_http(
     response: axum::response::Response,
-    sender: Vec<oneshot::Sender<()>>,
+    senders: Vec<oneshot::Sender<()>>,
+    delivery: HttpDelivery,
 ) -> axum::response::Response {
     use futures::StreamExt;
-    if sender.is_empty() {
+    if senders.is_empty() {
         return response;
     }
     let (parts, body) = response.into_parts();
     let stream = futures::stream::unfold(
-        (body.into_data_stream(), sender),
-        |(mut stream, sender)| async move { stream.next().await.map(|item| (item, (stream, sender))) },
+        (
+            body.into_data_stream(),
+            Arc::new(HttpReply { delivery, senders }),
+        ),
+        |(mut stream, reply)| async move {
+            stream.next().await.map(|item| {
+                let item = item.map(|bytes| {
+                    axum::body::Bytes::from_owner(HttpChunk {
+                        bytes,
+                        _reply: Arc::clone(&reply),
+                    })
+                });
+                (item, (stream, reply))
+            })
+        },
     );
     axum::response::Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
@@ -462,28 +600,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_delivery_waits_for_body_consumption_or_abandonment() {
+    async fn http_delivery_waits_for_buffered_bytes_and_connection_flush_or_closure() {
         use axum::response::IntoResponse;
-        for consume in [true, false] {
+        use tokio::io::AsyncWriteExt;
+
+        for close in [true, false] {
             let deliveries = Deliveries::default();
             let (id, mut receiver) = deliveries.register();
+            let delivery = HttpDelivery::default();
+            let mut io = HttpDeliveryIo::new(tokio::io::sink(), delivery.clone());
             let response = acknowledge_http(
                 "whole answer".into_response(),
                 deliveries.take(&id).into_iter().collect(),
+                delivery,
             );
             assert!(matches!(
                 receiver.try_recv(),
                 Err(oneshot::error::TryRecvError::Empty)
             ));
-            if consume {
-                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
-                assert_eq!(body, "whole answer");
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(bytes, "whole answer");
+            // Exhausting the body is insufficient: HTTP/2 may still own bytes
+            // while waiting for flow-control capacity, even across IO flushes.
+            io.flush().await.unwrap();
+            assert!(matches!(
+                receiver.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            if close {
+                drop(io);
+                drop(bytes);
             } else {
-                drop(response);
+                drop(bytes);
+                assert!(matches!(
+                    receiver.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                io.flush().await.unwrap();
             }
             assert!(receiver.await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn http_delivery_waits_while_tls_flush_is_pending() {
+        use axum::response::IntoResponse;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
+
+        let (socket, mut client) = tokio::io::duplex(1);
+        let delivery = HttpDelivery::default();
+        let mut io = HttpDeliveryIo::new(BufWriter::new(socket), delivery.clone());
+        let (sender, mut receiver) = oneshot::channel();
+        let response = acknowledge_http("answer".into_response(), vec![sender], delivery);
+        io.write_all(b"12").await.unwrap();
+        drop(
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        );
+        assert!(io.flush().now_or_never().is_none());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        client.read_exact(&mut [0]).await.unwrap();
+        io.flush().await.unwrap();
+        assert!(receiver.await.is_err());
     }
 }

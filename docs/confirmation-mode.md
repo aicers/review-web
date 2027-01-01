@@ -10,6 +10,9 @@ A server started with confirmation mode off never sends it.
 The startup mode stays fixed until the server ends. Releasing the store's
 persisted mode does not enable changes on the running server. The application
 owns the restart and the suspension of its background work.
+Suspend background writers, including resumed customer deletions, before a
+release. The release holds a shared store lock; a queued writer can block later
+readers and prevent queries from progressing until the release finishes.
 
 ## Admission
 
@@ -81,6 +84,11 @@ is allowed; the web API maps its refusals to these `extensions.code` values:
 | `SENSOR_ANSWER_INVALID` | The answer or time range is invalid. |
 | `CONFIRMATION_SENSORS_UNANSWERED` | See all names in `extensions.sensors`. |
 
+Move times must also fit the store's signed 64-bit nanosecond representation.
+A future time outside that range (for example, in 2500) produces
+`SENSOR_ANSWER_INVALID`; a representable future time (for example, in 2200)
+produces `SENSOR_MOVE_IN_FUTURE` when refused by the store.
+
 `confirmSensors` answers `CORRECT` for unanswered sensors except those whose
 customers are being deleted. It returns the names it omitted. It preserves
 existing answers, including concurrent individual answers. Omitted sensors
@@ -98,13 +106,15 @@ the maintenance gate waits for that work, while queries can continue. Canceling
 a WebSocket operation abandons its response even if the connection stays open,
 so cancellation does not hold up the release signal. Following success on a
 server started in confirmation mode, the signal waits until the
-response has been handed through the transport or the client has departed.
+response has been flushed through the transport or the client has departed.
 An application may shut down the server as soon as the signal arrives; the
 connected client still receives the complete response. For WebSockets the
-response is flushed before signalling. For HTTP the response body is consumed
-or dropped before signalling. A server started in confirmation mode drains
-outstanding HTTP responses at shutdown without a deadline, so buffered response
-bytes reach a connected client before the server ends.
+response is flushed before signalling. For HTTP, acknowledgments follow the
+response bytes through transport buffers, including HTTP/2 flow control, and
+wait for the connection's TLS flush or closure. The normal shutdown deadline
+applies in either mode, so unrelated stalled connections cannot prevent restart.
+The three confirmation mutations log the caller; release also logs its outcome
+from the owned worker, even if the client has disconnected.
 
 `markedSensors { sensor customerId since }` lists sensors that belong to nobody
 until their nodes change customer. `customerId` is the customer of the node,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_graphql::{Context, Enum, ErrorExtensions, ID, Object, Result, SimpleObject};
 use review_database::{InvalidSensorMoveTime, SensorAnswer as Answer, Store, UnansweredSensors};
+use tracing::{info, warn};
 
 use super::{
     Role, RoleGuard,
@@ -13,6 +14,7 @@ use super::{
 };
 use crate::{
     confirmation::{ConfirmationMode, Deliveries, ReleaseReply},
+    info_with_caller,
     maintenance::MutationAdmission,
 };
 
@@ -39,7 +41,7 @@ struct RestoreRecord {
     confirmation_mode: bool,
 }
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq)]
+#[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
 enum SensorAnswerKind {
     /// The restored customer is correct.
     Correct,
@@ -226,6 +228,10 @@ impl ConfirmationMutation {
         answer: SensorAnswerKind,
         moved_at: Option<Timestamp>,
     ) -> Result<bool> {
+        info_with_caller!(
+            ctx,
+            "Sensor answer requested for {sensor}: {answer:?}, moved at {moved_at:?}"
+        );
         let answer = match (answer, moved_at) {
             (SensorAnswerKind::Correct, None) => Answer::Correct,
             (SensorAnswerKind::Correct, Some(_)) => {
@@ -250,6 +256,7 @@ impl ConfirmationMutation {
         store
             .answer_sensor(&sensor, answer)
             .map_err(|e| answer_error(&store, answer, &e))?;
+        info_with_caller!(ctx, "Sensor answer saved for {sensor}");
         Ok(true)
     }
 
@@ -259,6 +266,7 @@ impl ConfirmationMutation {
     /// either already present or runs after the bulk confirmation.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn confirm_sensors(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        info_with_caller!(ctx, "Bulk sensor confirmation requested");
         let _answers = ctx.data::<ConfirmationMode>()?.answers.lock().await;
         let store = super::get_store(ctx)?;
         let record = store
@@ -282,6 +290,10 @@ impl ConfirmationMutation {
                     .map_err(|e| answer_error(&store, Answer::Correct, &e))?;
             }
         }
+        info_with_caller!(
+            ctx,
+            "Bulk sensor confirmation completed; omitted sensors: {omitted:?}"
+        );
         Ok(omitted)
     }
 
@@ -295,6 +307,11 @@ impl ConfirmationMutation {
     /// sends no signal. Other changes remain refused until that restart.
     #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)")]
     async fn release_confirmation_mode(&self, ctx: &Context<'_>) -> Result<bool> {
+        info_with_caller!(ctx, "Confirmation release requested");
+        let caller = crate::auth::Caller(ctx.data_opt::<crate::auth::MtlsIdentity>()).to_string();
+        let role = ctx
+            .data_opt::<RoleGuard>()
+            .map(|RoleGuard::Role(role)| *role);
         let mode = ctx.data::<ConfirmationMode>()?;
         let store = Arc::clone(ctx.data::<Arc<std::sync::RwLock<Store>>>()?);
         let admission = ctx
@@ -355,6 +372,10 @@ impl ConfirmationMutation {
                 ))
             });
             let succeeded = result.is_ok();
+            match &result {
+                Ok(_) => info_with_caller!(caller: caller, role: role, "Confirmation release completed"),
+                Err(error) => warn!(caller = %caller, role = ?role, "Confirmation release failed: {}", error.message),
+            }
             let _ = sender.send(result);
             if succeeded && let Some(signal) = signal {
                 let _ = delivered.await;
@@ -1077,6 +1098,57 @@ mod tests {
                 json!([{"sensor": sensor}])
             );
         }
+    }
+
+    #[tokio::test]
+    async fn confirmation_answer_refuses_replacement_after_release_plan_is_frozen() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let sensor = {
+            let store = Store::new(dir.path(), backup.path(), None).unwrap();
+            let sensor = put_sensor(&store, 1, "frozen.example.com");
+            restored(&store);
+            store.answer_sensor(&sensor, Answer::Moved(None)).unwrap();
+            sensor
+        };
+        {
+            type Db = rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>;
+            let path = dir.path().join("states.db");
+            let options = rocksdb::Options::default();
+            let families = Db::list_cf(&options, &path).unwrap();
+            let db = Db::open_cf(&options, &path, families).unwrap();
+            // The store refuses replacement based on presence, without decoding
+            // the plan. Exercise its actual refusal text rather than fabricating it.
+            db.put_cf(
+                db.cf_handle("meta").unwrap(),
+                b"sensor confirmation release",
+                [],
+            )
+            .unwrap();
+        }
+        let schema = TestSchema::new_in(Arc::new(super::super::MockAgentManager {}), dir).await;
+        let response = schema
+            .execute_as_system_admin(&format!(
+                r#"mutation {{ answerSensor(sensor: "{sensor}", answer: CORRECT) }}"#,
+            ))
+            .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(
+            response.errors[0].extensions.as_ref().unwrap().get("code"),
+            Some(&async_graphql::Value::from(
+                CONFIRMATION_RELEASE_IN_PROGRESS
+            ))
+        );
+        assert_eq!(
+            schema
+                .store()
+                .sensor_confirmations()
+                .unwrap()
+                .first()
+                .unwrap()
+                .answer,
+            Some(Answer::Moved(None))
+        );
     }
 
     #[tokio::test]
