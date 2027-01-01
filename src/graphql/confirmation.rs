@@ -987,6 +987,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_confirmation_metadata_refuses_writes_without_signalling_and_can_be_retried()
+    {
+        fn replace_metadata(dir: &std::path::Path, key: &[u8], bytes: &[u8]) -> Vec<u8> {
+            type Db = rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>;
+            let path = dir.join("states.db");
+            let options = rocksdb::Options::default();
+            let families = Db::list_cf(&options, &path).unwrap();
+            let db = Db::open_cf(&options, &path, families).unwrap();
+            let family = db.cf_handle("meta").unwrap();
+            let previous = db.get_cf(family, key).unwrap().unwrap();
+            db.put_cf(family, key, bytes).unwrap();
+            previous
+        }
+
+        for key in [b"restore record".as_slice(), b"sensor confirmation answers"] {
+            let dir = tempfile::tempdir().unwrap();
+            let backup = tempfile::tempdir().unwrap();
+            let sensor = {
+                let store = Store::new(dir.path(), backup.path(), None).unwrap();
+                let sensor = put_sensor(&store, 1, "a.example.com");
+                restored(&store);
+                store.answer_sensor(&sensor, Answer::Moved(None)).unwrap();
+                sensor
+            };
+            let original = replace_metadata(dir.path(), key, &[0xff]);
+            let schema = TestSchema::new_in(Arc::new(super::super::MockAgentManager {}), dir).await;
+            let config = mode(true);
+            let signal = config.signal.clone();
+            for query in [
+                format!(r#"mutation {{ answerSensor(sensor: "{sensor}", answer: CORRECT) }}"#),
+                "mutation { confirmSensors }".to_owned(),
+                "mutation { releaseConfirmationMode }".to_owned(),
+            ] {
+                let response = schema
+                    .execute_as_system_admin_with_data(&query, config.clone())
+                    .await;
+                super::super::store_failure::test_support::assert_fixed_answer(&response.errors);
+                config.tasks.finish().await;
+                assert!(signal.wait().now_or_never().is_none());
+            }
+            let TestSchema {
+                dir,
+                schema: inner,
+                store,
+                ..
+            } = schema;
+            drop(inner);
+            drop(store);
+            replace_metadata(dir.path(), key, &original);
+            let schema = TestSchema::new_in(Arc::new(super::super::MockAgentManager {}), dir).await;
+            assert!(
+                schema
+                    .store()
+                    .restore_record()
+                    .unwrap()
+                    .unwrap()
+                    .confirmation_mode
+            );
+            assert_eq!(
+                schema
+                    .store()
+                    .sensor_confirmations()
+                    .unwrap()
+                    .first()
+                    .unwrap()
+                    .answer,
+                Some(Answer::Moved(None))
+            );
+            let response = schema
+                .execute_as_system_admin_with_data(
+                    "mutation { releaseConfirmationMode }",
+                    config.clone(),
+                )
+                .await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            config.tasks.finish().await;
+            signal.wait().await;
+            assert!(
+                !schema
+                    .store()
+                    .restore_record()
+                    .unwrap()
+                    .unwrap()
+                    .confirmation_mode
+            );
+            assert_eq!(
+                value(&schema, "{ markedSensors { sensor } }").await["markedSensors"],
+                json!([{"sensor": sensor}])
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn simultaneous_releases_are_idempotent() {
         let config = mode(true);
         let tasks = config.tasks.clone();

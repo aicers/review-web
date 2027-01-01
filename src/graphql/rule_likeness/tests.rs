@@ -158,8 +158,6 @@ impl Fixture {
                 size: 1000 - i64::from(id),
                 score: None,
                 last_modification_time: None,
-                first_seen: review_database::ClusterFirstSeen::Unknown,
-                column_values: Vec::new(),
                 rule_likeness,
                 first_seen: review_database::ClusterFirstSeen::Unknown,
                 column_values: Vec::new(),
