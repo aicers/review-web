@@ -2556,7 +2556,7 @@ fn triage_responses_and_event_tags_are_removed() {
         assert!(!sdl.contains(removed), "{removed} is still in the schema");
     }
     for kept in [
-        "\ninput SearchFilterInput {\n\ttime: OutlierTimeRange\n\tdistance: OutlierDistanceRange\n}\n",
+        "\ninput SearchFilterInput {\n\ttime: OutlierTimeRange\n\tdistance: OutlierDistanceRange\n",
         "\ntype Tag {\n",
         "\tworkflowTagList: [Tag!]!\n",
         "\tinsertWorkflowTag(name: String!): ID!\n",
@@ -4283,4 +4283,85 @@ fn confirmation_mode_api_describes_admission_answers_marks_and_restart() {
     ] {
         assert!(sdl.contains(text), "{text}");
     }
+}
+
+/// Cluster evidence and outlier addresses extend the existing query shapes.
+#[test]
+fn cluster_metadata_and_outlier_address_shapes_and_descriptions() {
+    let sdl = rendered_sdl();
+    for (name, fields) in [
+        (
+            "ClusterFirstSeen",
+            vec!["kind: ClusterFirstSeenKind!", "time: DateTime"],
+        ),
+        (
+            "ClusterColumnValue",
+            vec![
+                "columnIndex: StringNumber!",
+                "common: ClusterCommonValue",
+                "median: Float",
+            ],
+        ),
+        (
+            "ClusterCommonValue",
+            vec!["value: String!", "uniform: Boolean!"],
+        ),
+        (
+            "ClusterSampleEvent",
+            vec!["time: DateTime!", "sensor: String!"],
+        ),
+    ] {
+        assert_eq!(sdl.matches(&format!("type {name} {{")).count(), 1);
+        assert_eq!(members(&sdl, &format!("type {name} {{")), fields);
+        for field in fields {
+            assert!(!description(&sdl, name, field).is_empty(), "{name}.{field}");
+        }
+    }
+    assert_eq!(
+        enum_values(&sdl, "ClusterFirstSeenKind"),
+        ["TRAINING", "ROUND", "UNKNOWN"]
+    );
+    for (name, fields) in [
+        (
+            "Cluster",
+            vec![
+                "firstSeen: ClusterFirstSeen!",
+                "columnValues: [ClusterColumnValue!]!",
+                "samples: [ClusterSampleEvent!]!",
+            ],
+        ),
+        ("ClusterConnection", vec!["trainedRunId: ID!"]),
+        (
+            "RankedOutlier",
+            vec!["origAddr: IpAddress", "respAddr: IpAddress"],
+        ),
+        ("SearchFilterInput", vec!["ipAddress: IpAddress"]),
+    ] {
+        let header = if name == "SearchFilterInput" {
+            format!("input {name} {{")
+        } else {
+            format!("type {name} {{")
+        };
+        let body = definition(&sdl, &header);
+        for field in fields {
+            assert!(body.contains(field), "{name}.{field}");
+        }
+    }
+    let query = definition(&sdl, "type Query {");
+    for field in ["ids: [ID!]", "firstSeenSince: DateTime", "search: String"] {
+        assert!(query.contains(field), "{field}");
+    }
+    for phrase in [
+        "Digits alone must equal a whole value",
+        "One trailing /tcp, /udp or /icmp",
+        "excluding the column named proto",
+        "blank text adds no condition",
+    ] {
+        assert!(query.contains(phrase), "{phrase}");
+    }
+    let top = query
+        .lines()
+        .find(|line| line.trim_start().starts_with("topIpAddresses("))
+        .unwrap();
+    assert!(!top.contains("previous"));
 }

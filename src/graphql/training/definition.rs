@@ -761,6 +761,37 @@ pub(crate) fn sources_of(text: &str) -> Vec<String> {
     toml::from_str::<TrainingDocument>(text).map_or_default(|document| document.sources)
 }
 
+/// The named search and address columns of a trained definition.
+#[derive(Default)]
+pub(in crate::graphql) struct TrainingColumns {
+    pub(in crate::graphql) proto: Option<u32>,
+    pub(in crate::graphql) addresses: Vec<u32>,
+}
+
+/// Returns zero-based column positions, or none for an unparseable definition
+/// or a definition without a CSV format.
+#[must_use]
+pub(in crate::graphql) fn columns_of(text: &str) -> TrainingColumns {
+    let Ok(document) = toml::from_str::<TrainingDocument>(text) else {
+        return TrainingColumns::default();
+    };
+    let Some(format) = document.csv.and_then(|csv| csv.format) else {
+        return TrainingColumns::default();
+    };
+    let mut columns = TrainingColumns::default();
+    for (index, column) in format.iter().enumerate() {
+        let Ok(index) = u32::try_from(index) else {
+            continue;
+        };
+        match column.name.as_deref() {
+            Some("proto") => columns.proto = columns.proto.or(Some(index)),
+            Some("orig_addr" | "resp_addr") => columns.addresses.push(index),
+            _ => {}
+        }
+    }
+    columns
+}
+
 /// Checks `text` against its clustering model type with
 /// [`check_training_definition`], returning the type it names.
 ///

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use async_graphql::{
-    ComplexObject, Context, Object, Result, SimpleObject, StringNumber,
+    ComplexObject, Context, Enum, Object, Result, SimpleObject, StringNumber,
     connection::{Connection, Edge, EmptyFields, OpaqueCursor},
     types::ID,
 };
@@ -20,7 +20,8 @@ use super::{
     rule_likeness::{RuleComparison, RulesInUse},
     slicing,
     status::Status,
-    training_result, zero_filled_length,
+    training_result::{self, read_training_result},
+    zero_filled_length,
 };
 use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::{query, statistics::i64_to_timestamp, timestamp::Timestamp};
@@ -49,6 +50,18 @@ impl ClusterQuery {
         detectors: Option<Vec<ID>>,
         qualifiers: Option<Vec<ID>>,
         statuses: Option<Vec<ID>>,
+        #[graphql(
+            desc = "Keeps clusters whose numeric id is in this list, together with every other condition. An empty list matches nothing; a nonnumeric id is refused."
+        )]
+        ids: Option<Vec<ID>>,
+        #[graphql(
+            desc = "Keeps clusters made by an analysis round at or after this time, to the nanosecond. Training clusters and clusters with an unknown first-seen time do not match. Times outside the stored i64 nanosecond range are refused."
+        )]
+        first_seen_since: Option<Timestamp>,
+        #[graphql(
+            desc = "Searches stored signatures and most frequent column values, ignoring case and excluding the column named proto in this result's trained definition. Digits alone must equal a whole value but may be part of a signature; other text may be part of either. Surrounding whitespace is trimmed; blank text adds no condition. One trailing /tcp, /udp or /icmp is removed, ignoring case, unless nothing would remain. Combined with every other condition; values are neither masked nor translated."
+        )]
+        search: Option<String>,
         after: Option<String>,
         before: Option<String>,
         first: Option<i32>,
@@ -62,6 +75,11 @@ impl ClusterQuery {
         let detectors = try_id_args_into_ints::<i32>(detectors)?;
         let qualifiers = try_id_args_into_ints::<i32>(qualifiers)?;
         let statuses = try_id_args_into_ints::<i32>(statuses)?;
+        let ids = try_id_args_into_ints::<u32>(ids)?;
+        let first_seen_since = first_seen_since
+            .map(super::outlier::timestamp_nanos)
+            .transpose()?;
+        let search = prepare_search(search.as_deref());
 
         query(
             after,
@@ -77,6 +95,9 @@ impl ClusterQuery {
                         detectors,
                         qualifiers,
                         statuses,
+                        ids,
+                        first_seen_since,
+                        search,
                     },
                     previous,
                     after,
@@ -107,7 +128,9 @@ impl ClusterQuery {
     /// The top IP addresses of a cluster, by column.
     ///
     /// With `previous`, the cluster and its column statistics are those of
-    /// the model's previous training result.
+    /// the model's previous training result. Typed addresses count in any
+    /// column. Text, enum and UTF-8 byte addresses also count in the columns
+    /// named `orig_addr` or `resp_addr` in that result's trained definition.
     ///
     /// An unknown model is refused with `extensions.code` `NOT_FOUND`, and a
     /// model of none of the caller's customers with `Forbidden`.
@@ -137,15 +160,19 @@ impl ClusterQuery {
             .as_str()
             .parse::<u32>()
             .map_err(|_| "invalid cluster id")?;
-        customer_access::load_accessible_model(ctx, "model", model_id)?;
-
-        let store = crate::graphql::get_store(ctx)?;
-        let cluster_ids = load_cluster_ids(&store, model_id, Some(cluster_id), previous)?;
-
-        let map = training_result::column_stats_map(&store, previous);
-        let counts = map
-            .get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size, &[])
-            .map_store_failure("cannot read cluster IP address statistics")?;
+        let (_, counts) = read_training_result(
+            || customer_access::load_accessible_model(ctx, "model", model_id),
+            |model| {
+                let address_columns =
+                    super::training::columns_of(training_result::definition(model, previous))
+                        .addresses;
+                let store = crate::graphql::get_store(ctx)?;
+                let cluster_ids = load_cluster_ids(&store, model_id, Some(cluster_id), previous)?;
+                let map = training_result::column_stats_map(&store, previous);
+                map.get_top_ip_addresses_of_cluster(model_id, &cluster_ids, size, &address_columns)
+                    .map_store_failure("cannot read cluster IP address statistics")
+            },
+        )?;
         Ok(counts.into_iter().map(Into::into).collect())
     }
 
@@ -298,6 +325,101 @@ struct Cluster {
     /// detector's switch is off. The rules did not match, and this does not
     /// identify an attack.
     rule_likeness: Option<RuleComparison>,
+    /// When this cluster was made: TRAINING during model training, ROUND with
+    /// its stored nanosecond time in a later analysis round, or UNKNOWN when
+    /// not recorded. Read from the selected current or previous result.
+    first_seen: ClusterFirstSeen,
+    /// The stored column summaries, in stored order, of members when the
+    /// cluster was made. Empty when none are recorded. Read from the selected
+    /// current or previous result, without masking or translation.
+    column_values: Vec<ClusterColumnValue>,
+    /// The stored sample events, with nanosecond times and their stored
+    /// sensors, in the order of `events`, from the selected current or previous
+    /// result.
+    samples: Vec<ClusterSampleEvent>,
+}
+
+/// The recorded origin of a cluster.
+#[derive(Debug, SimpleObject)]
+struct ClusterFirstSeen {
+    /// Whether the cluster was made during training, by a later round, or at
+    /// an unknown time.
+    kind: ClusterFirstSeenKind,
+    /// The stored nanosecond time for ROUND; null for TRAINING and UNKNOWN.
+    time: Option<Timestamp>,
+}
+
+/// When a cluster first appeared.
+#[derive(Clone, Copy, Debug, Enum, Eq, PartialEq)]
+enum ClusterFirstSeenKind {
+    /// Made when the model was trained.
+    Training,
+    /// Made by a later analysis round, at the stored time.
+    Round,
+    /// No first-seen time is recorded.
+    Unknown,
+}
+
+impl From<database::ClusterFirstSeen> for ClusterFirstSeen {
+    fn from(value: database::ClusterFirstSeen) -> Self {
+        let (kind, time) = match value {
+            database::ClusterFirstSeen::Training => (ClusterFirstSeenKind::Training, None),
+            database::ClusterFirstSeen::At(time) => {
+                (ClusterFirstSeenKind::Round, Some(i64_to_timestamp(time)))
+            }
+            database::ClusterFirstSeen::Unknown => (ClusterFirstSeenKind::Unknown, None),
+        };
+        Self { kind, time }
+    }
+}
+
+/// A stored summary of a clustering column when the cluster was made.
+#[derive(Debug, SimpleObject)]
+struct ClusterColumnValue {
+    /// The zero-based position in the trained definition's CSV format, the
+    /// same number as `column_index` in `columnStatistics`.
+    column_index: StringNumber<u32>,
+    /// The most frequent enum value, possibly empty, and whether every member
+    /// has it. Null for numeric columns or when no member had a usable value.
+    common: Option<ClusterCommonValue>,
+    /// The numeric median in its original unit. Null for enum columns, when
+    /// no member had a usable value, or when nonfinite. Never set with common.
+    median: Option<f64>,
+}
+
+/// The most frequent stored value of an enum column.
+#[derive(Debug, SimpleObject)]
+struct ClusterCommonValue {
+    /// The most frequent value, which may be empty.
+    value: String,
+    /// Whether every member has this value.
+    uniform: bool,
+}
+
+impl From<database::ClusterColumnValue> for ClusterColumnValue {
+    fn from(column: database::ClusterColumnValue) -> Self {
+        let (common, median) = match column.value {
+            database::ClusterValue::Common { value, uniform } => {
+                (Some(ClusterCommonValue { value, uniform }), None)
+            }
+            database::ClusterValue::Median(value) => (None, value.is_finite().then_some(value)),
+            database::ClusterValue::Missing => (None, None),
+        };
+        Self {
+            column_index: StringNumber(column.column),
+            common,
+            median,
+        }
+    }
+}
+
+/// A stored cluster sample identifying a raw event.
+#[derive(Debug, SimpleObject)]
+struct ClusterSampleEvent {
+    /// The raw event time, to the nanosecond.
+    time: Timestamp,
+    /// The sensor stored with this raw event.
+    sensor: String,
 }
 
 #[ComplexObject]
@@ -371,34 +493,44 @@ struct ClusterFilter {
     detectors: Option<Vec<i32>>,
     qualifiers: Option<Vec<i32>>,
     statuses: Option<Vec<i32>>,
+    ids: Option<Vec<u32>>,
+    first_seen_since: Option<i64>,
+    search: Option<String>,
 }
 
 struct ClusterTotalCount {
-    model_id: u32,
-    filter: ClusterFilter,
-    previous: bool,
+    total_count: usize,
+    trained_run_id: u32,
 }
 
 #[Object]
 impl ClusterTotalCount {
     /// The total number of edges.
-    async fn total_count(&self, ctx: &Context<'_>) -> Result<StringNumber<usize>> {
-        let store = crate::graphql::get_store(ctx)?;
-        let map = training_result::cluster_map(&store, self.previous);
-        Ok(StringNumber(
-            map.count_clusters(
-                self.model_id,
-                self.filter.categories.as_deref(),
-                self.filter.detectors.as_deref(),
-                self.filter.qualifiers.as_deref(),
-                self.filter.statuses.as_deref(),
-                None,
-                None,
-                None,
-            )
-            .map_store_failure("cannot count clusters")?,
-        ))
+    async fn total_count(&self) -> StringNumber<usize> {
+        StringNumber(self.total_count)
     }
+
+    /// The run that trained the model's current result, also with `previous:
+    /// true`. The clusters and their trained definition are read while this
+    /// run is current; with `previous`, they belong to the result it replaced.
+    async fn trained_run_id(&self) -> ID {
+        ID(self.trained_run_id.to_string())
+    }
+}
+
+fn prepare_search(text: Option<&str>) -> Option<String> {
+    let text = text?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let text = ["/tcp", "/udp", "/icmp"]
+        .into_iter()
+        .find_map(|suffix| {
+            let split = text.len().checked_sub(suffix.len())?;
+            (split > 0 && text.get(split..)?.eq_ignore_ascii_case(suffix)).then(|| &text[..split])
+        })
+        .unwrap_or(text);
+    Some(text.to_string())
 }
 
 fn zero_fill_error(index: Option<i32>, error: &anyhow::Error) -> async_graphql::Error {
@@ -547,29 +679,48 @@ async fn load(
 ) -> Result<Connection<OpaqueCursor<(u32, i64)>, Cluster, ClusterTotalCount, EmptyFields>> {
     let is_first = first.is_some();
     let limit = slicing::len(first, last)?;
-    let store = crate::graphql::get_store(ctx)?;
-    let map = training_result::cluster_map(&store, previous);
-    // `load_clusters` cuts its limit in cluster-id order before it sorts by
-    // size, so it is asked for every eligible cluster, sorted: by descending
-    // size then id for `first`, ascending for `last`. The rows nearest the
-    // cursor come first either way; one more than the page tells
-    // `page_info` whether another page follows.
-    let mut rows = map
-        .load_clusters(
-            model,
-            filter.categories.as_deref(),
-            filter.detectors.as_deref(),
-            filter.qualifiers.as_deref(),
-            filter.statuses.as_deref(),
-            None,
-            None,
-            None,
-            &after.map(|c| c.0),
-            &before.map(|c| c.0),
-            is_first,
-            usize::MAX,
-        )
-        .map_store_failure("cannot load clusters")?;
+    let (trained_run_id, (mut rows, total_count)) = read_training_result(
+        || customer_access::load_accessible_model(ctx, "model", model),
+        |digest| {
+            let store = crate::graphql::get_store(ctx)?;
+            let columns =
+                super::training::columns_of(training_result::definition(digest, previous));
+            let search = filter.search.as_deref().map(|text| (text, columns.proto));
+            let map = training_result::cluster_map(&store, previous);
+            // Read all matches before cutting the page: the database limits in
+            // id order before sorting by size. Count before the second run-id
+            // read so deferred GraphQL fields cannot observe another training.
+            let rows = map
+                .load_clusters(
+                    model,
+                    filter.categories.as_deref(),
+                    filter.detectors.as_deref(),
+                    filter.qualifiers.as_deref(),
+                    filter.statuses.as_deref(),
+                    filter.ids.as_deref(),
+                    filter.first_seen_since,
+                    search,
+                    &after.as_ref().map(|c| c.0),
+                    &before.as_ref().map(|c| c.0),
+                    is_first,
+                    usize::MAX,
+                )
+                .map_store_failure("cannot load clusters")?;
+            let count = map
+                .count_clusters(
+                    model,
+                    filter.categories.as_deref(),
+                    filter.detectors.as_deref(),
+                    filter.qualifiers.as_deref(),
+                    filter.statuses.as_deref(),
+                    filter.ids.as_deref(),
+                    filter.first_seen_since,
+                    search,
+                )
+                .map_store_failure("cannot count clusters")?;
+            Ok((rows, count))
+        },
+    )?;
     rows.truncate(limit.saturating_add(1));
     if !is_first {
         rows.reverse();
@@ -578,6 +729,7 @@ async fn load(
     let (rows, has_previous, has_next) = slicing::page_info(is_first, limit, rows);
     // Read once, so that every cluster of the answer is read against the same
     // rules, and only for an answer that has a result to read.
+    let store = crate::graphql::get_store(ctx)?;
     let rules_in_use = rows
         .iter()
         .any(|c| c.rule_likeness.is_some())
@@ -587,9 +739,8 @@ async fn load(
         has_previous,
         has_next,
         ClusterTotalCount {
-            model_id: model,
-            filter,
-            previous,
+            total_count,
+            trained_run_id,
         },
     );
     connection.edges.extend(rows.into_iter().map(|c| {
@@ -599,7 +750,18 @@ async fn load(
                 id: c.id,
                 category: c.category_id,
                 detector: c.detector_id,
+                samples: c
+                    .event_ids
+                    .iter()
+                    .zip(c.sensors)
+                    .map(|(&time, sensor)| ClusterSampleEvent {
+                        time: i64_to_timestamp(time),
+                        sensor,
+                    })
+                    .collect(),
                 events: c.event_ids,
+                first_seen: c.first_seen.into(),
+                column_values: c.column_values.into_iter().map(Into::into).collect(),
                 labels: c.labels,
                 qualifier: c.qualifier_id,
                 status: c.status_id,
@@ -678,6 +840,9 @@ fn load_cluster_ids(
 
 #[cfg(test)]
 mod time_series_tests;
+
+#[cfg(test)]
+mod metadata_tests;
 
 #[cfg(test)]
 mod tests {

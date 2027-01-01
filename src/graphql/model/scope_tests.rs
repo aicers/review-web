@@ -925,3 +925,145 @@ async fn duplicate_csv_column_extras_ask_to_update_the_model_entry() {
     );
     assert_eq!(events.errors(), Vec::<String>::new());
 }
+
+/// Stores address-looking text, enum and bytes, and a native IP column whose
+/// name need not be one of the address names.
+fn put_named_address_stats(store: &Store, model: u32, offset: u32, address: &str) {
+    for (column_index, element) in [
+        (offset, json!({"Text":address})),
+        (offset + 1, json!({"Enum":address})),
+        (offset + 2, json!({"Binary":address.as_bytes()})),
+        (offset + 3, json!({"Text":"192.0.2.99"})),
+        (offset + 4, json!({"IpAddr":"192.0.2.100"})),
+    ] {
+        let mut stats = ip_column_stats(model, 1, 100, address);
+        stats.column_index = column_index;
+        stats.description = serde_json::from_value(
+            json!({"count":1,"mean":null,"s_deviation":null,"min":element,"max":element}),
+        )
+        .unwrap();
+        stats.n_largest_count = serde_json::from_value(
+            json!({"number_of_elements":1,"top_n":[{"value":element,"count":3}],"mode":element}),
+        )
+        .unwrap();
+        store.column_stats_map().put(&stats).unwrap();
+    }
+}
+
+fn address_definition(offset: usize) -> String {
+    let names = std::iter::repeat_n("padding", offset)
+        .chain(["orig_addr", "resp_addr", "orig_addr", "host", "other"])
+        .collect::<Vec<_>>();
+    crate::graphql::training_test_support::csv_definition(&names)
+}
+
+async fn ip_addresses(schema: &TestSchema, model: u32, previous: &str) -> Value {
+    data(schema.execute_as_system_admin(&format!("{{topIpAddressesOfCluster(model:{model},clusterId:1{previous}){{columnIndex counts{{value count}}}} topIpAddresses(model:{model}){{columnIndex counts{{value count}}}}}}")).await)
+}
+
+#[tokio::test]
+async fn top_addresses_use_only_the_named_columns_of_the_matching_trained_definition() {
+    let schema = TestSchema::new().await;
+    let model = {
+        let store = schema.store();
+        let model = TestModel {
+            trained_run_id: 10,
+            trained_definition: address_definition(2),
+            ..TestModel::new("named-addresses", CUSTOMER_A)
+        }
+        .replace(&store);
+        store.cluster_map().put(&cluster(model, 1, 10, 1)).unwrap();
+        put_named_address_stats(&store, model, 2, "192.0.2.1");
+        TestModel {
+            trained_run_id: 20,
+            trained_definition: address_definition(0),
+            ..TestModel::new("named-addresses", CUSTOMER_A)
+        }
+        .replace(&store);
+        store.cluster_map().put(&cluster(model, 1, 10, 1)).unwrap();
+        put_named_address_stats(&store, model, 0, "192.0.2.2");
+        model
+    };
+    let expected = |offset: u32, address: &str| {
+        json!([
+        {"columnIndex":offset.to_string(),"counts":[{"value":address,"count":"3"}]},
+        {"columnIndex":(offset+1).to_string(),"counts":[{"value":address,"count":"3"}]},
+        {"columnIndex":(offset+2).to_string(),"counts":[{"value":address,"count":"3"}]},
+        {"columnIndex":(offset+4).to_string(),"counts":[{"value":"192.0.2.100","count":"3"}]}])
+    };
+    let current = ip_addresses(&schema, model, "").await;
+    assert_eq!(current["topIpAddressesOfCluster"], expected(0, "192.0.2.2"));
+    assert_eq!(current["topIpAddresses"], expected(0, "192.0.2.2"));
+    let previous = ip_addresses(&schema, model, ",previous:true").await;
+    assert_eq!(
+        previous["topIpAddressesOfCluster"],
+        expected(2, "192.0.2.1")
+    );
+    assert_eq!(previous["topIpAddresses"], current["topIpAddresses"]);
+}
+
+#[tokio::test]
+async fn missing_or_unparseable_address_definitions_preserve_native_ip_statistics() {
+    let schema = TestSchema::new().await;
+    let named = crate::graphql::training_test_support::csv_definition(&["host"]);
+    let no_csv = named.split_once("[csv]").unwrap().0.to_string();
+    for (index, definition) in [named, no_csv, "not [valid toml".to_string()]
+        .into_iter()
+        .enumerate()
+    {
+        let model = {
+            let store = schema.store();
+            let name = format!("missing-columns-{index}");
+            let model = TestModel {
+                trained_definition: definition.clone(),
+                ..TestModel::new(&name, CUSTOMER_A)
+            }
+            .replace(&store);
+            store.cluster_map().put(&cluster(model, 1, 10, 1)).unwrap();
+            put_named_address_stats(&store, model, 0, "192.0.2.2");
+            model
+        };
+        let result = ip_addresses(&schema, model, "").await;
+        let expected =
+            json!([{ "columnIndex":"4", "counts":[{"value":"192.0.2.100","count":"3"}]}]);
+        assert_eq!(result["topIpAddressesOfCluster"], expected, "{definition}");
+        assert_eq!(result["topIpAddresses"], expected, "{definition}");
+    }
+}
+
+#[tokio::test]
+async fn new_cluster_and_outlier_conditions_keep_customer_and_missing_model_refusals() {
+    let (schema, model_a, model_b) = fixture().await;
+    for previous in ["", ",previous:true"] {
+        for (template, field) in [
+            (
+                format!(
+                    "{{clusters(model:{{m}}{previous},ids:[1],search:\"443\",firstSeenSince:\"2023-01-01T00:00:00Z\"){{totalCount trainedRunId}}}}"
+                ),
+                "model",
+            ),
+            (
+                format!(
+                    "{{rankedOutliers(modelId:{{m}}{previous},filter:{{ipAddress:\"192.0.2.1\"}}){{totalCount}}}}"
+                ),
+                "modelId",
+            ),
+        ] {
+            for (model, expected) in [
+                (model_a, "ok"),
+                (model_b, "forbidden"),
+                (MISSING_MODEL, "missing"),
+            ] {
+                let query = with_model(&template, model);
+                let result = schema
+                    .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![CUSTOMER_A]))
+                    .await;
+                match expected {
+                    "ok" => assert_ok(&result, &query),
+                    "forbidden" => assert_forbidden(&result, &query),
+                    _ => assert_not_found(&result, field, &model.to_string(), &query),
+                }
+            }
+        }
+    }
+}
