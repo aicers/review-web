@@ -41,6 +41,7 @@ async fn new_deletions_preserve_marked_nodes_modules_and_later_data_after_restar
         vec![
             numbered_agent(AgentKind::Sensor, 1),
             numbered_agent(AgentKind::SemiSupervised, 1),
+            numbered_agent(AgentKind::LogCollector, 1),
         ],
     );
     put_customer_data_store(
@@ -121,14 +122,14 @@ async fn new_deletions_preserve_marked_nodes_modules_and_later_data_after_restar
             end: Some(boundary),
         }]
     );
-    assert!(
-        agent
-            .sent
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(target, _)| target.sensor_periods() == periods)
-    );
+    {
+        let sent = agent.sent.lock().unwrap();
+        assert!(!sent.is_empty());
+        for (target, _) in sent.iter() {
+            assert_eq!(target.sensor_periods(), periods);
+            assert_eq!(target.reproduce_fqdns(), ["reproduce.ordinary.example"]);
+        }
+    }
     drop((agent, deployer, manager));
     test = reopen(test);
     let saved = job(&test.store, 7);
@@ -145,6 +146,13 @@ async fn new_deletions_preserve_marked_nodes_modules_and_later_data_after_restar
     finish_supervisor(&manager).await;
     assert!(all_succeeded(&job(&test.store, 7)));
     assert_eq!(removes_on(&deployer, MARKED), 0);
+    {
+        let sent = agent.sent.lock().unwrap();
+        assert!(!sent.is_empty());
+        for (target, _) in sent.iter() {
+            assert_eq!(target.reproduce_fqdns(), ["reproduce.ordinary.example"]);
+        }
+    }
     {
         let store = read_store(&test.store).unwrap();
         let (retained, missing_agents, missing_services) =

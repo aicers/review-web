@@ -154,16 +154,18 @@ fn collect_sensors(
         let has_configured_sensor = node.agents.iter().any(|agent| {
             agent.kind == review_database::AgentKind::Sensor && agent.config.is_some()
         });
+        if !has_configured_sensor {
+            continue;
+        }
         let names = match current.entry(profile.customer_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
                 super::super::customer_access::customer_sensor_names(&store, profile.customer_id)?,
             ),
         };
-        if !has_configured_sensor
-            || super::super::customer_access::event_sensor_names(&node)
-                .iter()
-                .any(|sensor| !names.contains(sensor))
+        if super::super::customer_access::event_sensor_names(&node)
+            .iter()
+            .any(|sensor| !names.contains(sensor))
         {
             continue;
         }

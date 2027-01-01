@@ -87,6 +87,9 @@
 //!
 //! What a deletion leaves behind:
 //!
+//! - The log collector records of a marked node preserved by a new deletion
+//!   stay in the Data Stores, without a time limit, even though its log
+//!   collector remains a source of the earlier customer.
 //! - A time series generation policy ID recycled before the store's policy IDs became
 //!   unique names the periodic time series of every policy that held it;
 //!   deleting the customer of the last holder deletes all of them.
