@@ -1148,8 +1148,13 @@ pub trait AgentManager: Send + Sync {
     /// An implementor forwards all of the target's `sensor_periods`, with
     /// their time bounds, separately from its `reproduce_fqdns`, whose log
     /// collector records have no time bounds, and forwards the periodic time
-    /// series and endpoint IDs. The periods are the job's saved ownership
-    /// history and must not be rebuilt from the customer's current nodes.
+    /// series and endpoint IDs. Despite its name, `sensor_periods` also carries
+    /// `reproduce.<host>` entries for preserved nodes marked for this customer:
+    /// delete those collector records only within the given periods, keeping
+    /// later records. Their bounds are copied from the job's saved sensor
+    /// ownership periods and must not be rebuilt from current ownership.
+    /// Nodes targeted before marking retain only their unbounded collector
+    /// names in `reproduce_fqdns`.
     ///
     /// The deletion supervisor records the Data Store's result as
     /// `InProgress` before it calls this, and polls

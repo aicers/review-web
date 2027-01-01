@@ -32,11 +32,14 @@ pub(super) enum DataStoreNext {
 /// and waits until each one's result is terminal.
 ///
 /// The targets are computed when the step runs: one per listed Data Store,
-/// with all of the job's sensor ownership periods, `reproduce.<host>` for
-/// each original node host saved in its `ModuleRemoval` results, its periodic
-/// time series IDs and its endpoint IDs. Sensor and log collector names with fewer than three
-/// non-empty labels are left out with a warning; the Data Store accepts no
-/// records under them. With no accepted name, periodic time series ID or
+/// with all of the job's sensor ownership periods and, for each preserved node
+/// marked for this customer, the same saved periods under `reproduce.<host>`.
+/// Each original node host saved in its `ModuleRemoval` results instead supplies
+/// an unbounded `reproduce.<host>` target, even if marked after the job began.
+/// Targets also include its periodic time series IDs and endpoint IDs. Sensor
+/// and log collector names with fewer than three non-empty labels are left out
+/// with a warning; the Data Store accepts no records under them.
+/// With no accepted name, periodic time series ID or
 /// endpoint ID, no Data Store is asked. The periods come only from the job,
 /// even after the Review stage removed the customer's sensor history.
 ///
@@ -150,12 +153,7 @@ pub(super) fn data_store_starts(
 ) -> anyhow::Result<Option<Vec<DataStoreStart>>> {
     let job = read_job(store, customer_id)?;
     let reproduce_fqdns = data_store_reproduce_fqdns(&deletion_node_hosts(&job));
-    let sensor_periods: Vec<_> = job
-        .sensor_periods
-        .iter()
-        .filter(|of| accepted_service_fqdn(&of.sensor))
-        .cloned()
-        .collect();
+    let sensor_periods = data_store_sensor_periods(&*read_store(store)?, &job)?;
     if sensor_periods.is_empty()
         && reproduce_fqdns.is_empty()
         && job.periodic_time_series_ids.is_empty()
@@ -261,6 +259,47 @@ pub(super) fn data_store_starts(
         });
     }
     Ok(Some(starts))
+}
+
+/// Adds bounded collector targets for this customer's preserved marked nodes
+/// without changing the job's immutable sensor periods.
+fn data_store_sensor_periods(
+    store: &Store,
+    job: &CustomerDataDeletionJob,
+) -> anyhow::Result<Vec<CustomerSensorPeriods>> {
+    let mut periods: Vec<_> = job
+        .sensor_periods
+        .iter()
+        .filter(|of| accepted_service_fqdn(&of.sensor))
+        .cloned()
+        .collect();
+    let preserved = preserved_node_hosts(store, job.customer_id)?;
+    for mark in store
+        .marked_sensors()
+        .context("reading marked sensors for Data Store deletion")?
+        .into_iter()
+        .filter(|mark| mark.customer_id == job.customer_id)
+    {
+        let Some(host) = mark.sensor.strip_prefix("piglet.") else {
+            bail!("marked sensor has no sensor service prefix");
+        };
+        if !preserved.contains(host) {
+            continue;
+        }
+        let collector = service_fqdn("reproduce", host);
+        if let Some(saved) = job
+            .sensor_periods
+            .iter()
+            .find(|of| of.sensor == mark.sensor)
+            .filter(|_| accepted_service_fqdn(&collector))
+        {
+            periods.push(CustomerSensorPeriods {
+                sensor: collector,
+                periods: saved.periods.clone(),
+            });
+        }
+    }
+    Ok(periods)
 }
 
 /// Returns whether the Data Store accepts `name`, warning when it is too short.
