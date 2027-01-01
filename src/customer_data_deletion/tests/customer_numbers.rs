@@ -192,6 +192,46 @@ fn answer(highest: u32, with_data: &[u32]) -> (Option<String>, Vec<String>) {
     )
 }
 
+#[tokio::test]
+async fn marked_nodes_do_not_hide_unmarked_customers_or_inflate_with_data() {
+    let test = TestStore::new();
+    put_customer_node(&test, 9, "marked.example", vec![sensor_agent()]);
+    let ordinary = put_customer_node(&test, 9, "ordinary.example", vec![sensor_agent()]);
+    {
+        let store = read_store(&test.store).unwrap();
+        put_node(&store, "other", Some(7), None);
+        put_node(&store, "draft", None, Some(8));
+        crate::graphql::run_test_support::mark_restored_sensor(
+            &store,
+            "piglet.marked.example",
+            None,
+        );
+    }
+    assert_eq!(numbers(&test).await, answer(9, &[7, 9]));
+
+    read_store(&test.store)
+        .unwrap()
+        .node_map()
+        .remove(ordinary)
+        .unwrap();
+    assert_eq!(numbers(&test).await, answer(9, &[7]));
+}
+
+#[test]
+fn a_poisoned_store_lock_fails_the_numbers_read() {
+    let test = TestStore::new();
+    let store = Arc::clone(&test.store);
+    let poisoned = std::panic::catch_unwind(|| {
+        let _guard = store.write().unwrap();
+        panic!("poison the store lock for the read failure test");
+    });
+    assert!(poisoned.is_err());
+    let error = super::super::customer_numbers::CustomerNumbers::read(&test.store)
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "store lock poisoned");
+}
+
 /// Closes the store, changes its database by `edit`, and opens it again.
 pub(super) fn edited(test_store: TestStore, edit: impl FnOnce(&RawDb)) -> TestStore {
     let TestStore {
