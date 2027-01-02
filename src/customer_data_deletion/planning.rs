@@ -40,13 +40,14 @@ pub(super) fn collect_initial_plan(
     let mut module_hosts = Vec::new();
     let mut remote_targets = Vec::new();
 
+    let preserved = preserved_node_hosts(&store, customer_id)?;
     let node_map = store.node_map();
     for candidate in store.node_map().iter(Direction::Forward, None) {
         let candidate = candidate.context("collecting customer deletion nodes")?;
         let Some(profile) = candidate.profile.as_ref() else {
             continue;
         };
-        if profile.customer_id != customer_id {
+        if profile.customer_id != customer_id || preserved.contains(&profile.hostname) {
             // Historical ownership is not authority over the current node.
             host_fqdns.retain(|host| *host != profile.hostname);
             continue;
@@ -196,7 +197,7 @@ fn holds_row(
 /// [`has_detection_events`] finds an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataTable {
-    /// A node is data of the customer of its applied profile only.
+    /// An unmarked node is data of the customer of its applied profile only.
     Nodes,
     TimeSeriesGenerationPolicies,
     Models,
@@ -337,6 +338,42 @@ pub(super) fn sort_dedup<T: Ord>(values: &mut Vec<T>) {
     values.dedup();
 }
 
+/// Removes nodes marked since the initial scan before a new job fixes its targets.
+/// The caller excludes store writers through this check and job creation.
+///
+/// # Errors
+///
+/// Returns an error if marks, nodes or the saved deletion cannot be read.
+pub(super) fn exclude_marked_nodes(
+    store: &Store,
+    plan: &mut CustomerDataDeletionExecutionPlan,
+) -> anyhow::Result<()> {
+    let preserved = preserved_node_hosts(store, plan.customer_id)?;
+    if preserved.is_empty() {
+        return Ok(());
+    }
+    plan.module_hosts.retain(|host| !preserved.contains(host));
+    plan.remote_targets
+        .retain(|target| !preserved.contains(target.host_fqdn()));
+    if let Some(targets) = &mut plan.review_targets {
+        targets.node_hosts.retain(|host| !preserved.contains(host));
+        targets.host_fqdns.retain(|host| !preserved.contains(host));
+        let mut excluded_ids = HashSet::new();
+        for node in store.node_map().iter(Direction::Forward, None) {
+            let node = node.context("checking marked nodes before saving deletion targets")?;
+            if node
+                .profile
+                .as_ref()
+                .is_some_and(|profile| preserved.contains(&profile.hostname))
+            {
+                excluded_ids.insert(node.id);
+            }
+        }
+        targets.node_ids.retain(|id| !excluded_ids.contains(id));
+    }
+    Ok(())
+}
+
 pub(super) fn initial_job(
     plan: &CustomerDataDeletionExecutionPlan,
     requested_at: i64,
@@ -467,15 +504,15 @@ pub(super) fn restore_review_targets(
     persisted_host_fqdns: &[String],
 ) -> anyhow::Result<ReviewDeletionTargets> {
     let store = read_store(store)?;
+    let preserved = preserved_node_hosts(&store, customer_id)?;
     let mut node_ids = store
         .node_map()
         .iter(Direction::Forward, None)
         .filter_map(|node| match node {
             Ok(node)
-                if node
-                    .profile
-                    .as_ref()
-                    .is_some_and(|profile| profile.customer_id == customer_id) =>
+                if node.profile.as_ref().is_some_and(|profile| {
+                    profile.customer_id == customer_id && !preserved.contains(&profile.hostname)
+                }) =>
             {
                 Some(Ok(node.id))
             }

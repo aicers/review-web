@@ -1182,7 +1182,8 @@ input ChannelMemberInput {
 	The sensor name that events carry, such as
 	`piglet.sensor.example.com`. In a member being added, it must be a
 	sensor name of the customer: one that a node whose applied profile
-	belongs to the customer gives to its events.
+	belongs to the customer gives to its events, excluding sensors marked
+	as moved after a restore.
 	"""
 	sensor: String!
 	"""
@@ -2220,7 +2221,9 @@ type CustomerNumbers {
 	`deleteCustomerData` finds to delete for a customer without an earlier
 	deletion, apart from detection events and sensor history. A draft
 	profile, customer networks, an exclusion list, a watchlist, a deletion,
-	detection events or sensor history alone do not count.
+	detection events or sensor history alone do not count. A node whose
+	sensor is marked as moved does not count, even after its sensor agent
+	is removed; its applied and draft customers still count in `highest`.
 	"""
 	withData: [ID!]!
 }
@@ -2244,9 +2247,10 @@ type CustomerSensorTimes {
 	"""
 	The times whose records this customer may see, in order of time and
 	joined where they touch. The time before registration belongs only to
-	the customer that had the sensor first. Empty, with `current` true, if
-	the customer's data was deleted while one of its nodes still has the
-	sensor's name: none of the records may be seen then.
+	the customer that had the sensor first. Empty if the customer's data
+	was deleted while one of its nodes still has the sensor's name: none
+	of the records may be seen then. A marked sensor keeps `current` false
+	even when this empty historical label remains.
 	"""
 	periods: [SensorPeriod!]!
 }
@@ -16815,13 +16819,35 @@ type Mutation {
 	deletion is not refused this way, and a deletion never removes a Siro
 	or `flared` row.
 	
+	A new deletion preserves a node whose sensor was marked as moved after
+	a restore, even if its sensor agent has since been removed. Its modules,
+	traffic filter rules and files, including packets from before the move,
+	stay. No module on it is asked to delete files. Data Stores delete only
+	the sensor periods before the move; post-move records and sensor metrics
+	stay, and so does the mark. The host is not saved as a deletion target.
+	Data Stores delete the node's log collector records within the same saved
+	sensor periods before the move and keep later records, even though the
+	collector remains a current source of the earlier customer. Collector records
+	under an earlier host name of a renamed node stay, including marked nodes.
+	An existing deletion that already saved that host keeps its original targets,
+	including the node and the sensor's later data, after restart or retry.
+	
+	A new deletion is refused before anything is written with
+	`MARKED_NODE_IN_USE` while an applied or draft engine document on a
+	marked node names a model or indicator of the customer, a training run
+	for it is active there, or one of its generation policies is assigned
+	there. The message names the hosts. Remove these uses and retry.
+	Marked nodes count as other customers' nodes for Data Store and
+	Siro/flared checks. Host metrics still follow their stored customer.
+	
 	Refused the same way, with `CUSTOMER_DATA_ALREADY_DELETED`, when the
 	customer's data was already deleted and it holds sensor history, nodes,
 	time series generation policies, models or training definitions created
 	since. The nodes, policies, models and definitions can be removed.
 	Sensor history cannot be removed and keeps the request refused, even
 	after nodes are removed or sensors move to another customer. Only when
-	none of these remain is the request answered `ALREADY_COMPLETED`.
+	none of these remain is the request answered `ALREADY_COMPLETED`. A
+	retained marked node alone does not prevent that answer.
 	
 	`abandonHosts` and `abandonDataStores` give up, on a retry of a
 	stopped deletion, hosts and Data Stores that are gone for good. The
@@ -17038,7 +17064,8 @@ type Mutation {
 	
 	The sensor of every member must be a sensor name of the customer: one
 	that a node whose applied profile belongs to the customer gives to its
-	events. The name and the input ports are stored as given. A caller
+	events, excluding sensors marked as moved after a restore. The name and
+	the input ports are stored as given. A caller
 	scoped to customers may add a channel only to a customer in scope.
 	
 	A refused call changes nothing and has one of these error codes in
@@ -17073,7 +17100,8 @@ type Mutation {
 	
 	The sensor of a member that is in `new` and not in `old` must be a
 	sensor name of the customer: one that a node whose applied profile
-	belongs to the customer gives to its events. A member that is in `old`
+	belongs to the customer gives to its events, excluding sensors marked
+	as moved after a restore. A member that is in `old`
 	may stay in `new` even if its sensor was removed or now belongs to
 	another customer, because it still names past events. A member is the
 	whole of `sensor`, `inputPort` and `channelVlan`, so another port or
@@ -17667,7 +17695,8 @@ type Mutation {
 	is later than now, or the start is before 1970.
 	- `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
 	of the customer: one that a node whose applied profile belongs to the
-	customer gives to its events. The `sensor` extension holds it.
+	customer gives to its events, excluding sensors marked as moved after
+	a restore. The `sensor` extension holds it.
 	- `PACKET_HOLD_RANGE_NOT_OWNED`: a sensor did not belong to the
 	customer for the whole range, because it belonged to another customer
 	or was not registered yet. The `sensor` extension holds it, the first
@@ -17725,7 +17754,7 @@ type Mutation {
 	System and Security Administrators may start jobs. A scoped caller gets
 	`Forbidden` for another customer or an inaccessible sensor host.
 	`PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` (with `sensor`) refuses a sensor
-	outside the customer's applied profiles, of every role, for every caller.
+	outside the customer's current unmarked sensors, of every role, for every caller.
 	`CUSTOMER_DELETION_IN_PROGRESS` refuses an unfinished or stopped deletion.
 	
 	`PACKET_EXTRACTION_INVALID` names `field` and the job `id` (unless the ID
@@ -17756,7 +17785,7 @@ type Mutation {
 	System and Security Administrators may upload. Scoped callers get
 	`Forbidden` outside their customers or accessible hosts. Every caller
 	gets `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` with `sensor` outside the
-	customer's applied profiles, and `CUSTOMER_DELETION_IN_PROGRESS` during
+	customer's current unmarked sensors, and `CUSTOMER_DELETION_IN_PROGRESS` during
 	an unfinished or stopped deletion. A malformed UUID gets
 	`PACKET_EXTRACTION_INVALID` with `field` (`job.id`) and no `id`.
 	Wrong GraphQL types and malformed parts get ordinary GraphQL errors.
@@ -17774,7 +17803,7 @@ type Mutation {
 	System and Security Administrators may cancel. Scoped callers get
 	`Forbidden` outside their customers or accessible hosts. Every caller
 	gets `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` with `sensor` outside the
-	customer's applied profiles, and `CUSTOMER_DELETION_IN_PROGRESS` during
+	customer's current unmarked sensors, and `CUSTOMER_DELETION_IN_PROGRESS` during
 	an unfinished or stopped deletion, which also removes sensor jobs.
 	`PACKET_EXTRACTION_INVALID` names `field` and `id` for duplicate UUIDs;
 	a malformed UUID omits `id`. Wrong GraphQL types get ordinary errors.
@@ -17919,8 +17948,9 @@ type Mutation {
 	
 	A caller scoped to customers must belong to `customerId`. Every entry
 	of `sensors` must be a sensor name of one of the customer's nodes,
-	such as `piglet.sensor.example.com`; the first that is not refuses the
-	call. The generation spec is then checked as review-database checks
+	such as `piglet.sensor.example.com`, excluding sensors marked as moved
+	after a restore; the first that is not refuses the call.
+	The generation spec is then checked as review-database checks
 	it, and its refusal is returned as it is. A draft cannot be assigned;
 	fix it with `fixTimeSeriesGenerationPolicy`, or with
 	`assignTimeSeriesGenerationPolicy(fix: true)`.
@@ -17952,8 +17982,8 @@ type Mutation {
 	otherwise the call is refused and nothing is stored.
 	
 	The caller is checked as `insertTimeSeriesGenerationPolicy` checks it,
-	every entry of `sensors` must be a sensor name of the customer, and
-	the policy is then checked as review-database checks any insert.
+	every entry of `sensors` must be a current unmarked sensor name of the
+	customer, and the policy is then checked as review-database checks any insert.
 	
 	Without `site`, the sensors and their listed channels must have one
 	site, otherwise `POLICY_SITE_REQUIRED` lists the site tokens in `sites`.
@@ -17994,8 +18024,8 @@ type Mutation {
 	Updates an existing time series generation policy, returning its ID.
 	
 	A draft's generation spec and name can change, and every entry of its
-	new `sensors` must be a sensor name of one of its customer's nodes;
-	the first that is not refuses the call. Only the name of a fixed
+	new `sensors` must be a current unmarked sensor name of one of its
+	customer's nodes; the first that is not refuses the call. Only the name of a fixed
 	policy can change. The policy keeps the catalog type it was made
 	from, and a draft made from a type is refused if its new spec is not
 	the type's. A caller scoped to customers may update only a policy of
@@ -22287,7 +22317,9 @@ type Query {
 	"""
 	A list of nodes that have at least one deployed sensor agent
 	(`SENSOR`-kind agent with `config` set), scoped to customers the caller
-	can access. Nodes whose `profile` is `None` are excluded.
+	can access. Nodes whose `profile` is `None` are excluded. A sensor
+	marked as moved after a restore has no current customer and is left
+	out for every caller, including System Administrators.
 	"""
 	customerSensorList(customerIds: [Int!], after: String, before: String, first: Int, last: Int): SensorConnection!
 	"""
@@ -22302,7 +22334,10 @@ type Query {
 	
 	The periods include time before registration only for the customer
 	that had the sensor first. If that customer's data was deleted, no
-	caller limited to customers can see that time.
+	caller limited to customers can see that time. A sensor marked as
+	moved after a restore is not current; the earlier customer's periods
+	end at the move. Giving its node to another customer opens that
+	customer's periods at the time its history records.
 	"""
 	customerSensorTimes(customerIds: [ID!]!): [CustomerSensorTimes!]!
 	"""
@@ -22367,7 +22402,8 @@ type Query {
 	every caller, a sensor that is not a sensor name of the customer now
 	refuses the whole query. A sensor name of the customer is one that a
 	node whose applied profile belongs to the customer gives to its
-	events. The refusal has this error code in `extensions.code`:
+	events, excluding sensors marked as moved after a restore. The refusal
+	has this error code in `extensions.code`:
 	
 	- `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
 	of the customer. The `sensor` extension holds it.
@@ -22417,7 +22453,8 @@ type Query {
 	
 	- `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
 	of the customer: one that a node whose applied profile belongs to the
-	customer gives to its events. This holds for every caller, and the
+	customer gives to its events, excluding sensors marked as moved after
+	a restore. This holds for every caller, and the
 	answer does not tell whether the sensor exists elsewhere. The
 	`sensor` extension holds it.
 	- `CUSTOMER_DELETION_IN_PROGRESS`: a data deletion of the customer is
@@ -22470,7 +22507,7 @@ type Query {
 	Security Monitors may query. Scoped callers get `Forbidden` outside
 	their customers or accessible hosts. Every caller gets
 	`PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` with `sensor` for a sensor outside
-	the customer's applied profiles, of any role, and
+	the customer's current unmarked sensors, of any role, and
 	`CUSTOMER_DELETION_IN_PROGRESS` for an unfinished or stopped deletion.
 	`PACKET_EXTRACTION_INVALID` names `field` and `id` for duplicate UUIDs;
 	a malformed UUID omits `id`. Wrong GraphQL types get ordinary errors.
@@ -27971,7 +28008,8 @@ enum TimeSeriesGenerationPolicyDelivery {
 	"""
 	The policy is assigned, but its generator is not given it: the
 	generator's node is not of the policy's customer, or an entry of the
-	policy's `sensors` is not a sensor name of that customer.
+	policy's `sensors` is not a current sensor name of that customer,
+	including a sensor marked as moved after a restore.
 	"""
 	WITHHELD
 	"""

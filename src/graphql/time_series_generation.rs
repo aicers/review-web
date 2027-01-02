@@ -950,7 +950,8 @@ impl From<review_database::TimeSeriesGenerationPolicy> for TimeSeriesGenerationP
 /// a policy assigned to the generator is withheld, with a warning, if its
 /// customer is not the customer of the applied profile of the generator's
 /// node, or any entry of its `sensors` is not a sensor name (see
-/// `event_sensor_names`) of that customer. A generator on a node with no
+/// `customer_sensor_names`) of that customer. Sensors marked as moved after
+/// a restore are excluded. A generator on a node with no
 /// applied profile pulls nothing.
 ///
 /// # Errors
@@ -1027,8 +1028,9 @@ impl TimeSeriesGenerationPolicyMutation {
     ///
     /// A caller scoped to customers must belong to `customerId`. Every entry
     /// of `sensors` must be a sensor name of one of the customer's nodes,
-    /// such as `piglet.sensor.example.com`; the first that is not refuses the
-    /// call. The generation spec is then checked as review-database checks
+    /// such as `piglet.sensor.example.com`, excluding sensors marked as moved
+    /// after a restore; the first that is not refuses the call.
+    /// The generation spec is then checked as review-database checks
     /// it, and its refusal is returned as it is. A draft cannot be assigned;
     /// fix it with `fixTimeSeriesGenerationPolicy`, or with
     /// `assignTimeSeriesGenerationPolicy(fix: true)`.
@@ -1103,8 +1105,8 @@ impl TimeSeriesGenerationPolicyMutation {
     /// otherwise the call is refused and nothing is stored.
     ///
     /// The caller is checked as `insertTimeSeriesGenerationPolicy` checks it,
-    /// every entry of `sensors` must be a sensor name of the customer, and
-    /// the policy is then checked as review-database checks any insert.
+    /// every entry of `sensors` must be a current unmarked sensor name of the
+    /// customer, and the policy is then checked as review-database checks any insert.
     ///
     /// Without `site`, the sensors and their listed channels must have one
     /// site, otherwise `POLICY_SITE_REQUIRED` lists the site tokens in `sites`.
@@ -1265,8 +1267,8 @@ impl TimeSeriesGenerationPolicyMutation {
     /// Updates an existing time series generation policy, returning its ID.
     ///
     /// A draft's generation spec and name can change, and every entry of its
-    /// new `sensors` must be a sensor name of one of its customer's nodes;
-    /// the first that is not refuses the call. Only the name of a fixed
+    /// new `sensors` must be a current unmarked sensor name of one of its
+    /// customer's nodes; the first that is not refuses the call. Only the name of a fixed
     /// policy can change. The policy keeps the catalog type it was made
     /// from, and a draft made from a type is refused if its new spec is not
     /// the type's. A caller scoped to customers may update only a policy of
@@ -3318,5 +3320,29 @@ mod tests {
             agent_key: generator.agent_key.clone(),
         };
         assert_eq!(pulled(&unknown), Vec::<u32>::new());
+    }
+    #[tokio::test]
+    async fn new_policies_refuse_marked_sensors_and_accept_unmarked_sensors() {
+        let schema = TestSchema::new().await;
+        setup_two_customers(&schema);
+        let sensor = sensor_name(HOST_A);
+        crate::graphql::run_test_support::mark_restored_sensor(&schema.store(), &sensor, None);
+        let response = schema
+            .execute_as_system_admin(&insert_mutation(1, "marked", &[&sensor]))
+            .await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(
+            response.errors[0].message,
+            format!("{sensor:?} is not a sensor name of customer 1")
+        );
+        insert_generator_node(&schema.store(), "ordinary.example", 1);
+        let response = schema
+            .execute_as_system_admin(&insert_mutation(
+                1,
+                "ordinary",
+                &["piglet.ordinary.example"],
+            ))
+            .await;
+        assert_ok(&response);
     }
 }

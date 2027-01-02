@@ -138,6 +138,7 @@ fn collect_sensors(
     customer_ids: Option<&[u32]>,
 ) -> Result<Vec<(Vec<u8>, Sensor)>> {
     let store = crate::graphql::get_store(ctx)?;
+    let mut current = std::collections::HashMap::new();
     let map = store.node_map();
     let mut sensors: Vec<(Vec<u8>, Sensor)> = Vec::new();
     for entry in map.iter(Direction::Forward, None) {
@@ -154,6 +155,18 @@ fn collect_sensors(
             agent.kind == review_database::AgentKind::Sensor && agent.config.is_some()
         });
         if !has_configured_sensor {
+            continue;
+        }
+        let names = match current.entry(profile.customer_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                super::super::customer_access::customer_sensor_names(&store, profile.customer_id)?,
+            ),
+        };
+        if super::super::customer_access::event_sensor_names(&node)
+            .iter()
+            .any(|sensor| !names.contains(sensor))
+        {
             continue;
         }
         let customer_id =
@@ -1077,5 +1090,40 @@ mod tests {
             res.data.into_json().unwrap()["customerSensorList"]["edges"],
             json!(expected)
         );
+    }
+}
+
+#[cfg(test)]
+mod marked_tests {
+    use super::super::super::{
+        Role, TestSchema, run_test_support::mark_restored_sensor,
+        time_series_generation_test_support::insert_generator_node,
+    };
+
+    #[tokio::test]
+    async fn every_caller_gets_only_unmarked_sensors() {
+        let schema = TestSchema::new().await;
+        insert_generator_node(&schema.store(), "marked.example", 1);
+        insert_generator_node(&schema.store(), "ordinary.example", 1);
+        mark_restored_sensor(&schema.store(), "piglet.marked.example", None);
+        let query = "{customerSensorList(first: 10) { edges { node { hostFqdn } } }}";
+        for (role, customers) in [
+            (Role::SystemAdministrator, None),
+            (Role::SecurityAdministrator, Some(vec![1])),
+            (Role::SecurityManager, Some(vec![1, 2])),
+            (Role::SecurityMonitor, Some(vec![2])),
+        ] {
+            let response = schema
+                .execute_as_scoped_user(query, role, customers.clone())
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let rows = response.data.into_json().unwrap()["customerSensorList"]["edges"].clone();
+            let expected = if customers == Some(vec![2]) {
+                serde_json::json!([])
+            } else {
+                serde_json::json!([{ "node": { "hostFqdn": "ordinary.example" }}])
+            };
+            assert_eq!(rows, expected);
+        }
     }
 }

@@ -29,7 +29,8 @@ pub(in crate::graphql) enum TimeSeriesGenerationPolicyDelivery {
     Unassigned,
     /// The policy is assigned, but its generator is not given it: the
     /// generator's node is not of the policy's customer, or an entry of the
-    /// policy's `sensors` is not a sensor name of that customer.
+    /// policy's `sensors` is not a current sensor name of that customer,
+    /// including a sensor marked as moved after a restore.
     Withheld,
     /// The policy's generator is not connected.
     AssigneeOffline,
@@ -209,4 +210,62 @@ async fn resolve(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod marked_tests {
+    use super::*;
+    use crate::graphql::{
+        run_test_support::mark_restored_sensor,
+        time_series_generation::time_series_generation_policies_for_generator,
+        time_series_generation_test_support::{PolicyFixture, PolicyShape},
+    };
+
+    #[test]
+    fn a_stored_policy_naming_a_marked_sensor_is_withheld_from_delivery_and_generator() {
+        let f = PolicyFixture::new();
+        let id = f.assigned[0];
+        let stale = f
+            .store
+            .time_series_generation_policy_map()
+            .get_by_id(id)
+            .unwrap()
+            .unwrap();
+        mark_restored_sensor(&f.store, "piglet.gen-a.example.com", None);
+        // Restore a stale assignment as can be present in a restored store.
+        // Public policy writes correctly refuse adding a marked sensor.
+        let f = f.with_policy_edited(id, |policy| policy.clone_from(&stale));
+        assert_eq!(
+            f.store
+                .time_series_generation_policies_assigned_to(&f.generator)
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&stale)
+        );
+        assert!(matches!(
+            stored_delivery(&f.store, &stale, &mut HashMap::new()).unwrap(),
+            Stored::Decided(TimeSeriesGenerationPolicyDelivery::Withheld)
+        ));
+        assert_eq!(
+            time_series_generation_policies_for_generator(&f.store, &f.generator).unwrap(),
+            []
+        );
+        let ordinary = f.assigned_policy("ordinary", &f.other_generator, PolicyShape::default());
+        let policy = f
+            .store
+            .time_series_generation_policy_map()
+            .get_by_id(ordinary)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            stored_delivery(&f.store, &policy, &mut HashMap::new()).unwrap(),
+            Stored::Given { .. }
+        ));
+        assert_eq!(
+            time_series_generation_policies_for_generator(&f.store, &f.other_generator)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 }

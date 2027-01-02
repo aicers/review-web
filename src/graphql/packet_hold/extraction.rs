@@ -42,7 +42,7 @@ impl PacketExtractionMutation {
     /// System and Security Administrators may start jobs. A scoped caller gets
     /// `Forbidden` for another customer or an inaccessible sensor host.
     /// `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` (with `sensor`) refuses a sensor
-    /// outside the customer's applied profiles, of every role, for every caller.
+    /// outside the customer's current unmarked sensors, of every role, for every caller.
     /// `CUSTOMER_DELETION_IN_PROGRESS` refuses an unfinished or stopped deletion.
     ///
     /// `PACKET_EXTRACTION_INVALID` names `field` and the job `id` (unless the ID
@@ -112,7 +112,7 @@ impl PacketExtractionMutation {
     /// System and Security Administrators may upload. Scoped callers get
     /// `Forbidden` outside their customers or accessible hosts. Every caller
     /// gets `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` with `sensor` outside the
-    /// customer's applied profiles, and `CUSTOMER_DELETION_IN_PROGRESS` during
+    /// customer's current unmarked sensors, and `CUSTOMER_DELETION_IN_PROGRESS` during
     /// an unfinished or stopped deletion. A malformed UUID gets
     /// `PACKET_EXTRACTION_INVALID` with `field` (`job.id`) and no `id`.
     /// Wrong GraphQL types and malformed parts get ordinary GraphQL errors.
@@ -173,7 +173,7 @@ impl PacketExtractionMutation {
     /// System and Security Administrators may cancel. Scoped callers get
     /// `Forbidden` outside their customers or accessible hosts. Every caller
     /// gets `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` with `sensor` outside the
-    /// customer's applied profiles, and `CUSTOMER_DELETION_IN_PROGRESS` during
+    /// customer's current unmarked sensors, and `CUSTOMER_DELETION_IN_PROGRESS` during
     /// an unfinished or stopped deletion, which also removes sensor jobs.
     /// `PACKET_EXTRACTION_INVALID` names `field` and `id` for duplicate UUIDs;
     /// a malformed UUID omits `id`. Wrong GraphQL types get ordinary errors.
@@ -223,7 +223,7 @@ impl PacketExtractionQuery {
     /// Security Monitors may query. Scoped callers get `Forbidden` outside
     /// their customers or accessible hosts. Every caller gets
     /// `PACKET_STORAGE_SENSOR_NOT_IN_CUSTOMER` with `sensor` for a sensor outside
-    /// the customer's applied profiles, of any role, and
+    /// the customer's current unmarked sensors, of any role, and
     /// `CUSTOMER_DELETION_IN_PROGRESS` for an unfinished or stopped deletion.
     /// `PACKET_EXTRACTION_INVALID` names `field` and `id` for duplicate UUIDs;
     /// a malformed UUID omits `id`. Wrong GraphQL types get ordinary errors.

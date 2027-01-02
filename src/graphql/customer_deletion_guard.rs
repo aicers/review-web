@@ -267,13 +267,15 @@ impl DataStoresInUse {
 /// use, with their users.
 ///
 /// A Data Store counts when it is a `DATA_STORE` row with an instance number
-/// on a node whose applied profile is the customer's, installed or not. Its
-/// users are:
+/// on a node whose applied profile is the customer's, installed or not,
+/// except a marked node preserved by a new deletion. An existing deletion's
+/// saved hosts keep their original targets even if marked later. Its users
+/// are:
 ///
-/// - an agent on a node that is not the customer's, or has no applied
-///   profile, whose configuration or draft names it as its top-level
-///   `giganto_name`, or, for an Unsupervised Engine agent, as the Data Store
-///   of a detector;
+/// - an agent on a node that is not the customer's, has no applied profile,
+///   or is a preserved marked node, whose configuration or draft names it as
+///   its top-level `giganto_name`, or, for an Unsupervised Engine agent, as
+///   the Data Store of a detector;
 /// - a training definition of another customer whose `[data_store]` names
 ///   it;
 /// - a system log collector whose `data_store` it is;
@@ -287,18 +289,22 @@ impl DataStoresInUse {
 ///
 /// # Errors
 ///
-/// Returns an error if the nodes, training definitions, system log
-/// collectors, Giganto last-received rows or endpoint rows cannot be read.
+/// Returns an error if the marks, deletion job, nodes, training definitions,
+/// system log collectors, Giganto last-received rows or endpoint rows cannot
+/// be read.
 pub(crate) fn data_stores_in_use(
     store: &Store,
     customer_id: u32,
 ) -> anyhow::Result<DataStoresInUse> {
+    let preserved = crate::customer_data_deletion::preserved_node_hosts(store, customer_id)?;
     let mut own = Users::new();
     let mut others = Vec::new();
     for node in store.node_map().iter(Direction::Forward, None) {
         let node = node.context("reading the nodes")?;
         match node.profile.as_ref() {
-            Some(profile) if profile.customer_id == customer_id => {
+            Some(profile)
+                if profile.customer_id == customer_id && !preserved.contains(&profile.hostname) =>
+            {
                 for service in &node.external_services {
                     if service.kind != ExternalServiceKind::DataStore {
                         continue;

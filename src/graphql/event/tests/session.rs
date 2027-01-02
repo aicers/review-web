@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use review_database::event::EventDb;
+use review_database::event::{Direction, EventDb};
 use review_protocol::types::{
     DetectionOrigin, PrimarySubject, RawEventBody, RawEventKind, ThreatRole, community_id,
     raw_event::{self, CaptureOrigin},
@@ -1136,5 +1136,258 @@ async fn numbers_out_of_range_are_refused() {
     for query in queries {
         let res = schema.execute_as_system_admin(&query).await;
         assert_eq!(res.errors.len(), 1, "{query}: {:?}", res.errors);
+    }
+}
+
+#[tokio::test]
+async fn marked_session_sensors_are_refused_and_the_customers_other_sensor_stays_readable() {
+    let schema = schema().await;
+    let sensor = sensor_name(HOST_A);
+    let ordinary = sensor_name("ordinary.example");
+    insert_generator_node(&schema.store(), "ordinary.example", CUSTOMER_A);
+    crate::graphql::run_test_support::mark_restored_sensor(&schema.store(), &sensor, None);
+    let session = entry(&sensor, PORT, None, &id_of(1000, 0), &[at(0)]);
+    let query = events_query(
+        &session,
+        &json!(at(0).to_string()),
+        &json!(at(1).to_string()),
+        "",
+    );
+    for customers in [vec![1], vec![2], vec![3], vec![1, 2, 3]] {
+        let response = schema
+            .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(customers))
+            .await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "Forbidden");
+    }
+    put_of(&schema, CUSTOMER_A, &[conn(at(0), &ordinary, 1000, None)]);
+    let session = entry(&ordinary, PORT, None, &id_of(1000, 0), &[at(0)]);
+    let query = events_query(
+        &session,
+        &json!(at(0).to_string()),
+        &json!(at(1).to_string()),
+        "",
+    );
+    let response = schema
+        .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![CUSTOMER_A]))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap()["detectionEventsBySession"]["edges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn restore_release_keeps_earlier_detections_readable_by_sensor_name_and_node() {
+    let schema = schema().await;
+    let sensor = sensor_name(HOST_A);
+    let boundary = Timestamp::now();
+    let before = boundary - jiff::SignedDuration::from_nanos(1);
+    let after = boundary + jiff::SignedDuration::from_nanos(1);
+    {
+        let store = schema.store();
+        store.record_restore(boundary, boundary).unwrap();
+    }
+    put_of(
+        &schema,
+        CUSTOMER_A,
+        &[
+            conn(before, &sensor, 1000, None),
+            conn(boundary, &sensor, 1000, None),
+            conn(after, &sensor, 1000, None),
+        ],
+    );
+    {
+        let store = schema.store();
+        for confirmation in store.sensor_confirmations().unwrap() {
+            store
+                .answer_sensor(
+                    &confirmation.sensor,
+                    if confirmation.sensor == sensor {
+                        review_database::SensorAnswer::Moved(Some(
+                            review_database::timestamp::to_i64_nanos(boundary).unwrap(),
+                        ))
+                    } else {
+                        review_database::SensorAnswer::Correct
+                    },
+                )
+                .unwrap();
+        }
+        store.release_confirmation_mode().unwrap();
+    }
+    let node = schema
+        .store()
+        .node_map()
+        .iter(Direction::Forward, None)
+        .map(Result::unwrap)
+        .find(|node| {
+            node.profile
+                .as_ref()
+                .is_some_and(|profile| profile.hostname == HOST_A)
+        })
+        .unwrap();
+    for filter in [
+        format!("sensorNames:[{sensor:?}]"),
+        format!("sensors:[\"{}\"]", node.id),
+    ] {
+        let query =
+            format!("{{eventList(filter:{{{filter}}},first:10){{edges{{node{{time}}}}}}}} ");
+        for customer in [CUSTOMER_A, CUSTOMER_B, 3] {
+            let response = schema
+                .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                .await;
+            if customer == CUSTOMER_A {
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                assert_eq!(
+                    response.data.into_json().unwrap()["eventList"]["edges"],
+                    json!([{ "node": {"time":before.to_string()} }])
+                );
+            } else {
+                assert_eq!(response.errors.len(), 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Keep the complete ownership regression together.
+async fn restored_sensor_detections_follow_history_before_and_after_assignment() {
+    for explicit in [false, true] {
+        for destination_exists in [false, true] {
+            let schema = if destination_exists {
+                schema().await
+            } else {
+                let schema = TestSchema::new().await;
+                insert_generator_node(&schema.store(), HOST_A, CUSTOMER_A);
+                schema
+            };
+            let sensor = sensor_name(HOST_A);
+            let boundary = Timestamp::now();
+            let before = boundary - jiff::SignedDuration::from_nanos(1);
+            schema.store().record_restore(boundary, boundary).unwrap();
+            put_of(
+                &schema,
+                CUSTOMER_A,
+                &[
+                    conn(before, &sensor, 1000, None),
+                    conn(boundary, &sensor, 1000, None),
+                    conn(
+                        boundary + jiff::SignedDuration::from_nanos(1),
+                        &sensor,
+                        1000,
+                        None,
+                    ),
+                ],
+            );
+            {
+                let store = schema.store();
+                for row in store.sensor_confirmations().unwrap() {
+                    store
+                        .answer_sensor(
+                            &row.sensor,
+                            if row.sensor == sensor {
+                                review_database::SensorAnswer::Moved(explicit.then_some(
+                                    review_database::timestamp::to_i64_nanos(boundary).unwrap(),
+                                ))
+                            } else {
+                                review_database::SensorAnswer::Correct
+                            },
+                        )
+                        .unwrap();
+                }
+                store.release_confirmation_mode().unwrap();
+            }
+            let node_id = schema
+                .store()
+                .node_map()
+                .iter(Direction::Forward, None)
+                .map(Result::unwrap)
+                .find(|node| node.profile.as_ref().is_some_and(|p| p.hostname == HOST_A))
+                .unwrap()
+                .id;
+            let mut after = None;
+            for stage in 0..4 {
+                if stage > 0 {
+                    let store = schema.store();
+                    let (node, _, _) = store.node_map().get_by_id(node_id).unwrap().unwrap();
+                    let old = review_database::NodeUpdate::from(node.clone());
+                    let mut new = review_database::NodeUpdate::from(node);
+                    match stage {
+                        1 => new.profile.as_mut().unwrap().description = "changed".into(),
+                        2 => new.name = Some("renamed".into()),
+                        3 => new.profile.as_mut().unwrap().customer_id = CUSTOMER_B,
+                        _ => unreachable!(),
+                    }
+                    store.node_map().update(node_id, &old, &new).unwrap();
+                    if stage == 3 {
+                        let since = store
+                            .sensor_customers_map()
+                            .parts(CUSTOMER_B, &sensor, 0..i64::MAX)
+                            .unwrap()
+                            .parts[0]
+                            .start;
+                        after =
+                            Some(review_database::timestamp::from_i64_nanos(since + 1).unwrap());
+                    }
+                }
+                if stage == 3 {
+                    put_of(
+                        &schema,
+                        CUSTOMER_B,
+                        &[conn(after.unwrap(), &sensor, 1000, None)],
+                    );
+                }
+                for customer in [CUSTOMER_A, CUSTOMER_B, 3] {
+                    let response = schema
+                        .execute_as_scoped_user(
+                            "{eventList(filter:{},first:10){edges{node{time}}}}",
+                            Role::SecurityMonitor,
+                            Some(vec![customer]),
+                        )
+                        .await;
+                    let expected = match customer {
+                        CUSTOMER_A => json!([{ "node": {"time":before.to_string()} }]),
+                        CUSTOMER_B if stage == 3 => {
+                            json!([{ "node": {"time":after.unwrap().to_string()} }])
+                        }
+                        _ => json!([]),
+                    };
+                    assert!(response.errors.is_empty(), "{:?}", response.errors);
+                    assert_eq!(
+                        response.data.into_json().unwrap()["eventList"]["edges"],
+                        expected
+                    );
+                    let session = entry(&sensor, PORT, None, &id_of(1000, 0), &[]);
+                    let end = after.unwrap_or(boundary) + jiff::SignedDuration::from_nanos(1);
+                    let query = events_query(
+                        &session,
+                        &json!(before.to_string()),
+                        &json!(end.to_string()),
+                        "",
+                    );
+                    let response = schema
+                        .execute_as_scoped_user(&query, Role::SecurityMonitor, Some(vec![customer]))
+                        .await;
+                    if stage == 3 && customer == CUSTOMER_B {
+                        assert!(response.errors.is_empty(), "{:?}", response.errors);
+                        let data = response.data.into_json().unwrap();
+                        let times: Vec<_> = data["detectionEventsBySession"]["edges"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|edge| edge["node"]["time"].clone())
+                            .collect();
+                        assert_eq!(times, [json!(after.unwrap().to_string())]);
+                    } else {
+                        assert_eq!(response.errors.len(), 1);
+                        assert_eq!(response.errors[0].message, "Forbidden");
+                    }
+                }
+            }
+        }
     }
 }

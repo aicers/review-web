@@ -41,7 +41,7 @@ mod filter_report;
 mod health;
 mod health_alert;
 #[cfg(test)]
-mod health_api_tests;
+pub(crate) mod health_api_tests;
 mod health_cache;
 #[cfg(test)]
 mod health_load_tests;
@@ -69,7 +69,7 @@ mod refusal;
 mod rfc3339;
 mod rule_likeness;
 #[cfg(test)]
-mod run_test_support;
+pub(crate) mod run_test_support;
 mod secret_document_errors;
 mod senta_endpoint;
 mod signature;

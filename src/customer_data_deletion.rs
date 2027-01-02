@@ -31,7 +31,26 @@
 //! sensor was registered is deleted with its first customer's data. A session
 //! open while a sensor changed customers is recorded at its end and belongs
 //! to that time. Time belonging to no customer is deleted with none. Log
-//! collectors have no ownership history and go by host name.
+//! collectors go by host name. For a preserved marked node of the customer,
+//! the collector uses the sensor's saved ownership periods; other deletion
+//! targets use unbounded collector names.
+//!
+//! A new deletion treats a node with a marked sensor as another customer's
+//! node, even after its sensor agent is removed. It preserves the node, all
+//! its modules, traffic filter rules and files (including pre-move packets),
+//! sends no file-deletion request to it and saves none of its hosts. Data
+//! Stores delete sensor and log collector records only within the sensor's
+//! saved periods before the move. Post-move records and sensor metrics stay,
+//! and so does the mark. Host metrics still go by the
+//! customer they were stored for. Shared Data Store and Siro/flared checks use the same
+//! node boundary. A new deletion is refused before any write while such a
+//! node has an applied or draft reference to the customer's models or
+//! indicators, an active training run for it, or an assigned generation
+//! policy of it; the refusal names the hosts as `MARKED_NODE_IN_USE`.
+//!
+//! An existing deletion whose saved Review hosts include a marked node keeps
+//! its original targets, including that node and the sensor's later data.
+//! Restarting or retrying never reinterprets those targets from the mark.
 //!
 //! Only the Review stage forgets the customer in the sensor history, after
 //! the Data Stores have answered. All later attempts use the periods saved
@@ -71,6 +90,13 @@
 //!
 //! What a deletion leaves behind:
 //!
+//! - The post-move log collector records of a marked node preserved by a new
+//!   deletion stay in the Data Stores. Its pre-move records are deleted using
+//!   the sensor's saved periods, even though the collector remains a current
+//!   source of the earlier customer.
+//! - Log collector records under an earlier host name of a renamed node stay:
+//!   collectors have no host-name history. This also applies to marked nodes;
+//!   only their current marked name supplies bounded collector targets.
 //! - A time series generation policy ID recycled before the store's policy IDs became
 //!   unique names the periodic time series of every policy that held it;
 //!   deleting the customer of the last holder deletes all of them.
@@ -120,7 +146,7 @@ pub use graphql::CustomerDataDeletionMutation;
 pub(crate) use graphql::CustomerDataDeletionQuery;
 mod module_removal;
 mod planning;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -189,6 +215,9 @@ pub(crate) const CUSTOMER_DATA_ALREADY_DELETED: &str = "CUSTOMER_DATA_ALREADY_DE
 /// The `extensions.code` of a deletion refused while an endpoint of the
 /// customer is in the active list.
 const ENDPOINTS_ACTIVE: &str = "ENDPOINTS_ACTIVE";
+/// The `extensions.code` of a new deletion refused while a retained marked
+/// node still runs workloads for the customer.
+const MARKED_NODE_IN_USE: &str = "MARKED_NODE_IN_USE";
 /// The `extensions.code` of a new deletion refused while one of the
 /// customer's nodes has a Siro or `flared` row.
 const SIRO_OR_FLARED_ON_CUSTOMER_NODES: &str = "SIRO_OR_FLARED_ON_CUSTOMER_NODES";
@@ -257,6 +286,51 @@ struct EndpointsActiveError(String);
 #[error("{0}")]
 struct SiroOrFlaredOnCustomerNodesError(String);
 
+/// A new deletion refused because a module on a retained marked node still
+/// works for the customer.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct MarkedNodeInUseError(String);
+
+/// Returns marked hosts a deletion must preserve. An existing job's saved
+/// Review hosts fix its targets and take precedence over a later mark.
+///
+/// The sensor name, rather than the current agent list, identifies the node:
+/// removing the sensor agent must not put its other modules in the deletion.
+///
+/// # Errors
+/// Returns an error if marks or the saved deletion job cannot be read.
+pub(crate) fn preserved_node_hosts(
+    store: &Store,
+    customer_id: u32,
+) -> anyhow::Result<HashSet<String>> {
+    let mut hosts: HashSet<_> = store
+        .marked_sensors()
+        .context("reading marked sensors for customer deletion")?
+        .into_iter()
+        .map(|mark| {
+            mark.sensor
+                .strip_prefix("piglet.")
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("marked sensor has no sensor service prefix"))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    if let Some(job) = store
+        .customer_data_deletion_map()
+        .get(customer_id)
+        .context("reading saved customer deletion hosts")?
+    {
+        for result in job.service_results {
+            if result.service == CustomerDataDeletionService::Review {
+                for host in result.host_fqdns {
+                    hosts.remove(&host);
+                }
+            }
+        }
+    }
+    Ok(hosts)
+}
+
 /// A remote service that must delete data belonging to a customer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomerDataDeletionTarget {
@@ -306,7 +380,7 @@ pub struct DataStoreDeletionTarget {
 }
 
 impl DataStoreDeletionTarget {
-    /// Creates a Data Store request with the job's sensor periods and other targets.
+    /// Creates a Data Store request with bounded service periods and other targets.
     #[must_use]
     pub fn new(
         customer_id: u32,
@@ -352,7 +426,11 @@ impl DataStoreDeletionTarget {
         self.instance
     }
 
-    /// Returns the job's sensor names and ownership periods accepted by the Data Store.
+    /// Returns the service names and periods accepted by the Data Store.
+    ///
+    /// These include the job's saved sensor ownership periods and, for each
+    /// preserved node marked for this customer, those same periods under its
+    /// `reproduce.<host>` collector name. The job itself keeps only sensors.
     ///
     /// Times are nanoseconds since 1970 (UTC), with each start included and
     /// each end excluded. A missing bound extends to the beginning or end of
@@ -364,7 +442,9 @@ impl DataStoreDeletionTarget {
     }
 
     /// Returns the sorted `reproduce.<host>` names whose log collector
-    /// records the Data Store deletes, without time limits.
+    /// records the Data Store deletes without time limits. These are the job's
+    /// original node hosts, including nodes marked after the job began.
+    /// Preserved marked nodes instead have bounded entries in `sensor_periods`.
     #[must_use]
     pub fn reproduce_fqdns(&self) -> &[String] {
         &self.reproduce_fqdns
@@ -751,25 +831,29 @@ async fn request_deletion(
         {
             return Ok(CustomerDataDeletionRequestStatus::DeletionInProgress);
         }
-        check_endpoints_active(store, customer_id, &job.endpoint_ids)?;
-        // A job exists, so the customer's nodes can no longer leave it.
-        check_data_stores_in_use(store, customer_id, false)?;
+        {
+            let store = read_store(store)?;
+            check_endpoints_active(&store, customer_id, &job.endpoint_ids)?;
+            // A job exists, so the customer's nodes can no longer leave it.
+            check_data_stores_in_use(&store, customer_id, false)?;
+        }
         retry(store, &job, &give_up, caller)?
     } else {
         let planning_store = Arc::clone(store);
         let worker =
             tokio::task::spawn_blocking(move || collect_initial_plan(&planning_store, customer_id));
-        let Some(plan) = worker
+        let Some(mut plan) = worker
             .await
             .context("joining customer deletion planning worker")??
         else {
             return Ok(CustomerDataDeletionRequestStatus::NoTarget);
         };
-        check_endpoints_active(store, customer_id, &[])?;
-        check_data_stores_in_use(store, customer_id, true)?;
-        check_siro_or_flared_on_customer_nodes(store, customer_id)?;
-        let job = initial_job(&plan, timestamp_nanos()?);
-        persist_request(store, task_manager.packet_hold_operations(), &job)?;
+        persist_request(
+            store,
+            task_manager.packet_hold_operations(),
+            &mut plan,
+            timestamp_nanos()?,
+        )?;
         plan
     };
 
@@ -795,11 +879,11 @@ async fn request_deletion(
 /// `node_may_move` is whether no job of the customer exists yet, so that the
 /// node holding the Data Store may still move to another customer.
 fn check_data_stores_in_use(
-    store: &RwLock<Store>,
+    store: &Store,
     customer_id: u32,
     node_may_move: bool,
 ) -> anyhow::Result<()> {
-    let in_use = data_stores_in_use(&*read_store(store)?, customer_id)
+    let in_use = data_stores_in_use(store, customer_id)
         .with_context(|| format!("checking the Data Stores of customer {customer_id}"))?;
     if in_use.is_empty() {
         return Ok(());
@@ -811,19 +895,14 @@ fn check_data_stores_in_use(
 /// [`SiroOrFlaredOnCustomerNodesError`] while a node whose applied profile is
 /// the customer's has a Siro or `flared` row, with or without an instance
 /// number, naming each such node's hostname once.
-fn check_siro_or_flared_on_customer_nodes(
-    store: &RwLock<Store>,
-    customer_id: u32,
-) -> anyhow::Result<()> {
-    let store = read_store(store)?;
+fn check_siro_or_flared_on_customer_nodes(store: &Store, customer_id: u32) -> anyhow::Result<()> {
+    let preserved = preserved_node_hosts(store, customer_id)?;
     let mut hosts = Vec::new();
     for node in store.node_map().iter(Direction::Forward, None) {
         let node = node.context("reading the customer's nodes")?;
-        let Some(profile) = node
-            .profile
-            .as_ref()
-            .filter(|profile| profile.customer_id == customer_id)
-        else {
+        let Some(profile) = node.profile.as_ref().filter(|profile| {
+            profile.customer_id == customer_id && !preserved.contains(&profile.hostname)
+        }) else {
             continue;
         };
         if node
@@ -859,11 +938,10 @@ fn check_siro_or_flared_on_customer_nodes(
 /// endpoint row is the customer's, or one of `job_endpoint_ids`, the
 /// endpoints a retried job lists.
 fn check_endpoints_active(
-    store: &RwLock<Store>,
+    store: &Store,
     customer_id: u32,
     job_endpoint_ids: &[Uuid],
 ) -> anyhow::Result<()> {
-    let store = read_store(store)?;
     let Some(list) = store
         .senta_endpoint_active_list_map()
         .get()
@@ -905,6 +983,102 @@ fn check_endpoints_active(
     .into())
 }
 
+/// Refuses a new deletion before it writes a job when a retained node still
+/// runs a detector, training run or generation policy for the customer.
+fn check_marked_nodes_in_use(store: &Store, customer_id: u32) -> anyhow::Result<()> {
+    let preserved = preserved_node_hosts(store, customer_id)?;
+    if preserved.is_empty() {
+        return Ok(());
+    }
+    let mut nodes = HashMap::new();
+    for node in store.node_map().iter(Direction::Forward, None) {
+        let node = node.context("reading marked nodes")?;
+        if let Some(profile) = node.profile
+            && preserved.contains(&profile.hostname)
+        {
+            nodes.insert(node.id, profile.hostname);
+        }
+    }
+    let mut model_names = HashSet::new();
+    let mut model_ids = HashSet::new();
+    for model in store.model_map().iter(Direction::Forward, None) {
+        let model = model.context("reading customer models")?;
+        if model.customer_id == customer_id {
+            model_ids.insert(model.id);
+            model_names.insert(model.name);
+        }
+    }
+    let mut indicators = HashSet::new();
+    for indicator in store.model_indicator_map().iter(Direction::Forward, None) {
+        let indicator = indicator.context("reading customer model indicators")?;
+        if model_ids.contains(&indicator.model_id) {
+            indicators.insert(indicator.name);
+        }
+    }
+    let mut hosts = Vec::new();
+    for state in store
+        .engine_instance_states()
+        .context("reading engine document references")?
+    {
+        if let Some(host) = nodes.get(&state.instance.node_id)
+            && state
+                .applied
+                .detectors
+                .iter()
+                .chain(&state.pending.detectors)
+                .any(|detector| {
+                    model_names.contains(&detector.model)
+                        || detector
+                            .indicator
+                            .as_ref()
+                            .is_some_and(|name| indicators.contains(name))
+                })
+        {
+            hosts.push(host.clone());
+        }
+    }
+    for definition in store
+        .training_definitions()
+        .context("reading customer training definitions")?
+    {
+        if definition.customer_id == customer_id {
+            model_names.insert(definition.name);
+        }
+    }
+    for name in model_names {
+        if let Some(run) = store
+            .active_run(&name)
+            .with_context(|| format!("reading the active training run for {name:?}"))?
+            && let Some(host) = nodes.get(&run.instance.node_id)
+        {
+            hosts.push(host.clone());
+        }
+    }
+    for policy in store
+        .time_series_generation_policy_map()
+        .iter(Direction::Forward, None)
+    {
+        let policy = policy.context("reading customer generation policies")?;
+        if policy.customer_id == customer_id
+            && let Some(instance) = policy.assignee
+            && let Some(host) = nodes.get(&instance.node_id)
+        {
+            hosts.push(host.clone());
+        }
+    }
+    sort_dedup(&mut hosts);
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    Err(MarkedNodeInUseError(format!(
+        "modules on marked nodes still work for customer {customer_id}: {}; remove their \
+         applied and draft model or indicator references, finish their training runs and \
+         unassign their time series generation policies before deleting the customer",
+        hosts.join(", ")
+    ))
+    .into())
+}
+
 /// Returns the refusal of a request for a customer whose deletion `job` is
 /// complete, when the customer again holds what an initial plan collects, or
 /// `None` when it holds nothing.
@@ -914,14 +1088,13 @@ fn already_deleted_refusal(
 ) -> anyhow::Result<Option<String>> {
     let customer_id = job.customer_id;
     let store = read_store(store)?;
+    let preserved = preserved_node_hosts(&store, customer_id)?;
     let mut nodes = 0_usize;
     for node in store.node_map().iter(Direction::Forward, None) {
         let node = node.context("reading the customer's nodes")?;
-        if node
-            .profile
-            .as_ref()
-            .is_some_and(|profile| profile.customer_id == customer_id)
-        {
+        if node.profile.as_ref().is_some_and(|profile| {
+            profile.customer_id == customer_id && !preserved.contains(&profile.hostname)
+        }) {
             nodes += 1;
         }
     }
@@ -950,7 +1123,17 @@ fn already_deleted_refusal(
     let sensors = store
         .sensors_of_customer(customer_id)
         .with_context(|| format!("reading the sensors of customer {customer_id}"))?
-        .len();
+        .into_iter()
+        .filter(|sensor| {
+            // The store keeps an empty historical label for a marked node
+            // even after forgetting the customer's periods.
+            !sensor.parts.is_empty()
+                || !sensor
+                    .sensor
+                    .strip_prefix("piglet.")
+                    .is_some_and(|host| preserved.contains(host))
+        })
+        .count();
     let held: Vec<String> = [
         (nodes, "node", "nodes"),
         (
@@ -995,8 +1178,8 @@ fn already_deleted_refusal(
     Ok(Some(messages.join("; ")))
 }
 
-/// Writes the first deletion job of a customer, whose `endpoint_ids` the
-/// store fills with the IDs of the customer's endpoint rows, and whose
+/// Writes the first deletion job of a customer from a plan. The store fills
+/// its `endpoint_ids` with the IDs of the customer's endpoint rows, and its
 /// `sensor_periods` it captures from the sensor customer history.
 ///
 /// The store refuses if the customer already has a job; the supervisor lock
@@ -1007,14 +1190,32 @@ fn already_deleted_refusal(
 fn persist_request(
     store: &RwLock<Store>,
     packet_holds: &PacketHoldOperations,
-    job: &CustomerDataDeletionJob,
+    plan: &mut CustomerDataDeletionExecutionPlan,
+    requested_at: i64,
 ) -> anyhow::Result<()> {
     let _no_hold_is_written = packet_holds.block_deletion_start();
-    let store = read_store(store)?;
     #[cfg(test)]
-    tests::checkpoint(&store, tests::Stage::PersistRequest, job.customer_id)?;
+    tests::checkpoint(
+        &*read_store(store)?,
+        tests::Stage::PersistRequest,
+        plan.customer_id,
+    )?;
+    // Node documents, training runs and assignments write under the outer
+    // read guard. Keep them outside the preflight and job creation together:
+    // a workload committed between those steps would strand this deletion.
+    let store = store
+        .write()
+        .map_err(|_| anyhow!("locking customer deletion creation: store lock poisoned"))?;
+    // A restore release can mark a sensor after the initial scan. Exclude it
+    // from both the saved job and the supervisor's plan before fixing targets.
+    planning::exclude_marked_nodes(&store, plan)?;
+    check_endpoints_active(&store, plan.customer_id, &[])?;
+    check_data_stores_in_use(&store, plan.customer_id, true)?;
+    check_siro_or_flared_on_customer_nodes(&store, plan.customer_id)?;
+    check_marked_nodes_in_use(&store, plan.customer_id)?;
+    let job = initial_job(plan, requested_at);
     store
-        .create_customer_data_deletion_job(job)
+        .create_customer_data_deletion_job(&job)
         .context("persisting initial customer data deletion job")?;
     Ok(())
 }
@@ -1375,14 +1576,13 @@ fn node_numbered_rows(node: &Node, host: &str) -> Vec<NumberedRow> {
 /// deletion by the Review stage instead.
 fn numbered_rows(store: &RwLock<Store>, customer_id: u32) -> anyhow::Result<Vec<NumberedRow>> {
     let store = read_store(store)?;
+    let preserved = preserved_node_hosts(&store, customer_id)?;
     let mut rows = Vec::new();
     for node in store.node_map().iter(Direction::Forward, None) {
         let node = node.context("reading the customer's nodes")?;
-        let Some(profile) = node
-            .profile
-            .as_ref()
-            .filter(|profile| profile.customer_id == customer_id)
-        else {
+        let Some(profile) = node.profile.as_ref().filter(|profile| {
+            profile.customer_id == customer_id && !preserved.contains(&profile.hostname)
+        }) else {
             continue;
         };
         rows.extend(

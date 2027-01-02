@@ -38,7 +38,8 @@ impl PacketClosedTimeQuery {
     /// every caller, a sensor that is not a sensor name of the customer now
     /// refuses the whole query. A sensor name of the customer is one that a
     /// node whose applied profile belongs to the customer gives to its
-    /// events. The refusal has this error code in `extensions.code`:
+    /// events, excluding sensors marked as moved after a restore. The refusal
+    /// has this error code in `extensions.code`:
     ///
     /// - `PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER`: a sensor is not a sensor name
     ///   of the customer. The `sensor` extension holds it.

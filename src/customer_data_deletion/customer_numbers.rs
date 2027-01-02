@@ -3,9 +3,9 @@
 use std::{collections::BTreeSet, sync::RwLock};
 
 use async_graphql::{ID, SimpleObject};
-use review_database::{CustomerReferences, Store};
+use review_database::{CustomerReferences, Store, event::Direction};
 
-use super::{planning::DataTable, read_store};
+use super::planning::DataTable;
 
 /// The customer numbers the Central Manager's records hold.
 #[derive(SimpleObject)]
@@ -36,7 +36,9 @@ pub(super) struct CustomerNumbers {
     /// `deleteCustomerData` finds to delete for a customer without an earlier
     /// deletion, apart from detection events and sensor history. A draft
     /// profile, customer networks, an exclusion list, a watchlist, a deletion,
-    /// detection events or sensor history alone do not count.
+    /// detection events or sensor history alone do not count. A node whose
+    /// sensor is marked as moved does not count, even after its sensor agent
+    /// is removed; its applied and draft customers still count in `highest`.
     with_data: Vec<ID>,
 }
 
@@ -48,10 +50,34 @@ impl CustomerNumbers {
     /// Returns an error if the lock is poisoned or a row cannot be read. It
     /// names no data of a customer other than its number.
     pub(super) fn read(store: &RwLock<Store>) -> anyhow::Result<Self> {
-        let references = read_store(store)?.customer_references()?;
+        // References, marks and node rows are separate store reads. Keep writers
+        // outside all three so both fields still describe the same moment.
+        let store = store
+            .write()
+            .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+        let references = store.customer_references()?;
+        let marked: BTreeSet<_> = store
+            .marked_sensors()?
+            .into_iter()
+            .map(|mark| mark.sensor)
+            .collect();
+        let mut unmarked_customers = BTreeSet::new();
+        if !marked.is_empty() {
+            for node in store.node_map().iter(Direction::Forward, None) {
+                let node = node?;
+                if let Some(profile) = node.profile
+                    && !marked.contains(&format!("piglet.{}", profile.hostname))
+                {
+                    unmarked_customers.insert(profile.customer_id);
+                }
+            }
+        }
         let with_data: BTreeSet<u32> = DataTable::ALL
             .into_iter()
-            .flat_map(|table| table.holders(&references))
+            .flat_map(|table| match table {
+                DataTable::Nodes if !marked.is_empty() => &unmarked_customers,
+                _ => table.holders(&references),
+            })
             .copied()
             .collect();
         Ok(Self {

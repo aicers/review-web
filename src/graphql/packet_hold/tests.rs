@@ -1380,3 +1380,99 @@ async fn writes_wait_for_a_customer_data_deletion_and_reads_do_not() {
     }
     assert_eq!(test.holds(1).await.as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_new_hold_refuses_a_marked_sensor_and_accepts_an_unmarked_one() {
+    let test = Fixture::new().await;
+    crate::graphql::run_test_support::mark_restored_sensor(&test.schema.store(), A, None);
+    test.assert_refused(
+        &insert(1, &[A], START, END),
+        json!({ "code": "PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER", "sensor": A }),
+    )
+    .await;
+    test.insert(&[B]).await;
+}
+
+#[tokio::test]
+async fn restored_sensor_holds_stay_closed_through_rename_and_open_only_for_the_new_owner() {
+    for explicit in [false, true] {
+        let test = Fixture::new().await;
+        let now = review_database::timestamp::to_i64_nanos(jiff::Timestamp::now()).unwrap();
+        let moved = crate::graphql::run_test_support::mark_restored_sensor(
+            &test.schema.store(),
+            A,
+            explicit.then_some(now),
+        );
+        let mut sensor = A;
+        let start = super::from_nanos(moved - 1).to_string();
+        let end = super::from_nanos(moved + 1).to_string();
+        for stage in 0..4 {
+            if stage > 0 {
+                let store = test.schema.store();
+                let (node, _, _) = store.node_map().get_by_id(test.node_a).unwrap().unwrap();
+                let old = NodeUpdate::from(node.clone());
+                let mut new = NodeUpdate::from(node);
+                match stage {
+                    1 => new.profile.as_mut().unwrap().description = "changed".into(),
+                    2 => {
+                        new.name = Some("renamed".into());
+                        new.profile.as_mut().unwrap().hostname = "renamed.example.com".into();
+                        sensor = "piglet.renamed.example.com";
+                    }
+                    3 => new.profile.as_mut().unwrap().customer_id = 2,
+                    _ => unreachable!(),
+                }
+                store.node_map().update(test.node_a, &old, &new).unwrap();
+            }
+            for customer in [1, 2, 3] {
+                let response = test
+                    .schema
+                    .execute_as_scoped_user(
+                        &insert(customer, &[sensor], &start, &end),
+                        Role::SecurityAdministrator,
+                        Some(vec![customer]),
+                    )
+                    .await;
+                assert_eq!(response.errors.len(), 1, "{response:?}");
+                assert_eq!(
+                    refusal(&response)["code"],
+                    if stage == 3 && customer == 2 {
+                        "PACKET_HOLD_RANGE_NOT_OWNED"
+                    } else {
+                        "PACKET_HOLD_SENSOR_NOT_IN_CUSTOMER"
+                    },
+                );
+                assert_eq!(test.manager.calls(), []);
+                assert_eq!(test.holds(customer).await, json!([]));
+            }
+        }
+        let since = test
+            .schema
+            .store()
+            .sensor_customers_map()
+            .parts(2, sensor, 0..i64::MAX)
+            .unwrap()
+            .parts[0]
+            .start;
+        let response = test
+            .schema
+            .execute_as_scoped_user(
+                &insert(
+                    2,
+                    &[sensor],
+                    &super::from_nanos(since).to_string(),
+                    &super::from_nanos(since + 1).to_string(),
+                ),
+                Role::SecurityAdministrator,
+                Some(vec![2]),
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(test.holds(2).await.as_array().unwrap().len(), 1);
+        let calls = test.manager.calls();
+        assert!(
+            matches!(calls.as_slice(), [Call::Hold(held, ..), Call::Changed(changed, [0, 1])]
+            if held == sensor && changed == &[sensor])
+        );
+    }
+}

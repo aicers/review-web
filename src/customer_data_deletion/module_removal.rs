@@ -323,13 +323,15 @@ impl Supervisor {
     /// Stops the deletion while someone else uses one of the customer's Data
     /// Stores, which a user added since the request may.
     fn refuse_data_stores_in_use(&self, customer_id: u32) -> Result<(), Halt> {
-        check_data_stores_in_use(&self.store, customer_id, false).map_err(|error| {
-            let reason = match error.downcast_ref::<DataStoreInUseError>() {
-                Some(DataStoreInUseError(message)) => message.clone(),
-                None => format!("{error:#}"),
-            };
-            Stop::new(reason).into()
-        })
+        read_store(&self.store)
+            .and_then(|store| check_data_stores_in_use(&store, customer_id, false))
+            .map_err(|error| {
+                let reason = match error.downcast_ref::<DataStoreInUseError>() {
+                    Some(DataStoreInUseError(message)) => message.clone(),
+                    None => format!("{error:#}"),
+                };
+                Stop::new(reason).into()
+            })
     }
 
     /// Gives up every row with an instance number on the given-up `host`, one
