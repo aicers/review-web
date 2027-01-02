@@ -1,5 +1,8 @@
 use super::*;
 
+/// How every name the Data Store accepts in `sensorPeriods` begins.
+const SENSOR_FQDN_PREFIX: &str = "piglet.";
+
 /// How the Data Store step ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DataStoreStepOutcome {
@@ -32,13 +35,19 @@ pub(super) enum DataStoreNext {
 /// and waits until each one's result is terminal.
 ///
 /// The targets are computed when the step runs: one per listed Data Store,
-/// with all of the job's sensor ownership periods and, for each preserved node
-/// marked for this customer, the same saved periods under `reproduce.<host>`.
-/// Each original node host saved in its `ModuleRemoval` results instead supplies
-/// an unbounded `reproduce.<host>` target, even if marked after the job began.
-/// Targets also include its periodic time series IDs and endpoint IDs. Sensor
-/// and log collector names with fewer than three non-empty labels are left out
-/// with a warning; the Data Store accepts no records under them.
+/// with all of the job's sensor ownership periods. Each original node host
+/// saved in its `ModuleRemoval` results supplies an unbounded
+/// `reproduce.<host>` target, even if marked after the job began. Targets also
+/// include its periodic time series IDs and endpoint IDs. Names with fewer than
+/// three non-empty labels are left out with a warning; the Data Store accepts no
+/// records under them. So are names with periods that do not begin with
+/// `piglet.`: the Data Store refuses the whole request over one.
+///
+/// The log collector of a preserved marked node is not named at all. The Data
+/// Store cannot delete collector records by period, and without periods it
+/// would delete the later customer's too. Those records stay, the ones from
+/// before the move included, until the Data Store's retention removes them.
+///
 /// With no accepted name, periodic time series ID or
 /// endpoint ID, no Data Store is asked. The periods come only from the job,
 /// even after the Review stage removed the customer's sensor history.
@@ -153,7 +162,7 @@ pub(super) fn data_store_starts(
 ) -> anyhow::Result<Option<Vec<DataStoreStart>>> {
     let job = read_job(store, customer_id)?;
     let reproduce_fqdns = data_store_reproduce_fqdns(&deletion_node_hosts(&job));
-    let sensor_periods = data_store_sensor_periods(&*read_store(store)?, &job)?;
+    let sensor_periods = data_store_sensor_periods(&job);
     if sensor_periods.is_empty()
         && reproduce_fqdns.is_empty()
         && job.periodic_time_series_ids.is_empty()
@@ -261,49 +270,25 @@ pub(super) fn data_store_starts(
     Ok(Some(starts))
 }
 
-/// Adds bounded collector targets for this customer's preserved marked nodes
-/// without changing the job's immutable sensor periods.
-fn data_store_sensor_periods(
-    store: &Store,
-    job: &CustomerDataDeletionJob,
-) -> anyhow::Result<Vec<CustomerSensorPeriods>> {
-    let mut periods: Vec<_> = job
-        .sensor_periods
+/// Returns the job's saved sensor ownership periods under the names the Data
+/// Store accepts there, which are those of sensors only. It refuses a whole
+/// request over any other name.
+fn data_store_sensor_periods(job: &CustomerDataDeletionJob) -> Vec<CustomerSensorPeriods> {
+    job.sensor_periods
         .iter()
-        .filter(|of| accepted_service_fqdn(&of.sensor))
+        .filter(|of| accepted_sensor_fqdn(&of.sensor))
         .cloned()
-        .collect();
-    let preserved = preserved_node_hosts(store, job.customer_id)?;
-    let marked: HashSet<_> = store
-        .marked_sensors()
-        .context("reading marked sensors for Data Store deletion")?
-        .into_iter()
-        .filter(|mark| mark.customer_id == job.customer_id)
-        .map(|mark| mark.sensor)
-        .collect();
-    // Reuse the hosts already validated by `preserved_node_hosts` and keep
-    // request ordering stable across restarts.
-    let mut hosts: Vec<_> = preserved.into_iter().collect();
-    hosts.sort_unstable();
-    for host in hosts {
-        let sensor = service_fqdn("piglet", &host);
-        if !marked.contains(&sensor) {
-            continue;
-        }
-        let collector = service_fqdn("reproduce", &host);
-        if let Some(saved) = job
-            .sensor_periods
-            .iter()
-            .find(|of| of.sensor == sensor)
-            .filter(|_| accepted_service_fqdn(&collector))
-        {
-            periods.push(CustomerSensorPeriods {
-                sensor: collector,
-                periods: saved.periods.clone(),
-            });
-        }
+        .collect()
+}
+
+/// Returns whether the Data Store accepts `name` as a sensor, warning when it
+/// does not.
+fn accepted_sensor_fqdn(name: &str) -> bool {
+    if !name.starts_with(SENSOR_FQDN_PREFIX) {
+        warn!(name, "service name is not a sensor's; it is left out");
+        return false;
     }
-    Ok(periods)
+    accepted_service_fqdn(name)
 }
 
 /// Returns whether the Data Store accepts `name`, warning when it is too short.
