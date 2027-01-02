@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::io::Write;
 
 use review_database::{
-    ClusteringModelTypeRef, EngineDetectorRef, EngineDocumentRefs, EngineDocumentWrite,
-    ModelInstance, ModelMethod, ModelOwner, NewTrainingDefinition, NodeUpdate, Store, TrainedWith,
-    TrainingRead, types::ModelBatchInfo,
+    ClusterSample, ClusteringModelTypeRef, EngineDetectorRef, EngineDocumentRefs,
+    EngineDocumentWrite, ModelInstance, ModelMethod, ModelOwner, NewTrainingDefinition, NodeUpdate,
+    Store, TrainedWith, TrainingRead, types::ModelBatchInfo,
 };
 use serde::Serialize;
 
@@ -48,6 +48,8 @@ pub(crate) struct TestModel<'a> {
     pub(crate) trained_definition: String,
     /// The run that trained this result.
     pub(crate) trained_run_id: u32,
+    /// The sample of the events of this training.
+    pub(crate) sample: Option<ClusterSample>,
 }
 
 impl<'a> TestModel<'a> {
@@ -68,6 +70,7 @@ impl<'a> TestModel<'a> {
             training_read: TrainingRead::default(),
             trained_definition: String::new(),
             trained_run_id: 1,
+            sample: None,
         }
     }
 
@@ -100,7 +103,7 @@ impl<'a> TestModel<'a> {
             training_read: self.training_read,
             detection_model_states: Vec::new(),
             cluster_count_at_training: None,
-            sample: None,
+            sample: self.sample,
         };
         let owner = ModelOwner {
             customer_id: self.customer_id,

@@ -4365,3 +4365,62 @@ fn cluster_metadata_and_outlier_address_shapes_and_descriptions() {
         .unwrap();
     assert!(!top.contains("previous"));
 }
+
+/// The training sample has its pinned shape, and the schema alone says how to
+/// decode its records.
+#[test]
+fn training_sample_has_its_pinned_shape_and_descriptions() {
+    let sdl = rendered_sdl();
+    for (name, fields) in [
+        (
+            "TrainingSample",
+            vec![
+                "trainedRunId: ID!",
+                "eventCount: StringNumber!",
+                "clusterCount: StringNumber!",
+                "outlierCount: StringNumber!",
+                "columns: [TrainingSampleColumn!]!",
+                "clusters: [TrainingSampleCluster!]!",
+                "records: String!",
+            ],
+        ),
+        (
+            "TrainingSampleColumn",
+            vec![
+                "columnIndex: StringNumber!",
+                "scale: TrainingSampleScale",
+                "texts: [String!]",
+            ],
+        ),
+        (
+            "TrainingSampleScale",
+            vec!["log: Boolean!", "subtract: Float!", "multiply: Float!"],
+        ),
+        (
+            "TrainingSampleCluster",
+            vec![
+                "clusterId: ID!",
+                "size: StringNumber!",
+                "columnValues: [ClusterColumnValue!]!",
+            ],
+        ),
+    ] {
+        assert_eq!(members(&sdl, &format!("type {name} {{")), fields);
+        for field in fields {
+            assert!(!description(&sdl, name, field).is_empty(), "{name}.{field}");
+        }
+    }
+    let query = description(&sdl, "Query", "trainingSample(model: ID!): TrainingSample");
+    assert!(query.contains("come from raw events and are not masked"));
+    let records = description(&sdl, "TrainingSample", "records: String!");
+    for phrase in [
+        "standard padded base64",
+        "little-endian",
+        "4294967295 for an outlier",
+        "one `f32` for each column with `scale`",
+        "one `u8` for each column with `texts`",
+        "255",
+    ] {
+        assert!(records.contains(phrase), "{phrase}");
+    }
+}

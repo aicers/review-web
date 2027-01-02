@@ -18,7 +18,7 @@ const CLUSTER: u32 = 1;
 
 /// The reads that take a model, as `(query, argument name, takes previous)`.
 /// `{m}` stands for the model id and `{p}` for the `previous` argument.
-const READS: [(&str, &str, bool); 16] = [
+const READS: [(&str, &str, bool); 17] = [
     ("clusters(model: {m}{p}) { totalCount }", "model", true),
     ("outliers(model: {m}{p}) { totalCount }", "model", true),
     (
@@ -63,6 +63,11 @@ const READS: [(&str, &str, bool); 16] = [
         false,
     ),
     ("csvColumnExtra(model: {m}) { id }", "model", false),
+    (
+        "trainingSample(model: {m}) { trainedRunId }",
+        "model",
+        false,
+    ),
 ];
 
 /// Returns the reads, each with and, where it takes one, without `previous:
