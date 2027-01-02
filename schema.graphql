@@ -11605,15 +11605,15 @@ The centroid-approach form, measured against the nearest cluster centroid.
 """
 type FarOutlierCentroidDetail {
 	"""
-	The cluster of the nearest centroid; null when there is no centroid.
+	The cluster with the smallest distance relative to its limit; null when there is no centroid.
 	"""
 	nearestClusterId: StringNumber
 	"""
-	The distance from the outlier to the nearest centroid.
+	The distance from the outlier to the centroid of that cluster; 1 when there is no centroid.
 	"""
 	distance: Float!
 	"""
-	The clustering type's `eps`.
+	The limit the distance is measured against: the larger of that cluster's radius and the training definition's `eps`, or `eps` when the event's categories or networks differ from the cluster's or there is no centroid.
 	"""
 	eps: Float!
 	"""
@@ -29120,16 +29120,15 @@ type WindowClusterNoveltyDetail {
 	"""
 	windowStart: DateTime!
 	"""
-	The existing cluster whose centroid is nearest to the new cluster's.
+	The existing cluster whose centroid has the smallest distance from the new cluster's, relative to its limit.
 	"""
 	nearestClusterId: StringNumber!
 	"""
-	The distance between the new cluster's centroid and the nearest
-	existing cluster's.
+	The distance between the new cluster's centroid and that existing cluster's.
 	"""
 	distance: Float!
 	"""
-	The clustering's `eps`.
+	The limit the distance is measured against: the larger of that existing cluster's radius and the training definition's `eps`.
 	"""
 	eps: Float!
 	"""
