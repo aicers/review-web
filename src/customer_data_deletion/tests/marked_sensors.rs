@@ -407,8 +407,7 @@ async fn saved_names_of_other_services_are_left_out_of_the_data_store_request() 
     assert_eq!(sent.len(), 1);
     let (target, _) = sent.first().unwrap();
     assert_eq!(target.sensor_periods(), [sensor]);
-    let not_a_sensor = "service name is not a sensor's, and the Data Store deletes by period only \
-                        for sensors; it is left out";
+    let not_a_sensor = "service name is not a sensor's; it is left out";
     let too_short = "service name is too short for the Data Store; it is left out";
     assert_eq!(events.messages(), [not_a_sensor, not_a_sensor, too_short]);
     let rendered = events.rendered();

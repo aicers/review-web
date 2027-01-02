@@ -285,11 +285,7 @@ fn data_store_sensor_periods(job: &CustomerDataDeletionJob) -> Vec<CustomerSenso
 /// does not.
 fn accepted_sensor_fqdn(name: &str) -> bool {
     if !name.starts_with(SENSOR_FQDN_PREFIX) {
-        warn!(
-            name,
-            "service name is not a sensor's, and the Data Store deletes by period only for \
-             sensors; it is left out"
-        );
+        warn!(name, "service name is not a sensor's; it is left out");
         return false;
     }
     accepted_service_fqdn(name)
