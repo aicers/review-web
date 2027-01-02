@@ -26,6 +26,10 @@ use super::{
 use crate::graphql::store_failure::{EntryKind, StoreResultExt};
 use crate::graphql::{query, statistics::i64_to_timestamp, timestamp::Timestamp};
 
+mod training_sample;
+
+use training_sample::TrainingSample;
+
 #[derive(Default)]
 pub(super) struct ClusterQuery;
 
@@ -109,6 +113,32 @@ impl ClusterQuery {
             },
         )
         .await
+    }
+
+    /// The stored sample of the events the model's current training result was
+    /// trained on, with every list in its stored order, for drawing a picture
+    /// of the result. Null if the model has no sample. There is no sample of
+    /// the previous training result.
+    ///
+    /// The texts, in `texts` and in `common`, come from raw events and are not
+    /// masked. The caller must mask what a user may not see.
+    ///
+    /// An unknown model is refused with `extensions.code` `NOT_FOUND`, and a
+    /// model of none of the caller's customers with `Forbidden`, whether or
+    /// not the model has a sample.
+    #[graphql(guard = "RoleGuard::new(Role::SystemAdministrator)
+        .or(RoleGuard::new(Role::SecurityAdministrator))
+        .or(RoleGuard::new(Role::SecurityManager))
+        .or(RoleGuard::new(Role::SecurityMonitor))")]
+    async fn training_sample(
+        &self,
+        ctx: &Context<'_>,
+        model: ID,
+    ) -> Result<Option<TrainingSample>> {
+        let model = model.as_str().parse()?;
+        customer_access::load_accessible_model(ctx, "model", model)?;
+        let store = crate::graphql::get_store(ctx)?;
+        training_sample::load(&store, model)
     }
 
     /// The digest of the rule outlines now in use, in lowercase hexadecimal;

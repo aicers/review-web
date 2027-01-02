@@ -21713,6 +21713,20 @@ type Query {
 		search: String,		after: String,		before: String,		first: Int,		last: Int,		previous: Boolean = false
 	): ClusterConnection!
 	"""
+	The stored sample of the events the model's current training result was
+	trained on, with every list in its stored order, for drawing a picture
+	of the result. Null if the model has no sample. There is no sample of
+	the previous training result.
+	
+	The texts, in `texts` and in `common`, come from raw events and are not
+	masked. The caller must mask what a user may not see.
+	
+	An unknown model is refused with `extensions.code` `NOT_FOUND`, and a
+	model of none of the caller's customers with `Forbidden`, whether or
+	not the model has a sample.
+	"""
+	trainingSample(model: ID!): TrainingSample
+	"""
 	The digest of the rule outlines now in use, in lowercase hexadecimal;
 	null before there is one. A cluster whose `rulesDigest` differs was
 	compared with other rules.
@@ -28688,6 +28702,123 @@ type TrainingReadDay {
 	The number of raw events read on the day.
 	"""
 	count: StringNumber!
+}
+
+"""
+A stored sample of the events a clustering model was trained on, with the
+totals of the training.
+"""
+type TrainingSample {
+	"""
+	The run that trained the result the sample belongs to, stored with the
+	sample. It equals `trainedRunId` of the model unless the model was
+	trained again between the two reads.
+	"""
+	trainedRunId: ID!
+	"""
+	The number of events in the training, including those not in the sample.
+	"""
+	eventCount: StringNumber!
+	"""
+	The number of clusters at the end of the training, including those not
+	in the sample.
+	"""
+	clusterCount: StringNumber!
+	"""
+	The number of outliers at the end of the training, including those not
+	in the sample.
+	"""
+	outlierCount: StringNumber!
+	"""
+	The sampled columns, in stored order, which is also the order of the
+	numbers in `records`.
+	"""
+	columns: [TrainingSampleColumn!]!
+	"""
+	The clusters that have events in the sample, in stored order.
+	"""
+	clusters: [TrainingSampleCluster!]!
+	"""
+	The sampled events as one text in standard padded base64; empty if
+	there are none. Decoded, it holds one record after another without
+	separators, all of the same length and little-endian. A record holds,
+	in this order:
+	
+	1. the cluster number as `u32`, which is `clusterId` of the event's
+	cluster, or 4294967295 for an outlier;
+	2. one `f32` for each column with `scale`, in the order of `columns`;
+	3. one `u8` for each column with `texts`, in the order of `columns`:
+	the number of the text, or 255 for every text that is not in
+	`texts`.
+	
+	With n columns with `scale` and m columns with `texts`, a record is
+	4 + 4n + m bytes long.
+	"""
+	records: String!
+}
+
+"""
+A cluster that has events in a training sample.
+"""
+type TrainingSampleCluster {
+	"""
+	The id of the cluster, the same as `id` of `Cluster`.
+	"""
+	clusterId: ID!
+	"""
+	The number of events the cluster had at the end of the training,
+	including those not in the sample.
+	"""
+	size: StringNumber!
+	"""
+	The column summaries, in stored order, of the members the cluster had
+	at the end of the training. The texts are not masked.
+	"""
+	columnValues: [ClusterColumnValue!]!
+}
+
+"""
+A sampled column. Exactly one of `scale` and `texts` is set.
+"""
+type TrainingSampleColumn {
+	"""
+	The zero-based position of the column in the training definition, the
+	same number as `columnIndex` in `columnValues`.
+	"""
+	columnIndex: StringNumber!
+	"""
+	How a value of a numeric column became the number in `records`. Null
+	for an enum column.
+	"""
+	scale: TrainingSampleScale
+	"""
+	The texts that the numbers in `records` stand for, the first one being
+	number 0. A text may be empty. Null for a numeric column.
+	"""
+	texts: [String!]
+}
+
+"""
+How a value `v` of a numeric column became the number in `records`:
+`(t - subtract) * multiply`, where `t` is `ln(max(v, 0) + 1)` if `log` is
+true and `v` if not. An event without a usable number counts as `v = 0`.
+"""
+type TrainingSampleScale {
+	"""
+	Whether `t` is `ln(max(v, 0) + 1)`, with the natural logarithm, rather
+	than `v`.
+	"""
+	log: Boolean!
+	"""
+	The number subtracted from `t`. An error that names the column number
+	if the stored number is not finite.
+	"""
+	subtract: Float!
+	"""
+	The number the difference is multiplied by. An error that names the
+	column number if the stored number is not finite.
+	"""
+	multiply: Float!
 }
 
 """

@@ -41,6 +41,12 @@ pub(crate) mod test_support {
     /// closed store in `dir` with one that cannot be decoded, and returns how
     /// many rows it has.
     pub(crate) fn damage_rows(dir: &std::path::Path, family: &str) -> usize {
+        overwrite_rows(dir, family, &[0xff])
+    }
+
+    /// Overwrites the value of every row in the column family `family` of the
+    /// closed store in `dir` with `value`, and returns how many rows it has.
+    pub(crate) fn overwrite_rows(dir: &std::path::Path, family: &str, value: &[u8]) -> usize {
         type Db = rocksdb::OptimisticTransactionDB<rocksdb::SingleThreaded>;
 
         let path = dir.join("states.db");
@@ -53,7 +59,7 @@ pub(crate) mod test_support {
             .map(|row| row.unwrap().0)
             .collect();
         for key in &keys {
-            db.put_cf(rows, key, [0xff]).unwrap();
+            db.put_cf(rows, key, value).unwrap();
         }
         keys.len()
     }
