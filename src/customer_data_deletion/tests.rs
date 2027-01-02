@@ -245,6 +245,14 @@ impl_test_agent_manager! { RecordingAgentManager {
             let job = job(store, target.customer_id());
             self.jobs_at_send.lock().unwrap().push(job);
         }
+        // Giganto refuses the whole request over one such name.
+        if target
+            .sensor_periods()
+            .iter()
+            .any(|of| !of.sensor.starts_with("piglet."))
+        {
+            bail!("the sensor must begin with \"piglet.\"");
+        }
         let answer = self.answers.lock().unwrap().pop_front();
         match answer {
             Some(answer) => answer.map_err(|error| anyhow!(error)),

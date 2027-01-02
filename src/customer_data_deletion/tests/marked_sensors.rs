@@ -34,7 +34,7 @@ async fn new_deletions_preserve_marked_nodes_modules_and_later_data_after_restar
 }
 
 #[tokio::test(start_paused = true)]
-async fn new_deletions_bound_collector_records_at_a_given_move_time_after_restart_and_retry() {
+async fn new_deletions_bound_sensor_records_at_a_given_move_time_after_restart_and_retry() {
     check_new_deletion_after_restart_and_retry(true).await;
 }
 
@@ -191,20 +191,15 @@ async fn check_new_deletion_after_restart_and_retry(with_move_time: bool) {
             end: Some(boundary),
         }]
     );
-    let mut request_periods = periods.clone();
-    request_periods.push(CustomerSensorPeriods {
-        sensor: "reproduce.marked.example".into(),
-        periods: marked_period.periods.clone(),
-    });
     for target in initial_requests {
-        assert_eq!(target.sensor_periods(), request_periods);
+        assert_eq!(target.sensor_periods(), periods);
         assert_eq!(target.reproduce_fqdns(), ["reproduce.ordinary.example"]);
     }
     {
         let sent = agent.sent.lock().unwrap();
         assert!(!sent.is_empty());
         for (target, _) in sent.iter() {
-            assert_eq!(target.sensor_periods(), request_periods);
+            assert_eq!(target.sensor_periods(), periods);
             assert_eq!(target.reproduce_fqdns(), ["reproduce.ordinary.example"]);
         }
     }
@@ -229,7 +224,7 @@ async fn check_new_deletion_after_restart_and_retry(with_move_time: bool) {
         let sent = agent.sent.lock().unwrap();
         assert!(!sent.is_empty());
         for (target, _) in sent.iter() {
-            assert_eq!(target.sensor_periods(), request_periods);
+            assert_eq!(target.sensor_periods(), periods);
             assert_eq!(target.reproduce_fqdns(), ["reproduce.ordinary.example"]);
         }
     }
@@ -273,22 +268,22 @@ async fn check_new_deletion_after_restart_and_retry(with_move_time: bool) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn every_data_store_is_asked_for_a_preserved_nodes_bounded_collector_records() {
-    for with_move_time in [false, true] {
+async fn no_data_store_is_asked_for_a_preserved_nodes_collector_records() {
+    for (with_move_time, with_collector) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let test = TestStore::new();
         let _clock = ClockGuard::install(&test);
-        put_customer_node(
-            &test,
-            7,
-            MARKED,
-            vec![sensor_agent(), numbered_agent(AgentKind::LogCollector, 1)],
-        );
+        let mut agents = vec![sensor_agent()];
+        if with_collector {
+            agents.push(numbered_agent(AgentKind::LogCollector, 1));
+        }
+        put_customer_node(&test, 7, MARKED, agents);
         let moved =
             with_move_time.then(|| i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap());
         let boundary = mark_restored_sensor(&read_store(&test.store).unwrap(), SENSOR, moved);
-        // Neither Data Store is on a deleted node. Either may hold only collector records;
-        // no inventory of the records in a Data Store is available to the supervisor.
-        put_data_store(&test, "collector-only.example", 1);
+        // Neither Data Store is on a deleted node.
+        put_data_store(&test, "store.example", 1);
         put_data_store(&test, "other.example", 2);
         let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
         let deployer = Arc::new(RecordingDeployer::new(&test.store));
@@ -303,19 +298,107 @@ async fn every_data_store_is_asked_for_a_preserved_nodes_bounded_collector_recor
         for (target, _) in sent.iter() {
             assert_eq!(
                 target.sensor_periods(),
-                [SENSOR, "reproduce.marked.example"].map(|sensor| CustomerSensorPeriods {
-                    sensor: sensor.into(),
+                [CustomerSensorPeriods {
+                    sensor: SENSOR.into(),
                     periods: vec![review_database::CustomerSensorPart {
                         start: None,
                         end: Some(boundary),
                     }],
-                })
+                }]
             );
             assert_eq!(target.reproduce_fqdns(), Vec::<String>::new());
         }
         assert!(all_succeeded(&job(&test.store, 7)));
         assert_eq!(nodes_of(&test, 7), 1);
     }
+}
+
+/// A job whose request the Data Store refused over a collector's name finishes
+/// on a retry after a restart.
+#[tokio::test(start_paused = true)]
+async fn a_job_saved_with_a_refused_request_finishes() {
+    let mut test = TestStore::new();
+    let _clock = ClockGuard::install(&test);
+    for host in [MARKED, ORDINARY] {
+        put_customer_node(
+            &test,
+            7,
+            host,
+            vec![sensor_agent(), numbered_agent(AgentKind::LogCollector, 1)],
+        );
+    }
+    mark(&test);
+    put_data_store(&test, "store.example", 1);
+    let refusing = Arc::new(RecordingAgentManager::with_store(&test.store));
+    refusing
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Err("the sensor must begin with \"piglet.\"".into()));
+    let deployer = Arc::new(RecordingDeployer::new(&test.store));
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    request_with(&test, 7, &refusing, &deployer, &manager).await;
+    finish_supervisor(&manager).await;
+    let saved = job(&test.store, 7);
+    assert!(!all_succeeded(&saved));
+    assert_eq!(saved.sensor_periods.len(), 2);
+    drop((refusing, deployer, manager));
+    test = reopen(test);
+
+    let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+    let deployer = Arc::new(RecordingDeployer::new(&test.store));
+    let manager = Arc::new(CustomerDataDeletionTaskManager::default());
+    request_with(&test, 7, &agent, &deployer, &manager).await;
+    finish_supervisor(&manager).await;
+    assert!(all_succeeded(&job(&test.store, 7)));
+    let sent = agent.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let (target, _) = sent.first().unwrap();
+    assert_eq!(target.sensor_periods(), saved.sensor_periods);
+    assert_eq!(target.reproduce_fqdns(), ["reproduce.ordinary.example"]);
+}
+
+#[tokio::test]
+async fn saved_names_of_other_services_are_left_out_of_the_data_store_request() {
+    let test = TestStore::new();
+    put_data_store(&test, "store.example", 1);
+    let [sensor, others @ ..] = [
+        SENSOR,
+        "reproduce.marked.example",
+        "pigletx.marked.example",
+        "piglet.short",
+    ]
+    .map(|name| CustomerSensorPeriods {
+        sensor: name.into(),
+        periods: vec![review_database::CustomerSensorPart {
+            start: None,
+            end: Some(1),
+        }],
+    });
+    let mut saved = CustomerDataDeletionJob::new(7, Vec::new());
+    saved.sensor_periods.push(sensor.clone());
+    saved.sensor_periods.extend(others);
+    read_store(&test.store)
+        .unwrap()
+        .customer_data_deletion_map()
+        .put(&saved)
+        .unwrap();
+    let agent = Arc::new(
+        RecordingAgentManager::with_store(&test.store)
+            .answers([DataStoreRequestAnswer::AlreadyCompleted]),
+    );
+    let shared: SharedAgentManager = agent.clone();
+    let (_shutdown, mut shutdown) = watch::channel(false);
+    let outcome =
+        super::super::data_store::data_store_step(&test.store, &shared, &mut shutdown, 7).await;
+    assert_eq!(
+        outcome,
+        super::super::data_store::DataStoreStepOutcome::Completed
+    );
+    let sent = agent.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let (target, _) = sent.first().unwrap();
+    assert_eq!(target.sensor_periods(), [sensor]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -668,7 +751,7 @@ fn unreadable_marks_fail_current_sensor_reads_and_deletion_plans() {
 }
 
 #[tokio::test]
-async fn unreadable_marks_stop_data_store_deletion_before_dispatch_or_job_changes() {
+async fn the_data_store_request_comes_from_the_job_even_when_marks_are_unreadable() {
     let test = TestStore::new();
     put_customer_node(&test, 7, MARKED, vec![sensor_agent()]);
     put_data_store(&test, "store.example", 1);
@@ -686,20 +769,23 @@ async fn unreadable_marks_stop_data_store_deletion_before_dispatch_or_job_change
         let meta = db.cf_handle("meta").unwrap();
         db.put_cf(meta, b"sensor ownership marks", [0xff]).unwrap();
     });
-    let agent = Arc::new(RecordingAgentManager::with_store(&test.store));
+    let agent = Arc::new(
+        RecordingAgentManager::with_store(&test.store)
+            .answers([DataStoreRequestAnswer::AlreadyCompleted]),
+    );
     let shared: SharedAgentManager = agent.clone();
     let (_shutdown, mut shutdown) = watch::channel(false);
     let outcome =
         super::super::data_store::data_store_step(&test.store, &shared, &mut shutdown, 7).await;
-    let super::super::data_store::DataStoreStepOutcome::Stopped { reason, dispatched } = outcome
-    else {
-        panic!("unreadable marks must stop Data Store deletion: {outcome:?}");
-    };
-    assert!(reason.contains("reading marked sensors for customer deletion"));
-    assert_eq!(dispatched, Vec::<String>::new());
-    assert_eq!(agent.sent.lock().unwrap().len(), 0);
-    assert_eq!(agent.read_at.lock().unwrap().len(), 0);
-    assert_eq!(job(&test.store, 7), saved);
+    assert_eq!(
+        outcome,
+        super::super::data_store::DataStoreStepOutcome::Completed
+    );
+    let sent = agent.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let (target, _) = sent.first().unwrap();
+    assert_eq!(target.sensor_periods(), saved.sensor_periods);
+    assert_eq!(target.reproduce_fqdns(), Vec::<String>::new());
 }
 
 #[tokio::test]

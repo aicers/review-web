@@ -96,10 +96,10 @@ impl CustomerDataDeletionMutation {
     /// stay. No module on it is asked to delete files. Data Stores delete only
     /// the sensor periods before the move; post-move records and sensor metrics
     /// stay, and so does the mark. The host is not saved as a deletion target.
-    /// Data Stores delete the node's log collector records within the same saved
-    /// sensor periods before the move and keep later records, even though the
-    /// collector remains a current source of the earlier customer. Collector records
-    /// under an earlier host name of a renamed node stay, including marked nodes.
+    /// The node's log collector records stay, those from before the move
+    /// included, until the Data Store's retention removes them, because the Data
+    /// Store cannot delete collector records by period. Collector records under
+    /// an earlier host name of a renamed node stay too.
     /// An existing deletion that already saved that host keeps its original targets,
     /// including the node and the sensor's later data, after restart or retry.
     ///

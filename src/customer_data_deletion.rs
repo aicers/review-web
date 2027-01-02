@@ -31,17 +31,16 @@
 //! sensor was registered is deleted with its first customer's data. A session
 //! open while a sensor changed customers is recorded at its end and belongs
 //! to that time. Time belonging to no customer is deleted with none. Log
-//! collectors go by host name. For a preserved marked node of the customer,
-//! the collector uses the sensor's saved ownership periods; other deletion
-//! targets use unbounded collector names.
+//! collectors go by host name, without periods: the Data Store cannot delete
+//! their records by period.
 //!
 //! A new deletion treats a node with a marked sensor as another customer's
 //! node, even after its sensor agent is removed. It preserves the node, all
 //! its modules, traffic filter rules and files (including pre-move packets),
 //! sends no file-deletion request to it and saves none of its hosts. Data
-//! Stores delete sensor and log collector records only within the sensor's
-//! saved periods before the move. Post-move records and sensor metrics stay,
-//! and so does the mark. Host metrics still go by the
+//! Stores delete its sensor records only within the sensor's saved periods
+//! before the move, and none of its log collector records. Post-move records
+//! and sensor metrics stay, and so does the mark. Host metrics still go by the
 //! customer they were stored for. Shared Data Store and Siro/flared checks use the same
 //! node boundary. A new deletion is refused before any write while such a
 //! node has an applied or draft reference to the customer's models or
@@ -90,13 +89,12 @@
 //!
 //! What a deletion leaves behind:
 //!
-//! - The post-move log collector records of a marked node preserved by a new
-//!   deletion stay in the Data Stores. Its pre-move records are deleted using
-//!   the sensor's saved periods, even though the collector remains a current
-//!   source of the earlier customer.
+//! - The log collector records of a marked node preserved by a new deletion
+//!   stay, those from before the move included, until the Data Store's
+//!   retention removes them: the Data Store cannot delete collector records
+//!   by period.
 //! - Log collector records under an earlier host name of a renamed node stay:
-//!   collectors have no host-name history. This also applies to marked nodes;
-//!   only their current marked name supplies bounded collector targets.
+//!   collectors have no host-name history.
 //! - A time series generation policy ID recycled before the store's policy IDs became
 //!   unique names the periodic time series of every policy that held it;
 //!   deleting the customer of the last holder deletes all of them.
@@ -380,7 +378,7 @@ pub struct DataStoreDeletionTarget {
 }
 
 impl DataStoreDeletionTarget {
-    /// Creates a Data Store request with bounded service periods and other targets.
+    /// Creates a Data Store request with bounded sensor periods and other targets.
     #[must_use]
     pub fn new(
         customer_id: u32,
@@ -426,11 +424,8 @@ impl DataStoreDeletionTarget {
         self.instance
     }
 
-    /// Returns the service names and periods accepted by the Data Store.
-    ///
-    /// These include the job's saved sensor ownership periods and, for each
-    /// preserved node marked for this customer, those same periods under its
-    /// `reproduce.<host>` collector name. The job itself keeps only sensors.
+    /// Returns the job's saved sensor ownership periods, under the names
+    /// accepted by the Data Store. Every name begins with `piglet.`.
     ///
     /// Times are nanoseconds since 1970 (UTC), with each start included and
     /// each end excluded. A missing bound extends to the beginning or end of
@@ -444,7 +439,8 @@ impl DataStoreDeletionTarget {
     /// Returns the sorted `reproduce.<host>` names whose log collector
     /// records the Data Store deletes without time limits. These are the job's
     /// original node hosts, including nodes marked after the job began.
-    /// Preserved marked nodes instead have bounded entries in `sensor_periods`.
+    /// The collector of a preserved marked node is not named, so its records
+    /// stay until the Data Store's retention removes them.
     #[must_use]
     pub fn reproduce_fqdns(&self) -> &[String] {
         &self.reproduce_fqdns
