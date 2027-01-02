@@ -1,6 +1,7 @@
 use review_database::NodeUpdate;
 
 use super::*;
+use crate::graphql::logging_test_support::CapturedEvents;
 use crate::graphql::run_test_support::mark_restored_sensor;
 
 const MARKED: &str = "marked.example";
@@ -360,6 +361,12 @@ async fn a_job_saved_with_a_refused_request_finishes() {
 
 #[tokio::test]
 async fn saved_names_of_other_services_are_left_out_of_the_data_store_request() {
+    if CapturedEvents::run_isolated(
+        module_path!(),
+        "saved_names_of_other_services_are_left_out_of_the_data_store_request",
+    ) {
+        return;
+    }
     let test = TestStore::new();
     put_data_store(&test, "store.example", 1);
     let [sensor, others @ ..] = [
@@ -389,6 +396,7 @@ async fn saved_names_of_other_services_are_left_out_of_the_data_store_request() 
     );
     let shared: SharedAgentManager = agent.clone();
     let (_shutdown, mut shutdown) = watch::channel(false);
+    let (events, _guard) = CapturedEvents::start();
     let outcome =
         super::super::data_store::data_store_step(&test.store, &shared, &mut shutdown, 7).await;
     assert_eq!(
@@ -399,6 +407,18 @@ async fn saved_names_of_other_services_are_left_out_of_the_data_store_request() 
     assert_eq!(sent.len(), 1);
     let (target, _) = sent.first().unwrap();
     assert_eq!(target.sensor_periods(), [sensor]);
+    let not_a_sensor = "service name is not a sensor's, and the Data Store deletes by period only \
+                        for sensors; it is left out";
+    let too_short = "service name is too short for the Data Store; it is left out";
+    assert_eq!(events.messages(), [not_a_sensor, not_a_sensor, too_short]);
+    let rendered = events.rendered();
+    for name in [
+        "reproduce.marked.example",
+        "pigletx.marked.example",
+        "piglet.short",
+    ] {
+        assert!(rendered.contains(name), "{name}: {rendered}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
