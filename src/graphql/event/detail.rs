@@ -1013,18 +1013,17 @@ impl WindowClusterNoveltyDetail<'_> {
         self.0.window_start.into()
     }
 
-    /// The existing cluster whose centroid is nearest to the new cluster's.
+    /// The existing cluster whose centroid has the smallest distance from the new cluster's, relative to its limit.
     async fn nearest_cluster_id(&self) -> StringNumber<u32> {
         StringNumber(self.0.nearest_cluster_id)
     }
 
-    /// The distance between the new cluster's centroid and the nearest
-    /// existing cluster's.
+    /// The distance between the new cluster's centroid and that existing cluster's.
     async fn distance(&self) -> f64 {
         self.0.distance
     }
 
-    /// The clustering's `eps`.
+    /// The limit the distance is measured against: the larger of that existing cluster's radius and the training definition's `eps`.
     async fn eps(&self) -> f64 {
         self.0.eps
     }
@@ -3043,11 +3042,11 @@ pub(super) struct DistanceColumnShare<'a> {
 /// The centroid-approach form, measured against the nearest cluster centroid.
 #[derive(SimpleObject)]
 pub(super) struct FarOutlierCentroidDetail<'a> {
-    /// The cluster of the nearest centroid; null when there is no centroid.
+    /// The cluster with the smallest distance relative to its limit; null when there is no centroid.
     nearest_cluster_id: Option<StringNumber<u32>>,
-    /// The distance from the outlier to the nearest centroid.
+    /// The distance from the outlier to the centroid of that cluster; 1 when there is no centroid.
     distance: f64,
-    /// The clustering type's `eps`.
+    /// The limit the distance is measured against: the larger of that cluster's radius and the training definition's `eps`, or `eps` when the event's categories or networks differ from the cluster's or there is no centroid.
     eps: f64,
     /// At most 3 columns, each with its share of the squared distance.
     top_columns: Vec<DistanceColumnShare<'a>>,
