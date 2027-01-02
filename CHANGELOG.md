@@ -4,6 +4,24 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.101.0](https://github.com/aicers/review-web/compare/0.100.0...0.101.0) - 2027-01-02
+
+### Added
+
+- add a query for the stored training sample of a clustering model ([#1633](https://github.com/aicers/review-web/pull/1633))
+- [**breaking**] expose cluster metadata, outlier addresses and search filters ([#1629](https://github.com/aicers/review-web/pull/1629))
+- [**breaking**] refuse changes during restore confirmation mode ([#1626](https://github.com/aicers/review-web/pull/1626))
+- [**breaking**] return ReverseConnection detections in GraphQL ([#1625](https://github.com/aicers/review-web/pull/1625))
+
+### Fixed
+
+- let a customer's deletion finish when a restored node moved to another customer ([#1634](https://github.com/aicers/review-web/pull/1634))
+- respect restored sensor moves in customer access and deletion ([#1627](https://github.com/aicers/review-web/pull/1627))
+
+### Other
+
+- clarify radius limits in FarOutlier and WindowClusterNovelty details ([#1632](https://github.com/aicers/review-web/pull/1632))
+
 ## [0.100.0](https://github.com/aicers/review-web/compare/0.99.0...0.100.0) - 2026-12-31
 
 ### Added
